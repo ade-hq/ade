@@ -649,6 +649,12 @@ impl Manager {
         let Some(store) = service.store_handle() else {
             return false;
         };
+        // The one watcher parked here has read no order yet, so no look at one is in flight.
+        #[cfg(test)]
+        crate::pty::tests_hook::passes(
+            "before the held Codex starts are read",
+            &service.status_data().core.instance_id.to_string(),
+        );
         let starts = {
             let db = store.lock().expect("store poisoned");
             let Ok(starts) = db.codex_task_starts() else {

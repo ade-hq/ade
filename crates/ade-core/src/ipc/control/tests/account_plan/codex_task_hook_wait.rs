@@ -1961,7 +1961,8 @@ async fn a_held_codex_start_whose_account_became_a_linked_key_stops_with_the_cha
 }
 
 /// Links a key to the account of a held order and stamps the order with the key's payment terms,
-/// in one hold of the store, so that no look at the order sees the one without the other.
+/// in one hold of the store, so that no look at the order sees the one without the other. The
+/// watcher is parked before it reads the orders, so none that it read earlier is looked at after.
 fn link_key_under_the_held_start(core: &Core, account: &Account, op: Uuid) {
     use crate::wire::{
         account_keys::{AccountKey, AccountKeyState},
@@ -1969,7 +1970,22 @@ fn link_key_under_the_held_start(core: &Core, account: &Account, op: Uuid) {
     };
     use ade_platform::{Interaction, SecretKey, SecretValue};
 
+    struct OpenOnDrop(std::sync::Arc<crate::pty::tests_hook::Gate>);
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
     let service = core.service();
+    let before_read = OpenOnDrop(crate::pty::tests_hook::park_at(
+        "before the held Codex starts are read",
+        &service.status_data().core.instance_id.to_string(),
+    ));
+    assert!(
+        before_read.0.parks_within(BOUND),
+        "the watcher did not come to its next read of the held orders"
+    );
     let slot = Uuid::now_v7();
     let name = SecretKey {
         account: format!("account-key:{}:{slot}", account.id),
