@@ -2125,6 +2125,7 @@ impl Service {
             _ => self.read_limits_for_start(id).ok().flatten(),
         };
         loop {
+            self.pty.check_stopping()?;
             let refusal = {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;

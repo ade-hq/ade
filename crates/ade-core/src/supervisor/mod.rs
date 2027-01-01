@@ -1574,6 +1574,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         // Terminal and client shutdown can proceed while a backup finishes its
         // current filesystem operation. The store stays open until it joins.
         while daily_backup.join_next().await.is_some() {}
+        service.accounts.limits.drain_codex_reads().await;
         let closing = service.clone();
         let prepared = prepared && notified.is_ok() && result.is_ok();
         tokio::task::spawn_blocking(move || {

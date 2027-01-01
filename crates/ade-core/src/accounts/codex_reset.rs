@@ -297,7 +297,8 @@ impl Service {
     }
 
     fn read_codex_reset_account(&self, row: &AccountRecord) -> Option<codex::Reading> {
-        codex::read_report(&self.platform, row, self.accounts.vendor_timeout, None).0
+        let _read = self.begin_codex_quota_read().ok()?;
+        codex::read_report(self, row, None).ok()?.0
     }
 
     fn require_same_codex_account(
