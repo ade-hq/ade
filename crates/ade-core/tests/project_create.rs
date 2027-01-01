@@ -3692,3 +3692,210 @@ fn a_persons_stopped_role_with_a_removed_key_is_not_started_by_a_continue() {
     assert_the_lead_waits(core, &project, lead);
     assert_the_removed_pm_is_not_reported_started(creation);
 }
+
+#[test]
+fn removing_the_role_of_a_refused_start_offers_retry_and_the_creation_completes() {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("refused-removed", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the registration to end", |_| {
+        pause.path().join("after_register.reached").exists()
+    });
+    // The account's folder goes after the approval: the refusal offers only another account.
+    let folder: String = core
+        .database()
+        .query_row(
+            "SELECT home_path FROM accounts WHERE id = ?1",
+            [&account],
+            |row| row.get(0),
+        )
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    fs::write(pause.path().join("after_register.go"), b"").unwrap();
+    let response = create.join().unwrap();
+    assert_eq!(error_code(&response), "account_unusable", "{response}");
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["step"], "start", "{failed}");
+    assert_eq!(
+        failed["failure"]["next"],
+        json!(["choose_account"]),
+        "{failed}"
+    );
+    let creation = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let id_of = |roles: &[Value], key: &str| {
+        roles.iter().find(|role| role["key"] == key).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let roles = core.roles(&project);
+    let (pm, lead) = (id_of(&roles, "pm"), id_of(&roles, "lead"));
+
+    let removed = core.mutate("role.remove", json!({"role_id": pm}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    let failed = core.creation(&creation).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+
+    // The continue asks nothing of the removed role's unusable account.
+    let response = core.continue_creation(&creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let done = &response["result"]["creation"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(start_items(done).is_empty(), "{done}");
+    assert_eq!(saved_roles(&core, "pm"), [(pm, true, None)]);
+    assert!(launched_roles(&core).is_empty());
+    assert_eq!(core.launches(), 0);
+    assert_eq!(
+        saved_roles(&core, "lead"),
+        [(lead, false, None)],
+        "the lead still waits"
+    );
+}
+
+#[test]
+fn a_saved_role_the_person_started_is_not_launched_again_by_a_continue() {
+    for (key, stop) in [("hand-running", false), ("hand-stopped", true)] {
+        let Some(mut stopped) = stopped_before_the_first_launch(key) else {
+            return;
+        };
+        let started = stopped.core.mutate(
+            "agent.start",
+            json!({
+                "project_id": stopped.project, "role": {"key": "pm", "title": "pm"},
+                "client": "claude_code", "account_id": stopped.account
+            }),
+        );
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(started["result"]["role"]["id"], stopped.pm.as_str());
+        until_launches(&mut stopped.core, 1);
+        let project = stopped.project.clone();
+        if stop {
+            let halted = stopped.core.mutate(
+                "agent.stop",
+                json!({"role_id": stopped.pm, "expect_generation": 1, "stop_now": true}),
+            );
+            assert_eq!(halted["ok"], true, "{halted}");
+            let pm = stopped.pm.clone();
+            stopped.core.until("the saved role to end", |core| {
+                core.roles(&project)
+                    .iter()
+                    .any(|role| role["id"] == pm.as_str() && role["state"] == "ended")
+            });
+        }
+        let response = stopped.core.continue_creation(&stopped.creation);
+        assert_eq!(response["ok"], true, "{response}");
+        let creation = &response["result"]["creation"];
+        assert_eq!(creation["state"], "done", "{creation}");
+        let BeforeFirstLaunch {
+            core, pm, lead, qa, ..
+        } = &mut stopped;
+        // One generation of the saved role: the person's.
+        assert_eq!(
+            launched_roles(core),
+            [launch_of("pm", pm), launch_of("qa", qa)],
+            "{key}"
+        );
+        until_launches(core, 2);
+        assert_eq!(briefs_sent(core), [1, 0, 1, 0], "{key}");
+        assert_eq!(
+            start_items(creation),
+            [
+                ("pm".to_owned(), "started".to_owned()),
+                ("qa".to_owned(), "started".to_owned())
+            ]
+        );
+        let roles = core.roles(&project);
+        let own = roles.iter().find(|role| role["id"] == pm.as_str()).unwrap();
+        assert_eq!(own["state"] == "ended", stop, "{own}");
+        assert_the_lead_waits(core, &project, lead);
+    }
+}
+
+#[test]
+fn starting_the_role_of_a_refused_start_offers_retry_and_the_creation_completes() {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
+        return;
+    };
+    let (creation, account, _) = failed_at_start(&mut core, pause.path(), "refused-started");
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let roles = core.roles(&project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    core.sign_in(&account);
+
+    let started = core.mutate(
+        "agent.start",
+        json!({
+            "project_id": project, "role": {"key": "pm", "title": "pm"},
+            "client": "claude_code", "account_id": account
+        }),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["result"]["role"]["id"], pm.as_str());
+    let failed = core.creation(&creation).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+    until_launches(&mut core, 1);
+
+    let response = core.continue_creation(&creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let done = &response["result"]["creation"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(start_items(done), [("pm".to_owned(), "started".to_owned())]);
+    assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
+    assert_eq!(core.launches(), 1);
+}
+
+#[test]
+fn removing_the_role_of_a_failed_spawn_offers_retry_and_no_role_is_made() {
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("spawn=fail")) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("spawn-removed", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "spawn_failed", "{response}");
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["next"], json!(["restart"]), "{failed}");
+    let creation = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let roles = core.roles(&project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let removed = core.mutate("role.remove", json!({"role_id": pm}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    let failed = core.creation(&creation).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+
+    let response = core.continue_creation(&creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let done = &response["result"]["creation"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(start_items(done).is_empty(), "{done}");
+    let saved = saved_roles(&core, "pm");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!((&saved[0].0, saved[0].1), (&pm, true));
+    // The one generation is the failed spawn's.
+    assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
+    assert_eq!(core.launches(), 0);
+}
