@@ -1,0 +1,73 @@
+name: ADE-1253 Chromium opening geometry
+
+on:
+  push:
+    branches: [real/ade-1253-account-row]
+
+permissions:
+  contents: read
+
+jobs:
+  opening:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    env:
+      BASE: 39710a4180edbf10f77e29e2358041e878920bc3
+      CASES: 3bc69dd13f7756f67a24edc757fd3072806c8827
+      SPEC: ui/e2e/who-chose.spec.ts
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "false"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the measurement against H1
+        run: |
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --check "$BASE" HEAD
+          git diff --exit-code "$BASE" "$CASES" -- . ':(exclude)ui/e2e/who-chose.spec.ts'
+          git diff --exit-code "$CASES" HEAD -- . ':(exclude)ui/ade-1253-print.ts' ':(exclude).github/workflows/ade-1253-account-row.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check types
+        run: bun run types
+      - name: Build H1 web assets
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check the late list in both languages on H1
+        timeout-minutes: 9
+        run: |
+          mkdir -p artifacts/ade-1253
+          echo "Runner CPUs: $(nproc)"
+          test "$(nproc)" = 4
+          # Load the print hook only in this checkout, after the original cases.
+          echo 'import "../ade-1253-print";' >> "$SPEC"
+          head -n -1 "$SPEC" | cmp - <(git show "$CASES:$SPEC")
+          bun run e2e:browser "$SPEC" --project=chromium --workers=4 \
+            --grep 'ADE-1253 .* (ru|en)-390$' --retries=0 --reporter=list \
+            --trace=retain-on-failure |& tee artifacts/ade-1253/opening.log
+      - name: Preserve the log, frames and first failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1253-account-row-${{ github.run_attempt }}
+          path: |
+            artifacts/ade-1253/
+            artifacts/browser/
+          if-no-files-found: error
