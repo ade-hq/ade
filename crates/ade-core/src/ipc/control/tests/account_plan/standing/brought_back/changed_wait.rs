@@ -330,23 +330,9 @@ async fn a_wait_asks_once_who_pays_before_it_runs_out() {
     }
 }
 
-/// Half an hour has passed since this agent met its limit, which has no date.
-fn limit_is_handed_off(core: &Core, role: &Role) {
-    let service = core.service();
-    let terminal = role.terminal["id"].as_str().unwrap();
-    let generation = role.terminal["generation"].as_u64().unwrap();
-    let limit = {
-        let store = store(core);
-        let store = store.lock().unwrap();
-        store.undated_limit(terminal, generation).unwrap()
-    };
-    let (_, limit) = limit.expect("the scene: a limit without a date");
-    (service.pty).test_look_at_undated_limits(&service, limit.since + 30 * MINUTE);
-}
-
-/// Events: another payer is known, and then the agent meets a limit without a date. Nothing works there
-/// and nothing is paid, so its row is the limit, while the tab keeps the line of the payer. The limit
-/// ends, and the same change of the payer is the row again.
+/// Events: another payer is known, and then the agent meets a limit with a known reset. Nothing works
+/// there and nothing is paid, so its row is the limit while it stands, and the tab keeps the line of the
+/// payer. The limit ends, and the same change of the payer is the row again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -359,10 +345,13 @@ async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
     assert_eq!(known["reason"], "payer_changed", "the scene: {known}");
     assert_eq!(known["paid_elsewhere"]["kind"], "key", "the scene: {known}");
 
-    // Its client says nothing of the limits, so no reading ends this one.
-    *vendor.five_hour.lock().unwrap() = None;
+    // The account is used up until a reset that the client names, and the agent stands idle at it:
+    // from then on only a person goes on there.
+    let reset = now() + 300 * MINUTE;
+    vendor.says(100, reset);
+    five_hour(&core, &pair.first, (100, reset), now());
     meets_its_limit(&core, &mut role).await;
-    limit_is_handed_off(&core, &role);
+    idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     let row = row_that(&core, &role, true).await;
     assert_eq!(row["reason"], "limit", "the limit is not the row: {row}");
     let line = held(&core, &role).await;
