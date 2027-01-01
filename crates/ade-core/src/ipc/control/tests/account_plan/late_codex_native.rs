@@ -168,7 +168,13 @@ impl Scene {
             .join("vendor")
             .join(triple)
             .join("bin")
-            .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+            .join(
+                if ade_platform::host_os() == ade_platform::HostOs::Windows {
+                    "codex.exe"
+                } else {
+                    "codex"
+                },
+            );
         fs::create_dir_all(native.parent().unwrap()).unwrap();
         fs::write(&native, "fixture native Codex executable").unwrap();
         let launcher_program = root.join("bin/node");
@@ -320,7 +326,7 @@ fn note(binding: &Value, name: &str) -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_npm_codex_binds_after_the_launch_poll_times_out() {
-    let places: &[NativePlace] = if cfg!(windows) {
+    let places: &[NativePlace] = if ade_platform::host_os() == ade_platform::HostOs::Windows {
         &[NativePlace::Child]
     } else {
         &[NativePlace::Child, NativePlace::Root]
