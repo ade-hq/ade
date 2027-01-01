@@ -15,7 +15,14 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum Work {
     Decide,
-    Finish { none_free: bool },
+    /// A stop without a continuation of its own, with an automatic move that the core's end cut
+    /// short: the move is tried once more, and no notice is added. Nothing is stored for it until
+    /// the claim.
+    Retry,
+    Finish {
+        none_free: bool,
+        retry: bool,
+    },
     Drain,
 }
 
@@ -52,8 +59,12 @@ impl Service {
 }
 
 pub(super) fn prepare(service: &Service, store: &Store) -> Result<bool, StoreError> {
-    store.import_interrupted_gate_moves(now())?;
     let mut held = BTreeMap::new();
+    for key in store.import_interrupted_gate_moves(now())? {
+        if store.gate_notice_source(&key.0, key.1)?.is_some() {
+            held.insert(key, Work::Retry);
+        }
+    }
     for (terminal, generation) in store.pending_gate_continuations()? {
         if store.gate_notice_source(&terminal, generation)?.is_some() {
             held.insert((terminal, generation), Work::Decide);
@@ -146,15 +157,17 @@ fn recover_one(
     work: Work,
 ) -> Result<(), StoreError> {
     let (terminal, generation) = (&key.0, key.1);
-    let none_free = match work {
-        Work::Decide => {
+    let (none_free, retry) = match work {
+        Work::Decide | Work::Retry => {
+            let retry = matches!(work, Work::Retry);
             let (claimed, eligible, mut none_free) = {
                 let db = store.lock().expect("store poisoned");
                 let (eligible, recorded) = match db.gate_notice_source(terminal, generation)? {
                     Some((role, _)) => {
+                        // The closing core has chosen already: no second choice, block or letter.
                         let recorded = crate::tasks::ended::gate_no_account_recorded(
                             &db, &role.id, terminal, generation,
-                        )?;
+                        )? || db.gate_wait_recorded(terminal, generation)?;
                         (
                             !recorded && db.moves_from_limit_prompt(&role.project_id)?,
                             recorded,
@@ -165,11 +178,12 @@ fn recover_one(
                 if !ready(service) {
                     return Ok(());
                 }
-                (
-                    db.claim_gate_continuation(terminal, generation)?,
-                    eligible,
-                    recorded,
-                )
+                let claimed = if retry {
+                    db.claim_gate_retry(terminal, generation)?
+                } else {
+                    db.claim_gate_continuation(terminal, generation)?
+                };
+                (claimed, eligible, recorded)
             };
             if claimed
                 && eligible
@@ -184,11 +198,11 @@ fn recover_one(
                 .gate_restarts
                 .lock()
                 .expect("gate restart holds poisoned")
-                .insert(key.clone(), Work::Finish { none_free });
-            none_free
+                .insert(key.clone(), Work::Finish { none_free, retry });
+            (none_free, retry)
         }
-        Work::Finish { none_free } => none_free,
-        Work::Drain => false,
+        Work::Finish { none_free, retry } => (none_free, retry),
+        Work::Drain => (false, false),
     };
     let mut db = store.lock().expect("store poisoned");
     if !ready(service) {
@@ -211,6 +225,7 @@ fn recover_one(
     };
     if !matches!(work, Work::Drain) {
         let notice = if role.is_some()
+            && !retry
             && db.gate_continuation_claimed(terminal, generation)?
             && let Some((role, stop)) = db.gate_notice_source(terminal, generation)?
             && let Some(project) = db.project(&role.project_id)?

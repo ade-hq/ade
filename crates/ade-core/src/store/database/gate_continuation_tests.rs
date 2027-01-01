@@ -153,14 +153,31 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
     assert_eq!(count, 0);
     check_foreign_keys(&upgraded.connection).unwrap();
 
-    upgraded.import_interrupted_gate_moves(5).unwrap();
+    let rows = || -> i64 {
+        upgraded
+            .connection
+            .query_row("SELECT count(*) FROM gate_continuations", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let key = ("t-move".to_owned(), 1);
     assert_eq!(
-        upgraded.pending_gate_continuations().unwrap(),
-        [("t-move".into(), 1)]
+        upgraded.import_interrupted_gate_moves(5).unwrap().as_slice(),
+        std::slice::from_ref(&key)
     );
-    assert!(upgraded.claim_gate_continuation("t-move", 1).unwrap());
-    assert!(!upgraded.claim_gate_continuation("t-move", 1).unwrap());
-    upgraded.import_interrupted_gate_moves(6).unwrap();
+    assert_eq!(rows(), 0);
+    assert_eq!(upgraded.import_interrupted_gate_moves(5).unwrap(), [key]);
+    assert_eq!(rows(), 0);
+    assert!(upgraded.claim_gate_retry("t-move", 1).unwrap());
+    assert!(upgraded.gate_continuation_claimed("t-move", 1).unwrap());
+    assert!(!upgraded.claim_gate_retry("t-move", 1).unwrap());
+    assert!(
+        upgraded
+            .import_interrupted_gate_moves(6)
+            .unwrap()
+            .is_empty()
+    );
     assert!(upgraded.pending_gate_continuations().unwrap().is_empty());
     assert!(!upgraded.gate_continuation_claimed("t-move", 1).unwrap());
     assert_table_rows(&upgraded.connection, 51, &prior);

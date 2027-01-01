@@ -64,7 +64,13 @@ impl Store {
     }
 
     /// A v47 receipt is evidence only if admission followed this generation's completed gate stop.
-    pub(crate) fn import_interrupted_gate_moves(&self, at: Millis) -> Result<(), StoreError> {
+    /// Returns the stops whose automatic move the core's end cut short and that have no
+    /// continuation. Nothing is written for them here: a close before the claim leaves nothing, and
+    /// the next start proves them again.
+    pub(crate) fn import_interrupted_gate_moves(
+        &self,
+        at: Millis,
+    ) -> Result<Vec<GateKey>, StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         let candidates: Vec<GateKey> = read_many(
             &self.connection,
@@ -78,6 +84,7 @@ impl Store {
             [],
             |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
         )?;
+        let mut imported = Vec::new();
         for (terminal, generation) in candidates {
             let Some((role, GateContinuationStop::Limit(stop))) =
                 self.gate_continuation_source(&terminal, generation)?
@@ -141,7 +148,7 @@ impl Store {
                     }
             });
             if proved {
-                record(&self.connection, &terminal, generation)?;
+                imported.push((terminal, generation));
             }
         }
         // The previous core already used these decisions, even if it closed during the choice.
@@ -150,7 +157,7 @@ impl Store {
             [],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(imported)
     }
 
     pub(crate) fn claim_gate_continuation(
@@ -161,6 +168,19 @@ impl Store {
         Ok(self.connection.execute(
             "UPDATE gate_continuations SET state = 'claimed'
              WHERE terminal_id = ?1 AND generation = ?2 AND state = 'pending'",
+            params![terminal, sqlite_integer(generation)?],
+        )? == 1)
+    }
+
+    /// The claim of a stop that `import_interrupted_gate_moves` returned: its first row.
+    pub(crate) fn claim_gate_retry(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.execute(
+            "INSERT INTO gate_continuations (terminal_id, generation, state)
+             VALUES (?1, ?2, 'claimed') ON CONFLICT DO NOTHING",
             params![terminal, sqlite_integer(generation)?],
         )? == 1)
     }
@@ -192,17 +212,37 @@ impl Store {
         )
     }
 
-    /// A completed live gate wait and its block are committed before either is published.
+    /// The block of a live gate wait is committed before it is published. The continuation of
+    /// the stop stays pending: it is settled by the core that tells the person.
     pub(crate) fn finish_gate_wait(
         &self,
-        (terminal, generation): (&str, u64),
         write: impl FnOnce(&Self) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         write(self)?;
-        self.finish_gate_continuation(terminal, generation, false)?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Whether the choice after this gate stop ended in a wait that is already written: the
+    /// closing core can record it before it can tell the person.
+    pub(crate) fn gate_wait_recorded(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        let Some(ended) = self
+            .generation(terminal, generation)?
+            .and_then(|row| row.ended_at)
+        else {
+            return Ok(false);
+        };
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM account_move_blocks
+             WHERE terminal_id = ?1 AND cleared_at IS NULL AND created_at >= ?2)",
+            params![terminal, ended],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn gate_continuation_source(
