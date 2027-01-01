@@ -1,4 +1,4 @@
-name: ADE-1214 macOS Codex poll timing
+name: ADE-1214 macOS Codex deadline verification
 
 on:
   push:
@@ -8,13 +8,13 @@ permissions:
   contents: read
 
 env:
-  RELEASE_SHA: 858c3effea1fcd40bde2201fac5692a9b6cd04f8
+  REPAIR_SHA: c34cae5a839d954335b0b9dbf51a8e4093d64bc2
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   poll:
-    name: Measure the six late Codex cases
+    name: Verify the six late Codex cases
     if: github.repository == 'ade-hq/ade'
     runs-on: macos-15
     timeout-minutes: 55
@@ -24,144 +24,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ env.REPAIR_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Add timing to the exact release checkout
+      - name: Verify the exact repair checkout
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(git rev-parse HEAD)" = "$REPAIR_SHA"
           test -z "$(git status --porcelain)"
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-
-          const core = "crates/ade-core/src/";
-          function replace(file, before, after) {
-            const path = core + file;
-            const source = readFileSync(path, "utf8");
-            if (source.split(before).length !== 2) throw new Error(`Expected one anchor in ${path}`);
-            writeFileSync(path, source.replace(before, after));
-          }
-
-          replace(
-            "homes/codex_process.rs",
-            "/// Polls every 50 ms for at most 5 s after the spawn",
-            `pub(crate) fn probe_clock_ms() -> u128 {
-              static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-              START.get_or_init(std::time::Instant::now).elapsed().as_millis()
-          }
-
-          /// Polls every 50 ms for at most 5 s after the spawn`,
-          );
-          replace(
-            "homes/codex_process.rs",
-            `    if *shape == Shape::Unresolved {
-                  return Recorded::LaunchShape;
-              }
-              let rounds = DEADLINE.as_millis() / POLL.as_millis();
-              for round in 0..=rounds {
-                  if let Some(stamp) = observe(procs, root, shape) {
-                      return Recorded::Native(stamp);
-                  }
-                  if round < rounds {
-                      sleep(POLL);
-                  }
-              }
-              Recorded::LaunchShape`,
-            `    let started_at_ms = probe_clock_ms();
-              let started = std::time::Instant::now();
-              let mut sleeping = Duration::ZERO;
-              let log = |event, rounds, sleeps, sleep_elapsed: Duration| {
-                  eprintln!(
-                      "ADE-1214 poll={event} root={root} at_ms={} started_at_ms={started_at_ms} rounds={rounds} sleeps={sleeps} elapsed_ms={} sleep_ms={}",
-                      probe_clock_ms(),
-                      started.elapsed().as_millis(),
-                      sleep_elapsed.as_millis(),
-                  );
-              };
-              if *shape == Shape::Unresolved {
-                  log("unresolved", 0, 0, sleeping);
-                  return Recorded::LaunchShape;
-              }
-              let rounds = DEADLINE.as_millis() / POLL.as_millis();
-              for round in 0..=rounds {
-                  if let Some(stamp) = observe(procs, root, shape) {
-                      log("native", round + 1, round, sleeping);
-                      return Recorded::Native(stamp);
-                  }
-                  if round < rounds {
-                      let before_sleep = std::time::Instant::now();
-                      sleep(POLL);
-                      sleeping += before_sleep.elapsed();
-                      let completed = round + 1;
-                      if completed.is_multiple_of(20) {
-                          log("progress", completed, completed, sleeping);
-                      }
-                  }
-              }
-              log("timeout", rounds + 1, rounds, sleeping);
-              Recorded::LaunchShape`,
-          );
-          replace(
-            "pty/lifecycle.rs",
-            "if state.binding.notes != before && store.save_claude(&terminal_id, &state).is_ok() {\n                process",
-            `if state.binding.notes != before && store.save_claude(&terminal_id, &state).is_ok() {
-                      eprintln!(
-                          "ADE-1214 notes=saved root={root} generation={} at_ms={} launch_shape={} hooks_pending={}",
-                          process.generation,
-                          codex_process::probe_clock_ms(),
-                          state.binding.notes.contains(&AdapterNote::LaunchShape),
-                          state.binding.notes.contains(&AdapterNote::HooksPending),
-                      );
-                      process`,
-          );
-          replace(
-            "ipc/control/tests/account_plan.rs",
-            `    let until = Instant::now() + BOUND;
-              loop {
-                  if let Some(value) = state() {
-                      return value;
-                  }
-                  assert!(Instant::now() < until, "waiting for {message}");`,
-            `    let timed = message.to_string() == "the launch poll's launch_shape and hooks_pending notes";
-              let started_at_ms = crate::homes::codex_process::probe_clock_ms();
-              let started = Instant::now();
-              let until = started + BOUND;
-              if timed {
-                  eprintln!("ADE-1214 wait=started at_ms={started_at_ms} bound_ms={}", BOUND.as_millis());
-              }
-              loop {
-                  if let Some(value) = state() {
-                      if timed {
-                          eprintln!(
-                              "ADE-1214 wait=observed at_ms={} elapsed_ms={}",
-                              crate::homes::codex_process::probe_clock_ms(),
-                              started.elapsed().as_millis(),
-                          );
-                      }
-                      return value;
-                  }
-                  let within_bound = Instant::now() < until;
-                  if timed && !within_bound {
-                      eprintln!(
-                          "ADE-1214 wait=timeout at_ms={} elapsed_ms={}",
-                          crate::homes::codex_process::probe_clock_ms(),
-                          started.elapsed().as_millis(),
-                      );
-                  }
-                  assert!(within_bound, "waiting for {message}");`,
-          );
-          JS
-          git diff --check
           mkdir -p "$RUNNER_TEMP/ade-1214" ui/dist
-          printf '%s\n' '<!doctype html><title>ADE-1214 timing</title>' > ui/dist/index.html
-          printf 'release=%s carrier=%s image=%s architecture=%s\n' \
-            "$RELEASE_SHA" "$GITHUB_SHA" "${ImageVersion:-unknown}" "$(uname -m)" \
+          printf '%s\n' '<!doctype html><title>ADE-1214 verification</title>' > ui/dist/index.html
+          printf 'repair=%s carrier=%s image=%s architecture=%s\n' \
+            "$REPAIR_SHA" "$GITHUB_SHA" "${ImageVersion:-unknown}" "$(uname -m)" \
             | tee "$RUNNER_TEMP/ade-1214/runner.log"
-      - name: Restore the release Cargo download cache
+      - name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -169,7 +48,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Compile the instrumented tests
+      - name: Compile the tests
         run: |
           set -euo pipefail
           cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings 2>&1 \
@@ -209,7 +88,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1214-mac-poll
+          name: ade-1214-mac-deadline
           path: ${{ runner.temp }}/ade-1214/
           if-no-files-found: error
           retention-days: 3
