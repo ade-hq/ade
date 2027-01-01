@@ -100,7 +100,7 @@ impl Codex {
         self.keys(&[b"/model", ENTER, DOWN, ENTER]).await;
     }
 
-    async fn record(&self, turn: &str, event: &str) {
+    async fn record(&self, turn: &str, event: &str) -> i64 {
         let after = now();
         let at = wait(
             "the rollout record follows the last input or record",
@@ -117,6 +117,7 @@ impl Codex {
             .open(&self.rollout)
             .unwrap();
         writeln!(file, "{row}").unwrap();
+        at
     }
 
     async fn begin(&self, turn: &str) {
@@ -127,8 +128,8 @@ impl Codex {
         .await;
     }
 
-    async fn finish(&mut self, turn: &str, message: &str) {
-        self.record(turn, "task_complete").await;
+    async fn notify_completion(&mut self, turn: &str, message: &str) -> i64 {
+        let at = self.record(turn, "task_complete").await;
         let terminal = self.terminal().clone();
         let payload = json!({"type":"agent-turn-complete","thread-id":self.launch.session,
             "turn-id":turn,"input-messages":[message]});
@@ -139,6 +140,22 @@ impl Codex {
                 "truncated":false,"payload_bytes":payload.to_string().len(),
             }}))
             .await;
+        at
+    }
+
+    async fn finish(&mut self, turn: &str, message: &str) {
+        let ended_at = self.notify_completion(turn, message).await;
+        wait("the rollout has put Codex back in waiting_input", || {
+            let state = adapter(&self.core, self.terminal())?;
+            (state["binding"]["state"] == "waiting_input" && state["turn"]["end"]["at"] == ended_at)
+                .then_some(())
+        })
+        .await;
+        self.assert_finished(ended_at).await;
+    }
+
+    async fn assert_finished(&mut self, ended_at: i64) {
+        let terminal = self.terminal().clone();
         // The same connection handles the notification before answering terminal.wait.
         let idle = codex_wait(&mut self.owner, &terminal, json!(["turn_ended"])).await;
         assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
@@ -148,7 +165,8 @@ impl Codex {
             || {
                 let state = adapter(&self.core, &terminal)?;
                 let end = &state["turn"]["end"];
-                (end["outcome"] == "done" && end["processes"] == "nothing").then_some(())
+                (end["at"] == ended_at && end["outcome"] == "done" && end["processes"] == "nothing")
+                    .then_some(())
             },
         )
         .await;
@@ -169,8 +187,15 @@ impl Codex {
 
     async fn wakes_once(&mut self, scene: &str) {
         self.deliver(2);
+        self.await_wake(scene, 2, 2).await;
+        expect_no_launch(&self.launches);
+    }
+
+    async fn await_wake(&self, scene: &str, count: u64, generation: u64) -> (Value, Launch) {
         let resumed = self.launches.recv_timeout(BOUND).unwrap_or_else(|error| {
-            panic!("{scene}: two late letters must resume idle standing Codex once: {error}")
+            panic!(
+                "{scene}: {count} late mail notice(s) must resume idle standing Codex once: {error}"
+            )
         });
         assert_eq!(resumed.session, self.launch.session);
         assert!(
@@ -188,14 +213,14 @@ impl Codex {
             resumed
                 .args
                 .iter()
-                .any(|arg| arg.contains(&crate::agents::open_wait::read_mail(2))),
-            "the resume prompt must include the two unread letters"
+                .any(|arg| arg.contains(&crate::agents::open_wait::read_mail(count))),
+            "the resume prompt must include the unread letter count ({count})"
         );
-        wait("the original tab has the resumed generation", || {
-            terminal_generation(&self.core, self.terminal(), 2)
+        let tab = wait("the original tab has the resumed generation", || {
+            terminal_generation(&self.core, self.terminal(), generation)
         })
         .await;
-        expect_no_launch(&self.launches);
+        (tab, resumed)
     }
 
     async fn keeps_mail_unread(&mut self, scene: &str) {
@@ -240,11 +265,79 @@ async fn known_question_answer_then_a_matching_message_wakes_standing_codex() {
     let state = adapter(&codex.core, codex.terminal()).unwrap();
     assert_eq!(state["binding"]["state"], "waiting_approval");
     codex.keys(&[DOWN, ENTER]).await;
-    codex.finish("asks", earlier).await;
+    let ended_at = codex.notify_completion("asks", earlier).await;
+    let state = wait(
+        "Codex has read the end of the turn that asked permission",
+        || {
+            let state = adapter(&codex.core, codex.terminal())?;
+            (state["turn"]["done_at"] == ended_at).then_some(state)
+        },
+    )
+    .await;
+    assert_eq!(
+        state["binding"]["state"], "waiting_input",
+        "after answering the known question and reading the turn end, Codex still shows {}",
+        state["binding"]["state"]
+    );
+    codex.assert_finished(ended_at).await;
     codex.message("after-question", MESSAGE).await;
     codex
         .wakes_once("known permission question and Down+Enter")
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_mail_wakes_an_untouched_standing_codex_role() {
+    let codex = Codex::start("pm").await;
+    codex.deliver(1);
+    codex.await_wake("untouched PM", 1, 2).await;
+    expect_no_launch(&codex.launches);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strict_matching_message_allows_standing_codex_to_wake_for_mail() {
+    let mut codex = Codex::start("lead").await;
+    codex.message("strict", MESSAGE).await;
+    codex.deliver(1);
+    codex.await_wake("one strictly settled message", 1, 2).await;
+    expect_no_launch(&codex.launches);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn second_codex_letter_waits_for_the_wake_interval_then_resumes_once() {
+    let mut codex = Codex::start("pm").await;
+    let first = codex.deliver(1);
+    let (tab, resumed) = codex
+        .await_wake("first letter before the interval", 1, 2)
+        .await;
+    prove_codex(&codex.core, &tab, &resumed, true).await;
+    let prompt = first_message(&resumed).unwrap().to_owned();
+    let (mut recipient, _) = codex.core.capability(&resumed).await;
+    codex.source["terminal"] = tab;
+    codex.launch = resumed;
+    codex.begin("reads-first-letter").await;
+    let read = recipient.req("mail.inbox", json!({"limit":1})).await;
+    assert_eq!(ok(&read)["messages"][0]["id"], first[0]);
+    ok(&recipient
+        .req("mail.ack", json!({"message_ids":first}))
+        .await);
+    codex.finish("reads-first-letter", &prompt).await;
+
+    let second = codex.deliver(1);
+    expect_no_launch(&codex.launches);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), second);
+
+    let service = codex.core.service();
+    let id = codex.terminal()["id"].as_str().unwrap();
+    // Only the normal mailbox look runs at expiry. No new letter or user input triggers it.
+    service
+        .pty
+        .test_look_for_wait(&service, id, now() + 301_000);
+    codex
+        .await_wake("second letter at interval expiry", 1, 3)
+        .await;
+    expect_no_launch(&codex.launches);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
