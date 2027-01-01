@@ -665,6 +665,15 @@ enum DispatchAfterMove {
 }
 
 async fn wait_for_dispatch(core: &Core, worker: &Value, launch: &Launch) -> Client {
+    wait_for_dispatch_at(core, worker, launch, 2).await
+}
+
+async fn wait_for_dispatch_at(
+    core: &Core,
+    worker: &Value,
+    launch: &Launch,
+    generation: u64,
+) -> Client {
     let (mut listening, _) = core.capability(launch).await;
     let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
     listening
@@ -677,7 +686,7 @@ async fn wait_for_dispatch(core: &Core, worker: &Value, launch: &Launch) -> Clie
         service
             .mail
             .waits
-            .takes_mail_now(role, terminal, 2)
+            .takes_mail_now(role, terminal, generation)
             .then_some(())
     })
     .await;
@@ -690,6 +699,17 @@ async fn read_dispatch(
     listening: &mut Client,
     task: &str,
     title: &str,
+) {
+    read_dispatch_at(core, worker, listening, task, title, 2).await;
+}
+
+async fn read_dispatch_at(
+    core: &Core,
+    worker: &Value,
+    listening: &mut Client,
+    task: &str,
+    title: &str,
+    generation: u64,
 ) {
     let answer = listening.read().await;
     let letters = ok(&answer)["messages"].as_array().unwrap();
@@ -706,7 +726,7 @@ async fn read_dispatch(
         service
             .mail
             .waits
-            .calls(terminal, 2)
+            .calls(terminal, generation)
             .is_empty()
             .then_some(())
     })
@@ -993,6 +1013,11 @@ impl Removal {
     }
 
     async fn entry(&mut self, queued: &Value, state: &str) {
+        self.assignment(queued, state).await;
+        self.no_letter(&queued["task_id"]);
+    }
+
+    async fn assignment(&mut self, queued: &Value, state: &str) {
         let task = &queued["task_id"];
         let detail = self
             .owner
@@ -1016,7 +1041,6 @@ impl Removal {
             assert_eq!(work.len(), 1, "{detail}");
             assert_eq!(work[0]["id"], entry["assignment_id"], "{detail}");
         }
-        self.no_letter(task);
     }
 
     /// Count every stop notice for this task, including one addressed to the wrong role.
@@ -1089,6 +1113,66 @@ async fn removed_silent_resume_moves_the_queued_task_once() {
     scene.delivered(&queued, &other).await;
     assert_eq!(move_states(&scene.core, &scene.terminal), ["done", "done"]);
     assert!(scene.notices(&queued).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_verified_agent_waiting_after_removal_gets_the_queued_brief_once() {
+    let (mut scene, _) = Removal::moved(false).await;
+    let other = scene.other(20).await;
+    let queued = scene.dispatch(None).await;
+
+    // Keep the move open until the successor has verified and is listening for mail.
+    struct Release(Arc<Gate>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+    let service = scene.core.service();
+    let check = Release(service.pty.park_check_of(scene.id()));
+    let scope = GateScope::Terminal(scene.id().into());
+    let moving =
+        tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope));
+    assert!(
+        check.0.parks_within(BOUND),
+        "the removal move did not reach verification"
+    );
+    let launch = last_launch(&scene.core);
+    assert_resume(&launch, &other, &scene.launch);
+    assert!(!launch.args.iter().any(|arg| arg.contains(REMOVAL_BRIEF)));
+    let terminal = json!({"id":scene.id(),"generation":3});
+    let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    let mut listening = wait_for_dispatch_at(&scene.core, &scene.worker, &launch, 3).await;
+    scene.entry(&queued, "queued").await;
+    drop(check);
+    moving.await.unwrap();
+
+    let task = queued["task_id"].as_str().unwrap();
+    read_dispatch_at(
+        &scene.core,
+        &scene.worker,
+        &mut listening,
+        task,
+        REMOVAL_BRIEF,
+        3,
+    )
+    .await;
+    scene.assignment(&queued, "admitted").await;
+    assert_eq!(move_states(&scene.core, &scene.terminal), ["done", "done"]);
+    assert!(scene.notices(&queued).is_empty());
+    assert!(terminal_generation(&scene.core, &terminal, 3).is_some());
+    let letters: i64 = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+         AND json_extract(notice, '$.event') = 'dispatched'",
+            params![task, scene.worker["role"]["id"].as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(letters, 1);
+    assert_no_launch(&scene.core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

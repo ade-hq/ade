@@ -15,7 +15,7 @@ import type {
 import { strings } from "../strings";
 import { TaskPlacesContext } from "./PartyLink";
 import { MergeItems } from "./TaskParts";
-import { waitingLetter } from "./waiting-letter";
+import { waitingForPlan, waitingLetter } from "./waiting-letter";
 import {
   dispatchError,
   dispatchUnread,
@@ -196,7 +196,7 @@ function Receipt(props: { id: string }) {
   );
 }
 
-export function TaskDispatch(props: Props) {
+export function TaskDispatch(props: Props & { autoMove?: boolean }) {
   const places = useContext(TaskPlacesContext);
   const [purpose, setPurpose] = createSignal<DispatchPurpose>("work");
   const [role, setRole] = createSignal("");
@@ -425,9 +425,19 @@ export function TaskDispatch(props: Props) {
                   <Show when={item.reason} keyed>
                     {(reason) => <p>{copy()[reason]}</p>}
                   </Show>
-                  <Show when={item.error} keyed>
+                  <Show
+                    when={
+                      waitingForPlan(item) && props.autoMove === undefined
+                        ? undefined
+                        : item.error
+                    }
+                    keyed
+                  >
                     {(error) => (
-                      <p>{waitingLetter(item) ?? dispatchError(error)}</p>
+                      <p>
+                        {waitingLetter(item, props.autoMove) ??
+                          dispatchError(error)}
+                      </p>
                     )}
                   </Show>
                   <Show when={item.assignment_id} keyed>

@@ -386,6 +386,58 @@ impl Store {
         )
     }
 
+    /// The completed automatic move that started this very generation on its current account.
+    pub(crate) fn moved_here(
+        &self,
+        terminal: &str,
+        adapter: &crate::claude::Generation,
+    ) -> Result<Option<MoveRecord>, StoreError> {
+        let binding = &adapter.binding;
+        let Some(source) = adapter.generation.checked_sub(1) else {
+            return Ok(None);
+        };
+        let moved = read_one(
+            &self.connection,
+            &format!(
+                "{MOVES} WHERE m.terminal_id = ?1 AND m.generation = ?2
+                 AND m.finished_at IS NOT NULL ORDER BY m.created_at DESC, m.move_id DESC LIMIT 1"
+            ),
+            params![terminal, sqlite_integer(source)?],
+            record,
+        )?;
+        let Some(moved) = moved.filter(|moved| {
+            moved.has_role
+                && moved.role_key == binding.role_id
+                && moved.op_id.is_none()
+                && moved.state == MoveState::Done
+                && moved.outcome == Some(MoveOutcome::Moved)
+                && moved.client == binding.client
+                && binding.session.id.as_deref() == Some(moved.vendor_session_id.as_str())
+        }) else {
+            return Ok(None);
+        };
+        Ok(self
+            .claude_account(terminal, adapter.generation)?
+            .filter(|account| {
+                account.client == moved.client && account.account_id == moved.to_account_id
+            })
+            .map(|_| moved))
+    }
+
+    pub(crate) fn removed_after_move(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<MoveRecord>, StoreError> {
+        let Some(adapter) = self
+            .claude_generation(terminal, generation)?
+            .filter(|adapter| adapter.removed_from_plan)
+        else {
+            return Ok(None);
+        };
+        self.moved_here(terminal, &adapter)
+    }
+
     /// The core's own last move away from a limit that has not reset at `at`, while the tab is on
     /// the `account` it went to.
     pub(crate) fn limit_move(

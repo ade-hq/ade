@@ -10,8 +10,11 @@ import {
   createSignal,
   createUniqueId,
   untrack,
+  useContext,
 } from "solid-js";
+import { usePlanRead } from "../accounts/AccountPlanStatus";
 import { reasonText } from "../core/errors";
+import { ProjectsSourceContext } from "../data/projects-source";
 import { CoreSilent } from "../ipc/client";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
@@ -57,7 +60,8 @@ import {
   outcomeLabel,
   type MessageAsk,
 } from "./TaskParts";
-import { waitingLetter } from "./waiting-letter";
+import { taskActionCopy } from "./task-actions-copy";
+import { waitingForPlan, waitingLetter } from "./waiting-letter";
 import {
   isClosed,
   type CheckItem,
@@ -425,6 +429,7 @@ function firstAttention(session: TeamSession, task: Task): PartName {
 function TaskParts(props: {
   session: TeamSession;
   task: Task;
+  autoMove?: boolean;
   message?: MessageAsk;
   active: boolean;
   single: boolean;
@@ -503,10 +508,12 @@ function TaskParts(props: {
                       .join(". ")
                   : dispatch.reason === "stopped_by_person"
                     ? detail.dispatchStoppedByPerson
-                    : (waitingLetter(dispatch) ??
+                    : (waitingLetter(dispatch, props.autoMove) ??
                       (dispatch.reason === "approval_pending"
                         ? detail.dispatchApprovalPending
-                        : detail.dispatchAuthorRunning))}
+                        : waitingForPlan(dispatch)
+                          ? taskActionCopy().queued
+                          : detail.dispatchAuthorRunning))}
               </p>
             )}
           </For>
@@ -696,6 +703,7 @@ function LeftOut(props: { notDone: NonNullable<Task["notDone"]> }) {
 
 function TaskBody(props: {
   session: TeamSession;
+  projectId: string;
   task: Task;
   message?: MessageAsk;
   active: boolean;
@@ -706,6 +714,16 @@ function TaskBody(props: {
   onOpenAgent: (agentId: string, opener: string) => void;
   onOpenTask: (taskId: string, opener: string) => void;
 }) {
+  const core = useContext(ProjectsSourceContext).core;
+  const plan = usePlanRead({
+    actions: () => core?.accounts() ?? null,
+    projectId: () =>
+      props.active && props.task.queuedDispatches?.some(waitingForPlan)
+        ? props.projectId
+        : undefined,
+    version: () => core?.terminalClient(),
+  });
+  const autoMove = () => plan.result()?.plan?.auto_move;
   const titleId = createUniqueId();
   const now = createStopClock(
     () => props.task.holderStop,
@@ -840,7 +858,13 @@ function TaskBody(props: {
           props.session.team.taskActions
         }
       >
-        {(actions) => <TaskDispatch actions={actions()} task={props.task} />}
+        {(actions) => (
+          <TaskDispatch
+            actions={actions()}
+            task={props.task}
+            autoMove={autoMove()}
+          />
+        )}
       </Show>
       <Show when={props.task.recordId && props.task.id} keyed>
         {(id) => (
@@ -864,6 +888,7 @@ function TaskBody(props: {
           <TaskParts
             session={props.session}
             task={props.task}
+            autoMove={autoMove()}
             message={props.message}
             active={props.active}
             single={props.single}
@@ -965,6 +990,7 @@ function TaskLookup(props: {
 
 export function TaskDetail(props: {
   session: TeamSession;
+  projectId: string;
   taskId: string;
   active: boolean;
   single: boolean;
@@ -993,6 +1019,7 @@ export function TaskDetail(props: {
       {(task) => (
         <TaskBody
           session={props.session}
+          projectId={props.projectId}
           task={task()}
           message={props.message}
           active={props.active}

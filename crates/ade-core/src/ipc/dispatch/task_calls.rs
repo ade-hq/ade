@@ -1221,7 +1221,8 @@ impl Service {
                             role,
                             task_id,
                         )? {
-                            crate::pty::DispatchReadiness::Resume(idle) => {
+                            crate::pty::DispatchReadiness::Resume(idle)
+                            | crate::pty::DispatchReadiness::Removing(idle) => {
                                 if store
                                     .idle_dispatch_queued(&role.id, terminal.generation, task_id)
                                     .map_err(|_| internal())?

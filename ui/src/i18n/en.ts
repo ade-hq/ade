@@ -3315,6 +3315,10 @@ export const en = {
     },
     /** A dispatch that waits for room on its agent's account. */
     letter: {
+      planMoves:
+        "Dispatch is waiting for an account in the plan with room. adehq will start the agent when there is room.",
+      planWaits:
+        "Dispatch is waiting for someone to start the agent or return the account to the plan.",
       unknown: (account: string) =>
         `The letter is waiting: the account “${account}” may be at its limit. adehq keeps checking and delivers it once there is room.`,
       unaskable: (account: string) =>
