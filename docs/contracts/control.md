@@ -458,7 +458,7 @@ Event for the terms: a lead starts a worker without naming an account, the card 
 | `denied` | kept for 10 minutes; the same request in that time gets `approval_invalid`, `reason: "denied"`, and no new card |
 | `used`, `expired` | final |
 
-The approval of a proposed step goes from `pending` to `used` with the owner's yes: the core sets the step itself, so the request does not come again ([strictness.md](strictness.md) 4). While it is pending, the same request gets a new card if the step of the branch or the project changed, and the older one expires.
+The approval of a proposed step goes from `pending` to `used` with the owner's yes: the core sets the step itself, so the request does not come again ([strictness.md](strictness.md) 4). While it is pending, the same request gets a new card if its terms changed, and the older one expires. The task proposal binds the task, its destination and the resolved terms in strictness 4.
 
 Approvals live in the core's memory. A restart ends the role tabs that asked, and a caller from outside asks again.
 
@@ -487,7 +487,7 @@ A queued `task.dispatch` applies this flow before resume admission. The core use
 
 `subject` has two parts, and the core logs neither.
 
-- `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, `strictness` (the branch, its own step and the one that counts there, now and after a yes), as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
+- `terms`, which bind (5.2): `set`, `client`, `managed` (true when the role opens in Write in Dialogue), `account_id`, `account_kind`, `overage`, `model`, `effort`, `worktree_id`, `ignored_digest`, `session_name`, `strictness` (for a branch, its name and its own and effective step now and after a yes; for a task, its id and destination, its current and proposed stored choice and effective step with source, and the merge checks that will apply after a yes), as far as they apply. A field the caller left out holds what the core resolved, by accounts 3.1 for the account and by the role's record for the model and the effort; `model` and `effort` are null where the client's own default decides, and the card says so.
 - What only explains: `role_key`, `role_title`, `account_label`, `worktree_path`, `branch`, `ignored` (the count and the groups of core-ipc 4.4.5), `session_expires_at`, `replaces` (when the session of that name was opened, and how many open tasks it holds in the project), `same_maker` (the task's id, key and title, the makers of the reviewer's model, and the first 2,000 characters of the reason), and `text`, the first 2,000 characters of a brief, of a message or of the person's words for a step, with `text_truncated`. The arguments' hash covers the whole text.
 
 ### 5.4 Consent to spending past a plan
