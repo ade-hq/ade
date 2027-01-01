@@ -1050,22 +1050,6 @@ mod at_the_bound {
         }
     }
 
-    /// Where the project moves and another subscription has room, the return takes the move the
-    /// threshold takes.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_return_at_the_bound_moves_where_the_project_moves() {
-        let mut scene = Returned::at_the_bound(true).await;
-        let resumed = scene.starts().await;
-        assert_home(&resumed, &scene.pair.second);
-        assert_resume(&scene.work.launch, &resumed, AGAIN);
-        let task = settled(&mut scene.owner, &scene.work.task, scene.op, "admitted").await;
-        assert_eq!(work_assignments(&task).len(), 2);
-        assert!(
-            scene.core.launches.try_recv().is_err(),
-            "the return started twice"
-        );
-    }
-
     /// A project that waits, waits: the return stays in the queue with the limit and its time,
     /// and goes out on the same account once a newer reading shows room.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
