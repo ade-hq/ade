@@ -1,0 +1,64 @@
+name: ADE-1143 macOS alternate-account room
+
+on:
+  push:
+    branches: [real/ade-1143-room-lost-macos]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  TEST_SCOPE: ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained
+
+jobs:
+  macos:
+    name: Alternate-account room on macOS
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the release tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 85462a8078cde55f34a7418e9a5a49c430a672a7
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/ade-1143-macos-room-lost.yml'
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run the alternate-account room case 20 times
+        run: |
+          set -euo pipefail
+          logical_workers="$(sysctl -n hw.logicalcpu)"
+          workers="${RUST_TEST_THREADS:-$logical_workers}"
+          echo "macOS libtest workers: $workers"
+          run_case() {
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$1" -- \
+              --exact --nocapture --test-threads "$workers" 2>&1 | tee "$2" || return
+            grep -q 'test result: ok. 1 passed; 0 failed' "$2"
+          }
+          original="$TEST_SCOPE::a_task_stays_queued_when_the_other_accounts_room_goes_before_the_start"
+          passed=0
+          for attempt in {1..20}; do
+            echo "ADE-1143 measurement $attempt of 20"
+            if run_case "$original" "$RUNNER_TEMP/room-lost-$attempt.log"; then
+              passed=$((passed + 1))
+            fi
+          done
+          echo "ADE-1143 measurement: $passed of 20 passed"
+          test "$passed" -eq 20
