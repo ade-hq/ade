@@ -155,6 +155,11 @@ macro_rules! system_window_frame {
 /// anyway on macOS, where the web view is part of the system.
 pub const WEBVIEW_MUST_BE_FOUND: bool = cfg!(not(target_os = "macos"));
 
+/// Whether the point of a file dragged onto the window comes in physical pixels. WebView2 gives
+/// the client point of the screen; GTK and macOS give the web view's own units (wry 0.58.2,
+/// `drag_drop.rs` of each system).
+pub const DROP_POINT_PHYSICAL: bool = cfg!(windows);
+
 /// Whether the app stays when its last window closes: on macOS, where the Dock opens the window
 /// again and a quit is a request of its own.
 pub const APP_OUTLIVES_WINDOW: bool = cfg!(target_os = "macos");
