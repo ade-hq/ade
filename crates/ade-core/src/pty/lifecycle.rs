@@ -35,7 +35,7 @@ pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
 pub(crate) use moves::paid_elsewhere;
-pub(super) use moves::{check_own_account_pays, has_another_payer};
+pub(super) use moves::{check_own_account_pays, has_another_payer, payers, pays_now};
 
 use std::{
     collections::HashSet,
@@ -165,6 +165,8 @@ struct Spawn {
     unless_banned: Option<managed_plan::Launching>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
+    /// An unattended continuation whose payer was proved before this spawn.
+    admitted_prompt: bool,
     clears_person_stop: Option<(String, String)>,
 }
 
@@ -688,6 +690,7 @@ impl Manager {
                 unless_paused: None,
                 unless_banned: None,
                 prompt_from: None,
+                admitted_prompt: false,
                 clears_person_stop: None,
                 threshold_permission: None,
             },
@@ -721,6 +724,7 @@ impl Manager {
             unless_paused,
             unless_banned,
             prompt_from,
+            admitted_prompt,
             clears_person_stop,
         }: Spawn,
     ) -> Result<JsonObject> {
@@ -1065,9 +1069,10 @@ impl Manager {
                         check_profile()?;
                         let transcript = transcript.map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
-                        if let Some(prompt) = &plan.managed_prompt {
-                            queue.initial(prompt, prompt_from.clone());
-                        }
+                        let initial = plan
+                            .managed_prompt
+                            .as_ref()
+                            .and_then(|prompt| queue.insert_initial(prompt, prompt_from.clone()));
                         let (child, mut runtime) = Runtime::spawn(
                             &service.platform,
                             spec,
@@ -1078,6 +1083,9 @@ impl Manager {
                             None,
                         )
                         .map_err(spawn_failure)?;
+                        if admitted_prompt && let Some(id) = initial {
+                            runtime.admit_initial(id);
+                        }
                         runtime.hold(limit_left);
                         managed_runtime = Some(runtime);
                         return Ok(child);
@@ -1265,6 +1273,15 @@ impl Manager {
             )
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
+        // From the launch, since a handover stores the account of its new session only later. Before the
+        // first message, so that nothing which comes during its work counts as there from the start.
+        let payer = super::brought_back::Payer::at_start(
+            service,
+            &store.lock().expect("store poisoned"),
+            role.as_ref()
+                .and_then(|plan| plan.recorded["account_id"].as_str()),
+            row.cwd_canonical.as_path(),
+        );
         if let Some(monitor) = &opencode
             && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
         {
@@ -1310,7 +1327,7 @@ impl Manager {
                     .is_some_and(|plan| plan.generation.prompt_passed()),
             )),
             mail_wake: Default::default(),
-            payer: Default::default(),
+            payer,
             gate_pending: false.into(),
             start_bound_move: false.into(),
             returns: Mutex::default(),

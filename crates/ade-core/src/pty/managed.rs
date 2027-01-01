@@ -10,7 +10,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Manager, Result, Running, Session, Store, TerminalRecord, brought_back::keeps_letters,
+    Manager, Result, Running, Session, Store, TerminalRecord,
+    brought_back::{answer_let_through, keeps_letters, may_begin},
     ensure_open, expect_generation, terminal,
 };
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
         opencode::monitor::Monitor,
         waits::{Asked, Reset},
     },
+    claude::Generation,
     ipc::{error, internal},
     store::{Episode, account_plan::AccountPlanMode},
     supervisor::{Service, timestamp},
@@ -422,6 +424,7 @@ impl Manager {
         });
         (asked.obstacle, asked.paid_elsewhere) = self.obstacle(terminal, generation);
         asked.letters_kept = process.letters_kept();
+        asked.payer_changed = process.payer_changed();
         asked.by_room = self.by_room(terminal, generation);
         asked.limit_of = self.limit_of(terminal, generation);
         let open_wait = process.open_wait.lock().expect("open wait poisoned");
@@ -564,62 +567,86 @@ impl Manager {
     }
 }
 
+/// The letter that a dialogue at rest is to be told of.
+fn letter_for(
+    service: &Service,
+    store: &Store,
+    session: &Session,
+    process: &Running,
+    adapter: &Generation,
+    noticed: &[String],
+) -> Option<Uuid> {
+    let row = store.terminal(&session.id).ok()??;
+    if adapter.binding.session.verification != AdapterVerification::Verified
+        || adapter.binding.state != AdapterState::WaitingInput
+        || adapter.continuation == Some(Choice::AfterProof)
+            && service
+                .recovery
+                .holds_mail(store, &adapter.binding.role_id, process.generation)
+    {
+        return None;
+    }
+    store
+        .managed_mail_notice(
+            row.project_id.as_deref()?,
+            &adapter.binding.role_id,
+            noticed,
+        )
+        .ok()
+        .flatten()
+        .and_then(|id| Uuid::parse_str(&id).ok())
+}
+
 pub(super) fn tick(
     service: &Service,
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
 ) -> Option<Permission> {
-    let (noticed, others) = {
+    let (noticed, others, admitted_prompt, stands) = {
         let runtime = process.managed.lock().expect("managed transport poisoned");
         let runtime = runtime.as_ref()?;
         (
             runtime.idle().then(|| runtime.noticed()),
             runtime.others_wait(),
+            runtime.has_admitted_prompt(),
+            runtime.stands(),
         )
     };
     let held = process.writer.handover_held() || session.moving().is_some();
-    let adapter = (!held && (noticed.is_some() || others))
+    let looked = (!held && (noticed.is_some() || others || admitted_prompt))
         .then(|| {
             let store = store.lock().expect("store poisoned");
             let adapter = store
                 .claude_generation(&session.id, process.generation)
                 .ok()??;
-            let kept = keeps_letters(service, &store, &session.id, process, &adapter);
-            Some((adapter, kept.is_some()))
+            let mail = noticed.as_ref().and_then(|noticed| {
+                letter_for(service, &store, session, process, &adapter, noticed)
+            });
+            // Only something that would begin a turn is a reason to look who pays for it.
+            let keeps = (mail.is_some() || others)
+                && !may_begin(service, &store, &session.id, process, &adapter, stands);
+            let mail = if keeps && mail.is_some() {
+                // The person's own answer can go where they read what is not known.
+                let noticed = noticed.as_deref().unwrap_or_default();
+                answer_let_through(service, &store, &session.id, process, &adapter, noticed)
+            } else {
+                mail
+            };
+            let keeps_admitted = admitted_prompt
+                && keeps_letters(service, &store, &session.id, process, &adapter).is_some();
+            Some((mail, keeps, keeps_admitted))
         })
         .flatten();
     // Without the record what others wrote waits for the next look.
-    let keeps = adapter.as_ref().is_none_or(|(_, keeps)| *keeps);
-    let mail = noticed.filter(|_| !keeps).and_then(|noticed| {
-        let (adapter, _) = adapter?;
-        let store = store.lock().expect("store poisoned");
-        let row = store.terminal(&session.id).ok()??;
-        if adapter.binding.session.verification != AdapterVerification::Verified
-            || adapter.binding.state != AdapterState::WaitingInput
-            || adapter.continuation == Some(Choice::AfterProof)
-                && service
-                    .recovery
-                    .holds_mail(&store, &adapter.binding.role_id, process.generation)
-        {
-            return None;
-        }
-        store
-            .managed_mail_notice(
-                row.project_id.as_deref()?,
-                &adapter.binding.role_id,
-                &noticed,
-            )
-            .ok()
-            .flatten()
-            .and_then(|id| Uuid::parse_str(&id).ok())
-    });
+    let (mail, keeps, keeps_admitted) = looked.unwrap_or((None, true, true));
     let mut runtime = process.managed.lock().expect("managed transport poisoned");
     let runtime = runtime.as_mut()?;
     if !held {
         // One that came since the look above waits for the next.
         let keeps = keeps && runtime.others_wait();
         runtime.keep_others(keeps);
+        runtime.keep_admitted_prompt(keeps_admitted);
     }
     if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");

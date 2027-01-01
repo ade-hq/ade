@@ -697,6 +697,7 @@ fn put_notice(
             acked_at: None,
             nudge: None,
             failed: None,
+            kept: None,
         },
     };
     Ok(SubscriptionData::MailUpdated(Box::new(

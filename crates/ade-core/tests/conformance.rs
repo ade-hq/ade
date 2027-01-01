@@ -465,6 +465,9 @@ fn response(example: &Example) -> Value {
         "agents.schema.json#/$defs/question_response" => {
             round_trip::<Success<agents::QuestionResult>>(example)
         }
+        "agents.schema.json#/$defs/go_on_response" => {
+            round_trip::<Success<agents::GoOnResult>>(example)
+        }
         "agents.schema.json#/$defs/answer_response" => {
             round_trip::<Success<agents::AnswerResult>>(example)
         }

@@ -28,6 +28,10 @@ import { createAnswerDrafts } from "../waiting/answer-drafts";
 import { heldDispatchWait, undatedLimitWait } from "../waiting/agent-wait";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
+import { followAnswer } from "./answer-way";
+import { createHeldAnswer } from "./held-answer";
+import { HeldAnswerLine } from "./HeldAnswerLine";
+import { showWithButton } from "./line-view";
 import { PartyLink } from "./PartyLink";
 import { Badge, KeyText, RichText, type Tone } from "./parts";
 import type { TeamSession } from "./session";
@@ -218,7 +222,9 @@ export function deliveryLabel(message: TaskMessage): string | null {
   const delivery = message.delivery;
   if (!delivery) return null;
   if (delivery.state === "queued")
-    return detail.delivery.queued[delivery.reach];
+    return delivery.kept
+      ? detail.delivery.kept[delivery.kept]
+      : detail.delivery.queued[delivery.reach];
   return detail.delivery[delivery.state];
 }
 
@@ -256,7 +262,20 @@ export function AnswerForm(props: {
     sending,
     { marked: true },
   );
+  const question = () =>
+    props.session.questionMail(props.questionId) ??
+    answers.mail(props.questionId);
+  const askerTab = () => {
+    const mail = question();
+    return mail?.from.kind === "role"
+      ? waiting?.roleTab(mail.project_id, mail.from.role_id)
+      : undefined;
+  };
+  // A note begins nothing that the person has to be told of here.
+  const held = createHeldAnswer(() => (closed() ? undefined : askerTab()));
+  const lineId = createUniqueId();
   let field: HTMLTextAreaElement | undefined;
+  let sends: HTMLButtonElement | undefined;
   onSettled(() => {
     if (props.focus) field?.focus();
   });
@@ -268,18 +287,36 @@ export function AnswerForm(props: {
       if (field.value !== text) field.value = text;
     },
   );
-  const send = async () => {
+  /** `shown`: the line that the person had read. */
+  const send = async (shown: string | undefined) => {
     // Another page may be open by the time the core has answered.
     const { questionId, session, asker } = props;
     const mail = session.questionMail(questionId) ?? answers.mail(questionId);
+    const asked = question();
+    const way = followAnswer({
+      client: () => waiting?.client(),
+      tab: () =>
+        asked?.from.kind === "role"
+          ? waiting?.roleTab(asked.project_id, asked.from.role_id)
+          : undefined,
+      isIt: (mail) =>
+        mail.from.kind === "owner" && mail.reply_to === questionId,
+      notice,
+    });
     answer.pressed();
     const kept = await answers.send(
       questionId,
       field?.value ?? "",
       async (body) =>
-        (await session.answer(questionId, body)) ??
-        (await waiting?.answerDraft(questionId, body)),
+        (await session.answer(questionId, body, shown)) ??
+        (await waiting?.answerDraft(questionId, body, shown)),
+      closed(),
     );
+    if (kept && typeof kept === "object") {
+      way.waits(kept);
+      return;
+    }
+    way.ends();
     if (kept === "noted")
       notice.say(
         mail?.task_id === null
@@ -294,12 +331,14 @@ export function AnswerForm(props: {
       data-closed={closed() ? "" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        void send();
+        void send(held.shown());
       }}
     >
       <label for={fieldId} class="composer-label">
         <KeyText text={detail.answer.label(props.asker)} />
       </label>
+      {/* Above the field: a phone's keyboard covers what stands below it. */}
+      <HeldAnswerLine id={lineId} held={held} />
       <div class="composer-row">
         <textarea
           id={fieldId}
@@ -309,19 +348,28 @@ export function AnswerForm(props: {
             field = element;
             element.value = answers.text(props.questionId);
           }}
-          onInput={(event) =>
+          onInput={(event) => {
             answers.write(props.questionId, event.currentTarget.value, () =>
               props.session.questionMail(props.questionId),
-            )
-          }
+            );
+            if (held.line()) showWithButton(lineId, sends);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
-              void send();
+              void send(held.seen());
             }
           }}
         />
-        <button type="submit" disabled={sending()}>
+        <button
+          ref={(element) => {
+            sends = element;
+            held.pressedBy(element);
+          }}
+          type="submit"
+          disabled={sending()}
+          aria-describedby={held.line() ? lineId : undefined}
+        >
           {closed() ? detail.answer.keep : detail.answer.send}
         </button>
       </div>
@@ -456,13 +504,15 @@ function WriteForm(props: { session: TeamSession; task: Task }) {
   // the holder shown may be an older one, so the note waits in its field.
   const waiting = () => props.session.team.ready === false;
   const send = async () => {
-    const body = field?.value.trim() ?? "";
+    const typed = field?.value ?? "";
+    const body = typed.trim();
     if (!body || busy() || waiting()) return;
     setBusy(true);
     setError(null);
     try {
       await props.session.write(props.task.id, body);
-      if (field) field.value = "";
+      // What the person has typed since then stays.
+      if (field?.value === typed) field.value = "";
       notice.say(detail.write.sent(holder()));
     } catch (cause) {
       setError({ cause });

@@ -89,6 +89,8 @@ pub(super) struct RoleLaunch {
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
+    /// The continuation's payer was proved for this unattended launch.
+    pub(super) admitted_prompt: bool,
     refusal_id: Option<String>,
     pub(super) approval: Option<LaunchApproval>,
     pub(super) person_stop_release: Option<String>,
@@ -5149,6 +5151,7 @@ impl Manager {
             task,
             task_cause,
             task_start,
+            admitted_prompt,
             refusal_id,
             approval,
             person_stop_release,
@@ -5851,6 +5854,7 @@ impl Manager {
                 save_sandbox,
                 save_profile,
                 prompt_from,
+                admitted_prompt,
                 clears_person_stop,
             },
         );
@@ -6888,6 +6892,7 @@ fn plan_launch(
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,
+        admitted_prompt: false,
         refusal_id: None,
         approval: None,
         person_stop_release: None,

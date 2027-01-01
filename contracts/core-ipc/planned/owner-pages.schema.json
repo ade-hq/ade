@@ -1109,6 +1109,12 @@
               "type": "string",
               "minLength": 0,
               "maxLength": 2000
+            },
+            "held_shown": {
+              "description": "The payer_unanswered of the asking agent's tab, where its line stood beside the button before the press (tasks.md 3.3).",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             }
           },
           "additionalProperties": false
@@ -1129,6 +1135,14 @@
           "properties": {
             "proposal": {
               "$ref": "#/$defs/proposal"
+            },
+            "kept": {
+              "description": "The answer is stored and waits: the kept of its letter (tasks.md 3.3).",
+              "enum": ["key", "unknown", "asking"]
+            },
+            "letters_held": {
+              "description": "Why it waits, as the tab of the agent says it.",
+              "$ref": "common.schema.json#/$defs/LettersHeld"
             }
           },
           "additionalProperties": false

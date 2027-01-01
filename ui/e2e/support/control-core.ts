@@ -24,7 +24,9 @@ import type {
   Common_RoleRecovery,
   Common_TaskDetail,
   Common_TaskEvent,
+  Common_LettersHeld,
   Common_TaskMail,
+  Common_TaskMailKept,
   Common_TaskMergeCheck,
   Common_Terminal,
   Common_Worktree,
@@ -584,6 +586,19 @@ export type WaitingFixture = {
   later?: readonly Common_TaskMail[];
   /** The core takes the owner's answer only once `waitingCore(page, "release")` says so. */
   holdAnswer?: boolean;
+  /** The owner's answer is stored and waits, for this reason (tasks.md 3.3). */
+  answerWaits?: {
+    kept: Common_TaskMailKept;
+    /** Left out for an agent that was only brought back with its window. */
+    letters_held?: Common_LettersHeld;
+    /** It reaches the agent before the window has the reply. */
+    given?: boolean;
+    /**
+     * The reply comes only once `waitingCore(page, "release")` says so, also the
+     * one to a note that answers nothing.
+     */
+    late?: boolean;
+  };
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
   roleMail?: {
@@ -625,7 +640,14 @@ export type WholeInput = {
 
 /** What a test does in the page's core, as another window or the core would. */
 type WaitingAction =
-  "answer" | "ask" | "mail" | "next" | "recover" | "release" | "settle";
+  | "answer"
+  | "ask"
+  | "deliver"
+  | "mail"
+  | "next"
+  | "recover"
+  | "release"
+  | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
 type TerminalProbe = (
   terminal: Common_Terminal,
@@ -655,6 +677,11 @@ export type ControlSetup = {
   unreadWait?: "unread_wait" | "unread_wait_routing";
   /** Whether the core offers the refusal lines in terminal and role reads. */
   refusedStarts?: boolean;
+  /**
+   * The core takes `agent.go_on`, and records it and `agent.stop`. `late`: it refuses the first press
+   * only once the second one is there, and answers that one no more.
+   */
+  lettersHeld?: true | "refuses" | "late";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -996,6 +1023,7 @@ function controlBridge(setup: BridgeSetup) {
       },
     });
   const heldRelaunches: (() => void)[] = [];
+  let latePress: number | undefined;
   if (setup.holdRelaunch || setup.mailRelaunchOrder)
     Object.assign(window, {
       ADE_RELEASE_RELAUNCH: (release: boolean) => {
@@ -1190,6 +1218,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
     ...(setup.memory ? ["project_memory_discovery"] : []),
+    ...(setup.lettersHeld ? ["letters_held"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
     ...(waiting?.notDone ? ["not_done"] : []),
@@ -1202,6 +1231,37 @@ function controlBridge(setup: BridgeSetup) {
       ? ["project_branches", "strictness"]
       : []),
   ];
+
+  /** The owner's answer that waited is with the agent now (tasks.md 3.3). */
+  function deliverAnswer(id: string) {
+    const proposal = waiting?.proposals.find((item) => item.id === id);
+    const question = waiting?.questions.find((item) => item.id === id);
+    const mail = question ?? waiting?.questions[0];
+    if (!mail) return;
+    const round = proposal?.current_round;
+    publish("mail.updated", {
+      message: {
+        ...mail,
+        id: `${id.slice(0, -1)}f`,
+        project_id: (proposal ?? mail).project_id,
+        from: { kind: "owner" },
+        to: proposal?.asked_by ?? mail.from,
+        kind: "answer",
+        reply_to: question ? id : null,
+        delivery: { ...mail.delivery, state: "delivered" },
+        ...(round?.verdict
+          ? {
+              proposal_verdict: {
+                proposal_id: id,
+                round: round.number,
+                revision: round.verdict.revision,
+                option_id: round.verdict.option_id,
+              },
+            }
+          : {}),
+      },
+    });
+  }
 
   /** The owner's verdict or answer, recorded and published. */
   function settleWaiting(id: string, option?: string, words = "") {
@@ -1219,7 +1279,9 @@ function controlBridge(setup: BridgeSetup) {
         project_id: proposal.project_id,
         section: "proposals",
       });
-      return { proposal };
+      const { given, late: _late, ...waits } = waiting?.answerWaits ?? {};
+      if (given) deliverAnswer(id);
+      return { proposal, ...waits };
     }
     const question = waiting?.questions.find((item) => item.id === id);
     if (!question) return null;
@@ -1234,8 +1296,15 @@ function controlBridge(setup: BridgeSetup) {
       reply_to: id,
       sent_at: new Date().toISOString(),
     };
+    const waits = waiting?.answerWaits;
+    // The question can be read already, the answer to it is not.
+    if (waits) message.delivery = { ...question.delivery, state: "queued" };
     publish("mail.updated", { message });
-    return { message };
+    if (!waits) return { message };
+    if (waits.given) deliverAnswer(id);
+    const { kept, letters_held } = waits;
+    const delivery = { ...message.delivery, reach: "on_read", kept };
+    return { message: { ...message, delivery }, letters_held };
   }
 
   /** The answered request leaves the tab's queue, and its agent works on. */
@@ -1325,11 +1394,21 @@ function controlBridge(setup: BridgeSetup) {
           };
           return () => undefined;
         }
+        // A note of the owner to an agent answers nothing.
+        if (waiting.answerWaits?.late && target === undefined) {
+          const message = { ...waiting.questions[0], ...args, reply_to: null };
+          waiting.held = () => reply(id, { message });
+          return () => undefined;
+        }
         const settled = settleWaiting(
           String(target),
           args.option_id as string | undefined,
           String(words),
         );
+        if (settled && waiting.answerWaits?.late) {
+          waiting.held = () => reply(id, settled);
+          return () => undefined;
+        }
         return () => (settled ? reply(id, settled) : refuse(id, "not_found"));
       }
       case "mail.list": {
@@ -1483,6 +1562,8 @@ function controlBridge(setup: BridgeSetup) {
       const held = waiting?.held;
       if (waiting) waiting.held = undefined;
       held?.();
+    } else if (action === "deliver") {
+      deliverAnswer(id);
     } else if (action === "ask") {
       const mail = waiting?.later?.find((item) => item.id === id);
       if (!waiting || !mail) return;
@@ -1863,6 +1944,26 @@ function controlBridge(setup: BridgeSetup) {
       case "terminal.list":
         if (setup.recordTerminalLists) requests.push({ op, args });
         return reply(id, { terminals: setup.terminals });
+      case "agent.go_on": {
+        if (!setup.lettersHeld) break;
+        requests.push({ op, args });
+        if (setup.lettersHeld === "refuses")
+          return refuse(id, "conflict", { reason: "payer_changed" });
+        if (setup.lettersHeld === "late") {
+          if (latePress === undefined) latePress = id;
+          else refuse(latePress, "conflict", { reason: "payer_changed" });
+          return;
+        }
+        const { letters_held: _, ...rest } = setup.terminals.find(
+          (item) => item.id === args.terminal_id,
+        )!;
+        publishTab(rest);
+        return reply(id, {});
+      }
+      case "agent.stop":
+        if (!setup.lettersHeld) break;
+        requests.push({ op, args });
+        return reply(id, {});
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.resolve":

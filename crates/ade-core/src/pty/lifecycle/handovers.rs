@@ -315,6 +315,7 @@ struct Flow<'a> {
     antigravity_pin: Option<AntigravityPin>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
+    admitted_prompt: bool,
     _replacing: Option<crate::pty::Replacing>,
     row: HandoverRecord,
 }
@@ -582,10 +583,15 @@ impl Manager {
                 _ => return Err(stale()),
             }
             let mut row = unattended_record(&args, id, &terminal.id, snapshot, pack_dir);
-            if matches!(
+            let at_gate = matches!(
                 args.source,
                 ManagedSource::Gate | ManagedSource::GateRestart
-            ) {
+            );
+            // check_successor proved the Claude payer for each of these limit handovers.
+            let admitted_prompt = client == AccountClient::ClaudeCode
+                && args.recovery_receipt.is_none()
+                && (source_stop.is_some() || at_gate && source.binding.gate_stop.is_some());
+            if at_gate {
                 row.request.gate_stop = source.binding.gate_stop.filter(|stop| {
                     stop.gate == crate::wire::accounts::LimitGateKind::ProjectThreshold
                 });
@@ -604,6 +610,7 @@ impl Manager {
                 antigravity_pin,
                 recovery: args.recovery,
                 source_stop,
+                admitted_prompt,
                 _replacing: None,
                 row,
             };
@@ -966,6 +973,7 @@ impl Manager {
                 antigravity_pin,
                 recovery: None,
                 source_stop: None,
+                admitted_prompt: false,
                 _replacing: None,
                 row,
             };
@@ -1078,6 +1086,7 @@ impl Manager {
                 antigravity_pin: None,
                 recovery: None,
                 source_stop: None,
+                admitted_prompt: false,
                 _replacing: None,
                 row,
             };
@@ -1808,6 +1817,7 @@ impl Flow<'_> {
         launch.sandbox = sandbox;
         launch.person_stop_release = self.row.request.person_stop_release.clone();
         launch.handover = Some(self.row.clone());
+        launch.admitted_prompt = self.admitted_prompt;
         launch.recovery = self.recovery.take();
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Handover;
         let result = self.service.pty.launch_role(

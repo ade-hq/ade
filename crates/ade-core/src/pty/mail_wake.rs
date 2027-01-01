@@ -12,7 +12,7 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{Running, Session, brought_back::keeps_letters, open_wait::still_hears};
+use super::{Running, Session, brought_back::may_begin, open_wait::still_hears};
 use crate::{
     agents::{
         continuation::Choice,
@@ -319,7 +319,7 @@ pub(super) fn tick(
     if letters.is_empty() {
         return;
     }
-    if keeps_letters(service, store, &session.id, process, adapter).is_some() {
+    if !may_begin(service, store, &session.id, process, adapter, true) {
         state.not_before = at + LOOK_AGAIN_MS;
         return;
     }

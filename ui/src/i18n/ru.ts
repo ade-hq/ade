@@ -2227,6 +2227,33 @@ export const ru: typeof en = {
       stop: "Остановить",
       stopNow: "Остановить сейчас",
       returnStopPending: "Ожидает остановки",
+      /** The payer changed while the agent worked (docs/contracts/accounts.md 1.7). */
+      lettersHeld: {
+        program: "Программа агента",
+        byKey: (program: string) =>
+          `${program} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.`,
+        // A key in the settings is no proof that it pays.
+        byNamedKey:
+          "В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке.",
+        byToken:
+          "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.",
+        unanswered: (program: string) =>
+          `${program} не отвечает, кто вошёл в аккаунт. adehq спросит снова.`,
+        wait: "Письма и события для агента ждут.",
+        signedOut: {
+          nobody: (program: string) =>
+            `В аккаунт ${program} никто не вошёл. Письма и события для агента ждут, пока вы не войдёте.`,
+          expired: (program: string) =>
+            `Вход в аккаунт ${program} истёк. Письма и события для агента ждут, пока вы не войдёте.`,
+        },
+        ownCommand:
+          "Фоновая команда агента ещё идёт, после неё он может продолжить сам.",
+        ownWork:
+          "Фоновая работа агента ещё идёт, после неё он может продолжить сам.",
+        goOn: "Всё равно продолжить",
+        going: "Продолжаем…",
+        failed: "Не получилось, нажмите ещё раз.",
+      },
       onSpare: (reason: string) =>
         `Агент пока на запасном аккаунте: ${reason}.`,
       returnDelay: {
@@ -2513,6 +2540,8 @@ export const ru: typeof en = {
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
+      /** At rest, until the person decides who may pay. */
+      waitsForDecision: "Ждёт",
     },
     past: {
       session: "Сессия",
@@ -2642,6 +2671,7 @@ export const ru: typeof en = {
         limit_room_payer: "Лимит снова свободен, запустите агента",
         limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
+        payer_changed: "Работа может идти не по подписке",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -3417,6 +3447,8 @@ export const ru: typeof en = {
       `${role}: лимит отказал снова, напишите агенту`,
     tryFailed: (role: string) =>
       `${role}: попытка не удалась, запустите агента`,
+    payerChanged: (role: string) =>
+      `${role}: работа может идти не по подписке, решите, продолжать ли`,
     idleUnread: (role: string, count: number, fromTeam: boolean) =>
       `${role} не прочитал ${counted(count, {
         one: "письмо",
@@ -4316,6 +4348,11 @@ export const ru: typeof en = {
           stopped: "агент остановлен, прочтёт после запуска",
           owner: "для вас",
         } satisfies Record<Delivery["reach"], string>,
+        kept: {
+          key: "ждёт: работа агента может оплачиваться по ключу API",
+          unknown: "ждёт: неизвестно, кто оплачивает работу агента",
+          asking: "ждёт: adehq выясняет, кто оплачивает работу агента",
+        },
         delivered: "доставлено",
         acked: "прочитано",
         failed: "не дошло",
@@ -4338,6 +4375,22 @@ export const ru: typeof en = {
         keep: "Сохранить как заметку",
         noted: "Вопрос уже закрыт. Ваш текст сохранён в задаче как заметка.",
         notedWithoutTask: "Вопрос уже закрыт. Ваш текст отправлен как заметка.",
+        // Beside the button while the client does not say who is signed in, and
+        // once the answer is stored and waits (tasks.md 3.3).
+        silent:
+          "Неизвестно, кто вошёл в аккаунт агента. Ход после ответа может быть платным.",
+        waits: {
+          saved: "Ответ сохранён.",
+          given: "Ответ передан агенту.",
+          /** For an agent that was only brought back with its window. */
+          rests:
+            "Ответ сохранён. Агент прочитает его, когда вы ему напишете. Этот ход может быть платным.",
+          /** `goOn`: the name of that button. */
+          payer: (goOn: string) =>
+            `Ответ сохранён. Агент получит его, когда вы нажмёте «${goOn}» на его вкладке.`,
+          /** `state`: what `delivery.kept` says of the letter. */
+          and: (state: string) => `Ответ сохранён и ${state}.`,
+        },
       },
       write: {
         // A role's name cannot be declined after a verb, so it is addressed.
@@ -5636,6 +5689,7 @@ export const ru: typeof en = {
         limit_room_payer: "лимит снова свободен, ждёт вас",
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
+        payer_changed: "работа может идти не по подписке",
         unread: "есть непрочитанные письма",
       },
     },

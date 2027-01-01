@@ -350,7 +350,27 @@ async fn a_single_agent_can_wait_read_and_ack_run_mail_with_ordinary_mail_exclud
     let run = run_with_state(&mut owner, &project, "failed").await;
     assert_eq!(run["delivery"], "queued");
     assert_eq!(&run["recipient"]["role_id"], agent_id);
-    let received = agent_client.req("event.wait", wait_args).await;
+    let mut held = None;
+    let received = tokio::time::timeout(BOUND, async {
+        loop {
+            let received = agent_client.req("event.wait", wait_args.clone()).await;
+            let result = ok(&received);
+            if result["state"] != "timeout" || result["held"] != true {
+                break received;
+            }
+            assert_eq!(
+                ade_platform::host_os(),
+                ade_platform::HostOs::Macos,
+                "{received}"
+            );
+            assert_eq!(result["messages"], json!([]), "{received}");
+            held = Some(received);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!("the project run mail wait exceeded {BOUND:?}; last hold: {held:?}")
+    });
     let result = ok(&received);
     assert_eq!(result["state"], "met", "{received}");
     let mail = result["messages"].as_array().unwrap();

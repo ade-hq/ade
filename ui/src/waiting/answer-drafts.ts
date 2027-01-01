@@ -7,7 +7,8 @@ import type { Common_TaskMail } from "../ipc/wire.generated";
 import type { AnswerKept } from "../team/team-source";
 
 /** An answer on its way, or why the last one did not go. */
-type Send = { state: "sending" } | { state: "failed"; cause: unknown };
+type Send =
+  { state: "sending"; note: boolean } | { state: "failed"; cause: unknown };
 
 export function createAnswerDrafts() {
   const drafts = new Map<string, { text: string; mail?: Common_TaskMail }>();
@@ -54,6 +55,14 @@ export function createAnswerDrafts() {
     mail: (id: string) => mails().get(id),
     mails: () => [...mails().values()].filter((mail) => mail !== undefined),
     sending: (id: string) => shownSends().get(id)?.state === "sending",
+    /**
+     * What is on its way answers the question. It closes it, perhaps before the
+     * core's reply is here, and nobody else has done so.
+     */
+    answering: (id: string) => {
+      const send = shownSends().get(id);
+      return send?.state === "sending" && !send.note;
+    },
     failure: (id: string) => {
       const send = shownSends().get(id);
       return send?.state === "failed" ? send : undefined;
@@ -61,15 +70,17 @@ export function createAnswerDrafts() {
     /**
      * Sends what was typed, one at a time for a question, whichever field asks.
      * What the person has typed since then stays. Null when nothing was sent.
+     * `note`: the question was closed before.
      */
     async send(
       id: string,
       typed: string,
       run: (body: string) => Promise<AnswerKept | null | undefined>,
+      note = false,
     ): Promise<AnswerKept | null> {
       const body = typed.trim();
       if (!body || sends.get(id)?.state === "sending") return null;
-      setSend(id, { state: "sending" });
+      setSend(id, { state: "sending", note });
       try {
         const kept = (await run(body)) ?? null;
         if (kept && text(id) === typed) write(id, "");

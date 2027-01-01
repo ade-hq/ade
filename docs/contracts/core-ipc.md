@@ -249,6 +249,12 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `try_failed_wait` adds the value `try_failed` to the same list (waiting.md 2), for the same two kinds of connection and in the same way: without it such a tab comes without `waits`. Event: a page of the version before has no words for the reason.
 
+`payer_changed_wait` adds the value `payer_changed` to the same list, for the same two kinds of connection and in the same way.
+
+`letters_held` requires `agents`. It adds the operation `agent.go_on` (4.5.18). Only the local owner and a paired phone can negotiate it. The page offers the button only with it.
+
+`wait_end` requires `tasks`. It adds the argument `ends_in_ms` of `event.wait` (tasks.md 4.2). Every caller of that operation can negotiate it. Event: `ade` was replaced with an update, and the core of the version before still runs.
+
 `limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature. `terminal.limit_room` goes with it under the same feature. For a vendor or project threshold stop it is present and `true` only where `limit_goes_on` is `false` and a reading after the stop proves room on that account ([accounts.md](accounts.md) 5.3). An exhausted vendor window never proves room. Where `limit_goes_on` is `false`, the tab says with it that the limit has reset, and without it, once the reset that the stop named is over, that only this time has passed. Both lines ask the person to start the agent.
 
 `refused_starts` requires `agents` and `accounts`. The local owner and paired phones with the ordinary launch grant can negotiate it on connections without a project-bound principal. It adds `Terminal.refused_starts`, the no-tab roster fallback `AdapterRole.refused_starts`, `Waits.reason = "start_refused"` and the operations in adapters.md 8.1. Scope the projection and actions to the verified person and project, independently of the feature bit. Without the feature the new operations return `unknown_op`. With the feature, role.added, role.updated and results containing a role project its live no-tab refusal. Omitting the projection leaves all existing waits and request results intact.
@@ -1296,6 +1302,40 @@ This operation stages files for the person's current draft (control 4.4 and 7.2)
 
 **Draft insertion.** Uploads and receipts alone cause no PTY input or model request. After a successful upload initiated by the person, the page may insert the reference once at the current cursor only while the same initiated draft is active, still editable and the client surface is qualified ([adapters 14](adapters.md#14-owner-attachments)). Use a path or file part derived from the receipt, with the qualified client syntax. Terminal insertion uses the existing authorized control stream and writer fence with the expected generation. A known question, permission prompt, menu, shell, view-only stream or replaced generation refuses the paste. An otherwise ordinary running Codex draft can be idle or working. There is no new screen reader. For automatic insertion, the input queue checks that no submission has displaced the initiating draft. A fresh press uses the current draft and still checks the binding, editability and receipt. One write contains the bracketed paste and its trailing space, with no line end. If the person leaves the draft, offer **Insert in the draft** on return and require a fresh press. If the core cannot establish editable insertion, offer the path for the person's deliberate use. A receipt consumed by an accepted write cannot be used to try the write again. An upload adds and removes only its own preview row. The cancel/remove control is available until insertion. After an insertion in Terminal, dismiss the row and leave edits to the terminal's keys. An uncertain write is reported as such. The person can inspect the draft before choosing what to do.
 
+#### 4.5.18 `agent.go_on`
+
+Feature `letters_held` (2.7), for the owner's window and a paired phone. The core does not offer it to a role, a guest or `ade`, as `agent.answer`.
+
+While another payer than the plan has come during an agent's work, or its client does not say who is signed in, letters and events wait there (accounts.md 1.7). The tab says so in the field `letters_held`: `{id, since, paid_elsewhere?, signed_out?}`. It comes with a change also while nothing waits yet, and for a silent client only once something waits. `paid_elsewhere` names what pays or hides who pays, and is absent for a silent client. `signed_out` is `nobody` or `expired` where the client did answer: nobody is signed in, or the sign-in has expired. It never comes with `paid_elsewhere`. `terminal.updated` comes when the field comes, changes or goes. Beside it `payer_unanswered` is the id of a silence that says nothing of a payer or of a missing sign-in, also while nothing waits: a person's answer names it (tasks.md 3.3).
+
+An agent at rest whose `letters_held` has `paid_elsewhere` waits for the person's decision. Every place that names its state says «Ждёт» / "Waiting" in the warning colour, in place of «Свободен» and of work of its own that goes on. That work is not held: its end can begin a turn (accounts.md 1.7), so the line of the tab says that the agent may go on by itself. While it works, and while its client only does not say who is signed in, the state is the usual one.
+
+**`agent.go_on`** `{terminal_id, id}` returns `{}`, and what waited comes now, each once and in order. `id` is that of the field which the person was shown.
+
+1. The person's word is about this `id` already: `{}`, and nothing more happens. Event: the button is pressed twice.
+2. The tab does not show this `id` any more, because another payer came or the plan pays again: `conflict` with `reason: "payer_changed"`, and nothing comes. Event: the person reads that a token pays, and a key takes its place before they press.
+3. The field has `signed_out`: `conflict` with `reason: "signed_out"`, and nothing comes. A turn without a sign-in would fail and take the letter with it. Event: a page of an older version still offers the button.
+4. Otherwise the letters and events go on in this session, until the word ends by accounts.md 1.7. The word is kept in memory with the running session.
+
+It starts no agent, moves none and confirms no payment. Errors: `not_found`, `terminal_not_running`, `conflict`. Events: `terminal.updated`, and `mail.updated` for each letter that waited.
+
+The line of the tab says why, and then that the letters and events wait:
+
+| `letters_held` | Russian | English |
+| --- | --- | --- |
+| a key without a file or variable | «{Программа} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.» | "{Program} reports an API key: work may be billed to it, not to the subscription." |
+| a key, or a command that gives one out, in the settings or the environment | «В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке.» | "The settings name an API key: work may be billed to it, not to the subscription." |
+| another payer without a file or variable | «Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.» | "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it." |
+| any other | the sentence of waiting.md 1 for that payer, up to who pays | the same |
+| `signed_out: "nobody"` | «В аккаунт {Программа} никто не вошёл. Письма и события для агента ждут, пока вы не войдёте.» | "Nobody is signed in to the {Program} account. Letters and events for the agent wait until you sign in." |
+| `signed_out: "expired"` | «Вход в аккаунт {Программа} истёк. Письма и события для агента ждут, пока вы не войдёте.» | "The sign-in to the {Program} account has expired. Letters and events for the agent wait until you sign in." |
+| without both | «{Программа} не отвечает, кто вошёл в аккаунт. adehq спросит снова.» | "{Program} does not say who is signed in. adehq will ask again." |
+| the end of each without `signed_out` | «Письма и события для агента ждут.» | "Letters and events for the agent are waiting." |
+| after that, at rest with `paid_elsewhere` and a `background` of the kind `command` | «Фоновая команда агента ещё идёт, после неё он может продолжить сам.» | "The agent's background command is still running; it may go on by itself after it." |
+| the same with a `background` of the kind `unknown` | «Фоновая работа агента ещё идёт, после неё он может продолжить сам.» | "The agent's background work is still running; it may go on by itself after it." |
+
+Beside it stand «Всё равно продолжить» / "Go on anyway" and the tab's usual «Остановить» / "Stop". With `signed_out` «Войти в аккаунт» / "Sign in" stands in the place of the first and opens the account in the settings. One press answers for one payer: a key that is held down does not press again, and a press that began at one payer says nothing about the next.
+
 ### 4.6 Settling operations left running at start-up
 
 | Operation | Settled as |
@@ -1949,6 +1989,7 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.client_prompts` | agents | read | project | none needed | `agent_client_prompts_args` / `agent_client_prompts_result` (adapters.md 2.1.3) |
 | `agent.question` | agents | read | terminal, owner and paired phone only | none needed | `agent_question_args` / `agent_question_result` (4.5.16) |
 | `agent.answer` | agents | input | terminal, owner and paired phone only | at most once | `agent_answer_args` / `agent_answer_result` (4.5.16) |
+| `agent.go_on` | agents | control | terminal, owner and paired phone only | by value | `agent_go_on_args` / `agent_go_on_result` (4.5.18) |
 | `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
 | `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
