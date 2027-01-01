@@ -164,7 +164,7 @@ for (const carrier of ["lan", "relay"] as const) {
 
 // Hold the first slice after begin, before the client sends the part.
 // A small text file avoids intercepting the photo decoder.
-async function holdPart(page: Page) {
+async function holdPart(page: Page, size = note.buffer.length) {
   await page.evaluate((bytes) => {
     const read = Blob.prototype.arrayBuffer;
     Blob.prototype.arrayBuffer = async function () {
@@ -176,7 +176,7 @@ async function holdPart(page: Page) {
       }
       return read.call(this);
     };
-  }, note.buffer.length);
+  }, size);
 }
 
 async function releasePart(page: Page) {
@@ -252,4 +252,152 @@ test("a phone retries without choosing again and can cancel the next upload", as
     row.getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
   await expect.poll(() => capture(request)).toEqual(before);
+});
+
+test("a phone resizes a large photo before uploading through the real core", async ({
+  page,
+  request,
+}) => {
+  await open(page, request, "lan");
+  const source = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 3072;
+    canvas.height = 1536;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Could not draw the source photo");
+    context.fillStyle = "#2255cc";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas
+      .toDataURL("image/png")
+      .replace(/^data:image\/png;base64,/u, "");
+  });
+  await choose(page, "Photos", [
+    {
+      name: "large.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(source, "base64"),
+    },
+  ]);
+  await expect(
+    page.getByText(
+      "Attachment added to the input line. Send your message to the agent",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect.poll(async () => (await capture(request)).pastes.length).toBe(1);
+  const staged = await capture(request);
+  expect(staged.files).toEqual([
+    {
+      name: expect.stringMatching(/^attachment-.*\.jpg$/u),
+      base64: expect.any(String),
+      ignored: true,
+    },
+  ]);
+  const [received] = staged.files;
+  if (!received) throw new Error("The resized photo was not staged");
+  const jpeg = Buffer.from(received.base64, "base64");
+  expect(jpeg.subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+  const size = await page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = `data:image/jpeg;base64,${base64}`;
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  }, received.base64);
+  expect(size).toEqual([2048, 1024]);
+  expect(staged.draft).toBe(staged.pastes[0]);
+  expect(staged.draft).toContain(`/${received.name}'`);
+  expect(staged.submissions).toEqual([]);
+  const draft = page.locator(
+    ".project-terminals textarea.xterm-helper-textarea",
+  );
+  await draft.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(async () => (await capture(request)).submissions)
+    .toEqual([staged.draft]);
+});
+
+test("a phone retries before terminal attachment and keeps the file for manual insertion", async ({
+  page,
+  request,
+}) => {
+  await open(page, request, "relay");
+  const terminal = page.locator(".project-terminals .terminal-screen");
+  const toggle = page.locator(".project-terminals .terminal-attach");
+  const row = page.locator(".owner-attachments");
+  await holdPart(page);
+  await choose(page, "Files", [note, photo]);
+  await page.waitForFunction(
+    () => typeof Reflect.get(window, "releaseAttachmentPart") === "function",
+  );
+  await expect(toggle).toHaveAccessibleName("Detach");
+  await toggle.click();
+  await expect(terminal).toHaveAttribute("data-attachment", "detached");
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const cut = await request.post("/_phone-e2e/link?cut=silent");
+  expect(cut.ok()).toBe(true);
+  const reconnected = page.waitForEvent("websocket", { timeout: 20_000 });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await reconnected;
+  await releasePart(page);
+  await expect(row.getByText("Connection lost", { exact: true })).toHaveCount(
+    2,
+  );
+  const retry = row.getByRole("button", { name: "Try again", exact: true });
+  await expect(retry).toBeEnabled();
+  await expect(terminal).toHaveAttribute("data-attachment", "detached");
+  await holdPart(page, photo.buffer.length);
+  await retry.click();
+
+  const insert = row.getByRole("button", {
+    name: "Insert in the draft",
+    exact: true,
+  });
+  await page.waitForFunction(
+    () => typeof Reflect.get(window, "releaseAttachmentPart") === "function",
+  );
+  await expect(insert).toBeVisible();
+  await expect(insert).toBeDisabled();
+
+  await expect(toggle).toHaveAccessibleName("Attach");
+  await toggle.click();
+  await expect(terminal).toHaveAttribute("data-attachment", "attached");
+  await releasePart(page);
+  await expect(insert).toHaveCount(2);
+  const insertNote = row
+    .locator(".owner-attachment-row")
+    .filter({ hasText: note.name })
+    .getByRole("button", { name: "Insert in the draft", exact: true });
+  await expect(insertNote).toBeEnabled();
+  const staged = await capture(request);
+  expect(staged).toMatchObject({ draft: "", pastes: [], submissions: [] });
+  expect(staged.files).toEqual([
+    expect.objectContaining({ ignored: true }),
+    expect.objectContaining({ ignored: true }),
+  ]);
+  expect(staged.files.map(({ base64 }) => base64).sort()).toEqual(
+    [note, photo].map(({ buffer }) => buffer.toString("base64")).sort(),
+  );
+
+  await insertNote.click();
+  await expect.poll(async () => (await capture(request)).pastes.length).toBe(1);
+  const inserted = await capture(request);
+  expect(inserted.draft).toBe(inserted.pastes[0]);
+  const stagedNote = staged.files.find(({ name }) => name.endsWith(".txt"));
+  expect(inserted.draft).toContain(`/${stagedNote?.name}'`);
+  expect(inserted.files).toEqual(staged.files);
+  expect(inserted.submissions).toEqual([]);
+  await expect(
+    row.getByRole("button", { name: "Remove attachment" }),
+  ).toHaveCount(1);
 });
