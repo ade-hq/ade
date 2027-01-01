@@ -165,7 +165,14 @@
   .stopped-role {
     --account-room: 4lh;
     --cost-room: 2lh;
-    scroll-margin-block-end: calc(var(--account-room) + var(--cost-room));
+    --button-room: 0px;
+    scroll-margin-block-end: calc(
+      var(--account-room) + var(--cost-room) + var(--button-room)
+    );
+  }
+
+  .stopped-role[data-pending-wrap] {
+    --button-room: calc(var(--touch-target) + var(--space-1));
   }
 
   .stopped-role:has([data-launch-account="provisional"]) {
