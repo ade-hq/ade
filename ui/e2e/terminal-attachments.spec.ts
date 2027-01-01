@@ -7,6 +7,7 @@ type Put = Args<"attachment.put">;
 type Outcome = "accept" | "disconnect" | "draft-changed" | "text-only";
 type UploadProbe = {
   publishUpdates(holdAccounts: boolean): void;
+  startTurn(): void;
   accountReads(): { requested: number; held: number };
   releaseAccounts(): void;
   release(outcome: Outcome): void;
@@ -169,6 +170,15 @@ function bridge(setup: Setup) {
           terminal: { ...terminal, title_program: "Codex fixture" },
         });
       },
+      startTurn() {
+        if (!terminal.agent) throw new Error("Missing fixture agent");
+        publish("terminal.updated", {
+          terminal: {
+            ...terminal,
+            agent: { ...terminal.agent, state: "running" },
+          },
+        });
+      },
       accountReads: () => ({
         requested: accountRequests,
         held: pendingAccounts.length,
@@ -314,7 +324,8 @@ function bridge(setup: Setup) {
 
 const copy = {
   en: {
-    attach: "Attach",
+    attach: "Attach file",
+    close: "Close",
     progress: "Attachment upload",
     retry: "Try again",
     disconnected: "Connection lost",
@@ -325,7 +336,8 @@ const copy = {
     cancel: "Remove attachment",
   },
   ru: {
-    attach: "Прикрепить",
+    attach: "Прикрепить файл",
+    close: "Закрыть",
     progress: "Загрузка файла",
     retry: "Повторить",
     disconnected: "Связь прервалась",
@@ -816,4 +828,55 @@ test("an idle Claude Code tab keeps its terminal height when Attach is offered",
   }
   console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);
   expect(heights.offered).toEqual(heights.plain);
+});
+
+test("the inserted line leaves on Close and on the agent's next turn, and the terminal regains its height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await open(page, "en", "claude_code");
+  await page.evaluate(() => document.fonts.ready);
+  const screen = page.locator(".project-terminals .terminal-screen");
+  const height = async () => (await screen.boundingBox())?.height;
+  const attachments = page.locator(".owner-attachments");
+  const inserted = attachments.getByText(copy.en.inserted, { exact: true });
+  const attach = page.getByRole("button", {
+    name: copy.en.attach,
+    exact: true,
+  });
+  const idle = await height();
+  expect(idle).toBeGreaterThan(0);
+  for (const [parts, leave] of [
+    [
+      1,
+      () =>
+        attachments
+          .getByRole("button", { name: copy.en.close, exact: true })
+          .click(),
+    ],
+    [
+      2,
+      () =>
+        page.evaluate(() =>
+          (window as unknown as WindowProbe).attachmentProbe.startTurn(),
+        ),
+    ],
+  ] as const) {
+    await expect(attach).toBeEnabled();
+    const picker = page.waitForEvent("filechooser");
+    await attach.click();
+    await (await picker).setFiles(file);
+    await count(page, "part", parts);
+    await releaseCore(page, "accept");
+    await expect(inserted).toBeVisible();
+    expect(await height()).toBeLessThan(idle!);
+    await leave();
+    await expect(attachments).toHaveCount(0);
+    await expect.poll(height).toBe(idle);
+  }
+  expect(
+    await page.evaluate(
+      () => (window as unknown as WindowProbe).attachmentProbe.keys,
+    ),
+  ).toEqual([]);
 });

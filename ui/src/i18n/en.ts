@@ -2159,6 +2159,7 @@ export const en = {
   terminal: {
     ownerAttachments: {
       attach: "Attach",
+      attachFile: "Attach file",
       photos: "Photos",
       camera: "Camera",
       files: "Files",

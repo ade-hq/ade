@@ -290,7 +290,17 @@ export function OwnerAttachments(props: {
       client: props.client,
       allowed: permitted(),
     }),
-    ({ shown, tab, client, allowed }) => {
+    ({ shown, tab, client, allowed }, previous) => {
+      // The agent took its next turn: the draft the line spoke of has gone.
+      const told = panel.current().feedback;
+      if (
+        told?.notice === "inserted" &&
+        tab?.id === told.target.terminal &&
+        previous?.tab?.id === tab.id &&
+        previous.tab.agent?.state !== "running" &&
+        tab.agent?.state === "running"
+      )
+        panel.update({ feedback: undefined });
       if (!shown) setMenu(false);
       if (
         choosing &&
@@ -658,8 +668,8 @@ export function OwnerAttachments(props: {
               type="button"
               class="quiet icon-button terminal-attach-file"
               disabled={!canChoose(panel.view(), (item) => item.view())}
-              aria-label={text().attach}
-              title={text().attach}
+              aria-label={text().attachFile}
+              title={text().attachFile}
               onClick={() => choose(files)}
             >
               <PaperclipIcon />
@@ -707,7 +717,25 @@ export function OwnerAttachments(props: {
             </div>
           </Show>
           <Show when={notice()}>
-            {(message) => <p role="status">{text()[message()]}</p>}
+            {(message) => (
+              <Show
+                when={!phone()}
+                fallback={<p role="status">{text()[message()]}</p>}
+              >
+                <div class="owner-attachment-notice">
+                  <p role="status">{text()[message()]}</p>
+                  <button
+                    class="quiet icon-button"
+                    type="button"
+                    aria-label={strings.terminal.output.close}
+                    title={strings.terminal.output.close}
+                    onClick={() => panel.update({ feedback: undefined })}
+                  >
+                    ×
+                  </button>
+                </div>
+              </Show>
+            )}
           </Show>
           <Show when={shownSelection()}>
             {(current) => (
