@@ -30,9 +30,13 @@ const jobs = Object.entries({
     "Build web assets",
     "Run the core library's Rust tests",
   ],
-  "Unit tests (core library control)": [
+  "Unit tests (core library control, rest)": [
     "Build web assets",
-    "Run the core library's Rust tests of control",
+    "Run the core library's Rust tests of the rest of control",
+  ],
+  "Unit tests (core library control, open wait)": [
+    "Build web assets",
+    "Run the core library's Rust tests of the open wait modules",
   ],
   "Unit tests (core library control, account plan)": [
     "Build web assets",
@@ -128,7 +132,8 @@ test("reused quick checks and full checks have the same commands and step limits
         "Run Vitest",
         "Build web assets",
         "Run the core library's Rust tests",
-        "Run the core library's Rust tests of control",
+        "Run the core library's Rust tests of the rest of control",
+        "Run the core library's Rust tests of the open wait modules",
         "Run the core library's Rust tests of the selected account plan modules",
         "Run the core library's Rust tests of standing",
         "Run the core library's Rust tests of stopped work",
@@ -181,7 +186,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 12);
+  assert.equal(units.length, 13);
   for (const unit of units) {
     assert.equal(
       evidence(

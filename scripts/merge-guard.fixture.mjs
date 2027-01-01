@@ -146,13 +146,14 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     "Unit tests (core library)",
     "Unit tests (core library, loopback)",
     "Unit tests (core library tasks, loopback)",
-    "Unit tests (core library control)",
+    "Unit tests (core library control, rest)",
     "Unit tests (core library standing)",
     "Unit tests (core library standing, loopback)",
     "Unit tests (core library control, account plan)",
     "Unit tests (core library account plan, loopback)",
     "Unit tests (core library standing, stopped work)",
     "Unit tests (core library open wait, loopback)",
+    "Unit tests (core library control, open wait)",
   ];
   const gateCheck = { id: 1, name: "gate" };
   const unitChecks = [
@@ -168,6 +169,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 11, name: libraryJobs[7] },
     { id: 12, name: libraryJobs[8] },
     { id: 13, name: libraryJobs[9] },
+    { id: 14, name: libraryJobs[10] },
   ];
   const shardChecks = (engine, total, id) =>
     Array.from({ length: total }, (_, index) => ({

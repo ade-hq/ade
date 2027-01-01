@@ -1408,7 +1408,10 @@ function checkBrowserShardGate(file, jobs) {
 const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
-  "core-control": ["bun run test:rust:library:control"],
+  "core-control-rest": ["node scripts/ci/rust-tests.mjs library-control-rest"],
+  "core-control-open-wait": [
+    "node scripts/ci/rust-tests.mjs library-control-open-wait",
+  ],
   "core-control-account-plan": [
     "node scripts/ci/rust-tests.mjs library-control-account-plan",
   ],
@@ -1459,7 +1462,8 @@ function requireUnitSuites(jobs, aggregate) {
       `the unit suite ${suite} must run exactly its own tests`,
     );
   for (const [suite, limit] of Object.entries({
-    "core-control": 20,
+    "core-control-rest": 20,
+    "core-control-open-wait": 20,
     "core-control-account-plan": 20,
     "core-standing": 20,
     "core-standing-stopped-work": 20,
@@ -1509,7 +1513,8 @@ function checkUnitSuites(file, jobs, aggregate) {
   ];
   for (const suite of [
     "core-library",
-    "core-control",
+    "core-control-rest",
+    "core-control-open-wait",
     "core-control-account-plan",
     "core-standing",
     "core-standing-stopped-work",
