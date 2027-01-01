@@ -402,6 +402,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
         }
         if query.contains("FROM task_assignments") {
             for row in &mut now {
+                assert_eq!(row.pop(), Some(Value::Null), "{query} review_slot");
                 assert_eq!(row.pop(), Some(Value::Null), "{query} strictness");
             }
         }
