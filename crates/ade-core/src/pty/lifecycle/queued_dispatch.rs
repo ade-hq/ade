@@ -776,30 +776,41 @@ impl Manager {
             }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
+            // The move that took the agent off the account of this hold has failed. A person's own
+            // put the agent back there. adehq's own, made for automatic work at the start bound or
+            // the project's threshold, left the agent stopped: the work keeps its place and its
+            // hold with that agent, and no letter goes to a tab that nobody runs.
             let rolled_back = if let Some(held) = entry
                 .view
                 .error
                 .as_ref()
                 .filter(|error| !held_by_person && held_by_limit(entry, error))
             {
-                store
+                let account = held.details.get("account_id").and_then(Value::as_str);
+                let moved = store
                     .latest_account_move(&row.id)
                     .map_err(store_failure)?
-                    .is_some_and(|moved| {
-                        moved.op_id.is_some()
-                            && moved.outcome == Some(MoveOutcome::RolledBack)
-                            && moved.generation == entry.target_generation
+                    .filter(|moved| {
+                        moved.generation == entry.target_generation
+                            && account == Some(moved.from_account_id.as_str())
+                    });
+                match moved {
+                    Some(moved) if moved.op_id.is_some() => {
+                        moved.outcome == Some(MoveOutcome::RolledBack)
                             && row.generation.saturating_sub(moved.generation) <= 2
-                            && held.details.get("account_id").and_then(Value::as_str)
-                                == Some(moved.from_account_id.as_str())
-                    })
-                    && store
-                        .claude_account(&row.id, row.generation)
-                        .map_err(store_failure)?
-                        .is_some_and(|binding| {
-                            held.details.get("account_id").and_then(Value::as_str)
-                                == Some(binding.account_id.as_str())
-                        })
+                            && store
+                                .claude_account(&row.id, row.generation)
+                                .map_err(store_failure)?
+                                .is_some_and(|binding| account == Some(binding.account_id.as_str()))
+                    }
+                    Some(moved) => {
+                        !held_by_vendor_limit(held)
+                            && moved.state == MoveState::Failed
+                            && moved.outcome == Some(MoveOutcome::OldLost)
+                            && moved.generation + 1 == row.generation
+                    }
+                    None => false,
+                }
             } else {
                 false
             };
