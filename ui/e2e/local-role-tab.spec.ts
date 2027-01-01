@@ -388,43 +388,6 @@ test("@chromium a local role's tab in Terminals says nothing of the project's ac
       },
     },
   });
-  await page.addInitScript(() => {
-    type Bridge = {
-      invoke(command: string, args: unknown): Promise<unknown>;
-    };
-    const host = window as unknown as { __TAURI_INTERNALS__?: Bridge };
-    const decoder = new TextDecoder();
-    const holdPlan = (bridge: Bridge) => {
-      const invoke = bridge.invoke;
-      bridge.invoke = async (command, args) => {
-        if (command === "core_send") {
-          const body = args as Uint8Array;
-          const frame = JSON.parse(decoder.decode(body.subarray(1))) as {
-            op?: string;
-          };
-          if (frame.op === "account.plan.preview") return null;
-        }
-        return invoke(command, args);
-      };
-    };
-    const bridge = host.__TAURI_INTERNALS__;
-    if (bridge) {
-      holdPlan(bridge);
-    } else {
-      // Playwright does not guarantee the order of init scripts.
-      Object.defineProperty(host, "__TAURI_INTERNALS__", {
-        configurable: true,
-        set(value: Bridge) {
-          holdPlan(value);
-          Object.defineProperty(host, "__TAURI_INTERNALS__", {
-            configurable: true,
-            writable: true,
-            value,
-          });
-        },
-      });
-    }
-  });
   await page.goto(
     `/?project=${singleId}&tab=terminals&terminal=${account.tab.id}`,
   );
