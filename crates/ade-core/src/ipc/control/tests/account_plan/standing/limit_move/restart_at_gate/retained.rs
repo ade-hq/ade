@@ -1132,6 +1132,215 @@ async fn a_task_goes_out_where_the_lost_room_returns_on_the_other_account() {
     );
 }
 
+impl QueuedTask {
+    /// The account that a person chose for the worker, which their next press goes to.
+    fn chosen(&self) -> Option<String> {
+        let choice = store(&self.scene.core)
+            .lock()
+            .unwrap()
+            .role_choice(self.scene.role_id())
+            .unwrap();
+        choice.map(|(_, account)| account)
+    }
+
+    /// A person chose the worker's own account for it, as the plan editor and a start on a named
+    /// account save it.
+    fn chosen_by_a_person(&self) {
+        let scene = &self.scene;
+        under_lock(&scene.core, || {
+            scene
+                .core
+                .db()
+                .execute(
+                    "INSERT INTO role_accounts (role_id, client, account_id, chosen_by)
+                     VALUES (?1, 'claude_code', ?2, 'person')
+                     ON CONFLICT(role_id, client) DO UPDATE SET
+                       account_id = excluded.account_id, chosen_by = excluded.chosen_by",
+                    params![scene.role_id(), scene.pair.first.id],
+                )
+                .unwrap();
+        });
+        assert_eq!(self.chosen().as_ref(), Some(&scene.pair.first.id));
+    }
+
+    /// Nothing started and the task keeps its place with the limit of the worker's own account,
+    /// through several looks of the queue.
+    async fn stays_held_through(&mut self, looks: Duration) {
+        let began = Instant::now();
+        while began.elapsed() < looks {
+            let entry = self.entry().await;
+            assert_eq!(entry["state"], "queued", "{entry}");
+            assert_no_launch(&self.scene.core);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.waits_stopped().await;
+    }
+}
+
+/// ADE-1143: the start on the other account follows the plan also where a person chose the
+/// worker's own account, as a move does. Their choice is not rewritten by it: the next press of
+/// the person goes to the account they named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_on_the_other_account_keeps_the_account_that_a_person_chose() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    queued.chosen_by_a_person();
+    let scene = &queued.scene;
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    queued.admitted_once().await;
+    assert_eq!(
+        queued.chosen().as_ref(),
+        Some(&queued.scene.pair.first.id),
+        "the start on the other account rewrote the person's choice"
+    );
+}
+
+/// ADE-1143: where the project waits, the work of a worker on the account that a person chose
+/// waits with the limit and its time although the other account has room, and goes out once on
+/// that account when it has room again. The choice stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_waits_on_the_account_that_a_person_chose_where_the_project_waits() {
+    let mut queued = QueuedTask::given(false, 98).await;
+    queued.chosen_by_a_person();
+    queued.waits_at(98).await;
+    queued.goes_out_once_with_room().await;
+    assert_eq!(
+        queued.chosen().as_ref(),
+        Some(&queued.scene.pair.first.id),
+        "the start rewrote the person's choice"
+    );
+}
+
+/// ADE-1143: the project has not said yes to a copy of the conversation onto the other account.
+/// The task waits with the limit and its time, and the waiting screen asks for that yes. The
+/// queue comes back to a held task after ever longer pauses, and an unchanged plan brings no try
+/// forward. The person's yes does, once: the brief goes out on the second account well before the
+/// next try was due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_waits_for_the_yes_to_a_copy_and_goes_out_soon_after_it() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let task = queued.task.as_str().unwrap().to_owned();
+    let service = queued.scene.core.service();
+    let scene = &queued.scene;
+    assert_eq!(
+        scene
+            .core
+            .db()
+            .execute(
+                "DELETE FROM project_claude_copy_accounts WHERE project_id = ?1 AND account_id = ?2",
+                params![scene.pair.project, scene.pair.second.id],
+            )
+            .unwrap(),
+        1
+    );
+    let mut door = service.pty.park_before_dispatch_pass(&task);
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    // The task was held once when it stopped its worker. After two more tries the queue comes
+    // back to it every nine seconds here.
+    for _ in 0..2 {
+        assert!(
+            door.parks_within(BOUND),
+            "the queue stopped trying the held task"
+        );
+        let next = service.pty.park_before_dispatch_pass(&task);
+        door.open();
+        door = next;
+    }
+    assert!(
+        !door.parks_within(Duration::from_millis(2000)),
+        "the queue tried the task again ahead of its pause with the plan unchanged"
+    );
+    queued.waits_stopped().await;
+
+    // The person's yes, as the waiting screen and the plan editor save it.
+    let scene = &queued.scene;
+    let features: Vec<_> = FEATURES.iter().copied().chain(["account_plan"]).collect();
+    let mut editor = scene
+        .core
+        .hello(scene.core.owner_pid, None, &features)
+        .await
+        .0;
+    let project = json!({"project_id": scene.pair.project});
+    let saved = editor.req("account.plan.get", project).await;
+    let yes = json!({
+        "project_id": scene.pair.project,
+        "revision": ok(&saved)["revision"],
+        "claude_copy_accounts": [scene.pair.first.id, scene.pair.second.id],
+    });
+    ok(&editor.req("account.plan.set", yes).await);
+    assert!(
+        door.parks_within(Duration::from_millis(3000)),
+        "the person's yes did not bring the held task forward"
+    );
+    door.open();
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2]);
+}
+
+/// ADE-1143: nothing proves who pays on the other account. The queue starts nobody there, and the
+/// task keeps its place with the limit and its time until the worker's own account has room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_starts_nobody_on_another_account_whose_payer_is_not_proved() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let scene = &mut queued.scene;
+    let charges = json!({"account_id": scene.pair.second.id, "overage": "unknown"});
+    ok(&scene.owner.req("account.update", charges).await);
+    let second = store(&scene.core)
+        .lock()
+        .unwrap()
+        .account(&scene.pair.second.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        crate::accounts::moves::metered_refusal(&second).is_some(),
+        "the scene's account whose payer is not proved"
+    );
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    // The queue comes back to a held task after 0.6 and then 3 seconds here.
+    queued.stays_held_through(Duration::from_millis(4500)).await;
+    queued.goes_out_on_its_own_account().await;
+}
+
+/// ADE-1143: the plan names the other account for the stopped worker, and its room is gone before
+/// the start looks at it for the last time. Nothing is started half: the task keeps its place
+/// with the limit and its time, and goes out once where there is room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_stays_queued_when_the_other_accounts_room_goes_before_the_start() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let task = queued.task.as_str().unwrap().to_owned();
+    let service = queued.scene.core.service();
+    let scene = &queued.scene;
+    let named = service.pty.park_before_start_elsewhere(&task);
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    assert!(
+        named.parks_within(BOUND),
+        "the plan was never asked for another account for the stopped worker"
+    );
+    // Read later than the look that named the account.
+    std::thread::sleep(Duration::from_millis(2));
+    under_lock(&scene.core, || {
+        scene.pair.second.reading(&scene.core, 100, scene.reset);
+    });
+    named.open();
+    queued.stays_held_through(Duration::from_millis(1500)).await;
+    queued.goes_out_on_its_own_account().await;
+}
+
 /// ADE-1143: the same stop for a worker that goes on by itself after a reset. Two things may then
 /// bring it back, the queue and the recovery, and where room returns on the other account only the
 /// recovery does. The brief reaches the worker once: with its start, or after a start that gave it

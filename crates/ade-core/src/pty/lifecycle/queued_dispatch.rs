@@ -94,6 +94,16 @@ impl Manager {
         self.park_restart_of(&format!("{task}/dispatch-before"))
     }
 
+    /// Holds the start of this task on another account of the plan, after the plan has named the
+    /// account and before the start looks at it for the last time.
+    #[cfg(test)]
+    pub(crate) fn park_before_start_elsewhere(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-elsewhere"))
+    }
+
     /// Holds the start of this task from the queue between its two looks at the agent.
     #[cfg(test)]
     pub(crate) fn park_between_dispatch_looks(
