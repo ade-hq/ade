@@ -1650,6 +1650,8 @@ impl Service {
     /// Store the sign-in that Claude Code names now in place of one that adehq knew to be over. Another
     /// observation stored since the question stands.
     fn store_live_claude_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+        #[cfg(test)]
+        crate::pty::tests_hook::passes("claude sign-in renewal", &row.account.id);
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;

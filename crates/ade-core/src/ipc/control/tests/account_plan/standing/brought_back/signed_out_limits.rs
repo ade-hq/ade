@@ -3,14 +3,14 @@
 //! (docs/contracts/accounts.md 1.7).
 use super::{
     changed_payer::{asked_who, later, some_looks},
-    changed_wait::{at_rest, in_time, noted, queued, still_open, waits},
+    changed_wait::{Parked, at_rest, in_time, noted, queued, still_open, waits},
     extra_charges::{answers, line_of},
     lifted::{held, listed, signs_in_anew, takes_long},
     signed_out::{OVER, names_a_payer, without_a_sign_in},
     *,
 };
 use crate::{
-    accounts::moves::RouteFailure, supervisor::recovery_reason::RecoveryEndReason,
+    accounts::moves::RouteFailure, pty::tests_hook, supervisor::recovery_reason::RecoveryEndReason,
     wire::usage::UsageNoneWhy,
 };
 use rusqlite::OptionalExtension as _;
@@ -291,6 +291,107 @@ async fn a_late_word_about_the_sign_in_before_does_not_reach_the_tab() {
         assert_eq!(messages.len(), 1, "{method}: {come}");
         noted(&core, &role).await;
     }
+}
+
+/// Where adehq is about to store the sign-in that the client has just named.
+const RENEWAL: &str = "claude sign-in renewal";
+
+/// What is stored of the account: which folder it is, and who is signed in there.
+fn registered(core: &Core, pair: &Pair) -> (Value, Value) {
+    let handle = store(core);
+    let row = handle.lock().unwrap().account(&pair.first.id).unwrap();
+    let row = row.unwrap();
+    (json!(row.file_id), json!(row.account.sign_in))
+}
+
+/// Events: nobody is signed in and a letter waits. Somebody signs in, the client names the plan, and
+/// before adehq has stored that, another folder stands at the account's path. The answer was about the
+/// folder before: nothing of it is stored, no limits are read for it, the letter waits, and adehq asks
+/// again. `taken`: the person has said meanwhile that the new folder is this account, and nobody is
+/// signed in there. Otherwise adehq does not know the folder yet, and no client can be started in it.
+async fn a_plan_named_for_the_folder_before(taken: bool) {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    known_before(&core, &mut owner, &pair).await;
+    let scene = (&core, &*vendor, &pair);
+    let (_open, line) = without_a_sign_in(scene, &role, OVER[0].0).await;
+    assert_eq!(line["signed_out"], OVER[0].1, "the scene: {line}");
+    let (before, _) = registered(&core, &pair);
+
+    let renewal = Parked(tests_hook::park_at(RENEWAL, &pair.first.id));
+    vendor.says(7, now() + 300 * MINUTE);
+    signs_in_anew(&pair, "{ }");
+    answers(&vendor, None);
+    later(&core, 2 * MINUTE);
+    let reached = tokio::time::timeout(BOUND, renewal.0.arrived()).await;
+    reached.expect("the scene: adehq was not about to store the new sign-in");
+
+    let home = &pair.first.home;
+    let name = home.file_name().unwrap().to_str().unwrap();
+    fs::rename(home, home.with_file_name(format!("{name}-before"))).unwrap();
+    fs::create_dir(home).unwrap();
+    fs::write(home.join(".credentials.json"), "{  }").unwrap();
+    if taken {
+        answers(&vendor, Some(OVER[0].0));
+        let (service, id) = (core.service(), pair.first.id.clone());
+        let taking = tokio::task::spawn_blocking(move || service.same_account(&id, None));
+        let taken = taking.await.unwrap();
+        assert!(taken.is_ok(), "the scene: the new folder was not taken");
+    }
+    some_looks().await;
+    let (folder, sign_in) = registered(&core, &pair);
+    assert_eq!(
+        folder != before,
+        taken,
+        "the scene: the folder that is stored"
+    );
+    let limits = (vendor.asked(), known(&core, &pair)["used"].clone());
+    let late = traced(&core, "changed_payer.late_answer");
+    let tries =
+        || traced(&core, "changed_payer.unanswered") + traced(&core, "changed_payer.late_answer");
+    let asked = (asked_who(&vendor) + vendor.asked(), tries());
+
+    renewal.0.open();
+    let mut told_late = false;
+    for _ in 0..40 {
+        told_late = traced(&core, "changed_payer.late_answer") > late;
+        if told_late {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    some_looks().await;
+    let stored = registered(&core, &pair);
+    assert_eq!(stored, (folder, sign_in), "the answer of the folder before");
+    let read = (vendor.asked(), known(&core, &pair)["used"].clone());
+    assert_eq!(read, limits, "limits were read for the folder before");
+    assert_eq!(queued(&core, &role), 1, "the letter was taken");
+    assert!(still_open(&core, &role), "the wait ended");
+    assert!(told_late, "the answer was not left as a late one");
+
+    later(&core, 2 * MINUTE);
+    if taken {
+        wait("the next question", || {
+            (asked_who(&vendor) + vendor.asked() > asked.0).then_some(())
+        })
+        .await;
+    } else {
+        // No client is started in a folder that adehq does not know.
+        wait("the next try", || (tries() > asked.1 + 1).then_some(())).await;
+        assert_eq!(queued(&core, &role), 1, "the letter was taken later");
+    }
+}
+
+/// The folder at the same path is another one, and adehq has not been told so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_named_before_the_folder_was_replaced_renews_nothing() {
+    a_plan_named_for_the_folder_before(false).await;
+}
+
+/// The same, and the person has already said that the new folder is this account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_named_before_another_folder_was_taken_renews_nothing() {
+    a_plan_named_for_the_folder_before(true).await;
 }
 
 /// Events: the sign-in expires, and another person signs in with a subscription that can charge extra.

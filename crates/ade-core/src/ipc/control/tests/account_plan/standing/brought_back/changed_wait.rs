@@ -392,7 +392,7 @@ async fn untouched(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
 }
 
 /// Lets whoever waits at the step go on, also where the case ends before it meant to.
-struct Parked(Arc<tests_hook::Gate>);
+pub(super) struct Parked(pub(super) Arc<tests_hook::Gate>);
 
 impl Drop for Parked {
     fn drop(&mut self) {
