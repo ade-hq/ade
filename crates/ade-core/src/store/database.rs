@@ -1973,7 +1973,8 @@ mod tests {
         let legacy = populated_profile_store(paths, 52);
         legacy
             .execute(
-                "UPDATE accounts SET kind = 'prepaid' WHERE id = 'original'",
+                "UPDATE accounts SET kind = 'prepaid', limit_ceiling_percent = NULL
+                 WHERE id = 'original'",
                 [],
             )
             .unwrap();
@@ -2014,7 +2015,8 @@ mod tests {
             store
                 .connection
                 .execute_batch(
-                    "UPDATE accounts SET kind = 'api_key' WHERE id = 'original';
+                    "UPDATE accounts SET kind = 'api_key', limit_ceiling_percent = NULL
+                         WHERE id = 'original';
                      INSERT INTO account_spending
                          (account_id, revision, enabled, limit_minor, period,
                           consent_actor, consent_at, consent_revision)
