@@ -1,0 +1,55 @@
+name: ADE-1211 Windows rename control
+on:
+  push:
+    branches: [real/ade-1211-windows-rename-control]
+permissions:
+  contents: read
+jobs:
+  control:
+    name: Compare a held and released rollout handle
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Rename the sessions parent with and without a live file handle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD^) -ne '175d86102946787b48fafd608967f2253b4016b5') { throw 'Unexpected base' }
+          $probe = Join-Path $env:RUNNER_TEMP 'ade-1211-rename-control'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          Set-Location $probe
+          @'
+          use std::{fs, os::windows::fs::OpenOptionsExt, path::Path};
+
+          fn main() {
+              let original = Path::new("adopted/sessions");
+              let sessions = Path::new("home/.codex/sessions");
+              let relative = "2026/12/18/rollout.jsonl";
+              let rollout = original.join(relative);
+              fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+              fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+              fs::write(&rollout, "test rollout").unwrap();
+              const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+              let handle = fs::OpenOptions::new()
+                  .read(true)
+                  .share_mode(SHARE_READ_AND_WRITE)
+                  .open(&rollout)
+                  .unwrap();
+              let held = fs::rename(original, sessions);
+              println!("Rename while a rollout handle denies delete sharing: {held:?}");
+              drop(handle);
+              assert_eq!(held.unwrap_err().raw_os_error(), Some(5));
+              fs::rename(original, sessions).unwrap();
+              assert_eq!(fs::read_to_string(sessions.join(relative)).unwrap(), "test rollout");
+              println!("Rename after closing the rollout handle: ok");
+          }
+          '@ | Set-Content -Path probe.rs -Encoding utf8
+          rustc --edition 2024 probe.rs -o probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
