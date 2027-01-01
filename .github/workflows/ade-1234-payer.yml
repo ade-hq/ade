@@ -1,0 +1,74 @@
+name: ADE-1234 payer proof
+
+on:
+  push:
+    branches: [real/ade-1234-payer]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    if: github.repository == 'ade-hq/ade'
+    name: ADE-1234 ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+      PROOF: ade7874cd47ec7b8d2a9a450925d25973d83db11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify payer proof revision
+        run: |
+          test "$(git rev-parse HEAD^)" = "$PROOF"
+          git diff --exit-code "$PROOF" HEAD -- . ':(exclude).github/workflows/ade-1234-payer.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public tree
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build page
+        run: bun run build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the six named cases once
+        run: |
+          mkdir -p artifacts/ade-1234
+          titles=(
+            'Waiting role Start from the roster keeps the picked account'
+            'Waiting role Start from the roster keeps the stale account'
+            'Waiting role Start from the palette keeps the picked account'
+            'Waiting role Start from the palette keeps the stale account'
+            'A single-agent start without a plan keeps the launch order shown in its form'
+            'A single-agent start without a plan keeps the picked account shown in its form'
+          )
+          printf -v filter '%s|' "${titles[@]}"
+          selection=(--project="$ENGINE" --grep="(${filter%|})$" ui/e2e/roster-start.spec.ts ui/e2e/start-account.spec.ts)
+          bash scripts/browser-e2e.sh --list --reporter=list "${selection[@]}" | tee artifacts/ade-1234/selected.log
+          grep -Fx 'Total: 6 tests in 2 files' artifacts/ade-1234/selected.log
+          for title in "${titles[@]}"; do
+            test "$(grep -Fc -- "› $title" artifacts/ade-1234/selected.log)" = 1
+          done
+          bash scripts/browser-e2e.sh --workers=1 --retries=0 --reporter=line --trace=retain-on-failure \
+            --output=artifacts/ade-1234/traces "${selection[@]}" |& tee artifacts/ade-1234/cases.log
+      - name: Upload payer proof receipts and traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1234-${{ matrix.engine }}
+          path: artifacts/ade-1234/
+          if-no-files-found: ignore
