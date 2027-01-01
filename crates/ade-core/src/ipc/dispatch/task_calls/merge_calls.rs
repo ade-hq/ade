@@ -1,6 +1,9 @@
+use std::time::{Duration, Instant};
+
 use super::{Caller, ReplyEffects, Service, Store, internal, object, receipts};
 use crate::{
     ipc::Fault,
+    meter::Meter,
     store::{Change, OperationTarget},
     supervisor::now,
     tasks::{self, TaskFault, chain, merge},
@@ -14,6 +17,8 @@ enum Mode<'a> {
 }
 
 impl Service {
+    /// A check and an approval say in the log where the check spent its time (logging.md 3.4),
+    /// also when the caller has stopped waiting for the answer.
     pub(super) fn dispatch_merge(
         &self,
         caller: &Caller,
@@ -21,6 +26,45 @@ impl Service {
         request: &Request,
         receipt: Option<receipts::Receipt>,
         effects: &mut ReplyEffects,
+    ) -> Result<JsonObject, TaskFault> {
+        let (op, members) = match request {
+            Request::MergeCheck(call) => ("merge.check", call.args.task_ids.len()),
+            Request::MergeApprove(call) => ("merge.approve", call.args.members.len()),
+            _ => return self.merge(caller, principal, request, receipt, effects, &mut 0),
+        };
+        let (meter, began, mut passes) = (Meter::start(), Instant::now(), 0);
+        let result = self.merge(caller, principal, request, receipt, effects, &mut passes);
+        if passes > 0 {
+            let parts = meter.parts();
+            let ms = |time: Duration| time.as_millis() as u64;
+            let code = result.as_ref().err();
+            let code = code.map(|fault| crate::log::wire(&fault.code));
+            tracing::info!(
+                op = %op,
+                members,
+                passes,
+                ms = ms(began.elapsed()),
+                ci_turn_ms = ms(parts.ci_turn),
+                github_ms = ms(parts.github),
+                github_calls = parts.github_calls,
+                git_ms = ms(parts.git),
+                git_calls = parts.git_calls,
+                code = code.map(tracing::field::display),
+                "merge check timed"
+            );
+        }
+        result
+    }
+
+    /// `passes` counts how often the check itself ran.
+    fn merge(
+        &self,
+        caller: &Caller,
+        principal: &Principal,
+        request: &Request,
+        receipt: Option<receipts::Receipt>,
+        effects: &mut ReplyEffects,
+        passes: &mut u32,
     ) -> Result<JsonObject, TaskFault> {
         let (op, project, mode) = match request {
             Request::MergeCheck(call) => ("merge.check", &call.args.project_id, Mode::Check),
@@ -95,7 +139,10 @@ impl Service {
             }
             drop(store);
             let observed = match mode {
-                Mode::Check | Mode::Approve(_) => Observation::Check(input.check(self)?),
+                Mode::Check | Mode::Approve(_) => {
+                    *passes += 1;
+                    Observation::Check(input.check(self)?)
+                }
                 Mode::Record(args) => {
                     Observation::Record(input.proof(self, args, approval.clone())?)
                 }

@@ -239,6 +239,7 @@ impl GitRunner {
     where
         F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     {
+        let _spent = crate::meter::Spent::on(crate::meter::Part::Git);
         let write = record.is_some();
         let deadline = Instant::now() + timeout;
         let started = self.spawn(cwd, args, &tag, write, mode);
