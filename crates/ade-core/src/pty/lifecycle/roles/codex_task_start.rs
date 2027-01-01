@@ -26,6 +26,11 @@ const PROOF_RETRIES: u8 = 2;
 const RELEASE_RETRIES: u8 = 30;
 const LIMIT_RETRIES: u8 = 3;
 const RELEASE_BACKGROUND_PAUSE: Duration = Duration::from_secs(30);
+/// Between looks of an order that waits for room and knows no reset. Each look asks Codex who is
+/// signed in, so it is rare.
+const ROOM_PAUSE: Duration = Duration::from_secs(15 * 60);
+/// How often a waiting order reads the store for a newer reading with room.
+const ROOM_READING_PAUSE: Duration = Duration::from_secs(30);
 
 pub(crate) async fn watch(service: Weak<Service>) {
     loop {
@@ -58,8 +63,52 @@ pub(in crate::pty) struct Runtime {
     proof_failures: u8,
     last_answered: Option<Vec<String>>,
     release_retry: Option<(ReleaseRetry, u8)>,
+    room_wait: Option<RoomWait>,
     #[cfg(test)]
     passes: usize,
+}
+
+/// The accounts whose newer reading with room ends the wait before its time.
+#[derive(Clone)]
+struct RoomWait {
+    accounts: Vec<String>,
+    since: i64,
+    next_read: Instant,
+}
+
+impl RoomWait {
+    fn of(cause: &Failure, account: Option<&str>) -> Self {
+        let mut accounts: Vec<String> = full_candidates(cause).map(str::to_owned).collect();
+        if accounts.is_empty() {
+            let named = cause.details.get("account_id").and_then(Value::as_str);
+            accounts.extend(named.or(account).map(str::to_owned));
+        }
+        Self {
+            accounts,
+            since: now(),
+            next_read: Instant::now() + ROOM_READING_PAUSE,
+        }
+    }
+
+    /// Whether one of the accounts was read after the refusal and the reading has room.
+    fn room_was_read(&self, service: &Service, store: &SharedStore) -> bool {
+        let db = store.lock().expect("store poisoned");
+        let at = now();
+        self.accounts.iter().any(|id| {
+            let Ok(Some(row)) = db.account(id) else {
+                return false;
+            };
+            let reading = row.account.limits.as_ref();
+            reading
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+                .is_some_and(|read| read > self.since)
+                && service.accounts.limits.start_verdict_at(
+                    reading,
+                    at,
+                    row.vendor_off(at).is_some(),
+                ) == crate::wire::accounts::LimitVerdict::Room
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -398,10 +447,16 @@ enum ReleaseRetry {
     WhileHeld,
     LimitReading,
     Brief,
+    /// The account has no room. The order waits for the known reset, or for the long pause.
+    UntilRoom(Option<Duration>),
 }
 
 impl ReleaseRetry {
     fn for_failure(cause: &Failure, account: Option<&str>) -> Option<Self> {
+        Self::for_failure_at(cause, account, now())
+    }
+
+    fn for_failure_at(cause: &Failure, account: Option<&str>, at: i64) -> Option<Self> {
         match cause.details.get("reason").and_then(Value::as_str) {
             Some(super::super::managed_plan::PAUSED | "account_held") => Some(Self::WhileHeld),
             Some("codex_hook_payment_changed" | "unknown_limit_offer_changed") => None,
@@ -410,6 +465,7 @@ impl ReleaseRetry {
             _ if cause.code == ErrorCode::NoAccount && has_unread_candidate(cause, account) => {
                 Some(Self::LimitReading)
             }
+            _ if without_room(cause) => Some(Self::UntilRoom(known_time(cause, at))),
             _ if cause.retryable => Some(Self::Brief),
             _ => None,
         }
@@ -425,6 +481,7 @@ impl ReleaseRetry {
             Self::WhileHeld => (RELEASE_BACKGROUND_PAUSE, false),
             Self::LimitReading => (RELEASE_BACKGROUND_PAUSE, failures >= LIMIT_RETRIES),
             Self::Brief => (RETRY_PAUSE, failures >= RELEASE_RETRIES),
+            Self::UntilRoom(known) => (known.unwrap_or(ROOM_PAUSE), false),
         };
         order.next_attempt = Some(at + pause);
         lasting
@@ -440,6 +497,47 @@ fn unread_limit(reason: &str) -> bool {
             | "share_unknown"
             | "overflow_maximum_unknown"
     )
+}
+
+/// The account is full: at the start bound, at the project's threshold or at the vendor's limit.
+fn full(reason: &str) -> bool {
+    matches!(
+        reason,
+        "no_room" | "project_threshold_reached" | "vendor_limit_reached"
+    )
+}
+
+/// The accounts that a plan's refusal names as full and as nothing else.
+fn full_candidates(cause: &Failure) -> impl Iterator<Item = &str> {
+    let rows = cause.details.get("candidates").and_then(Value::as_array);
+    rows.into_iter().flatten().filter_map(|row| {
+        let reasons = row["reasons"].as_array()?;
+        (!reasons.is_empty()
+            && reasons
+                .iter()
+                .all(|reason| reason.as_str().is_some_and(full)))
+        .then(|| row["account_id"].as_str())
+        .flatten()
+    })
+}
+
+/// The refusal is that the named account is full, or that the plan has no other reason against an
+/// account than that it is full. Room comes back by itself, so the order waits.
+fn without_room(cause: &Failure) -> bool {
+    let reason = cause.details.get("reason").and_then(Value::as_str);
+    reason.is_some_and(full)
+        || (cause.code == ErrorCode::NoAccount && full_candidates(cause).next().is_some())
+}
+
+/// How long until the time that the refusal names, when it names one that has not passed.
+fn known_time(cause: &Failure, at: i64) -> Option<Duration> {
+    ["retry_at", "resets_at"]
+        .iter()
+        .filter_map(|key| cause.details.get(*key).and_then(Value::as_str))
+        .filter_map(parse_limit_timestamp)
+        .filter_map(|time| u64::try_from(time.saturating_sub(at)).ok())
+        .find(|wait| *wait > 0)
+        .map(Duration::from_millis)
 }
 
 fn has_unread_candidate(cause: &Failure, account: Option<&str>) -> bool {
@@ -675,8 +773,26 @@ impl Manager {
             .expect("Codex starts poisoned");
         let order = runtime.entry(op.clone()).or_default();
         if order.next_attempt.is_some_and(|at| at > Instant::now()) {
-            return Ok(());
+            // An order that waits for room looks sooner only when a newer reading shows room.
+            let Some(room) = order
+                .room_wait
+                .as_mut()
+                .filter(|room| room.next_read <= Instant::now())
+            else {
+                return Ok(());
+            };
+            room.next_read = Instant::now() + ROOM_READING_PAUSE;
+            let room = room.clone();
+            drop(runtime);
+            if !room.room_was_read(service, store) {
+                return Ok(());
+            }
+            runtime = self
+                .codex_task_orders
+                .lock()
+                .expect("Codex starts poisoned");
         }
+        let order = runtime.entry(op.clone()).or_default();
         #[cfg(test)]
         {
             order.passes += 1;
@@ -959,6 +1075,8 @@ impl Manager {
                             .lock()
                             .expect("Codex starts poisoned");
                         let order = runtime.entry(start.op_id.clone()).or_default();
+                        order.room_wait = matches!(retry, ReleaseRetry::UntilRoom(_))
+                            .then(|| RoomWait::of(&cause, start.account_id.as_deref()));
                         retry.next(order, Instant::now())
                     });
                 (cause, lasting)
@@ -1295,5 +1413,74 @@ mod retry_tests {
             assert_eq!(ReleaseRetry::Brief.next(&mut order, tick), pass == 29);
             assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(2)));
         }
+    }
+
+    fn refusal(code: ErrorCode, retryable: bool, details: Value) -> Failure {
+        error(code, "refused", retryable, details)
+    }
+
+    #[test]
+    fn an_order_without_room_waits_for_the_known_time_and_is_never_counted_out() {
+        let mut order = Runtime::default();
+        let at = Instant::now();
+        let known = Duration::from_secs(5 * 60 * 60);
+        for pass in 0..300 {
+            let tick = at + Duration::from_secs(pass);
+            assert!(!ReleaseRetry::UntilRoom(Some(known)).next(&mut order, tick));
+            assert_eq!(order.next_attempt, Some(tick + known));
+            assert!(!ReleaseRetry::UntilRoom(None).next(&mut order, tick));
+            assert_eq!(order.next_attempt, Some(tick + Duration::from_secs(900)));
+        }
+    }
+
+    #[test]
+    fn only_a_refusal_for_room_waits_for_the_reset() {
+        let at = 1_800_000_000_000;
+        let reset = crate::supervisor::timestamp(at + 3_600_000);
+        let hour = Some(ReleaseRetry::UntilRoom(Some(Duration::from_secs(3_600))));
+        let plan = |reasons: Value, retry_at: Value| {
+            refusal(
+                ErrorCode::NoAccount,
+                true,
+                json!({"reason":"no_eligible_option", "retry_at":retry_at,
+                    "candidates":[{"account_id":"a", "reasons":reasons}]}),
+            )
+        };
+        let waits = |cause: &Failure| ReleaseRetry::for_failure_at(cause, Some("a"), at);
+
+        assert!(waits(&plan(json!(["no_room"]), json!(reset))) == hour);
+        assert!(waits(&plan(json!(["project_threshold_reached"]), json!(reset))) == hour);
+        let named = refusal(
+            ErrorCode::NoAccount,
+            false,
+            json!({"reason":"vendor_limit_reached", "account_id":"a", "resets_at":reset}),
+        );
+        assert!(waits(&named) == hour);
+        // No time, or one that has passed: the long pause.
+        let unknown = Some(ReleaseRetry::UntilRoom(None));
+        assert!(waits(&plan(json!(["no_room"]), Value::Null)) == unknown);
+        let past = json!(crate::supervisor::timestamp(at - 1));
+        assert!(waits(&plan(json!(["no_room"]), past)) == unknown);
+
+        // Anything else keeps the road it had.
+        assert!(
+            waits(&plan(json!(["no_room", "metered"]), json!(reset))) == Some(ReleaseRetry::Brief)
+        );
+        assert!(
+            waits(&plan(json!(["limits_unknown"]), json!(reset)))
+                == Some(ReleaseRetry::LimitReading)
+        );
+        let payer = refusal(
+            ErrorCode::Conflict,
+            false,
+            json!({"reason":"codex_hook_payment_changed", "account_id":"a"}),
+        );
+        assert!(waits(&payer).is_none());
+        let unusable = refusal(
+            ErrorCode::NoAccount,
+            false,
+            json!({"reason":"billing_unverified", "account_id":"a"}),
+        );
+        assert!(waits(&unusable).is_none());
     }
 }

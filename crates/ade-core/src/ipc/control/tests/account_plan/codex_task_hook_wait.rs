@@ -976,7 +976,7 @@ async fn a_used_up_limit_leaves_the_owners_held_start_and_its_refusal_visible() 
     let blocker = wait_blocker(&core, op, "vendor_limit_reached").await;
     assert!(blocker["details"]["resets_at"].is_string(), "{blocker}");
     let starts = held_starts(&mut owner).await;
-    assert_eq!(starts[0]["state"], "reorder");
+    assert_eq!(starts[0]["state"], "waiting");
     assert_eq!(starts[0]["blocker"], blocker);
     assert_eq!(task_assignments(&mut owner, &task).await, before);
     assert_no_child_task(launches.try_iter());
