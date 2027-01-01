@@ -73,7 +73,7 @@ impl Input {
             } => {
                 let (record, admitted) = {
                     let store = lock(context.store)?;
-                    let record = store
+                    let mut record = store
                         .creation(creation_id)
                         .map_err(store_error)?
                         .filter(|record| record.dismissed_at.is_none())
@@ -85,6 +85,16 @@ impl Input {
                             )
                         })?;
                     let admitted = admitted_starts(&store, &record)?;
+                    // A saved role that the person removed or started is asked nothing.
+                    let now: Vec<String> = (record.plan.roles.iter())
+                        .filter(|role| role.start == CreateStart::Now)
+                        .map(|role| role.key.clone())
+                        .collect();
+                    for key in &now {
+                        store
+                            .settle_unneeded_start(&mut record, key)
+                            .map_err(store_error)?;
+                    }
                     (record, admitted)
                 };
                 Self::continuing(
@@ -170,11 +180,13 @@ impl Input {
     }
 }
 
-/// Whether the start of role `key` happened: the journal says it is done, or a generation exists
-/// for its child operation. `entered` alone is not enough, and a refusal before admission leaves
-/// no generation, so such a start is made again on the approved account (projects.md 7.2).
+/// Whether no start of role `key` is to be made: the journal says it is done or its role removed,
+/// or a generation exists for its child operation. `entered` alone is not enough, and a refusal
+/// before admission leaves no generation, so such a start is made again on the approved account
+/// (projects.md 7.2).
 fn started(record: &CreationRecord, admitted: &BTreeSet<String>, key: &str) -> bool {
-    record.steps.done(&format!("start:{key}")) || admitted.contains(key)
+    let substep = format!("start:{key}");
+    record.steps.done(&substep) || record.steps.removed.contains(&substep) || admitted.contains(key)
 }
 
 fn admitted_starts(store: &Store, record: &CreationRecord) -> Result<BTreeSet<String>, Error> {
@@ -189,7 +201,7 @@ fn admitted_starts(store: &Store, record: &CreationRecord) -> Result<BTreeSet<St
     Ok(keys)
 }
 
-fn invalid(pointer: &str, reason: &str) -> Error {
+pub(super) fn invalid(pointer: &str, reason: &str) -> Error {
     error(
         "invalid_argument",
         "Invalid project argument",
@@ -1306,7 +1318,11 @@ fn writes(
             Some(&role.key),
         );
     }
-    for role in roles.iter().filter(|role| role.start == CreateStart::Now) {
+    for role in roles.iter().filter(|role| {
+        let substep = format!("start:{}", role.key);
+        role.start == CreateStart::Now
+            && !journal.is_some_and(|journal| journal.removed.contains(&substep))
+    }) {
         push(
             CreationStepName::Start,
             PlanWriteKind::Start,

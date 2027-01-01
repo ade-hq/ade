@@ -159,6 +159,8 @@ struct StartAttempt {
     codex_history: Option<CodexHistory>,
     press: Option<order::PersonsPress>,
     held: Option<codex_task_start::Retry>,
+    /// A creation's start: the id of the role it saved.
+    saved_role: Option<String>,
 }
 
 pub(in crate::pty::lifecycle) struct CodexHistory {
@@ -1753,9 +1755,26 @@ impl Manager {
         args: &StartArgs,
         named: bool,
     ) -> Result<JsonObject> {
+        self.start_saved_role(service, store, receipt, args, named, None)
+    }
+
+    /// With `saved_role`, the start of the role a creation saved: that role for its first launch,
+    /// or nothing. It never makes another role under the key.
+    pub(crate) fn start_saved_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        args: &StartArgs,
+        named: bool,
+        saved_role: Option<&str>,
+    ) -> Result<JsonObject> {
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let caller = crate::ipc::Caller::Owner;
-        let mut attempt = StartAttempt::default();
+        let mut attempt = StartAttempt {
+            saved_role: saved_role.map(str::to_owned),
+            ..StartAttempt::default()
+        };
         self.start_role_choosing(
             service,
             store,
@@ -2373,6 +2392,7 @@ impl Manager {
             .as_ref()
             .is_some_and(codex_task_start::Retry::staged);
         let held_retry = attempt.held.clone();
+        let saved_id = attempt.saved_role.clone();
         let mut read = || -> Result<StartRead> {
             let scan = args.resume_from_session.as_ref().map(|request| {
                 adoption::Scan::read(
@@ -2406,6 +2426,23 @@ impl Manager {
                 .iter()
                 .find(|role| role.removed_at.is_none() && role.key == args.role.key)
                 .cloned();
+            // A removal takes the same project role lock, so the last read holds until the launch.
+            if let Some(saved) = &saved_id {
+                let unlaunched = match existing.as_ref().filter(|role| role.id == *saved) {
+                    Some(role) if role.terminal_id.is_some() => {
+                        role_terminal(&store, role)?.generation == 0
+                    }
+                    found => found.is_some(),
+                };
+                if !unlaunched {
+                    return Err(error(
+                        ErrorCode::Conflict,
+                        "The saved role no longer waits for its first start",
+                        false,
+                        json!({}),
+                    ));
+                }
+            }
             let started_by = crate::ipc::control::grants::started_by(principal);
             if started_by != crate::wire::control::ControlStartedBy::Owner
                 && !ApprovalRequest::for_receipt(&receipt.request, approval_id).outside()
@@ -4914,6 +4951,10 @@ impl Manager {
         } else {
             changes.push(Change::RemoveWaitingRole { role: id, by, at });
         }
+        let creation = store
+            .creation_offering_retry(&role.project_id, (id, true), at)
+            .map_err(store_failure)?;
+        changes.extend(creation.as_ref().map(Change::PutCreation));
         if let Some((receipt, progress, result)) = receipt {
             settle(
                 store,
@@ -4924,6 +4965,9 @@ impl Manager {
             )?;
         } else {
             store.apply(&changes).map_err(store_failure)?;
+        }
+        if let Some(record) = &creation {
+            crate::projects::create::publish_updated(service, record);
         }
         let publish_role = || {
             service.hub.publish(
@@ -5363,10 +5407,16 @@ impl Manager {
             {
                 role.worktree_id = None;
             }
+            // A creation that failed at this role's refused start offers Retry once it runs.
+            let writing = (role.id.as_str(), false);
+            let creation = store
+                .creation_offering_retry(&role.project_id, writing, row.updated_at)
+                .map_err(store_failure)?;
             let mut changes = vec![
                 Change::PutTerminal(&row),
                 Change::PutGeneration(&generation),
             ];
+            changes.extend(creation.as_ref().map(Change::PutCreation));
             let saved_role = move_preferences.map(|(model, effort)| AdapterRole {
                 refused_starts: Vec::new(),
                 model,
@@ -5626,6 +5676,9 @@ impl Manager {
             }
             if let Some(checked) = &checked {
                 service.approvals.consume(service, checked);
+            }
+            if let Some(record) = &creation {
+                crate::projects::create::publish_updated(service, record);
             }
             crate::tasks::publish(service, &store, since);
             let view = self.load_view(service, &store, row.clone())?;
@@ -7847,6 +7900,156 @@ mod tests {
         assert_eq!(
             other.binding.session.verification,
             AdapterVerification::Unverified
+        );
+    }
+
+    /// A creation's start can follow the removal of its saved role (ADE-1191): it is refused with
+    /// no role under the key, and with the person's own role there.
+    #[test]
+    fn a_creations_start_of_a_removed_role_makes_no_role_and_leaves_the_persons() {
+        use ade_platform::fake::{FakeConfig, platform};
+
+        use crate::{store::OperationRequest, wire::common::AuthScheme};
+
+        const PROJECT: &str = "019c0000-0000-7000-8000-0000000000e1";
+        const SAVED: &str = "019c0000-0000-7000-8000-0000000000e2";
+        const OWN: &str = "019c0000-0000-7000-8000-0000000000e3";
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let path = root.path().canonicalize().unwrap().join("project");
+        let git = path.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let paths = platform.paths.as_ref();
+        let project = ProjectRecord {
+            id: PROJECT.into(),
+            key: "project".into(),
+            name: "project".into(),
+            path: path.to_string_lossy().into_owned(),
+            canonical_path: paths.canonicalize(&path).unwrap(),
+            file_id: paths.file_id(&path).unwrap(),
+            common_dir: paths.canonicalize(&git).unwrap(),
+            common_dir_file_id: paths.file_id(&git).unwrap(),
+            default_branch: Some("main".into()),
+            state: crate::wire::projects::ProjectState::Ok,
+            origin: ProjectOrigin::Local,
+            added_at: 1,
+            updated_at: 1,
+            removed_at: None,
+        };
+        let role = |id: &str| -> AdapterRole {
+            serde_json::from_value(json!({
+                "id": id,
+                "project_id": PROJECT,
+                "key": "pm",
+                "title": "PM",
+                "client": "claude_code",
+                "history": [],
+                "state": "never_started",
+                "created_at": "2026-12-11T10:00:00.000Z",
+                "updated_at": "2026-12-11T10:00:00.000Z"
+            }))
+            .unwrap()
+        };
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Arc::new(Mutex::new(
+            Store::open(platform.paths.as_ref(), &guard).unwrap(),
+        ));
+        store
+            .lock()
+            .unwrap()
+            .apply(&[
+                Change::PutProject(&project),
+                Change::SetAgentMode {
+                    project: PROJECT,
+                    mode: AdapterAgentMode::Team,
+                },
+                Change::PutWaitingRole {
+                    role: &role(SAVED),
+                    standing: None,
+                    first_prompt: Some("The saved brief."),
+                    at: 1,
+                },
+                Change::RemoveWaitingRole {
+                    role: SAVED,
+                    by: None,
+                    at: 2,
+                },
+            ])
+            .unwrap();
+        let projects = platform.paths.canonicalize(root.path()).unwrap();
+        let service = Arc::new(
+            Service::new(
+                platform,
+                guard,
+                projects,
+                crate::ipc::default_limits(),
+                Manager::new(4096, 10, Duration::from_secs(1)),
+            )
+            .unwrap(),
+        );
+        *service.store.write().unwrap() = Some(store.clone());
+        let args: StartArgs = serde_json::from_value(json!({
+            "project_id": PROJECT,
+            "role": {"key": "pm", "title": "PM"},
+            "client": "claude_code",
+            "account_id": "019c0000-0000-7000-8000-0000000000e4",
+            "prompt": "The saved brief."
+        }))
+        .unwrap();
+        let refused = || {
+            let roles = || store.lock().unwrap().roles(Some(PROJECT), true).unwrap();
+            let before = roles();
+            let receipt = Receipt {
+                request: OperationRequest {
+                    op: "agent.start".into(),
+                    op_id: Uuid::now_v7(),
+                    args_hash: [0; 32],
+                    target: None,
+                    scope: Default::default(),
+                    principal: Principal {
+                        kind: PrincipalKind::Owner,
+                        via: AuthScheme::Peer,
+                        role_id: None,
+                        project_id: None,
+                        generation: None,
+                        device_id: None,
+                        set: None,
+                        session: None,
+                    },
+                    core_instance: service.status_data().core.instance_id,
+                },
+            };
+            let cause = service
+                .pty
+                .start_saved_role(&service, &store, &receipt, &args, false, Some(SAVED))
+                .unwrap_err();
+            assert_eq!(cause.code, ErrorCode::Conflict, "{cause:?}");
+            assert_eq!(
+                cause.message,
+                "The saved role no longer waits for its first start"
+            );
+            assert!(!cause.admitted);
+            assert_eq!(roles(), before);
+        };
+
+        // No role under the key: none is made.
+        refused();
+
+        // The person's own role under the key stays as it is, with its brief.
+        store
+            .lock()
+            .unwrap()
+            .apply(&[Change::PutWaitingRole {
+                role: &role(OWN),
+                standing: None,
+                first_prompt: Some("The person's brief."),
+                at: 3,
+            }])
+            .unwrap();
+        refused();
+        assert_eq!(
+            store.lock().unwrap().first_prompt(OWN).unwrap().as_deref(),
+            Some("The person's brief.")
         );
     }
 }

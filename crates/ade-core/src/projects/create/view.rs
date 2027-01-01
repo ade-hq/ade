@@ -92,6 +92,7 @@ fn substeps(record: &CreationRecord, step: CreationStepName) -> Vec<(String, Opt
             .iter()
             .filter(|role| role.start == CreateStart::Now)
             .map(|role| (format!("start:{}", role.key), Some(role.key.clone())))
+            .filter(|(substep, _)| !record.steps.removed.contains(substep))
             .collect(),
     }
 }

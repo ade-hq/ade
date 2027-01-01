@@ -413,7 +413,16 @@ impl<'a, 'c> Run<'a, 'c> {
                     refusal.admitted = false;
                     return Err(refusal);
                 }
-                Input::continuing(fresh, None, BTreeSet::new())?;
+                let read = Input::continuing(fresh, None, BTreeSet::new())?;
+                // The person can have removed or started the saved role since the plan: its choice
+                // is then refused as the plan refuses it, before the admission writes anything.
+                if let (Kind::Choose(key), Some(mut current)) = (kind, read.record)
+                    && guard
+                        .settle_unneeded_start(&mut current, key)
+                        .map_err(store_error)?
+                {
+                    return Err(plan::invalid("/choose/key", "no_such_start"));
+                }
             }
             let admitted = Receipt {
                 request: request.clone(),
@@ -1215,7 +1224,11 @@ impl<'a, 'c> Run<'a, 'c> {
             .filter(|role| role.start == CreateStart::Now)
         {
             let substep = format!("start:{}", wanted.key);
-            if self.record.steps.done(&substep) {
+            if self.record.steps.done(&substep) || self.record.steps.removed.contains(&substep) {
+                continue;
+            }
+            // Removal comes before the child's generation: a removed role gets no Restart.
+            if self.settle_unneeded(&wanted.key, step)? {
                 continue;
             }
             // A start counts as made when a generation exists for its child, whatever the receipt
@@ -1226,6 +1239,13 @@ impl<'a, 'c> Run<'a, 'c> {
             {
                 continue;
             }
+            let saved = self
+                .record
+                .steps
+                .roles
+                .get(&wanted.key)
+                .cloned()
+                .ok_or_else(|| broken(internal("The creation saved no role for a start")))?;
             let (child, stored) = self.child(&substep, step)?;
             if stored.is_some() {
                 self.done(&substep, step)?;
@@ -1274,19 +1294,37 @@ impl<'a, 'c> Run<'a, 'c> {
             self.persist(step, &[])?;
             // The plan of the creation names an account for every start; only the wizard's own
             // field is the person's choice.
-            let started = self.service.pty.start_role(
+            let started = self.service.pty.start_saved_role(
                 self.service,
                 self.store,
                 &Receipt { request },
                 &start,
                 wanted.account_id.is_some(),
+                Some(&saved),
             );
             if let Err(failure) = started {
+                // The person can have removed or started the saved role since the look.
+                if self.settle_unneeded(&wanted.key, step)? {
+                    continue;
+                }
                 return Err(Self::failed(step, plain(failure)));
             }
             self.done(&substep, step)?;
         }
         Ok(())
+    }
+
+    /// A saved role that the person removed or started gets no start from this creation.
+    fn settle_unneeded(&mut self, key: &str, step: CreationStepName) -> Outcome<bool> {
+        let settled = lock(self.store)
+            .map_err(broken)?
+            .settle_unneeded_start(&mut self.record, key)
+            .map_err(store_error)
+            .map_err(broken)?;
+        if settled {
+            self.persist(step, &[])?;
+        }
+        Ok(settled)
     }
 
     /// The evidence that a start was made (projects.md 7.2): the generation its admission recorded.
@@ -1464,6 +1502,8 @@ impl<'a, 'c> Run<'a, 'c> {
                 // that reads its state: a cancel that committed first wins (projects.md 7.4), and
                 // a creation another transaction already ended is left as it is.
                 let mut guard = lock(self.store)?;
+                // The role can be removed or started between the refused start and this write.
+                guard.offer_retry(&mut failed, None).map_err(store_error)?;
                 let state = guard
                     .creation(&self.record.id)
                     .map_err(store_error)?
