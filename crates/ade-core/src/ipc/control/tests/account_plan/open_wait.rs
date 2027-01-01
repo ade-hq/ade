@@ -320,10 +320,14 @@ async fn brought_back(core: &mut Core, peer: Client) -> (Launch, Option<String>)
 }
 
 fn record_claude_user_entry(launch: &Launch, text: &str) {
-    use std::io::Write as _;
-
     let row = json!({"type":"user","timestamp":timestamp(now()),"sessionId":launch.session,
         "uuid":Uuid::now_v7(),"message":{"role":"user","content":text}});
+    append_claude_transcript_entry(launch, &row);
+}
+
+fn append_claude_transcript_entry(launch: &Launch, row: &Value) {
+    use std::io::Write as _;
+
     let mut record = fs::OpenOptions::new()
         .append(true)
         .open(transcript(launch))
