@@ -30,8 +30,6 @@ ade-core --test conformance: accounts_registry::catalogue_sources::an_unusable_c
 ade-core --test conformance: accounts_registry::detect_offers_homes_with_a_sign_in_found_by_the_scan_and_leaves_them_untouched
 ade-core --test conformance: accounts_registry::detect_reuses_the_last_scan_until_a_rescan_is_asked_for
 ade-core --test conformance: accounts_registry::rulesync_can_use_an_xdg_neighbor_but_cannot_use_an_opencode_client_directory
-ade-core --test homes_engine: an_adopted_home_keeps_the_one_server_handed_over_and_reports_the_other
-ade-core --test homes_engine: the_adopted_manifest_records_live_hashes_of_the_handed_over_targets
 ade-core --test project_create: a_continue_under_the_owners_git_environment_makes_no_second_commit
 ade-core --test project_create: an_owners_git_settings_never_reach_the_first_commit
 ade-core --test qwen_adapter: launch_passes_the_session_id_and_adds_hooks_after_the_owners
