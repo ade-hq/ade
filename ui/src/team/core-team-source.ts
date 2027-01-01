@@ -870,18 +870,20 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
   }
 
   /**
-   * A step changed somewhere in the project. An open task without a step of
-   * its own counts by another's, and no `task.updated` comes for it
-   * (tasks.md 7.4): what was asked of it before is old. One that a page shows
-   * is read again with its merge conditions. One that is only kept is not,
-   * since a merge check can cost a dozen calls to GitHub: it is read when a
-   * page shows it again.
+   * A step changed somewhere in the project, and `task.updated` comes only
+   * for a task whose own step it was (tasks.md 7.4). An open task without a
+   * step of its own counts by another's; one with its own Draft or Fast
+   * still takes the checks of the branch it goes to, and its merge check
+   * covers the stack below it. So what was asked of any open task before is
+   * old. One that a page shows is read again with its merge conditions. One
+   * that is only kept is not, since a merge check can cost a dozen calls to
+   * GitHub: it is read when a page shows it again. For the task whose own
+   * step changed the pacer joins this read with the one of its own event.
    */
   function stepsChanged(feed: Feed) {
     for (const id of feed.opened) {
       const held = feed.byId.get(id);
       if (!held || held.state !== "open") continue;
-      if (held.strictness?.source === "task") continue;
       changed(feed, id);
       if (feed.shown.has(held.key)) refreshDetail(feed, id);
       else feed.stale.add(id);
