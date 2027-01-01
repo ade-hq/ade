@@ -181,6 +181,20 @@ impl Core {
         contents: &str,
         claude_managed_settings: Option<&str>,
     ) -> Self {
+        Self::start_fixture_with_platform(
+            containment,
+            contents,
+            claude_managed_settings,
+            |_, _, _| {},
+        )
+    }
+
+    fn start_fixture_with_platform(
+        containment: FakeContainment,
+        contents: &str,
+        claude_managed_settings: Option<&str>,
+        configure: impl FnOnce(&mut Platform, &FakeHandle, &Path),
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let program_files = claude_managed_settings.map(|settings| {
@@ -327,6 +341,8 @@ impl Core {
                 }
             }),
         );
+        let mut platform = platform;
+        configure(&mut platform, &machine, &bin);
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
