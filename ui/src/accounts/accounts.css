@@ -570,6 +570,12 @@
   font-size: var(--text-md);
 }
 
+/* The field asks for its browser's own width, and an automatic column would take it past the
+   account's card on a phone. */
+.accounts-form:has(> label > input[type="password"]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .accounts-form > label:has(> input[type="password"]) {
   display: flex;
   align-items: center;
