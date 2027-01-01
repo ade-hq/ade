@@ -1260,7 +1260,7 @@ async fn a_task_waits_for_the_yes_to_a_copy_and_goes_out_soon_after_it() {
     queued.waits_stopped().await;
 
     // The person's yes, as the waiting screen saves it: the accounts that the plan offers for a
-    // copy go back as they were read, and the plan itself is left out.
+    // copy go back as they were read, and no plan goes with them.
     let scene = &queued.scene;
     let features: Vec<_> = (FEATURES.iter().copied())
         .chain(["account_plan", "claude_copy_approval"])
@@ -1283,6 +1283,7 @@ async fn a_task_waits_for_the_yes_to_a_copy_and_goes_out_soon_after_it() {
     let yes = json!({
         "project_id": scene.pair.project,
         "revision": saved["revision"],
+        "plan": null,
         "claude_copy_accounts": eligible,
     });
     ok(&editor.req("account.plan.set", yes).await);
