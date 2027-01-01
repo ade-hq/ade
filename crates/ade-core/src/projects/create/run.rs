@@ -413,7 +413,16 @@ impl<'a, 'c> Run<'a, 'c> {
                     refusal.admitted = false;
                     return Err(refusal);
                 }
-                Input::continuing(fresh, None, BTreeSet::new())?;
+                let read = Input::continuing(fresh, None, BTreeSet::new())?;
+                // The person can have removed or started the saved role since the plan: its choice
+                // is then refused as the plan refuses it, before the admission writes anything.
+                if let (Kind::Choose(key), Some(mut current)) = (kind, read.record)
+                    && guard
+                        .settle_unneeded_start(&mut current, key)
+                        .map_err(store_error)?
+                {
+                    return Err(plan::invalid("/choose/key", "no_such_start"));
+                }
             }
             let admitted = Receipt {
                 request: request.clone(),

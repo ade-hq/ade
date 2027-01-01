@@ -201,7 +201,7 @@ fn admitted_starts(store: &Store, record: &CreationRecord) -> Result<BTreeSet<St
     Ok(keys)
 }
 
-fn invalid(pointer: &str, reason: &str) -> Error {
+pub(super) fn invalid(pointer: &str, reason: &str) -> Error {
     error(
         "invalid_argument",
         "Invalid project argument",

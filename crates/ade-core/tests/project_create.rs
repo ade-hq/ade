@@ -3899,3 +3899,97 @@ fn removing_the_role_of_a_failed_spawn_offers_retry_and_no_role_is_made() {
     assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
     assert_eq!(core.launches(), 0);
 }
+
+#[test]
+fn a_choice_waiting_for_admission_writes_nothing_for_a_role_the_person_started_or_removed() {
+    for (key, remove) in [("choice-started", false), ("choice-removed", true)] {
+        let Some((mut core, pause)) = start_pausing(&["before_admit"]) else {
+            return;
+        };
+        let (id, first, _) = failed_at_start(&mut core, pause.path(), key);
+        let second = core.account("Second");
+        let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+        let roles = core.roles(&project);
+        let pm = roles.iter().find(|role| role["key"] == "pm").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let planned = core.call(
+            "project.plan",
+            json!({"continue": id, "choose": {"key": "pm", "account_id": second}}),
+        );
+        assert_eq!(planned["ok"], true, "{planned}");
+        let hash = planned["result"]["plan_hash"].as_str().unwrap().to_owned();
+        let mut chooser = core.another();
+        let choose =
+            json!({"creation_id": id, "key": "pm", "account_id": second, "plan_hash": hash});
+        let choice = thread::spawn(move || {
+            chooser.call(
+                "project.create_choose_account",
+                choose,
+                Some(Uuid::now_v7()),
+            )
+        });
+        core.until("the choice to wait for its admission", |_| {
+            pause.path().join("before_admit.reached").exists()
+        });
+
+        // The person acts on the saved role between the plan and the admission.
+        core.sign_in(&first);
+        if remove {
+            let removed = core.mutate("role.remove", json!({"role_id": pm}));
+            assert_eq!(removed["ok"], true, "{removed}");
+        } else {
+            let started = core.mutate(
+                "agent.start",
+                json!({
+                    "project_id": project, "role": {"key": "pm", "title": "pm"},
+                    "client": "claude_code", "account_id": first
+                }),
+            );
+            assert_eq!(started["ok"], true, "{started}");
+            assert_eq!(started["result"]["role"]["id"], pm.as_str());
+            until_launches(&mut core, 1);
+        }
+        // The creation with its journal, the payer and the role, as the person's action left them.
+        let written = |core: &Core| {
+            let creation: (String, String, String, i64) = core
+                .database()
+                .query_row(
+                    "SELECT op_id, steps, failure, updated_at FROM project_creations WHERE id = ?1",
+                    [&id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            (creation, core.role_account(&pm), saved_roles(core, "pm"))
+        };
+        let before = written(&core);
+        assert_eq!(before.1, (!remove).then(|| first.clone()), "{key}");
+
+        fs::write(pause.path().join("before_admit.go"), b"").unwrap();
+        let refused = choice.join().unwrap();
+        assert_eq!(error_code(&refused), "invalid_argument", "{refused}");
+        assert_eq!(refused["error"]["details"]["pointer"], "/choose/key");
+        assert_eq!(refused["error"]["details"]["reason"], "no_such_start");
+        assert_eq!(refused["error"]["admitted"], false);
+        assert_eq!(written(&core), before, "{key}");
+
+        let failed = core.creation(&id).unwrap();
+        assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+        let response = core.continue_creation(&id);
+        assert_eq!(response["ok"], true, "{response}");
+        let done = &response["result"]["creation"];
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(core.role_account(&pm), before.1, "{key}");
+        assert_eq!(saved_roles(&core, "pm"), [(pm.clone(), remove, None)]);
+        if remove {
+            assert!(start_items(done).is_empty(), "{done}");
+            assert!(launched_roles(&core).is_empty());
+            assert_eq!(core.launches(), 0);
+        } else {
+            assert_eq!(start_items(done), [("pm".to_owned(), "started".to_owned())]);
+            assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
+            assert_eq!(core.launches(), 1);
+        }
+    }
+}
