@@ -38,6 +38,8 @@ export type AttachmentInsert = (
   writing: () => void,
 ) => Promise<boolean>;
 
+export type AttachmentPaste = (files: File[]) => boolean;
+
 type Receipt = Extract<Result<"attachment.put">, { file_id: string }>;
 type Target = { project: string; terminal: string; generation: number };
 type Published = {
@@ -196,6 +198,7 @@ export function OwnerAttachments(props: {
   client?: CoreClient;
   active: boolean;
   insert?: AttachmentInsert;
+  onPasteReady?: (paste: AttachmentPaste) => () => void;
   /** The window's header row takes the button; a phone keeps it in the strip. */
   buttonHost?: HTMLElement;
   /** Where a file dragged onto the window is dropped for this terminal. */
@@ -340,6 +343,7 @@ export function OwnerAttachments(props: {
         const { removed, writing } = item.current();
         if (!removed && !writing) item.update({ notice: "restarted" });
       }
+      settle(current);
       if (current.upload) void cancel(current.upload);
     }
   }
@@ -413,19 +417,42 @@ export function OwnerAttachments(props: {
     input.click();
   }
 
-  async function selected(input: HTMLInputElement) {
+  const stopPaste = props.onPasteReady?.(pastePictures);
+  if (stopPaste) onCleanup(stopPaste);
+
+  function pastePictures(pictures: File[]): boolean {
+    const current = target();
+    const client = permitted();
+    if (!current || !client || !props.insert) return false;
+    // A busy panel owns the paste too. Its existing rows explain the refusal.
+    if (!canChoose(panel.current(), (item) => item.current())) return true;
+    choosing = undefined;
+    setMenu(false);
+    panel.update({ feedback: undefined });
+    selectedFiles(
+      { target: current, client, phone: phone(), stayed: true },
+      pictures,
+    );
+    return true;
+  }
+
+  function selected(input: HTMLInputElement) {
     const chosen = choosing;
     choosing = undefined;
-    const selectedFiles = Array.from(input.files ?? []);
+    const files = Array.from(input.files ?? []);
     input.value = "";
-    if (!chosen || selectedFiles.length === 0) return;
-    if (selectedFiles.length > 8) {
+    if (chosen) selectedFiles(chosen, files);
+  }
+
+  function selectedFiles(chosen: Chosen, files: File[]) {
+    if (files.length === 0) return;
+    if (files.length > 8) {
       panel.update({ feedback: { target: chosen.target, notice: "tooMany" } });
       return;
     }
-    await accept(
+    void accept(
       chosen,
-      selectedFiles.map((file) => row(file)),
+      files.map((file) => row(file)),
     );
   }
 
@@ -520,14 +547,14 @@ export function OwnerAttachments(props: {
           try {
             source = await item.dropped.load();
           } catch {
-            if (!item.current().removed) item.update({ notice: "unreadable" });
+            if (unread(item.current())) item.update({ notice: "unreadable" });
             continue;
           }
-          if (item.current().removed) continue;
+          if (!unread(item.current())) continue;
         }
         try {
           const file = await preparePhoto(source, current.phone);
-          if (item.current().removed) continue;
+          if (!unread(item.current())) continue;
           const photo = photoFile(file);
           let notice: Notice | undefined;
           if (photo && file.size > 10 * MIB) notice = "photoLarge";
@@ -540,7 +567,7 @@ export function OwnerAttachments(props: {
             ...(notice !== undefined || passed ? { notice } : {}),
           });
         } catch {
-          if (!item.current().removed) item.update({ notice: "photoFormat" });
+          if (unread(item.current())) item.update({ notice: "photoFormat" });
         }
       }
     } finally {
@@ -684,7 +711,15 @@ export function OwnerAttachments(props: {
     if (chunk < 1) throw new Error("The attachment frame is too small");
     for (let offset = 0; offset < file.size;) {
       const expected = Math.min(offset + chunk, file.size);
-      const bytes = await file.slice(offset, expected).arrayBuffer();
+      let bytes: ArrayBuffer;
+      try {
+        bytes = await file.slice(offset, expected).arrayBuffer();
+      } catch {
+        if (!item.current().removed && item.current().notice !== "restarted")
+          item.update({ notice: "unreadable" });
+        await cancel(upload, index);
+        return false;
+      }
       if (item.current().removed) return false;
       const part = await upload.client.request("attachment.put", {
         action: "part",

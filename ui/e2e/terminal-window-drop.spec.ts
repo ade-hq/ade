@@ -1,4 +1,4 @@
-// ADE-1206: a file dropped on the desktop window. The window's part is a
+// ADE-1206: a file dropped on the desktop window or a picture pasted into a terminal. The window's part is a
 // stand-in here: it sends the page what app/src-tauri/src/window_drop.rs sends
 // and serves the last drop once, by its id, as that module does.
 import { expect, test, type Page } from "@playwright/test";
@@ -21,6 +21,8 @@ type Dropped = {
   name: string;
   /** The file's bytes in base64; none for an entry the window refuses. */
   data?: string;
+  /** A declared size for a file the page must refuse before reading its bytes. */
+  size?: number;
   refused?: "folder" | "unreadable" | "large";
   /** Named as a file, then its bytes cannot be read. */
   fail?: boolean;
@@ -44,6 +46,7 @@ type DropProbe = {
 };
 type WindowProbe = Window & { dropProbe: DropProbe };
 type Setup = FixtureBuild & {
+  phone: boolean;
   project: typeof teamProject;
   terminal: (typeof terminals)[number];
   roles: typeof roles;
@@ -251,7 +254,7 @@ function bridge(setup: Setup) {
         return offered.files.map((file) =>
           file.refused
             ? { name: file.name, refused: file.refused }
-            : { name: file.name, size: bytes(file).length },
+            : { name: file.name, size: file.size ?? bytes(file).length },
         );
       }
       case "window_drop_read": {
@@ -313,7 +316,9 @@ function bridge(setup: Setup) {
             core,
             limits,
             features: ["agents", "accounts", "attachments", "tasks"],
-            principal: { kind: "owner", via: "peer" },
+            principal: setup.phone
+              ? { kind: "phone", via: "phone-session" }
+              : { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
           });
         if (t !== "req") return null;
@@ -508,16 +513,21 @@ function task(
 async function open(
   page: Page,
   language: Language,
-  mode: "codex" | "shell" = "codex",
+  mode: "codex" | "shell" | "phone" | "claude_code" = "codex",
 ) {
   const base = terminals[0]!;
   const shell = mode === "shell";
-  await page.setViewportSize({ width: 1440, height: 900 });
+  const phone = mode === "phone";
+  const client = mode === "claude_code" ? "claude_code" : "codex";
+  await page.setViewportSize(
+    phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+  );
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
     language,
   );
   await addCoreBridge<Setup>(page, bridge, {
+    phone,
     project: teamProject,
     epoch,
     at,
@@ -535,15 +545,15 @@ async function open(
         ? undefined
         : {
             ...base.agent!,
-            client: "codex",
+            client,
             state: "waiting_input",
-            session: { ...base.agent!.session, client: "codex" },
+            session: { ...base.agent!.session, client },
           },
     },
     roles: shell
       ? roles.filter((role) => role.terminal_id !== base.id)
       : roles.map((role) =>
-          role.terminal_id === base.id ? { ...role, client: "codex" } : role,
+          role.terminal_id === base.id ? { ...role, client } : role,
         ),
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
@@ -882,5 +892,202 @@ test(
     // The page's own drag is no file drop: the window was asked for nothing.
     await expect(prompt(page)).toHaveCount(0);
     expect(await calls(page, "window_drop_claim")).toEqual([]);
+  },
+);
+
+const pasteEngines = {
+  type: "why-engines",
+  description:
+    "Chromium and WebKit deliver the keyboard and clipboard events to xterm differently, and both must leave the terminal focused",
+};
+
+/** Like terminal-keys.spec.ts, give the browser's paste to the field only if
+ * the terminal let the key through. The clipboard belongs to this event. */
+async function pastePicture(
+  page: Page,
+  { mac = false, text = "", mixed = false } = {},
+) {
+  const field = page.locator(".project-terminals .xterm-helper-textarea");
+  await field.focus();
+  const left = await field.evaluate(
+    (input, { mac, text, mixed, png }) => {
+      const key = new KeyboardEvent("keydown", {
+        key: "v",
+        code: "KeyV",
+        ctrlKey: !mac,
+        metaKey: mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(key, "keyCode", { value: 86 });
+      if (!input.dispatchEvent(key)) return false;
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(
+        new File(
+          [Uint8Array.from(atob(png), (char) => char.charCodeAt(0))],
+          "photo.png",
+          { type: "image/png" },
+        ),
+      );
+      if (mixed)
+        clipboardData.items.add(
+          new File(["notes"], "notes.txt", { type: "text/plain" }),
+        );
+      if (text) clipboardData.setData("text/plain", text);
+      input.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      return true;
+    },
+    { mac, text, mixed, png },
+  );
+  expect(left).toBe(true);
+}
+
+async function expectPicture(page: Page, language: Language) {
+  await expect(
+    page.locator(".owner-attachments").getByText(copy[language].inserted, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const all = await requests(page);
+  expect(all.map((args) => args.action)).toEqual([
+    "begin",
+    "part",
+    "finish",
+    "insert",
+  ]);
+  expect(all[0]).toMatchObject({
+    files: [{ name: "photo.png", size: atob(png).length }],
+    surface: "terminal",
+  });
+  expect(all[1]).toMatchObject({ data: png });
+  expect(all[3]).not.toHaveProperty("explicit");
+  expect(await typed(page)).toEqual([]);
+  await expect(
+    page.locator(".project-terminals .xterm-helper-textarea"),
+  ).toBeFocused();
+}
+
+test(
+  "a picture pasted with Ctrl+V in the agent's terminal is attached without Enter",
+  { annotation: pasteEngines },
+  async ({ page }, info) => {
+    await open(page, "ru");
+    await expect(page.locator(".terminal-attach-file")).toBeEnabled();
+    await pastePicture(page);
+    await expectPicture(page, "ru");
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath("ru-paste-1440.png"),
+      animations: "disabled",
+    });
+    // A mixed selection still belongs to the agent. Never take just the picture.
+    await pastePicture(page, { mixed: true });
+    await expect.poll(() => typed(page)).toEqual(["\x16"]);
+    await sent(page, "begin", 1);
+  },
+);
+
+test(
+  "text beside a picture is pasted as text and attaches nothing",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    await open(page, "en");
+    await expect(page.locator(".terminal-attach-file")).toBeEnabled();
+    await pastePicture(page, { text: "first\nsecond" });
+    await expect
+      .poll(() => typed(page))
+      .toEqual(["\x1b[200~first\rsecond\x1b[201~"]);
+    expect(await requests(page)).toEqual([]);
+    await expect(rows(page)).toHaveCount(0);
+  },
+);
+
+test(
+  "a picture pasted while another attachment stands sends nothing",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    await open(page, "en");
+    await drop(page, await middle(page, terminalHalf), [
+      { name: "gone.txt", refused: "unreadable" },
+    ]);
+    await expect(rows(page)).toHaveText(/Could not read the file/);
+    await expect(page.locator(".terminal-attach-file")).toBeDisabled();
+    await pastePicture(page);
+    // The next text paste gives the terminal a chance to send anything queued.
+    await pastePicture(page, { text: "draft" });
+    await expect.poll(() => typed(page)).toEqual(["\x1b[200~draft\x1b[201~"]);
+    expect(await requests(page)).toEqual([]);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(rows(page)).toContainText("gone.txt");
+  },
+);
+
+test(
+  "Cmd+V with a picture on a Mac attaches it",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+      Object.defineProperty(navigator, "userAgentData", { value: undefined });
+    });
+    await open(page, "en", "claude_code");
+    await expect(page.locator(".terminal-attach-file")).toBeEnabled();
+    await pastePicture(page, { mac: true });
+    await expectPicture(page, "en");
+  },
+);
+
+test(
+  "a picture pasted in a paired browser is attached and sends no key to the computer",
+  { annotation: pasteEngines },
+  async ({ page }, info) => {
+    await open(page, "ru", "phone");
+    await expect(
+      page
+        .locator(".owner-attachments")
+        .getByRole("button", { name: "Прикрепить", exact: true }),
+    ).toBeEnabled();
+    await pastePicture(page);
+    await expectPicture(page, "ru");
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath("ru-paste-390.png"),
+      animations: "disabled",
+    });
+  },
+);
+
+test(
+  "a tab restarted after the total refused a drop closes the window's files",
+  { annotation: bothEngines },
+  async ({ page }) => {
+    await open(page, "en");
+    const size = 32 * 1024 * 1024;
+    await drop(page, await middle(page, terminalHalf), [
+      { name: "one.bin", size },
+      { name: "two.bin", size },
+      { name: "three.bin", size: 1 },
+    ]);
+    await expect(
+      rows(page).getByText("The files exceed 64 MB in total", { exact: true }),
+    ).toHaveCount(3);
+    await commands(page, "window_drop_claim", 1);
+    expect(await calls(page, "window_drop_release")).toEqual([]);
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.restart(),
+    );
+    await expect(
+      rows(page).getByText(copy.en.restarted, { exact: true }),
+    ).toHaveCount(3);
+    await commands(page, "window_drop_release", 1);
+    expect(await calls(page, "window_drop_read")).toEqual([]);
+    expect(await requests(page)).toEqual([]);
+    expect(await typed(page)).toEqual([]);
   },
 );

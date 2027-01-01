@@ -122,6 +122,7 @@ export function TerminalView(props: {
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
   onAttachmentInput?: (insert: AttachmentInsert) => () => void;
+  onPastePictures?: (files: File[]) => boolean;
 }) {
   /** Nobody was asked for the terminal: there is no connection. */
   const [cutOff, setCutOff] = createSignal(false);
@@ -296,22 +297,24 @@ export function TerminalView(props: {
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
     const platform = detectPlatform(navigator);
-    // Ctrl+V in an agent's tab is a paste, but only of text (ADE-459). On a
-    // Mac the paste is Cmd+V, which has no key to send instead: it stays.
+    // Text belongs to xterm even when the clipboard also holds a picture.
     let keyPastes = false;
     function onPaste(event: ClipboardEvent) {
       const fromKey = keyPastes;
       keyPastes = false;
-      if (
-        platform === "mac" ||
-        !props.agentRuns ||
-        event.clipboardData?.getData("text/plain")
-      )
-        return;
-      // An empty paste says nothing. The agent takes a picture on its own key.
+      const clipboard = event.clipboardData;
+      if (!props.agentRuns || clipboard?.getData("text/plain")) return;
+      const files = Array.from(clipboard?.files ?? []);
+      const attached =
+        files.length > 0 &&
+        files.every((file) => file.type.startsWith("image/")) &&
+        props.onPastePictures?.(files);
+      // Older WebKitGTK hides pictures. Keep the agent's Ctrl+V (ADE-459)
+      // when the page cannot take the paste. Cmd+V has no such fallback.
+      if (!attached && platform === "mac") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (fromKey) terminal.input(agentPaste, true);
+      if (!attached && fromKey) terminal.input(agentPaste, true);
     }
     host.addEventListener("paste", onPaste, true);
     terminal.attachCustomKeyEventHandler((event) => {
