@@ -25,6 +25,8 @@ type Steps = {
   known: string[];
   /** What the page asked to set, in order. */
   set: { branch?: string; step: Common_StrictnessStep | null }[];
+  /** What the page asked to set for a task, in order. */
+  taskSet: { task_id: string; step: Common_StrictnessStep | null }[];
   changed: (projectId: string) => void;
   publish: (name: string, data: object) => void;
   /** `strictness.get` is refused. */
@@ -65,6 +67,7 @@ export const addSteps = (
         ...given,
         asked: [],
         set: [],
+        taskSet: [],
         grants: [],
         changed: (project_id) => publish("strictness.updated", { project_id }),
         publish,
@@ -173,6 +176,42 @@ export const addSteps = (
           step: Common_StrictnessStep | null;
         };
         const { branch, step } = asked;
+        // A step for one task (strictness.md 4): the task takes what its
+        // picker says the choice gives, and the page hears of the task.
+        const ofTask = (args as { task_id?: string }).task_id;
+        if (ofTask !== undefined) {
+          steps.taskSet.push({ task_id: ofTask, step });
+          const task = steps.reviewTask;
+          const choice = task?.strictness_picker?.choices.find(
+            (choice) => choice.step === step,
+          );
+          if (!task || task.id !== ofTask || !choice)
+            return refuse("not_found", { kind: "task", id: ofTask });
+          if (choice.unavailable)
+            return refuse("conflict", {
+              reason: choice.unavailable,
+              makers: read.makers,
+            });
+          const by = { kind: "owner" as const };
+          const at = new Date().toISOString();
+          delete task.strictness;
+          delete task.destination_checks;
+          if (choice.counts && choice.source && choice.values)
+            task.strictness = {
+              step: choice.counts,
+              source: choice.source,
+              values: choice.values,
+              by,
+              at,
+            };
+          if (choice.destination_checks)
+            task.destination_checks = choice.destination_checks;
+          steps.tasks = steps.tasks?.map((held) =>
+            held.id === ofTask ? task : held,
+          );
+          steps.publish("task.updated", { task, event: null });
+          return reply({ strictness: step && { step, by, at } });
+        }
         steps.set.push({ ...(branch === undefined ? {} : { branch }), step });
         const place = branch ?? null;
         const strictness = step && {
@@ -254,6 +293,10 @@ export const roundGrants = (page: Page) =>
 /** What the page asked the core to set so far. */
 export const stepsSet = (page: Page) =>
   page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.set);
+
+/** What the page asked the core to set for a task so far. */
+export const taskStepsSet = (page: Page) =>
+  page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.taskSet);
 
 /** Another window or the core changed the steps, and the page hears of it. */
 export const changeSteps = (
