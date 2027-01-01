@@ -4,6 +4,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { ru } from "../src/i18n/ru";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
@@ -22,13 +23,23 @@ import {
 } from "./support/core-build";
 import { expectColumns } from "./support/columns";
 import {
+  accounts,
   addControlCore,
   controlPaletteSearch,
+  controlRequests,
+  leadRole,
+  mainAccount,
+  roles as controlRoles,
   singleId,
   teamId,
   terminals as controlTerminals,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  releaseAnswers,
+} from "./support/late-answer";
 
 const words = {
   ru: {
@@ -3798,6 +3809,111 @@ test("refusal from an Agents sub-tab leaves focus on the Roles heading (B46)", a
   ).toBeFocused();
   await shot(page, { path: info.outputPath("refused-role-390.png") });
 });
+
+for (const interrupted of [false, true]) {
+  test(
+    interrupted
+      ? "palette Start from Overview drops the pending press when the person presses a key"
+      : "palette Start from Overview waits for the shown account and starts once",
+    async ({ page }) => {
+      const role = {
+        ...controlRoles.find(({ id }) => id === leadRole)!,
+        model: "claude-opus-5-5",
+      };
+      const account = {
+        ...accounts.find(({ id }) => id === mainAccount)!,
+        overage: "none" as const,
+      };
+      await page.setViewportSize({ width: 1024, height: 700 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await addLateAnswers(page, "account.plan.preview");
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [account],
+        roles: [role],
+        terminals: [],
+        launches: ["no_account"],
+        planPreviews: {
+          [role.id]: {
+            outcome: null,
+            active: null,
+            next: {
+              account_id: account.id,
+              client: role.client,
+              model: role.model,
+              transition: "start",
+            },
+            reason: null,
+            retry_at: null,
+            limits: [],
+            auto_move: false,
+            skipped: [],
+          },
+        },
+      });
+      await ready(page, `/?project=${teamId}`);
+      await expect(projectTab(page, "Обзор")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      await page.keyboard.press("Control+K");
+      const palette = racePalette(page);
+      await step(palette, ru.actions.labels.roleStart, role.title);
+      await expect(palette).toBeHidden();
+      const row = page.locator(
+        `.agent-row-waiting[data-role-key="${role.key}"]`,
+      );
+      const start = row.getByRole("button", {
+        name: ru.team.roster.live.start(role.title),
+        exact: true,
+      });
+      await expect(start).toBeVisible();
+      await expect(start).toHaveAttribute("aria-busy", "true");
+      await answerIsLate(page);
+      const starts = async () =>
+        (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+      expect(await starts()).toEqual([]);
+
+      if (interrupted) {
+        await frames(page);
+        expect
+          .soft(
+            await start.evaluate(
+              (element) => element === document.activeElement,
+            ),
+            "the pending palette press has not fallen back to focusing the row",
+          )
+          .toBe(false);
+        await page.keyboard.press("Shift");
+      }
+
+      await releaseAnswers(page);
+      await expect(row).toContainText(
+        ru.core.launchAccount.newByPlan(account.label),
+      );
+      if (interrupted) {
+        await expect(start).toBeEnabled();
+        await frames(page);
+        expect(await starts()).toEqual([]);
+      } else {
+        await expect.poll(starts).toMatchObject([
+          {
+            op: "agent.start",
+            args: { role: { key: role.key }, expect_account_id: account.id },
+          },
+        ]);
+        await frames(page);
+        expect(await starts()).toHaveLength(1);
+      }
+    },
+  );
+}
 
 const threadTaskId = "01a254bc-f780-7004-8001-b22000000001";
 const threadAssignmentId = "01a254bc-f780-7006-8001-b22000000001";
