@@ -1107,3 +1107,798 @@ fn a_persons_stop_hook_with_exit_code_2_is_heard_beside_the_question_for_the_wai
     assert!(told.contains("You have no open wait"), "{told}");
     assert_eq!(turns.len(), 2, "one more turn answers both");
 }
+
+/// ADE-1245, a carrier that is merged nowhere: what the vendor's build and the real core do when a
+/// task is given to an agent that the core has just moved to another account without a message.
+/// Three arms, each in a job and a core of its own. They assert only that their scene was reached
+/// and write down everything else: the client's hooks with their time, the launches, the open
+/// waits, the receipt of the dispatch, and what the core shows of the agent, the task and its
+/// letter.
+///
+/// A: a worker that has reported idle is moved by the gate when its teammate uses up the account's
+/// window. The task is dispatched the moment the core has verified the session on the second
+/// account, and 180 s pass without input.
+/// B: the same, and the second account is taken out of the plan before the dispatch.
+/// C: a worker's finished turn and the 180 s after it, the control for `idle_prompt`. It
+/// dispatches nothing.
+mod probe_1245 {
+    use std::collections::BTreeMap;
+
+    use ade_platform::IpcStream;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        runtime::{Builder, Runtime},
+        time::timeout,
+    };
+    use uuid::Uuid;
+
+    use super::*;
+
+    const FIRST: &str = "probe-first";
+    const SECOND: &str = "probe-second";
+    const TITLE: &str = "Count the rows after the account move";
+    /// How long each arm looks on after its mark.
+    const WINDOW: Duration = Duration::from_secs(180);
+    const ANSWER: Duration = Duration::from_secs(60);
+    /// What the fixture's connection asks for, and the plan of accounts.
+    const ASKED: [&str; 8] = [
+        "agents",
+        "accounts",
+        "usage",
+        "control",
+        "tasks",
+        "account_plan",
+        "account_plan_all",
+        "claude_copy_approval",
+    ];
+    /// The person's own hook of the project. It writes down that it ran and says nothing.
+    const HOOK: &str = r#"at=$(date +%s%3N)
+jq -c --arg at "$at" --arg home "${CLAUDE_CONFIG_DIR:-}" '{at: ($at | tonumber), event: .hook_event_name, kind: .notification_type, source: .source, session: .session_id, active: .stop_hook_active, reason: .reason, said: ((.prompt // .message // "") | tostring | .[0:160]), home: $home}' >> 'PROBE_LOG' 2>/dev/null
+exit 0
+"#;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Arm {
+        Moved,
+        Removed,
+        Control,
+    }
+
+    /// A connection of the probe's own. The fixture's asks for no plan of accounts, and it ends
+    /// the case at a refusal, which here is something to write down.
+    struct Plain {
+        stream: Box<dyn IpcStream>,
+        runtime: Runtime,
+    }
+
+    impl Plain {
+        fn open(core: &Core) -> Self {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            let connection = runtime
+                .block_on(core.platform.ipc.connect(ANSWER))
+                .unwrap_or_else(|error| panic!("PROBE SETUP FAILED: no connection: {error}"));
+            let mut link = Self {
+                stream: connection.stream,
+                runtime,
+            };
+            let welcome = link.exchange(&json!({
+                "t": "hello", "protocol": {"versions": [1]},
+                "client": {"name": "probe-1245", "version": "1"}, "features": ASKED,
+            }));
+            println!("PROBE the core grants {}", welcome["features"]);
+            link
+        }
+
+        /// Sends one frame and returns its answer, past the events and the output in between.
+        fn exchange(&mut self, frame: &Value) -> Value {
+            let body = serde_json::to_vec(frame).unwrap();
+            let stream = &mut self.stream;
+            self.runtime.block_on(async {
+                timeout(ANSWER, async {
+                    let size = u32::try_from(body.len() + 1).unwrap();
+                    stream.write_u32(size).await.unwrap();
+                    stream.write_u8(0).await.unwrap();
+                    stream.write_all(&body).await.unwrap();
+                    loop {
+                        let size = stream.read_u32().await.unwrap() as usize;
+                        let kind = stream.read_u8().await.unwrap();
+                        let mut body = vec![0; size - 1];
+                        stream.read_exact(&mut body).await.unwrap();
+                        if kind != 0 {
+                            continue;
+                        }
+                        let reply: Value = serde_json::from_slice(&body).unwrap();
+                        if reply["t"] == "res" || reply["t"] == "welcome" {
+                            return reply;
+                        }
+                    }
+                })
+                .await
+                .expect("bounded local IPC")
+            })
+        }
+
+        /// The result, or the whole refusal.
+        fn call(&mut self, op: &str, args: Value, writes: bool) -> Result<Value, Value> {
+            let mut frame = json!({"t": "req", "id": 1, "op": op, "args": args});
+            if writes {
+                frame["op_id"] = json!(Uuid::now_v7());
+            }
+            let response = self.exchange(&frame);
+            if response["ok"] == true {
+                Ok(response["result"].clone())
+            } else {
+                Err(response)
+            }
+        }
+    }
+
+    /// Everything an arm writes down. Each line begins with the arm, the seconds since its start
+    /// (`s`) and, once it is set, the seconds since its mark (`m`).
+    struct Watch {
+        arm: &'static str,
+        started: Instant,
+        started_ms: i64,
+        /// The moment the arm counts from: the dispatch, or for the control the end of the turn.
+        mark: Option<(Instant, i64)>,
+        link: Plain,
+        root: PathBuf,
+        log: PathBuf,
+        homes: Vec<(&'static str, PathBuf)>,
+        project: Option<Value>,
+        task: Option<Value>,
+        /// The tabs that are looked at, by a name for the lines.
+        tabs: Vec<(&'static str, Value)>,
+        hooks: Vec<Value>,
+        requests: usize,
+        pids: BTreeMap<u32, &'static str>,
+        last: BTreeMap<String, String>,
+    }
+
+    fn person_hooks(core: &Core) -> (Value, PathBuf) {
+        let script = core.root.join("probe-hook.sh");
+        let log = core.root.join("probe-hooks.jsonl");
+        let body = HOOK.replace("PROBE_LOG", &log.display().to_string());
+        fs::write(&script, body).unwrap();
+        fs::write(&log, "").unwrap();
+        let command = format!("bash '{}'", script.display());
+        let hook = json!([{"hooks": [{"type": "command", "command": command}]}]);
+        let settings = json!({"hooks": {
+            "SessionStart": hook, "UserPromptSubmit": hook, "Stop": hook,
+            "Notification": hook, "SessionEnd": hook,
+        }});
+        (settings, log)
+    }
+
+    /// The command line of a process, each word cut to what a line can hold.
+    fn argv(pid: u32) -> Vec<String> {
+        let text = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let words = String::from_utf8_lossy(&text);
+        words
+            .split('\0')
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                let length = word.chars().count();
+                if length > 200 {
+                    let cut: String = word.chars().take(200).collect();
+                    format!("{cut}...({length} characters)")
+                } else {
+                    word.to_owned()
+                }
+            })
+            .collect()
+    }
+
+    /// The tab of a role whose turn is over, in this generation.
+    fn resting(tab: &Value, generation: u64) -> Option<Value> {
+        let agent = &tab["agent"];
+        (tab["generation"] == generation
+            && agent["session"]["verification"] == "verified"
+            && agent["state"] == "waiting_input")
+            .then(|| tab.clone())
+    }
+
+    /// What of a tab is written down when it changes.
+    fn shown(tab: &Value) -> Value {
+        let keys = [
+            "generation",
+            "state",
+            "process",
+            "agent",
+            "accounts",
+            "limit_move",
+        ];
+        let kept: serde_json::Map<String, Value> = keys
+            .iter()
+            .map(|key| ((*key).to_owned(), tab[*key].clone()))
+            .collect();
+        Value::Object(kept)
+    }
+
+    fn plan_of(accounts: &[&Value]) -> Value {
+        let allowed: Vec<_> = accounts
+            .iter()
+            .map(|id| {
+                json!({"account_id": id, "client": "claude_code", "spend_cap": null,
+                    "limit_share_percent": null, "five_hour_share_percent": null})
+            })
+            .collect();
+        json!({"auto_move": true, "allowed": allowed, "overflow": []})
+    }
+
+    /// The records of the sessions under a home of Claude Code.
+    fn records(folder: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                records(&path, found);
+            } else if path.extension().is_some_and(|kind| kind == "jsonl") {
+                found.push(path);
+            }
+        }
+    }
+
+    impl Watch {
+        fn new(
+            arm: &'static str,
+            core: &Core,
+            log: PathBuf,
+            homes: Vec<(&'static str, PathBuf)>,
+        ) -> Self {
+            Self {
+                arm,
+                started: Instant::now(),
+                started_ms: Utc::now().timestamp_millis(),
+                mark: None,
+                link: Plain::open(core),
+                root: core.root.clone(),
+                log,
+                homes,
+                project: None,
+                task: None,
+                tabs: Vec::new(),
+                hooks: Vec::new(),
+                requests: 0,
+                pids: BTreeMap::new(),
+                last: BTreeMap::new(),
+            }
+        }
+
+        fn stamp(&self) -> String {
+            let since = self.started.elapsed().as_secs_f64();
+            match self.mark {
+                Some((at, _)) => format!(
+                    "PROBE {} s+{since:.1} m+{:.1}",
+                    self.arm,
+                    at.elapsed().as_secs_f64()
+                ),
+                None => format!("PROBE {} s+{since:.1}", self.arm),
+            }
+        }
+
+        fn marks(&mut self, what: &str) {
+            let at = Utc::now().timestamp_millis();
+            self.mark = Some((Instant::now(), at));
+            println!("{} MARK {what}, at {at} ms", self.stamp());
+        }
+
+        /// A read whose refusal is written down like an answer.
+        fn ask(&mut self, op: &str, args: Value) -> Value {
+            match self.link.call(op, args, false) {
+                Ok(result) => result,
+                Err(refusal) => json!({"refused": refusal}),
+            }
+        }
+
+        fn must(&mut self, op: &str, args: Value, writes: bool) -> Value {
+            match self.link.call(op, args, writes) {
+                Ok(result) => result,
+                Err(refusal) => self.fails(&format!("{op} was refused: {refusal}")),
+            }
+        }
+
+        fn tab(&mut self, id: &Value) -> Value {
+            let tabs = self.ask("terminal.list", json!({}));
+            let tabs = tabs["terminals"].as_array().cloned().unwrap_or_default();
+            let found = tabs.into_iter().find(|tab| tab["id"] == *id);
+            found.unwrap_or(Value::Null)
+        }
+
+        fn screen(&mut self, id: &Value) -> String {
+            let read = self.ask("terminal.read", json!({"terminal_id": id, "lines": 60}));
+            let lines: Vec<String> =
+                serde_json::from_value(read["lines"].clone()).unwrap_or_default();
+            lines.join("\n")
+        }
+
+        fn changed(&mut self, label: &str, value: &Value) {
+            let text = value.to_string();
+            if self.last.get(label) != Some(&text) {
+                println!("{} {label} {text}", self.stamp());
+                self.last.insert(label.to_owned(), text);
+            }
+        }
+
+        /// The hooks that have run since the last look, with their own time.
+        fn reads_hooks(&mut self) {
+            let text = fs::read_to_string(&self.log).unwrap_or_default();
+            let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
+            let lines: Vec<&str> = whole.lines().collect();
+            for line in lines.iter().skip(self.hooks.len()) {
+                let hook: Value =
+                    serde_json::from_str(line).unwrap_or_else(|_| json!({"unreadable": line}));
+                let at = hook["at"].as_i64().unwrap_or_default();
+                let mut told = format!("s{:+.3}", (at - self.started_ms) as f64 / 1000.0);
+                if let Some((_, mark)) = self.mark {
+                    told += &format!(" m{:+.3}", (at - mark) as f64 / 1000.0);
+                }
+                println!("{} HOOK {told} {hook}", self.stamp());
+                self.hooks.push(hook);
+            }
+        }
+
+        /// The turns and the questions for the limits that the stand-in has answered since.
+        fn reads_requests(&mut self) {
+            let seen = stand_in().seen.lock().unwrap().clone();
+            for (account, path) in seen.iter().skip(self.requests) {
+                if path.starts_with("/v1/messages") || path.contains("oauth") {
+                    println!("{} REQUEST {path} from {account:?}", self.stamp());
+                }
+            }
+            self.requests = seen.len();
+        }
+
+        /// The processes that run in the accounts' homes: the clients, their hooks and waits.
+        fn reads_processes(&mut self) {
+            for (word, home) in self.homes.clone() {
+                let folder = format!("CLAUDE_CONFIG_DIR={}\0", home.display());
+                for pid in processes("", &folder) {
+                    if !self.pids.contains_key(&pid) {
+                        println!("{} PROCESS in {word}: {pid} {:?}", self.stamp(), argv(pid));
+                        self.pids.insert(pid, word);
+                    }
+                }
+                let open = waits(&home);
+                self.changed(&format!("OPEN WAITS in {word}"), &json!(open));
+            }
+            let gone: Vec<u32> = (self.pids.keys().copied())
+                .filter(|pid| !Path::new(&format!("/proc/{pid}")).exists())
+                .collect();
+            for pid in gone {
+                let word = self.pids.remove(&pid).unwrap_or_default();
+                println!("{} PROCESS GONE in {word}: {pid}", self.stamp());
+            }
+        }
+
+        /// One look at everything. Only what has changed is written.
+        fn tick(&mut self) {
+            self.reads_hooks();
+            self.reads_requests();
+            self.reads_processes();
+            let tabs = self.ask("terminal.list", json!({}));
+            for (name, id) in self.tabs.clone() {
+                let all = tabs["terminals"].as_array().cloned().unwrap_or_default();
+                let tab = all.into_iter().find(|tab| tab["id"] == id);
+                let tab = tab.unwrap_or_else(|| json!({"missing": tabs}));
+                self.changed(&format!("TAB {name}"), &shown(&tab));
+            }
+            // The page of limits carries the time of the question, so only the readings are kept.
+            let limits = self.ask("usage.limits", json!({}));
+            let readings: Vec<_> = (limits["accounts"].as_array().into_iter().flatten())
+                .map(|account| json!({"account": account["account_id"], "reading": account["reading"]}))
+                .collect();
+            self.changed("LIMITS", &json!(readings));
+            let Some(project) = self.project.clone() else {
+                return;
+            };
+            let roles = self.ask("role.list", json!({"project_id": project}));
+            self.changed("ROLES", &roles);
+            let owners = json!({"project_id": project, "to_owner": true});
+            let owners = self.ask("mail.list", owners);
+            self.changed("MAIL TO THE OWNER", &owners);
+            let Some(task) = self.task.clone() else {
+                return;
+            };
+            let got = self.ask("task.get", json!({"task": {"task_id": task}}));
+            self.changed("TASK", &got);
+            let events = self.ask("task.events", json!({"task_id": task}));
+            self.changed("TASK EVENTS", &events);
+            let letters = json!({"project_id": project, "task_id": task});
+            let letters = self.ask("mail.list", letters);
+            self.changed("MAIL OF THE TASK", &letters);
+        }
+
+        /// Everything whole, at the end and where an arm cannot go on.
+        fn writes_all(&mut self, why: &str) {
+            println!("{} ALL ({why})", self.stamp());
+            self.reads_hooks();
+            self.reads_requests();
+            self.reads_processes();
+            let tabs = self.ask("terminal.list", json!({}));
+            println!("{} ALL terminal.list {tabs:#}", self.stamp());
+            for (name, id) in self.tabs.clone() {
+                let screen = self.screen(&id);
+                println!("{} ALL SCREEN {name}\n{screen}", self.stamp());
+            }
+            if let Some(project) = self.project.clone() {
+                let asked = json!({"project_id": project});
+                for op in ["role.list", "account.plan.get", "account.project.get"] {
+                    let got = self.ask(op, asked.clone());
+                    println!("{} ALL {op} {got:#}", self.stamp());
+                }
+                let owners = json!({"project_id": project, "to_owner": true});
+                let owners = self.ask("mail.list", owners);
+                println!("{} ALL mail.list to the owner {owners:#}", self.stamp());
+                if let Some(task) = self.task.clone() {
+                    let got = self.ask("task.get", json!({"task": {"task_id": task}}));
+                    println!("{} ALL task.get {got:#}", self.stamp());
+                    let events = self.ask("task.events", json!({"task_id": task}));
+                    println!("{} ALL task.events {events:#}", self.stamp());
+                    let letters = json!({"project_id": project, "task_id": task});
+                    let letters = self.ask("mail.list", letters);
+                    println!("{} ALL mail.list of the task {letters:#}", self.stamp());
+                }
+            }
+            let limits = self.ask("usage.limits", json!({}));
+            println!("{} ALL usage.limits {limits:#}", self.stamp());
+            println!("{} ALL HOOKS {}", self.stamp(), json!(self.hooks));
+            let log = fs::read_to_string(self.root.join("core.log")).unwrap_or_default();
+            let lines: Vec<_> = log.lines().collect();
+            let end = &lines[lines.len().saturating_sub(120)..];
+            println!(
+                "{} ALL the end of core.log\n{}",
+                self.stamp(),
+                end.join("\n")
+            );
+        }
+
+        /// The scene was not reached: the arm is incomplete, and says where.
+        fn fails(&mut self, why: &str) -> ! {
+            self.writes_all(why);
+            panic!(
+                "PROBE {} SETUP FAILED, the arm is incomplete: {why}",
+                self.arm
+            );
+        }
+
+        fn until<T>(
+            &mut self,
+            bound: Duration,
+            label: &str,
+            mut ready: impl FnMut(&mut Self) -> Option<T>,
+        ) -> T {
+            println!("{} WAIT {label}", self.stamp());
+            let deadline = Instant::now() + bound;
+            loop {
+                self.tick();
+                if let Some(value) = ready(self) {
+                    println!("{} REACHED {label}", self.stamp());
+                    return value;
+                }
+                if Instant::now() >= deadline {
+                    self.fails(&format!("timed out after {bound:?} waiting: {label}"));
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+
+        /// Makes the project's list of accounts its plan, as the editor of the plan does, and
+        /// allows the copies of sessions between them.
+        fn plans(&mut self, accounts: &[&Value]) {
+            let project = self.project.clone().expect("the project is set");
+            let asked = json!({"project_id": project});
+            let before = self.must("account.plan.get", asked, false);
+            println!("{} PLAN before {before}", self.stamp());
+            let set = json!({"project_id": project, "revision": before["revision"],
+                "plan": plan_of(accounts)});
+            let saved = self.must("account.plan.set", set, false);
+            println!("{} PLAN saved {saved}", self.stamp());
+            if saved["mode"] != "managed" {
+                self.fails(&format!("the plan is not managed: {saved}"));
+            }
+            let eligible = saved["claude_copy_accounts"]["eligible"].clone();
+            let allow = json!({"project_id": project, "revision": saved["revision"],
+                "plan": null, "claude_copy_accounts": eligible});
+            // Two accounts of one organization move without it too, so a refusal is written down.
+            let allowed = self.ask("account.plan.set", allow);
+            println!("{} PLAN copies allowed {allowed}", self.stamp());
+        }
+
+        /// Takes every account but these out of the plan, and reads back what the core says of it.
+        fn leaves_in_plan(&mut self, stay: &[&Value]) {
+            let project = self.project.clone().expect("the project is set");
+            let asked = json!({"project_id": project});
+            let before = self.must("account.plan.get", asked.clone(), false);
+            let set = json!({"project_id": project, "revision": before["revision"],
+                "plan": plan_of(stay)});
+            let saved = self.must("account.plan.set", set, false);
+            println!("{} PLAN the second account is out {saved}", self.stamp());
+            let settings = self.ask("account.project.get", asked.clone());
+            println!("{} PLAN account.project.get {settings}", self.stamp());
+            let after = self.ask("account.plan.get", asked);
+            println!("{} PLAN account.plan.get {after}", self.stamp());
+        }
+
+        /// Looks on for the window after the mark, and shows the screen each minute.
+        fn window(&mut self, id: &Value) {
+            let (from, _) = self.mark.expect("the mark is set");
+            let mut screens = 0;
+            loop {
+                self.tick();
+                let passed = from.elapsed();
+                if passed >= Duration::from_secs(60 * screens) {
+                    let screen = self.screen(id);
+                    println!("{} SCREEN\n{screen}", self.stamp());
+                    screens += 1;
+                }
+                if passed >= WINDOW {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+
+        /// The hooks of one session from a moment on, with the milliseconds since it.
+        fn told(&self, session: &Value, from: i64) -> Vec<Value> {
+            let hooks = self.hooks.iter().filter(|hook| hook["session"] == *session);
+            hooks
+                .filter_map(|hook| {
+                    let after = hook["at"].as_i64()? - from;
+                    (after >= 0).then(|| {
+                        json!({"after_ms": after, "event": hook["event"], "kind": hook["kind"],
+                            "source": hook["source"], "home": hook["home"]})
+                    })
+                })
+                .collect()
+        }
+
+        fn open_waits(&self) -> Value {
+            let open = self.homes.iter().map(|(word, home)| {
+                let count = waits(home);
+                ((*word).to_owned(), json!(count))
+            });
+            Value::Object(open.collect())
+        }
+    }
+
+    impl Drop for Watch {
+        /// Keeps the core's log, the hooks and the sessions' records for the run's artifact.
+        fn drop(&mut self) {
+            let temp =
+                std::env::var("RUNNER_TEMP").map_or_else(|_| std::env::temp_dir(), PathBuf::from);
+            let out = temp.join("probe-1245");
+            if fs::create_dir_all(&out).is_err() {
+                return;
+            }
+            let _ = fs::copy(self.root.join("core.log"), out.join("core.log"));
+            let _ = fs::copy(&self.log, out.join("hooks.jsonl"));
+            for (word, home) in &self.homes {
+                let mut found = Vec::new();
+                records(&home.join("projects"), &mut found);
+                for file in found {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let _ = fs::copy(&file, out.join(format!("{word}-{name}")));
+                }
+            }
+        }
+    }
+
+    /// Starts a role in the project's folder and returns what the core says of the start.
+    fn starts(core: &mut Core, project: &Value, account: &Value, set: &str) -> Value {
+        let args = json!({"project_id": project, "role": {"key": set, "title": set},
+            "client": "claude_code", "account_id": account, "cwd": {"kind": "project"},
+            "control": {"set": set}, "prompt": greeting(set)});
+        core.write("agent.start", args)
+    }
+
+    /// What the tab says of its agent, for the summary.
+    fn position(tab: &Value) -> Value {
+        let agent = &tab["agent"];
+        json!({"generation": tab["generation"], "account": tab["accounts"][0]["account_id"],
+            "state": agent["state"], "state_since": agent["state_since"],
+            "idle_confirmed_at": agent["idle_confirmed_at"], "session": agent["session"],
+            "gate_stop": agent["gate_stop"], "limit_move": tab["limit_move"]})
+    }
+
+    fn observes(arm: Arm) {
+        let name = match arm {
+            Arm::Moved => "A",
+            Arm::Removed => "B",
+            Arm::Control => "C",
+        };
+        let service = stand_in();
+        let mut core = core();
+        let (first, first_home) = account(&mut core, FIRST);
+        let (second, second_home) = account(&mut core, SECOND);
+        // As in the team's case: with a copy of the last minute the client that is asked for the
+        // second account's limits would stay in its folder for 31 s, and the move would wait.
+        let then = given(&second_home) - TimeDelta::minutes(10).num_milliseconds();
+        change_kept(&second_home, |kept| kept[GIVEN] = json!(then));
+        let (settings, log) = person_hooks(&core);
+        let project = team(&mut core, "probe", &[&first, &second], &settings);
+        let homes = vec![(FIRST, first_home), (SECOND, second_home)];
+        let mut watch = Watch::new(name, &core, log, homes);
+        println!(
+            "{} ACCOUNTS first {first} second {second}, project {project}",
+            watch.stamp()
+        );
+        watch.project = Some(project.clone());
+        watch.plans(&[&first, &second]);
+        let create = json!({"project_id": project, "kind": "research", "title": TITLE});
+        let task = watch.must("task.create", create, true)["task"]["id"].clone();
+        watch.task = Some(task.clone());
+
+        let lead = (arm != Arm::Control).then(|| starts(&mut core, &project, &first, "lead"));
+        let worker = starts(&mut core, &project, &first, "worker");
+        println!("{} STARTED the worker {worker}", watch.stamp());
+        let id = worker["terminal"]["id"].clone();
+        watch.tabs.push(("worker", id.clone()));
+        if let Some(lead) = &lead {
+            println!("{} STARTED the lead {lead}", watch.stamp());
+            watch.tabs.push(("lead", lead["terminal"]["id"].clone()));
+        }
+        let turn = Duration::from_secs(120);
+        let rested = watch.until(turn, "the worker's first turn is over", |watch| {
+            resting(&watch.tab(&id), 1)
+        });
+        let session = rested["agent"]["session"]["id"].clone();
+        println!("{} SESSION of the worker {session}", watch.stamp());
+
+        let Some(lead) = lead else {
+            watch.marks("the core shows the worker's finished turn");
+            let (_, mark) = watch.mark.expect("the mark is set");
+            watch.window(&id);
+            let told = watch.told(&session, 0);
+            let stops = told.iter().filter(|hook| hook["event"] == "Stop");
+            let stop = stops.filter_map(|hook| hook["after_ms"].as_i64()).max();
+            let idle = told
+                .iter()
+                .find(|hook| hook["kind"] == "idle_prompt")
+                .and_then(|hook| hook["after_ms"].as_i64());
+            let end = watch.tab(&id);
+            let summary = json!({
+                "arm": name, "worker_session": session, "window_s": WINDOW.as_secs(),
+                "dispatch_receipt": "none: the control dispatches nothing",
+                "mark_ms": mark,
+                "last_stop_hook_ms": stop, "idle_prompt_hook_ms": idle,
+                "idle_prompt_ms_after_the_last_stop": stop.zip(idle).map(|(stop, idle)| idle - stop),
+                "worker_hooks": told, "open_waits": watch.open_waits(),
+                "worker_at_the_end": position(&end),
+                "worker_turns": service.turns(FIRST, &greeting("worker")).len(),
+            });
+            println!("{} SUMMARY {summary}", watch.stamp());
+            println!("{} SUMMARY {summary:#}", watch.stamp());
+            watch.writes_all("the end of the window");
+            let seen = if idle.is_some() { "SEEN" } else { "NOT SEEN" };
+            println!("PROBE {name} CONTROL idle_prompt {seen}");
+            println!("PROBE {name} COMPLETE");
+            return;
+        };
+
+        let lead_id = lead["terminal"]["id"].clone();
+        let lead_rested = watch.until(turn, "the lead's first turn is over", |watch| {
+            resting(&watch.tab(&lead_id), 1)
+        });
+        let lead_session = lead_rested["agent"]["session"]["id"].clone();
+        // The gate ends a Claude Code at rest only once it has reported idle, 60 s after its Stop.
+        let idle = Duration::from_secs(180);
+        watch.until(idle, "the worker has reported idle to the core", |watch| {
+            let tab = resting(&watch.tab(&id), 1)?;
+            (!tab["agent"]["idle_confirmed_at"].is_null()).then_some(())
+        });
+
+        service.uses_up_window(FIRST);
+        let trigger = Utc::now().timestamp_millis();
+        println!(
+            "{} TRIGGER the first account's window is used up, and the lead is told to go on",
+            watch.stamp()
+        );
+        core.types(&lead_id, "Go on");
+        thread::sleep(Duration::from_secs(1));
+        core.types(&lead_id, "\r");
+        let moved = watch.until(
+            Duration::from_secs(240),
+            "the worker is verified on the second account in generation 2",
+            |watch| {
+                let tab = watch.tab(&id);
+                (tab["accounts"][0]["account_id"] == second)
+                    .then(|| resting(&tab, 2))
+                    .flatten()
+            },
+        );
+
+        // What makes the scene: the same session, and no message with the move.
+        let mut faults = Vec::new();
+        if moved["agent"]["session"]["id"] != session {
+            faults.push(format!("the session changed with the move: {moved}"));
+        }
+        let turns_before = service.turns(SECOND, &greeting("worker")).len();
+        if turns_before != 0 {
+            faults.push(format!(
+                "the move was not silent: {turns_before} turns of the worker on the second account before the dispatch"
+            ));
+        }
+        let before = json!({"worker": position(&moved), "open_waits": watch.open_waits(),
+            "worker_turns_on_the_second_account": turns_before});
+        println!("{} BEFORE THE DISPATCH {before}", watch.stamp());
+
+        if arm == Arm::Removed {
+            watch.leaves_in_plan(&[&first]);
+            let tab = watch.tab(&id);
+            println!(
+                "{} POSITION after the plan changed {}",
+                watch.stamp(),
+                position(&tab)
+            );
+        }
+
+        let dispatch = json!({"task_id": task, "purpose": "work",
+            "to": {"kind": "role", "role_id": worker["role"]["id"]}});
+        watch.marks("the dispatch");
+        let (_, mark) = watch.mark.expect("the mark is set");
+        let receipt = match watch.link.call("task.dispatch", dispatch, true) {
+            Ok(result) => json!({"accepted": result}),
+            Err(refusal) => json!({"refused": refusal}),
+        };
+        println!("{} DISPATCH RECEIPT {receipt}", watch.stamp());
+        println!("{} DISPATCH RECEIPT {receipt:#}", watch.stamp());
+        watch.window(&id);
+
+        let told = watch.told(&session, mark);
+        let idle = told
+            .iter()
+            .find(|hook| hook["kind"] == "idle_prompt")
+            .and_then(|hook| hook["after_ms"].as_i64());
+        let end = watch.tab(&id);
+        let asked = json!({"task": {"task_id": task}});
+        let task_end = watch.ask("task.get", asked);
+        let letters = json!({"project_id": project, "task_id": task});
+        let letters = watch.ask("mail.list", letters);
+        let summary = json!({
+            "arm": name, "worker_session": session, "lead_session": lead_session,
+            "window_s": WINDOW.as_secs(), "mark_ms": mark,
+            "before_the_dispatch": before,
+            "dispatch_receipt": receipt,
+            "worker_hooks_since_the_trigger": watch.told(&session, trigger),
+            "worker_hooks_after_the_dispatch": told,
+            "idle_prompt_ms_after_the_dispatch": idle,
+            "lead_hooks_since_the_trigger": watch.told(&lead_session, trigger),
+            "worker_turns_on_the_second_account_at_the_end":
+                service.turns(SECOND, &greeting("worker")).len(),
+            "turns_that_name_the_task": service.turns(SECOND, TITLE).len()
+                + service.turns(FIRST, TITLE).len(),
+            "worker_at_the_end": position(&end),
+            "open_waits_at_the_end": watch.open_waits(),
+            "task_at_the_end": task_end, "letters_of_the_task_at_the_end": letters,
+        });
+        println!("{} SUMMARY {summary}", watch.stamp());
+        println!("{} SUMMARY {summary:#}", watch.stamp());
+        watch.writes_all("the end of the window");
+        assert!(
+            faults.is_empty(),
+            "PROBE {name} INVALID, the scene is not the one asked for: {faults:?}"
+        );
+        println!("PROBE {name} COMPLETE");
+    }
+
+    #[test]
+    #[ignore = "ADE-1245 carrier; the probe jobs of claude-real.yml run it"]
+    fn arm_a_a_task_dispatched_right_after_a_silent_move() {
+        observes(Arm::Moved);
+    }
+
+    #[test]
+    #[ignore = "ADE-1245 carrier; the probe jobs of claude-real.yml run it"]
+    fn arm_b_the_same_with_the_second_account_out_of_the_plan() {
+        observes(Arm::Removed);
+    }
+
+    #[test]
+    #[ignore = "ADE-1245 carrier; the probe jobs of claude-real.yml run it"]
+    fn arm_c_a_finished_turn_and_the_three_minutes_after_it() {
+        observes(Arm::Control);
+    }
+}
