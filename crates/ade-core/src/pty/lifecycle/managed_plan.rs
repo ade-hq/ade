@@ -1655,8 +1655,6 @@ pub(super) fn active_route(
     Ok((selected_kind, review))
 }
 
-/// The plan's accounts an unattended change of account passes over: the new session would stop at
-/// Codex's question, or run unseen, with nobody there.
 /// What a limit asks the plan for the agent that it holds on an account: a permitted account with
 /// room under the move bound and a known payer. The stop at a gate and the look before a stop at
 /// the start bound build the question here, so both ask the same.
@@ -1719,6 +1717,8 @@ impl AtLimit {
     }
 }
 
+/// The plan's accounts an unattended change of account passes over: the new session would stop at
+/// Codex's question, or run unseen, with nobody there.
 pub(super) fn needing_person(
     service: &Service,
     db: &SharedStore,

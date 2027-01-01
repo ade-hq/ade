@@ -1,7 +1,8 @@
 //! The start bound for work that nobody pressed for (pick.md, "The two bounds of room").
 //!
-//! A person's press and an agent's own start go on to the vendor's stop. A queued task, a return
-//! and a letter that adehq gives by itself wait below it, where the vendor may charge extra.
+//! A person's press and an agent's own start go on to the vendor's stop. What the queue gives by
+//! itself for somebody other than a person, a task or a return, waits below it, where the vendor
+//! may charge extra. A letter that wakes an agent does not keep the bound yet.
 
 use serde_json::json;
 
@@ -28,7 +29,7 @@ pub(crate) enum StartBound {
     /// A person's press, an agent's own start and what adehq brings back go as before.
     #[default]
     Open,
-    /// Automatic work: a queued task or return that no person gave, and a letter.
+    /// Automatic work: a queued task or return that no person gave.
     AutomaticWork,
 }
 
@@ -38,8 +39,8 @@ pub(crate) struct Held {
     pub(crate) gate: AccountLimitGate,
 }
 
-/// The fullest window at the start bound and below the vendor's stop, by the stored reading.
-/// `Room` decides with the proof of this very moment that the vendor charges no extra, and the
+/// The window at the start bound and below the vendor's stop, by the stored reading: of several
+/// the one that resets last, an undated one before a dated. `Room` decides with the proof of this very moment that the vendor charges no extra, and the
 /// bound on the record is the one it decided by.
 pub(crate) fn held(service: &Service, row: &AccountRecord, at: i64) -> Option<Held> {
     held_under(&service.accounts.limits, row, at)

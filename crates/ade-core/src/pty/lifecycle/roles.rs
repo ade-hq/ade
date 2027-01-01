@@ -826,7 +826,7 @@ pub(super) struct LaunchOptions<'a> {
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
     /// Whether the start is held at the start bound: only the queue's resume of an entry that no
-    /// person gave, and late mail. It goes with the launch to the last check before the spawn.
+    /// person gave. It goes with the launch to the last check before the spawn.
     pub(super) start_bound: StartBound,
     /// The quota read already made or the time left to ask on this press.
     pub(super) limit_check: Option<gate::StartLimitCheck<'a>>,
