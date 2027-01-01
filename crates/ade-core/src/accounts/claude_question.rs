@@ -91,7 +91,8 @@ pub(super) enum Start {
 
 pub(super) enum Live {
     SignIn(AccountSignIn),
-    Nobody,
+    /// Nobody is signed in there, or the service has refused the sign-in, which is over then.
+    Nobody(AccountSignIn),
     NoAnswer,
     /// No answer to a move by hand, where nobody can ask for new numbers. The first word of the
     /// client counts for the whole try, so no later step of it asks again.
@@ -217,6 +218,19 @@ fn given_at(answer: &AccountSignIn) -> Option<i64> {
 fn stored_at(row: &AccountRecord) -> Option<i64> {
     let stored = &row.account.sign_in;
     given_at(stored).filter(|_| stored.state != SignInState::Unknown)
+}
+
+/// Whether adehq has stored that nobody is signed in there, or that the sign-in has expired.
+fn is_over(row: &AccountRecord) -> bool {
+    matches!(
+        row.account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    )
+}
+
+/// The same, and it was heard no earlier than `at`.
+pub(crate) fn over_since(row: &AccountRecord, at: i64) -> bool {
+    is_over(row) && stored_at(row).is_some_and(|stored| stored >= at)
 }
 
 struct ChargeQuestion {
@@ -683,12 +697,13 @@ impl Service {
     }
 
     /// Whether nobody has to ask who pays there right now: the client named the plan a moment ago, and
-    /// the same sign-in is still in the folder. The settings are looked at elsewhere.
+    /// the same sign-in is still in the folder. If it has said since then that nobody is signed in, that
+    /// counts. The settings are looked at elsewhere.
     pub(crate) fn plan_just_named(&self, row: &AccountRecord) -> bool {
         let proofs = &self.accounts.proofs;
         !recovery_payer::scoped()
             && proofs.named_the_plan_lately(row)
-            && (row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
+            && (!is_over(row) && row.account.payer() == Payer::Plan || proofs.names_the_plan(row))
             && proofs
                 .plan_mark(row)
                 .is_some_and(|then| then.is_still(&self.sign_in_mark(row)))
@@ -1077,6 +1092,45 @@ impl Service {
         Ok(())
     }
 
+    /// The client has no sign-in any more, and the limits were those of the one that is over.
+    fn store_ended(
+        &self,
+        store: &mut Store,
+        mut current: AccountRecord,
+        refused: bool,
+        at: i64,
+    ) -> Result<()> {
+        self.forget_claude_models(&current.account.id);
+        let sign_in = ended(&current.account.sign_in, refused, at);
+        store
+            .save_account_sign_in(&mut current, sign_in, at)
+            .map_err(store_error)?;
+        store
+            .save_account_limits(&mut current, None, at)
+            .map_err(store_error)?;
+        self.publish_account_after_limit_answer(store, current);
+        Ok(())
+    }
+
+    /// The same where only who is signed in was asked, about the account as it was then. A key that has
+    /// come into the settings since says nothing of the sign-in in the folder. Whether the answer is
+    /// about the sign-in that is stored now.
+    pub(super) fn sign_in_is_over(&self, asked: &AccountRecord, refused: bool) -> Result<bool> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let current = get(&store, &asked.account.id)?;
+        let same = current.file_id == asked.file_id;
+        // Known already, also where this question has stored it.
+        if same && current.account.sign_in.state != SignInState::SignedIn {
+            return Ok(true);
+        }
+        if !same || current.account.sign_in != asked.account.sign_in {
+            return Ok(false);
+        }
+        self.store_ended(&mut store, current, refused, now())?;
+        Ok(true)
+    }
+
     /// Stores what the client said about the account as it was when it was asked. `mark`: the sign-in
     /// in its folder then.
     fn store_claude_answer(
@@ -1140,15 +1194,7 @@ impl Service {
         }
         let at = now();
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
-            self.forget_claude_models(id);
-            let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
-            store
-                .save_account_sign_in(&mut current, sign_in, at)
-                .map_err(store_error)?;
-            store
-                .save_account_limits(&mut current, None, at)
-                .map_err(store_error)?;
-            self.publish_account_after_limit_answer(&store, current);
+            self.store_ended(&mut store, current, said == Said::Refused, at)?;
             return Ok(None);
         }
         let answer = if answer
@@ -1388,7 +1434,10 @@ impl Service {
         // The service has just taken the sign-in, so nothing is left to renew.
         let proved = matches!(asked, Asked::Said(Some(Said::Fresh), _));
         let turn = match asked {
-            Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
+            Asked::Said(Some(said @ (Said::Nobody | Said::Refused)), _) => {
+                let stored = &current.account.sign_in;
+                return Ok(Live::Nobody(ended(stored, said == Said::Refused, now())));
+            }
             Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
                 return Ok(Live::SignIn(by_answer(now())));
             }

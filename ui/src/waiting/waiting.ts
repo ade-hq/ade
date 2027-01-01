@@ -367,7 +367,9 @@ export function createWaiting(source: ProjectsSource) {
     (core?.terminals(projectId) ?? []).some(
       ({ agent, waits, mail_work_after }) =>
         agent?.role_id === reader.role_id &&
-        (waits?.reason === "unread" || mail_work_after !== undefined),
+        (waits?.reason === "unread" ||
+          waits?.reason === "payer_changed" ||
+          mail_work_after !== undefined),
     );
   const runs = (projectId: string, roleId: string) =>
     (core?.terminals(projectId) ?? []).some(
@@ -571,6 +573,7 @@ export function createWaiting(source: ProjectsSource) {
   const answers = createAnswerDrafts();
   /** Somebody else answered it, or its work ended, while the person was typing. */
   const closedQuestion = (id: string): boolean => {
+    if (answers.answering(id)) return false;
     const mail = answers.mail(id);
     const read = mail && feeds().get(mail.project_id)?.questions?.read();
     // Only a list that was read says so, never one still on its way.
@@ -590,9 +593,19 @@ export function createWaiting(source: ProjectsSource) {
       ? oldestFirst([...open, ...left], waitsSince.questions)
       : open;
   });
+  function roleTab(
+    projectId: string,
+    roleId: string,
+  ): Common_Terminal | undefined {
+    const tabs = (core?.terminals(projectId) ?? []).filter(
+      ({ agent }) => agent?.role_id === roleId,
+    );
+    return tabs.find(({ state }) => state === "running") ?? tabs[0];
+  }
   async function answer(
     mail: Common_TaskMail,
     text: string,
+    heldShown?: string,
   ): Promise<AnswerKept> {
     const client = core?.terminalClient();
     const { from } = mail;
@@ -608,6 +621,7 @@ export function createWaiting(source: ProjectsSource) {
       text,
       reply_to: mail.id,
       ...(mail.task_id ? { task_id: mail.task_id } : {}),
+      ...(heldShown ? { held_shown: heldShown } : {}),
     }).attempt(client);
     feeds().get(mail.project_id)?.questions?.refresh();
     return answerKept(kept);
@@ -815,11 +829,9 @@ export function createWaiting(source: ProjectsSource) {
     /** The tab of the role that does not read; a session has none. */
     readerTab({ projectId, reader }: UnreadCase): Common_Terminal | undefined {
       if (reader.kind !== "role") return undefined;
-      const tabs = (core?.terminals(projectId) ?? []).filter(
-        ({ agent }) => agent?.role_id === reader.role_id,
-      );
-      return tabs.find(({ state }) => state === "running") ?? tabs[0];
+      return roleTab(projectId, reader.role_id);
     },
+    roleTab,
     seenNotDone,
     setUsual,
     questionRows,
@@ -827,9 +839,13 @@ export function createWaiting(source: ProjectsSource) {
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */
     answer,
     /** The draft of a question that its team no longer holds; null without one. */
-    async answerDraft(id: string, text: string): Promise<AnswerKept | null> {
+    async answerDraft(
+      id: string,
+      text: string,
+      heldShown?: string,
+    ): Promise<AnswerKept | null> {
       const mail = answers.mail(id);
-      return mail ? answer(mail, text) : null;
+      return mail ? answer(mail, text, heldShown) : null;
     },
     /** Whether the row's own panel is open; it stays so over a reconnect. */
     isOpen: (id: string) => opened().has(id),

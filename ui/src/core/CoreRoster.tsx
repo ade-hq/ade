@@ -93,6 +93,7 @@ import {
   type WaitingLaunch,
 } from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
+import { waitsForDecision } from "./waits-for-decision";
 
 const text = strings.team;
 const role = strings.terminal.role;
@@ -108,7 +109,7 @@ export function rosterTone(
   if (back && back.kind !== "off")
     return back.kind === "failed" ? "danger" : "warn";
   if (terminal.state === "lost") return "danger";
-  if (terminal.waits) return "warn";
+  if (terminal.waits || waitsForDecision(terminal)) return "warn";
   switch (terminal.agent?.state) {
     case "running":
       return "ok";

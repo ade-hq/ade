@@ -279,6 +279,29 @@ fn a_wait_after_room_says_room_and_not_a_reset() {
 }
 
 #[test]
+fn another_payer_asks_for_a_decision() {
+    let core = Core::start(|_| {});
+    core.says(
+        [
+            [
+                "Role, Project",
+                "Work may not be on the subscription: decide whether the agent goes on",
+                "Open terminal",
+            ],
+            [
+                "Role, Project",
+                "Работа может идти не по подписке: решите, продолжать ли агенту",
+                "Открыть терминал",
+            ],
+        ],
+        |service| {
+            let (who, tab) = (("Project", "Role"), ("terminal", "project"));
+            service.notifications.payer_changed(service, who, tab);
+        },
+    );
+}
+
+#[test]
 fn a_stop_of_the_core_says_why() {
     use LimitGateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
     let core = Core::start(|_| {});

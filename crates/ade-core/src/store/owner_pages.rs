@@ -346,6 +346,26 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// The letter that carries this answer to the agent that asked.
+    pub(crate) fn owner_verdict_mail(
+        &self,
+        id: &str,
+        round: u64,
+        revision: u64,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT message_id FROM owner_proposal_verdict_mail
+                 WHERE json_extract(payload, '$.proposal_id') = ?1
+                   AND json_extract(payload, '$.round') = ?2
+                   AND json_extract(payload, '$.revision') = ?3",
+                params![id, round as i64, revision as i64],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn owner_round(&self, id: &str, number: u32) -> Result<Option<Value>, StoreError> {
         let round = self
             .connection
