@@ -457,6 +457,14 @@ export function AgentRow(
   const unread = () => props.wait.reason === "unread";
   const opensLetters = () => unreadOpensLetters(props.wait);
   const inDialogue = () => answeredInDialogue(props.terminal);
+  const action = () =>
+    opensLetters()
+      ? text.openLetters
+      : asks() || props.wait.reason === "hooks_question"
+        ? text.answerInTerminal
+        : inDialogue()
+          ? text.openDialogue
+          : strings.overview.waiting.openTerminal;
   const Icon = () => waitIcon[props.wait.reason]();
   const title = () => {
     const count = props.accountWaits;
@@ -486,20 +494,17 @@ export function AgentRow(
           ]}
           wide={Boolean(props.wait.paid_elsewhere) || letterWait(props.wait)}
           at={props.wait.since}
-          action={
-            opensLetters()
-              ? text.openLetters
-              : asks() || props.wait.reason === "hooks_question"
-                ? text.answerInTerminal
-                : inDialogue()
-                  ? text.openDialogue
-                  : strings.overview.waiting.openTerminal
-          }
+          action={action()}
           marked={props.waiting.isMarked(props.terminal.id, props.wait.id)}
           onOpen={() => {
             if (opensLetters())
               props.open.letters(props.projectId, props.terminal);
-            else props.open.terminal(props.projectId, props.terminal.id);
+            else
+              props.open.terminal(
+                props.projectId,
+                props.terminal.id,
+                action() === strings.overview.waiting.openTerminal,
+              );
           }}
         />
       }
@@ -551,7 +556,9 @@ export function MoveRow(props: AgentRowProps) {
         props.terminal.id,
         props.terminal.account_move_blocked?.block_id,
       )}
-      onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
+      onOpen={() =>
+        props.open.terminal(props.projectId, props.terminal.id, true)
+      }
     />
   );
 }

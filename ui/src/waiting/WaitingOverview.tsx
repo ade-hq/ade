@@ -98,7 +98,7 @@ export function WaitingOverview(props: {
     >
       <KeptNotes
         projectName={nameOf}
-        onTerminal={(projectId, id) => props.open.terminal(projectId, id)}
+        onTerminal={(projectId, id) => props.open.terminal(projectId, id, true)}
       />
       <For each={waiting().stoppedMail()} keyed={(work) => work.terminal.id}>
         {(work) => (
