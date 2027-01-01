@@ -1,27 +1,29 @@
-// ADE-1238, a measurement and no more: what the page costs after a restart of
-// the core with 1,084 worktrees in the open project, in two builds of the same
-// page that `ui/src/ade-1238.ts` switches:
-// - V0: the page as it is;
-// - R: the repair, in which an unchanged worktree keeps its object and an
-//   unchanged list its array, and the rows of «Worktree» are built when the
-//   tab is first shown.
-// Each build meets the restart twice: with «Терминалы» shown, and with
-// «Worktree» shown. Each case measures in the page itself, so the numbers come
-// from the engine and not from the test driver:
+// ADE-1238, a measurement and no more: where the time of a restart of the
+// core goes when the rows of «Worktree» stand. Every case is the repair build
+// of `ui/src/ade-1238.ts` with «Worktree» shown and no event after the
+// snapshot:
+// - three sizes of the list, 100, 300 and 1,084 worktrees, as the page is and
+//   with the `:has()` rules of its stylesheets taken out, in WebKit and in
+//   Chromium;
+// - in WebKit at full size, the `:has()` rules taken out by halves: eight
+//   splits by the bits of a rule's number in the order of the stylesheets,
+//   each both ways.
+// Each case measures in the page itself, so the numbers come from the engine
+// and not from the test driver:
 // - to live: from the moment the new core's snapshot is given to the page to
 //   the first frame that has no banner of a stopped or connecting core;
-// - the longest stretch without a frame, and the longest delay of a 50 ms
-//   timer, from that same moment until a second after the last event;
-// - what the page spent in the marked pieces of its work in that time;
+// - the longest stretch without a frame and the longest delay of a 50 ms timer;
+// - for the frame of the core that cost most: until the page's handler
+//   returned, until the next task ran, what style and layout were still owed
+//   then, and until the next frame;
+// - every call of the page into the document in that time, by kind, attribute
+//   and whether on a node of the list of rows, with its own time;
 // - what the core sent, so that the builds can be seen to get the same.
-// Each case also measures the first opening of the project from the list
-// after the window's start, and a press on the «Worktree» tab until its rows
-// stand.
 // The scene is the one that was seen: the tab of a role in «Терминалы», seven
-// terminals, two tasks, and 60 `terminal.updated` in the six seconds after the
-// snapshot. Every read is answered. The case writes metrics.json beside its
-// output and prints it to the log. It fails only when the window does not come
-// back; it judges no number. This file is for the measurement branch alone.
+// terminals, two tasks. Every read is answered. The case writes metrics.json
+// beside its output and prints it to the log. It fails only when the window
+// does not come back; it judges no number. This file is for the measurement
+// branch alone.
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
@@ -29,34 +31,60 @@ import {
   addControlCore,
   epoch,
   teamId,
-  teamProject,
   terminals,
   workerTerminal,
 } from "./support/control-core";
 import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 /** The builds of the page, and what is shown when the core restarts. */
-const variants = [
-  // Where the time goes between the page's script and the engine's own work:
-  // the repair with «Worktree» shown and no event after the snapshot, as it
-  // is, and with one thing taken away just before the core stops.
-  { name: "R", take: "nothing" },
-  // The rules of the stylesheets that have `:has()`.
-  { name: "R-has", take: "has" },
-  // Every stylesheet.
-  { name: "R-css", take: "css" },
-  // The list of rows out of the document: the page's script goes on writing
-  // to the rows, and the engine has nothing of them to style or lay out.
-  { name: "R-list", take: "list" },
-].map((variant) => ({
-  ...variant,
-  repair: true,
-  stable: false,
-  shown: "worktree",
-  events: 0,
-}));
-/** How many worktrees the open project has. */
-const worktrees = 1084;
+/** Which `:has()` rules a build takes out of the page before the core stops. */
+type Take =
+  | "nothing"
+  | "all"
+  /**
+   * Only those that listen to `disabled` or `aria-disabled`, which every row's
+   * controls change at the loss of the core; the palette's own row apart.
+   */
+  | "disabled"
+  /** Only those that look at any descendant of the whole page. */
+  | "wide"
+  /** Those whose number has `value` in this bit: the halves, eight ways. */
+  | { bit: number; value: 0 | 1 };
+
+type Variant = {
+  name: string;
+  /** How many worktrees the open project has. */
+  rows: number;
+  take: Take;
+  engines: "both" | "webkit";
+};
+
+// All of them are the repair, with «Worktree» shown and no event after the
+// snapshot. In WebKit at full size, first: only the few rules that listen to
+// `disabled`, then only the wide ones. In both engines: three sizes of the
+// list, as it is and without the `:has()` rules. In WebKit at full size: the
+// rules by halves, eight splits, each both ways.
+const variants: Variant[] = [
+  {
+    name: "R-has, disabled only",
+    rows: 1084,
+    take: "disabled",
+    engines: "webkit",
+  },
+  { name: "R-has, wide only", rows: 1084, take: "wide", engines: "webkit" },
+  ...[100, 300, 1084].flatMap((rows): Variant[] => [
+    { name: `R, ${rows} rows`, rows, take: "nothing", engines: "both" },
+    { name: `R-has, ${rows} rows`, rows, take: "all", engines: "both" },
+  ]),
+  ...Array.from({ length: 8 }, (_, bit) =>
+    ([0, 1] as const).map((value): Variant => ({
+      name: `R-has, bit ${bit} is ${value}`,
+      rows: 1084,
+      take: { bit, value },
+      engines: "webkit",
+    })),
+  ).flat(),
+];
 /** The core that comes after the first one. */
 const next = "01a254bc-f780-7000-8000-5eed000012b1";
 
@@ -139,9 +167,19 @@ type Numbers = {
     returnedMs: number;
     nextTaskMs: number;
     nextFrameMs: number;
+    /** What style and layout were still owed when that next task ran. */
+    owedMs: number;
   };
   /** The sum of the handlers' own time for all frames of the core. */
   handledMs: number;
+  /**
+   * The page's calls into the document from the snapshot on, the costliest
+   * first: what was called, with the attribute where there is one, and
+   * whether on a node of the list of rows or elsewhere on the page.
+   */
+  calls: { call: string; count: number; ms: number }[];
+  callsMs: number;
+  callsCount: number;
 };
 
 /** From a press to what it asked for, and to a page that answers again. */
@@ -257,8 +295,158 @@ function measured(scene: Scene) {
     returnedMs: 0,
     nextTaskMs: 0,
     nextFrameMs: 0,
+    owedMs: 0,
   };
   let handledMs = 0;
+  // The page's calls into the document, timed from the snapshot on.
+  const calls = new Map<string, { count: number; ms: number }>();
+  /** This file's own reading of the document, which is not the page's. */
+  let own = false;
+  /** The engine's own `closest`, from before any of them is timed. */
+  const within = Element.prototype.closest;
+  const counts = () => snapshotAt > 0 && !done && !own;
+  const note = (call: string, ms: number) => {
+    const found = calls.get(call) ?? { count: 0, ms: 0 };
+    found.count++;
+    found.ms += ms;
+    calls.set(call, found);
+  };
+  const place = (node: unknown) => {
+    const element =
+      node instanceof Element
+        ? node
+        : node instanceof Node
+          ? node.parentElement
+          : null;
+    if (!element) return "";
+    return within.call(element, ".core-worktree-list")
+      ? " in list"
+      : " on page";
+  };
+  const method = (owner: object, name: string, named = false, label = name) => {
+    const holder = owner as Record<string, unknown>;
+    const original = holder[name];
+    if (typeof original !== "function") return;
+    holder[name] = function (this: unknown, ...args: unknown[]) {
+      if (!counts()) return original.apply(this, args);
+      const call = `${label}${named ? ` ${String(args[0])}` : ""}${place(this)}`;
+      const began = performance.now();
+      try {
+        return original.apply(this, args);
+      } finally {
+        note(call, performance.now() - began);
+      }
+    };
+  };
+  const property = (
+    owner: object,
+    name: string,
+    reads: boolean,
+    writes = !reads,
+  ) => {
+    const found = Object.getOwnPropertyDescriptor(owner, name);
+    const { get, set } = found ?? {};
+    if (!found || !get) return;
+    Object.defineProperty(owner, name, {
+      ...found,
+      get: reads
+        ? function (this: unknown) {
+            if (!counts()) return get.call(this);
+            const call = `read ${name}${place(this)}`;
+            const began = performance.now();
+            try {
+              return get.call(this);
+            } finally {
+              note(call, performance.now() - began);
+            }
+          }
+        : get,
+      set:
+        !writes || !set
+          ? set
+          : function (this: unknown, value: unknown) {
+              if (!counts()) return set.call(this, value);
+              const call = `set ${name}${place(this)}`;
+              const began = performance.now();
+              try {
+                set.call(this, value);
+              } finally {
+                note(call, performance.now() - began);
+              }
+            },
+    });
+  };
+  /** From the core's goodbye on, every such call of the page is timed. */
+  const watch = () => {
+    for (const name of ["setAttribute", "removeAttribute", "toggleAttribute"])
+      method(Element.prototype, name, true);
+    for (const name of [
+      "remove",
+      "append",
+      "prepend",
+      "before",
+      "after",
+      "replaceWith",
+      "replaceChildren",
+      "getBoundingClientRect",
+      "getClientRects",
+      "scrollIntoView",
+      "scrollTo",
+      "scrollBy",
+      "scroll",
+      "checkVisibility",
+      "matches",
+      "closest",
+      "querySelector",
+      "querySelectorAll",
+    ])
+      method(Element.prototype, name);
+    for (const name of [
+      "insertBefore",
+      "appendChild",
+      "removeChild",
+      "replaceChild",
+    ])
+      method(Node.prototype, name);
+    for (const name of ["add", "remove", "toggle", "replace"])
+      method(DOMTokenList.prototype, name, false, `classList.${name}`);
+    for (const name of ["focus", "blur"]) method(HTMLElement.prototype, name);
+    for (const name of ["setProperty", "removeProperty"])
+      method(CSSStyleDeclaration.prototype, name, false, `style.${name}`);
+    method(window, "getComputedStyle");
+    property(Node.prototype, "textContent", false);
+    property(Node.prototype, "nodeValue", false);
+    property(CharacterData.prototype, "data", false);
+    property(Element.prototype, "className", false);
+    property(Element.prototype, "innerHTML", false);
+    for (const name of ["hidden", "inert", "title", "tabIndex", "innerText"])
+      property(HTMLElement.prototype, name, false);
+    for (const owner of [
+      HTMLButtonElement.prototype,
+      HTMLInputElement.prototype,
+      HTMLSelectElement.prototype,
+      HTMLTextAreaElement.prototype,
+    ])
+      for (const name of ["disabled", "value", "checked"])
+        property(owner, name, false);
+    for (const name of [
+      "offsetParent",
+      "offsetTop",
+      "offsetLeft",
+      "offsetWidth",
+      "offsetHeight",
+    ])
+      property(HTMLElement.prototype, name, true);
+    for (const name of [
+      "clientWidth",
+      "clientHeight",
+      "scrollWidth",
+      "scrollHeight",
+    ])
+      property(Element.prototype, name, true);
+    for (const name of ["scrollTop", "scrollLeft"])
+      property(Element.prototype, name, true, true);
+  };
   /** Hands a frame of the core to the page and times what follows. */
   const handed = (body: Uint8Array, hand: () => void) => {
     if (!snapshotAt || done) return hand();
@@ -276,7 +464,13 @@ function measured(scene: Scene) {
     setTimeout(() => {
       const nextTaskMs = performance.now() - began;
       if (nextTaskMs <= longest.nextTaskMs) return;
-      Object.assign(longest, mine, { nextTaskMs, nextFrameMs: 0 });
+      // Whatever style and layout the writes left owing is done here.
+      own = true;
+      const owing = performance.now();
+      document.documentElement.getBoundingClientRect();
+      const owedMs = performance.now() - owing;
+      own = false;
+      Object.assign(longest, mine, { nextTaskMs, owedMs, nextFrameMs: 0 });
       requestAnimationFrame(() => {
         if (longest.at === mine.at)
           longest.nextFrameMs = performance.now() - began;
@@ -312,6 +506,21 @@ function measured(scene: Scene) {
           replay: { ...replay, events: sent },
           longest: { ...longest },
           handledMs,
+          calls: [...calls]
+            .map(([call, { count, ms }]) => ({
+              call,
+              count,
+              ms: Math.round(ms),
+            }))
+            .sort((a, b) => b.ms - a.ms)
+            .slice(0, 10),
+          callsMs: Math.round(
+            [...calls.values()].reduce((sum, { ms }) => sum + ms, 0),
+          ),
+          callsCount: [...calls.values()].reduce(
+            (sum, { count }) => sum + count,
+            0,
+          ),
           longFrames: longFrames.sort((a, b) => b.ms - a.ms).slice(0, 5),
         });
       }
@@ -479,6 +688,7 @@ function measured(scene: Scene) {
     stop: () => {
       name = scene.next;
       builtAtStop = built();
+      watch();
       started = new Promise((resolve) => {
         start = resolve;
       });
@@ -598,6 +808,10 @@ for (const variant of variants)
     page,
     browserName,
   }, info) => {
+    test.skip(
+      variant.engines === "webkit" && browserName !== "webkit",
+      "The halves are looked for in the engine that has the stall.",
+    );
     // The bound of a window that never comes back; nothing else ends the case.
     test.setTimeout(300_000);
     const tabs = seven();
@@ -622,16 +836,15 @@ for (const variant of variants)
       first: epoch,
       next,
       project: teamId,
-      worktrees,
-      repair: variant.repair,
-      stableNow: variant.stable,
+      worktrees: variant.rows,
+      repair: true,
+      stableNow: false,
       terminals: tabs,
-      events: variant.events,
+      events: 0,
       everyMs: 100,
       quietMs: 1_000,
     } satisfies Scene);
     const live = page.locator(".system-state:visible");
-    const head = page.locator(".project-head");
     const tablist = page.getByRole("tablist", { name: "Разделы проекта" });
     const folders = () =>
       pressed(
@@ -639,44 +852,9 @@ for (const variant of variants)
         () =>
           tablist.getByRole("tab", { name: "Worktree", exact: true }).click(),
         ".core-worktree-list .wt-item",
-        worktrees - 1,
+        variant.rows - 1,
       );
-    const failed = (error: unknown) => ({
-      error: error instanceof Error ? error.message : String(error),
-    });
-
-    // The first opening of the project after the window's start. What goes
-    // wrong here is written down and loses no number from below.
-    type First = {
-      /** What the window showed before the press, if a project at all. */
-      before: string | null;
-      open: Pressed | null;
-      openedTab: string | null;
-    };
-    let first: First | { error: string };
-    try {
-      await page.goto("/");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
-      // The card is there once the core's snapshot is.
-      const card = page.locator(`.project-item[data-project-id="${teamId}"]`);
-      await expect(card).toBeVisible({ timeout: 60_000 });
-      const before =
-        (await head.count()) > 0 ? await head.first().textContent() : null;
-      const open = await pressed(
-        page,
-        () => card.click(),
-        ".project-head",
-        1,
-        teamProject.name,
-      );
-      const openedTab = await tablist
-        .locator('[role="tab"][aria-selected="true"]')
-        .textContent({ timeout: 60_000 });
-      first = { before, open, openedTab };
-    } catch (error) {
-      first = failed(error);
-    }
-
+    // The window starts on the tab of the role in «Терминалы».
     // The window starts again, on the tab of the role in «Терминалы».
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
@@ -687,56 +865,177 @@ for (const variant of variants)
     ).toBeVisible();
     await expect(live).toHaveText("Ядро: работает");
 
-    // A press on «Worktree» until its rows stand, before the restart. The
-    // restart finds the tab shown, or hidden again behind «Терминалы».
+    // A press on «Worktree» until its rows stand: the restart finds it shown.
     const rows: Pressed | null = await folders();
     // What the first showing started has ended before the core stops.
-    await page.waitForTimeout(2_000);
-    if (variant.shown === "hidden") {
-      const terminalsTab = tablist.getByRole("tab", {
-        name: "Терминалы",
-        exact: true,
-      });
-      await terminalsTab.click();
-      await expect(terminalsTab).toHaveAttribute("aria-selected", "true");
-      await expect(
-        page.locator(".project-terminals .role-tab-header"),
-      ).toBeVisible();
-    }
+    await page.waitForTimeout(1_000);
 
-    // What this build takes away, and how much of it there was.
-    const taken = await page.evaluate((take) => {
-      if (take === "list") {
-        const list = document.querySelector(".core-worktree-list");
-        const rows = list?.querySelectorAll(".wt-item").length ?? 0;
-        list?.remove();
-        // The rows stay the page's: its script writes to them as before.
-        Object.assign(window, { ADE_TAKEN_LIST: list });
-        return rows;
-      }
-      if (take === "css") {
-        for (const sheet of document.styleSheets) sheet.disabled = true;
-        return document.styleSheets.length;
-      }
-      if (take !== "has") return 0;
-      let removed = 0;
-      const clear = (rules: CSSRuleList, drop: (index: number) => void) => {
-        for (let index = rules.length - 1; index >= 0; index--) {
-          const rule = rules[index];
-          if (
-            rule instanceof CSSStyleRule &&
-            rule.selectorText.includes(":has(")
-          ) {
-            drop(index);
-            removed++;
-          } else if (rule instanceof CSSGroupingRule)
-            clear(rule.cssRules, (at) => rule.deleteRule(at));
+    // The `:has()` rules of the page in the order of its stylesheets, and
+    // those this build takes out.
+    const rules = await page.evaluate((take) => {
+      type Holder = CSSStyleSheet | CSSGroupingRule;
+      const found: { rule: CSSStyleRule; owner: Holder; selector: string }[] =
+        [];
+      const look = (owner: Holder, parent: string | null) => {
+        for (const rule of owner.cssRules) {
+          let inside = parent;
+          if (rule instanceof CSSStyleRule) {
+            const text = rule.selectorText;
+            // A nested rule is read with its parent's selector in it.
+            inside =
+              parent === null
+                ? text
+                : text.includes("&")
+                  ? text.replaceAll("&", `:is(${parent})`)
+                  : `:is(${parent}) ${text}`;
+            if (text.includes(":has("))
+              found.push({ rule, owner, selector: inside });
+          }
+          if ("cssRules" in rule) look(rule as CSSGroupingRule, inside);
         }
       };
-      for (const sheet of document.styleSheets)
-        clear(sheet.cssRules, (at) => sheet.deleteRule(at));
-      return removed;
+      for (const sheet of document.styleSheets) look(sheet, null);
+
+      /** Where the bracket opened at `open` closes. */
+      const close = (text: string, open: number) => {
+        let depth = 0;
+        for (let at = open; at < text.length; at++) {
+          const char = text[at];
+          if (char === '"' || char === "'") at = text.indexOf(char, at + 1);
+          else if (char === "(" || char === "[") depth++;
+          else if ((char === ")" || char === "]") && --depth === 0) return at;
+          if (at < 0) break;
+        }
+        return text.length - 1;
+      };
+      /** A list of selectors in its members. */
+      const split = (text: string) => {
+        const parts: string[] = [];
+        let start = 0;
+        for (let at = 0; at < text.length; at++) {
+          const char = text[at];
+          if (char === "(" || char === "[") at = close(text, at);
+          else if (char === ",") {
+            parts.push(text.slice(start, at));
+            start = at + 1;
+          }
+        }
+        parts.push(text.slice(start));
+        return parts;
+      };
+      const deepIn = (args: string) =>
+        split(args).some((one) => !/^[>+~]/.test(one.trim()));
+      /**
+       * The elements of a selector that carry `:has()`: the selector cut
+       * after each of them with the `:has()` left out, what the `:has()`
+       * asks, and whether it asks about any descendant and not only about
+       * children and siblings.
+       */
+      const anchors = (selector: string) => {
+        const out: { anchor: string; deep: boolean; asks: string }[] = [];
+        for (const part of split(selector)) {
+          let start = 0;
+          let kept = "";
+          let has = false;
+          let deep = false;
+          let asks = "";
+          const end = (at: number) => {
+            if (has)
+              out.push({
+                anchor: part.slice(0, start) + (kept.trim() || "*"),
+                deep,
+                asks,
+              });
+            start = at;
+            kept = "";
+            asks = "";
+            has = deep = false;
+          };
+          for (let at = 0; at < part.length; at++) {
+            const char = part.charAt(at);
+            if (/[\s>+~]/.test(char)) {
+              end(at + 1);
+              continue;
+            }
+            if (char !== "(" && char !== "[") {
+              kept += char;
+              continue;
+            }
+            const to = close(part, at);
+            const inside = part.slice(at, to + 1);
+            if (char === "(" && kept.endsWith(":has")) {
+              has = true;
+              kept = kept.slice(0, -":has".length);
+              asks += inside;
+              deep ||= deepIn(inside.slice(1, -1));
+            } else if (inside.includes(":has(")) {
+              // `:not(:has())` and its like: the element is the one with it.
+              has = true;
+              kept = kept.replace(/:[\w-]+$/, "");
+              const args = inside.slice(inside.indexOf(":has(") + 4);
+              asks += args.slice(0, close(args, 0) + 1);
+              deep ||= deepIn(args.slice(1, close(args, 0)));
+            } else kept += inside;
+            at = to;
+          }
+          end(part.length);
+        }
+        return out;
+      };
+
+      // The list of rows and everything it stands in, up to the document.
+      const around: Element[] = [];
+      for (
+        let element = document.querySelector(".core-worktree-list");
+        element;
+        element = element.parentElement
+      )
+        around.push(element);
+      const matches = (element: Element, selector: string) => {
+        try {
+          return element.matches(selector);
+        } catch {
+          return false;
+        }
+      };
+      const goes = (selector: string, number: number) => {
+        if (take === "nothing") return false;
+        if (take === "all") return true;
+        // What listens to `disabled` inside a `:has()`.
+        if (take === "disabled")
+          return (
+            !selector.includes(".palette-row") &&
+            anchors(selector).some(({ asks }) => /disabled|:enabled/.test(asks))
+          );
+        // What looks at any descendant of something the list stands in.
+        if (take === "wide")
+          return anchors(selector).some(
+            ({ anchor, deep }) =>
+              deep && around.some((element) => matches(element, anchor)),
+          );
+        return ((number >> take.bit) & 1) === take.value;
+      };
+      const selectors = found.map(({ rule }) => rule.selectorText);
+      const taken: string[] = [];
+      found.forEach(({ rule, owner, selector }, number) => {
+        if (!goes(selector, number)) return;
+        taken.push(rule.selectorText);
+        owner.deleteRule([...owner.cssRules].indexOf(rule));
+      });
+      return { selectors, taken };
     }, variant.take);
+    const taken = rules.taken.length;
+    // Once per kind: which rules the page had, and which a group took out.
+    if (info.repeatEachIndex === 0 && variant.rows === 1084) {
+      if (variant.take === "all")
+        console.log(
+          `ADE-1238 rules ${browserName} all ${JSON.stringify(rules.selectors)}`,
+        );
+      else if (typeof variant.take === "string" && variant.take !== "nothing")
+        console.log(
+          `ADE-1238 rules ${browserName} ${variant.take} ${JSON.stringify(rules.taken)}`,
+        );
+    }
 
     const stopped = page.locator('[data-core="failed"]');
     await page.evaluate(() =>
@@ -753,14 +1052,12 @@ for (const variant of variants)
     const metrics = {
       engine: browserName,
       variant: variant.name,
-      shown: variant.shown,
-      events: variant.events,
       take: variant.take,
       taken,
-      worktrees,
+      hasRules: rules.selectors.length,
+      worktrees: variant.rows,
       run: info.repeatEachIndex,
       ...numbers,
-      first,
       rows,
     };
     await writeFile(
