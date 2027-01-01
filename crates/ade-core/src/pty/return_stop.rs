@@ -1,6 +1,8 @@
 //! Return stops use generation-scoped turn evidence and the PTY writer fence.
 use super::{
-    Manager, Result, Running, Session, input::OwnerInput, lifecycle::SharedStore,
+    Manager, Result, Running, Session,
+    input::{OwnerInput, WakeInput},
+    lifecycle::SharedStore,
     same_codex_binding, store_failure,
 };
 use crate::{
@@ -47,6 +49,7 @@ pub(super) struct Evidence {
     active: bool,
     codex_end: Option<String>,
     codex_session: Option<AdapterSession>,
+    codex_mail_settled: Option<u64>,
     kept: Option<Kept>,
     #[cfg(test)]
     before_fence: Option<Box<dyn FnOnce() + Send>>,
@@ -109,6 +112,27 @@ impl Running {
         self.return_stop.lock().expect("PTY return stop poisoned")
     }
 
+    pub(super) fn codex_mail_input(
+        &self,
+        adapter: &crate::claude::Generation,
+    ) -> Option<WakeInput> {
+        let evidence = self.stop_evidence();
+        let (input, wake) = self.writer.mail_input();
+        if wake.person == 0 {
+            return Some(wake);
+        }
+        (wake.submitted == Some(wake.person)
+            && evidence.codex_mail_settled == evidence.complete
+            && evidence.codex_mail_settled.is_some()
+            && evidence.codex_binding_current(&adapter.binding.session)
+            && evidence.submissions == input.submissions
+            && evidence.clear_input(input, 0, 0).is_some()
+            && evidence.codex_end.as_deref().is_some_and(|turn| {
+                crate::agents::codex_binding::completed_turn_started(adapter, turn).is_some()
+            }))
+        .then_some(wake)
+    }
+
     /// Only a later strictly settled submission can account for a paste inside the client.
     pub(super) fn unresolved_paste_press(&self, adapter: &crate::claude::Generation) -> bool {
         let evidence = self.stop_evidence();
@@ -137,7 +161,8 @@ impl Running {
         adapter: &crate::claude::Generation,
     ) {
         let mut evidence = self.return_stop.lock().expect("PTY return stop poisoned");
-        let input = self.writer.owner_input();
+        let (input, wake) = self.writer.mail_input();
+        let submissions = evidence.submissions;
         // Keep even an unconfirmed idle report for the queued warning. The stop itself
         // still needs confirmed_idle against the latest write.
         evidence.observe(
@@ -163,6 +188,9 @@ impl Running {
             && evidence.complete == Some(evidence.observation)
         {
             evidence.codex_session = Some(adapter.binding.session.clone());
+            if evidence.submissions > submissions && wake.submitted == Some(wake.person) {
+                evidence.codex_mail_settled = evidence.complete;
+            }
         }
     }
 

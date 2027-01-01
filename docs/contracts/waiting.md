@@ -102,12 +102,14 @@ The task's row and the letter to the PM still speak of a reset: the record of a 
 
 | The agent | The wait begins |
 | --- | --- |
-| Codex: nothing wakes it | when its turn has been over for 60 s. With a letter that comes later, at once |
+| Codex waiting for a person to read the unread row | when its turn has been over for 60 s. With a letter that comes later, at once |
 | Claude Code, Qwen Code and Antigravity in a terminal: their open `ade event wait` does | when the role is `deaf` (tasks.md 3.3). Never while the wait is open |
 | OpenCode: the core's line does | 60 s after the letter, the end of the turn or the person's last action there, whichever was last. Also when the core sends no line, as after the person's Escape |
 | a managed dialogue of Claude Code: a turn that the core starts does | 60 s after the letter or the end of the turn |
 
 The regular look can resume an untouched, deaf Claude Code generation to read queued letters, including a generation restored by the window. The open wait has first claim. If the automatic attempt is refused before stopping the role, the queued letters still follow the ordinary unread row and its audience. A newer letter can qualify for another attempt. The person can use «Дать прочитать» / “Have it read them” where offered. Qwen Code and Antigravity use that action for a deaf idle generation. The checks for the automatic resume are in tasks.md 3.3.
+
+The regular look can also wake an idle Codex PM or lead. It resumes the same session on the same account with one prompt for the queued letters. The core must see an untouched terminal or a settled submission that matches the completed turn, with no later input from the person. Open questions, background work, pending dispatches and an unconfirmed payer or account room hold the wake. A wake or a refusal during admission starts a five-minute interval. Input or a turn that changes during admission can cancel the wake without starting the interval. Letters stay queued and qualify on the next regular look after expiry.
 
 A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear. A project's single agent receives no team task mail. Its tab keeps the immediate queued-mail mark, and the Overview has no unread wait for it.
 

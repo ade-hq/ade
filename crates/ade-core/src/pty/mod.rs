@@ -2545,15 +2545,12 @@ impl Manager {
         let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
         let _pass = enter(fence, principal)?;
         match args.signal {
-            Signal::Int => {
-                if let ade_platform::Delivery::AsInput(byte) = process
+            Signal::Int => process.writer.interrupt(|| {
+                process
                     .control
                     .interrupt_foreground()
-                    .map_err(|error| platform_io(error, "signal"))?
-                {
-                    process.writer.priority(vec![byte])?;
-                }
-            }
+                    .map_err(|error| platform_io(error, "signal"))
+            })?,
             signal => process
                 .tree
                 .signal(match signal {

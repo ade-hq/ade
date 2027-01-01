@@ -22,8 +22,21 @@ struct Codex {
 
 impl Codex {
     async fn start(seat: &str) -> Self {
+        Self::start_with_permission(seat, "default").await
+    }
+
+    async fn start_with_permission(seat: &str, permission: &str) -> Self {
         let core = Core::start(FakeContainment::Cgroup);
         let launches = fake_codex(&core);
+        Self::start_with(core, launches, seat, permission).await
+    }
+
+    async fn start_with(
+        core: Core,
+        launches: mpsc::Receiver<Launch>,
+        seat: &str,
+        permission: &str,
+    ) -> Self {
         core.service().pty.test_park_periodic_gate_checks();
         core.service().pty.test_queue_turn_gates();
         let mut owner = mailbox_window(&core).await;
@@ -38,7 +51,8 @@ impl Codex {
                 "agent.start",
                 json!({"project_id":project,"role":{"key":seat,"title":seat},"client":"codex",
                     "account_id":account.id,"model":"gpt-6.2-sol","effort":"high",
-                    "cwd":{"kind":"project"},"control":{"set":seat}}),
+                    "cwd":{"kind":"project"},"control":{"set":seat},
+                    "profile":{"permission":permission}}),
                 Uuid::now_v7(),
             )
             .await;
@@ -306,7 +320,11 @@ async fn strict_matching_message_allows_standing_codex_to_wake_for_mail() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_codex_letter_waits_for_the_wake_interval_then_resumes_once() {
     let mut codex = Codex::start("pm").await;
-    let first = codex.deliver(1);
+    let first = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    let service = codex.core.service();
+    service
+        .pty
+        .test_look_for_wait(&service, codex.terminal()["id"].as_str().unwrap(), now());
     let (tab, resumed) = codex
         .await_wake("first letter before the interval", 1, 2)
         .await;
@@ -338,6 +356,108 @@ async fn second_codex_letter_waits_for_the_wake_interval_then_resumes_once() {
         .await_wake("second letter at interval expiry", 1, 3)
         .await;
     expect_no_launch(&codex.launches);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_mail_wake_keeps_the_original_launch_settings() {
+    let codex = Codex::start_with_permission("lead", "full").await;
+    let sandbox = |generation| {
+        codex
+            .core
+            .service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .generation_sandbox(codex.terminal()["id"].as_str().unwrap(), generation)
+            .unwrap()
+    };
+    let original_sandbox = sandbox(1);
+    codex.deliver(1);
+    let (_, resumed) = codex.await_wake("unchanged launch settings", 1, 2).await;
+    for pair in [
+        ["--model", "gpt-6.2-sol"],
+        ["-c", "model_reasoning_effort=\"high\""],
+        ["-c", "approval_policy=\"never\""],
+        ["-c", "sandbox_mode=\"danger-full-access\""],
+    ] {
+        for launch in [&codex.launch, &resumed] {
+            assert!(launch.args.windows(2).any(|args| args == pair), "{pair:?}");
+        }
+    }
+    assert_eq!(sandbox(2), original_sandbox);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_mail_refusal_after_stop_keeps_the_conversation_and_unread_letter() {
+    let mut codex = Codex::start("pm").await;
+    let stopped = ReleaseOnDrop::at(STOPPED, codex.terminal());
+    let finished = ReleaseOnDrop::at(FINISHED, codex.terminal());
+    let letters = codex.deliver(1);
+    stopped.reached(STOPPED).await;
+    let ended_at = source_end(&codex.core, codex.terminal());
+    change_account(
+        &codex.core,
+        &mut codex.owner,
+        &codex.account,
+        AccountChange::Key,
+    )
+    .await;
+    drop(stopped);
+    finished.reached(FINISHED).await;
+    expect_no_launch(&codex.launches);
+    let binding = adapter(&codex.core, codex.terminal()).unwrap();
+    assert_eq!(binding["binding"]["session"]["id"], codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), letters);
+    assert_stopped_mail_work(&mut codex.owner, &codex.source, ended_at, 1, "payer").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unproved_codex_payer_is_asked_once_before_the_same_letter_can_wake() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let questions = Arc::new(AtomicUsize::new(0));
+    let counted = questions.clone();
+    let launches = fake_codex_with_requests(&core, move |ctx, method| {
+        if method == "account/read"
+            && ctx
+                .environment()
+                .get(OsStr::new("CODEX_HOME"))
+                .is_some_and(|home| Path::new(home).join(TELLS_NO_PAYER).exists())
+        {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let codex = Codex::start_with(core, launches, "pm", "default").await;
+    let silent = codex.account.home.join(TELLS_NO_PAYER);
+    fs::write(&silent, []).unwrap();
+    let finished = ReleaseOnDrop::at(FINISHED, codex.terminal());
+    let queued = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    let service = codex.core.service();
+    let id = codex.terminal()["id"].as_str().unwrap();
+    let first_look = now();
+    service.pty.test_look_for_wait(&service, id, first_look);
+    finished.reached(FINISHED).await;
+    assert_eq!(questions.load(Ordering::SeqCst), 1);
+    drop(finished);
+
+    for elapsed in [1, 30_000, 299_999] {
+        service
+            .pty
+            .test_look_for_wait(&service, id, first_look + elapsed);
+    }
+    expect_no_launch(&codex.launches);
+    assert_eq!(questions.load(Ordering::SeqCst), 1);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), queued);
+
+    fs::remove_file(silent).unwrap();
+    service
+        .pty
+        .test_look_for_wait(&service, id, now() + 300_000);
+    codex
+        .await_wake("the same letter after the payer is proved", 1, 2)
+        .await;
+    assert_eq!(queued_ids(&codex.core, codex.role()), queued);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

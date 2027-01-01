@@ -44,7 +44,9 @@ struct Queue {
     end: Option<Failure>,
     unsettled: bool,
     handover_hold: bool,
+    codex_mail_stop: bool,
     owner: OwnerInput,
+    wake: WakeInput,
     last_paste_press: Option<u64>,
     draft: Sha256,
     edited: bool,
@@ -62,10 +64,21 @@ pub(super) struct OwnerInput {
     pub submitted: Option<([u8; 32], i64)>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WakeInput {
+    pub(super) person: u64,
+    pub(super) submitted: Option<u64>,
+    replies: u64,
+}
+
 impl Queue {
     fn owner_input(&mut self, data: &[u8]) -> bool {
         self.owner.position += 1;
         let input = self.line.input(data);
+        let touches_wake = !input.bytes.is_empty() || input.after_paste_click.is_some();
+        if touches_wake {
+            self.wake.person += 1;
+        }
         if input.typed {
             self.typed = Some(crate::supervisor::now());
         }
@@ -75,6 +88,9 @@ impl Queue {
             self.owner.submitted = None;
         } else {
             self.account_input(&input.bytes, input.after_paste_click);
+        }
+        if touches_wake {
+            self.wake.submitted = self.owner.submitted.map(|_| self.wake.person);
         }
         input.activity
     }
@@ -296,9 +312,39 @@ impl Writer {
         self.put_first(data, true)
     }
 
+    pub(super) fn interrupt(
+        &self,
+        deliver: impl FnOnce() -> std::result::Result<ade_platform::Delivery, Failure>,
+    ) -> std::result::Result<(), Failure> {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        if queue.codex_mail_stop {
+            return Err(ended(0));
+        }
+        queue.wake.person += 1;
+        if let ade_platform::Delivery::AsInput(byte) = deliver()? {
+            self.enqueue_first(&mut queue, vec![byte], false)?;
+        }
+        Ok(())
+    }
+
     fn put_first(&self, data: Vec<u8>, answer: bool) -> std::result::Result<(), Failure> {
         let mut queue = self.state.lock().expect("PTY input poisoned");
-        self.reserve(&mut queue, data.len())?;
+        self.enqueue_first(&mut queue, data, answer)?;
+        if answer {
+            queue.wake.replies += 1;
+        } else {
+            queue.wake.person += 1;
+        }
+        Ok(())
+    }
+
+    fn enqueue_first(
+        &self,
+        queue: &mut Queue,
+        data: Vec<u8>,
+        answer: bool,
+    ) -> std::result::Result<(), Failure> {
+        self.reserve(queue, data.len())?;
         queue.priority.push_back(Item {
             data,
             response: None,
@@ -343,6 +389,11 @@ impl Writer {
 
     pub fn owner_input(&self) -> OwnerInput {
         self.state.lock().expect("PTY input poisoned").owner
+    }
+
+    pub(super) fn mail_input(&self) -> (OwnerInput, WakeInput) {
+        let queue = self.state.lock().expect("PTY input poisoned");
+        (queue.owner, queue.wake)
     }
 
     /// The personal input position of the last press that could paste inside the client.
@@ -407,6 +458,22 @@ impl Writer {
 
     pub(super) fn stop_for_mail(&self, position: u64, last_write: Option<i64>) -> bool {
         self.stop_at_position(position, Some(last_write), true)
+    }
+
+    pub(super) fn stop_for_codex_mail(&self, expected: WakeInput) -> bool {
+        let mut queue = self.state.lock().expect("PTY input poisoned");
+        if queue.end.is_some()
+            || queue.bytes != 0
+            || queue.unsettled
+            || queue.handover_hold
+            || queue.wake != expected
+        {
+            return false;
+        }
+        queue.codex_mail_stop = true;
+        queue.end = Some(ended(0));
+        self.ready.notify_one();
+        true
     }
 
     fn stop_at_position(
@@ -692,5 +759,84 @@ mod return_stop_tests {
         assert_eq!(writer.owner_input().position, 1);
         assert!(!writer.stop_after_return(0));
         assert!(!writer.stop_after_return(1));
+    }
+
+    fn wake_writer() -> Writer {
+        Writer {
+            state: Mutex::default(),
+            ready: Condvar::new(),
+            limit: 64,
+            last_write: AtomicI64::new(i64::MIN),
+            wait_changed: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    #[test]
+    fn codex_mail_counts_clear_line_escape_paste_presses_and_interrupt() {
+        let writer = wake_writer();
+        let mut queue = writer.state.lock().unwrap();
+        queue.owner_input(b"\x1b");
+        assert_eq!(queue.wake.person, 1);
+        assert_eq!(queue.owner.person_position, 0);
+        queue.owner_input(b"\x1b[<1;2;2M");
+        queue.owner_input(b"\x1b[<2;2;2M");
+        let person = queue.owner.person_position;
+        assert_eq!(queue.wake.person, 3);
+        drop(queue);
+
+        let (_, before_interrupt) = writer.mail_input();
+        writer
+            .interrupt(|| Ok(ade_platform::Delivery::Sent))
+            .unwrap();
+        let (owner, after_interrupt) = writer.mail_input();
+        assert_eq!(owner.person_position, person);
+        assert_eq!(after_interrupt.person, before_interrupt.person + 1);
+        assert!(!writer.stop_for_codex_mail(before_interrupt));
+        assert!(writer.stop_for_codex_mail(after_interrupt));
+        assert!(
+            writer
+                .interrupt(|| panic!("the stop owns the writer"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn codex_mail_ignores_mouse_viewing_and_terminal_reports() {
+        let gestures: &[&[u8]] = &[
+            b"\x1b[<0;2;2M",
+            b"\x1b[<2;2;2m",
+            b"\x1b[<34;2;2M",
+            b"\x1b[<64;2;2M",
+            b"\x1b[I",
+            b"\x1b[O",
+            b"\x1b[?4;9R",
+            b"\x1b[>0;10;1c",
+        ];
+        for gesture in gestures {
+            let writer = wake_writer();
+            let (_, before) = writer.mail_input();
+            let mut queue = writer.state.lock().unwrap();
+            if queue.owner_input(gesture) {
+                writer.last_write.store(1, Ordering::Release);
+            }
+            assert_eq!(queue.wake, before, "{gesture:?}");
+            drop(queue);
+            assert!(writer.stop_for_codex_mail(before), "{gesture:?}");
+        }
+    }
+
+    #[test]
+    fn codex_mail_fence_refuses_new_text_and_core_replies() {
+        let writer = wake_writer();
+        let (_, before) = writer.mail_input();
+        writer.state.lock().unwrap().owner_input(b"x");
+        assert!(!writer.stop_for_codex_mail(before));
+
+        let (_, before_reply) = writer.mail_input();
+        writer.answer(b"\x1b[4;5R".to_vec()).unwrap();
+        assert!(!writer.stop_for_codex_mail(before_reply));
+        let reply = writer.state.lock().unwrap().priority.pop_front().unwrap();
+        writer.release(reply.data.len());
+        assert!(!writer.stop_for_codex_mail(before_reply));
     }
 }
