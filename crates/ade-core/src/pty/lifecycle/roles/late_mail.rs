@@ -310,6 +310,7 @@ impl Source {
                 .check(service, &store)?;
                 launch.preflight_replacement(service, &store, launch.sandbox)?;
                 proof.check_unattended(service, &store, &project_id, &launch.plan)?;
+                check_restart_sandbox(service, &store, launch.sandbox, &launch.row, &launch.plan)?;
                 let process = self
                     .check_running(manager, service, &store, (session, &role, &row))
                     .inspect_err(|_| {
