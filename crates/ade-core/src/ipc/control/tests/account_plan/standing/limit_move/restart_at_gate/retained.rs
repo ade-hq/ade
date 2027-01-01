@@ -1106,18 +1106,30 @@ async fn a_task_stays_queued_when_room_is_lost_between_the_look_and_the_stop() {
 }
 
 /// ADE-1143: the same stop, and the room comes back on the other account while the worker's own is
-/// still at the bound. Nothing in a running adehq takes a stopped agent there, so the task waits on
-/// in the queue with the limit and its time, where the person sees it, until its own account has
-/// room.
+/// still at the bound. The project moves, so the queue's next try starts the stopped worker there
+/// itself: one start that takes the session up on the second account and carries the brief. It
+/// makes no move of its own for that, and nothing starts a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_waits_on_when_the_lost_room_returns_on_the_other_account() {
+async fn a_task_goes_out_where_the_lost_room_returns_on_the_other_account() {
     let mut queued = QueuedTask::stopped_without_room().await;
     let scene = &queued.scene;
     scene.pair.second.reading(&scene.core, 20, scene.reset);
     // The queue comes back to a held task after 0.6 and then 3 seconds here.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    queued.waits_stopped().await;
-    queued.goes_out_on_its_own_account().await;
+    let launch = queued.starts().await;
+    let scene = &queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    assert!(
+        launch.args.last().unwrap().contains(BOUND_BRIEF),
+        "{:?}",
+        launch.args
+    );
+    queued.admitted_once().await;
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    let moved = queued.scene.moves();
+    assert!(
+        moved.iter().all(|one| one.state != MoveState::Done),
+        "{moved:?}"
+    );
 }
 
 /// ADE-1143: the same stop for a worker that goes on by itself after a reset. Two things may then
