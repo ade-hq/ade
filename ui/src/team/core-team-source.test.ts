@@ -1092,6 +1092,189 @@ describe("the core-backed team source", () => {
     again();
   });
 
+  // Event: the person reads a task with a head in the window and sets it to
+  // Fast on the phone, or says yes there to the PM's card for it. The core
+  // writes one journal row and sends `task.updated` with it, then
+  // `strictness.updated`.
+  describe("a task's own step, changed elsewhere (ADE-1130)", () => {
+    const by = { kind: "owner" } as const;
+    const values = {
+      usual: {
+        tests: "own_change",
+        review: "session",
+        rounds: 2,
+        care: "ask",
+        ci: "project",
+      },
+      fast: {
+        tests: "none",
+        review: "session",
+        rounds: 1,
+        care: "look",
+        ci: "skip",
+      },
+    } as const;
+    const own = (step: "usual" | "fast") =>
+      ({ step, source: "task", values: values[step], by, at }) as const;
+    /** The core's tables while the lower task is at `step`. */
+    const fill = (core: FakeCore, body: string, step: "usual" | "fast") => {
+      const lower = summary("t1", "ALPHA-1", {
+        head: "a1",
+        strictness: own(step),
+      });
+      const upper = summary("t2", "ALPHA-2", { head: "b2", stacked_on: "t1" });
+      core.tasks = [lower, upper];
+      core.details.set("t1", detail(lower, { body }));
+      core.details.set("t2", detail(upper, { body }));
+      return lower;
+    };
+    /** The row of the change as the core publishes it, with the task as it is now. */
+    const updated = (
+      core: FakeCore,
+      task: Common_TaskSummary,
+      fields: string[],
+    ) =>
+      core.updated(task, {
+        n: 1,
+        task_id: task.id,
+        project_id: projectId,
+        kind: "updated",
+        by,
+        at,
+        data: { fields },
+      });
+    const stepsChanged = (core: FakeCore) =>
+      core.harness.frame({
+        t: "evt",
+        sub: 7,
+        ev: 900,
+        name: "strictness.updated",
+        data: { project_id: projectId },
+      } as unknown as ServerFrame);
+    /** The merge checks asked for exactly this stack. */
+    const checks = (core: FakeCore, ...stack: string[]) =>
+      core
+        .sent("merge.check")
+        .filter(
+          (request) =>
+            (request.args as { task_ids: string[] }).task_ids.join() ===
+            stack.join(),
+        ).length;
+    const body = (changes: TeamChange[], key: string) =>
+      changes
+        .filter(
+          (change): change is Extract<TeamChange, { kind: "task" }> =>
+            change.kind === "task" &&
+            change.task.id === key &&
+            change.task.request !== undefined,
+        )
+        .at(-1)?.task.request?.body;
+    /** The tasks of `keys` open on a page, read and at rest. */
+    const shown = async (core: FakeCore, ...keys: string[]) => {
+      fill(core, "before the change", "usual");
+      const followed = await follow(core);
+      const { link } = followed;
+      for (const key of keys) {
+        link.open(key);
+        stops.push(
+          (link as typeof link & { show?: (key: string) => () => void }).show?.(
+            key,
+          ) ?? (() => undefined),
+        );
+      }
+      await settle();
+      return followed;
+    };
+
+    test("a shown task at rest is read once for the two events of its own step (ADE-1130)", async () => {
+      const core = new FakeCore();
+      const { changes } = await shown(core, "ALPHA-1");
+      const before = { read: core.reads("t1"), checked: checks(core, "t1") };
+      expect(before).toEqual({ read: 1, checked: 1 });
+
+      updated(core, fill(core, "after the change", "fast"), ["strictness"]);
+      stepsChanged(core);
+      flush();
+      await settle();
+      expect(core.reads("t1")).toBe(before.read + 1);
+      expect(checks(core, "t1")).toBe(before.checked + 1);
+      expect(last(changes, "ALPHA-1")?.strictness?.counts).toEqual({
+        step: "fast",
+        source: "task",
+      });
+      expect(body(changes, "ALPHA-1")).toBe("after the change");
+    });
+
+    test("a shown task above it in the stack is read once for the two events as well (ADE-1130)", async () => {
+      const core = new FakeCore();
+      const { changes } = await shown(core, "ALPHA-1", "ALPHA-2");
+      const before = {
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      };
+      expect(before).toEqual({
+        lower: 1,
+        upper: 1,
+        lowerChecked: 1,
+        upperChecked: 1,
+      });
+
+      updated(core, fill(core, "after the change", "fast"), ["strictness"]);
+      stepsChanged(core);
+      flush();
+      await settle();
+      expect({
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      }).toEqual({ lower: 2, upper: 2, lowerChecked: 2, upperChecked: 2 });
+      expect(last(changes, "ALPHA-1")?.strictness?.counts).toEqual({
+        step: "fast",
+        source: "task",
+      });
+      expect(body(changes, "ALPHA-1")).toBe("after the change");
+      expect(body(changes, "ALPHA-2")).toBe("after the change");
+    });
+
+    test("a row that names another field beside the step is read at task.updated (ADE-1130)", async () => {
+      const core = new FakeCore();
+      await shown(core, "ALPHA-1", "ALPHA-2");
+      const before = {
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      };
+
+      // No `strictness.updated` is sent here: the read is this event's own.
+      updated(core, fill(core, "after the change", "fast"), [
+        "strictness",
+        "title",
+      ]);
+      flush();
+      await tick();
+      expect({ lower: core.reads("t1"), upper: core.reads("t2") }).toEqual({
+        lower: before.lower + 1,
+        upper: before.upper + 1,
+      });
+      await settle();
+      expect({
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      }).toEqual({
+        lower: before.lower + 1,
+        upper: before.upper + 1,
+        lowerChecked: before.lowerChecked + 1,
+        upperChecked: before.upperChecked + 1,
+      });
+    });
+  });
+
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {
     const first = new FakeCore();
     first.tasks = [summary("t1", "ALPHA-1")];
