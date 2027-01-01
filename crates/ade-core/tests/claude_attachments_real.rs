@@ -469,6 +469,36 @@ fn ignored_png_is_in_messages_after_enter() {
 }
 
 #[test]
+#[ignore = "needs the official Claude Code builds and the ADE-1206 hosted carrier"]
+fn product_png_paste_with_trailing_space_reaches_messages_after_enter() {
+    println!("Through the real ADE core: Claude Code product PNG paste bytes");
+    let mut draft = Draft::open(false, false);
+    assert!(draft.photo.contains("ade1206 фото.png"));
+    draft.paste(&format!("{IMAGE_BEFORE} "));
+    draft.show("image draft before the product paste", &[IMAGE_BEFORE]);
+    draft
+        .core
+        .types(&draft.tab, &format!("\x1b[200~{}\x1b[201~ ", draft.photo));
+    draft.paste(IMAGE_AFTER);
+    draft.show("product image draft", &[IMAGE_BEFORE, IMAGE_AFTER]);
+    draft.still_a_draft();
+
+    let (first, _) = draft.submit(IMAGE_AFTER);
+    assert!(user_text_contains(&first, IMAGE_BEFORE));
+    let images: Vec<_> = user_blocks(&first)
+        .filter(|part| part["type"] == "image")
+        .collect();
+    assert_eq!(images.len(), 1, "one inline image in the first user turn");
+    let source = &images[0]["source"];
+    assert_eq!(source["type"], "base64");
+    assert_eq!(source["media_type"], "image/png");
+    let encoded = source["data"].as_str().expect("inline base64 PNG data");
+    let png = STANDARD.decode(encoded).expect("valid image base64");
+    check_png_pixels(&png);
+    println!("Messages received all three PNG pixels from the product paste bytes");
+}
+
+#[test]
 #[ignore = "needs the two official Claude Code builds and the ADE-1206 hosted carrier"]
 fn quoted_ignored_note_is_read_by_claude_after_enter() {
     println!("Through the real ADE core: Claude Code Read of an ignored UTF-8 note");

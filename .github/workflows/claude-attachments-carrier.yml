@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ade-1206-claude-attachments-${{ github.ref }}
   cancel-in-progress: true
@@ -51,8 +55,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux x64 pins from claude-real.yml. The Dialogue-only pin has no part in this probe.
+        # Linux x64 pins from claude-real.yml, including ADE's managed pin.
         include:
+          - version: "2.1.345"
+            sha256: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6
           - version: "2.1.357"
             sha256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
           - version: "2.1.358"
@@ -81,7 +87,7 @@ jobs:
         timeout-minutes: 10
         run: bash scripts/ci/hosted-setup.sh build user-bus
 
-      - name: Build the core and the four cases
+      - name: Build the core and the five cases
         timeout-minutes: 20
         run: |
           mkdir -p ui/dist
@@ -138,7 +144,7 @@ jobs:
           } > hosts
           chmod 644 hosts
 
-      - name: Run the four cases on loopback only
+      - name: Run the five cases on loopback only
         timeout-minutes: 10
         env:
           VERSION: ${{ matrix.version }}
@@ -156,10 +162,11 @@ jobs:
           [[ $have == "$VERSION (Claude Code)" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
           found=$("$CASES" --ignored --list | grep -c ': test$') || true
-          [[ $found == 4 ]] || { echo "::error title=Wrong cases::$found cases found, expected four"; exit 1; }
+          [[ $found == 5 ]] || { echo "::error title=Wrong cases::$found cases found, expected five"; exit 1; }
           failed=0
           for case_name in \
             ignored_png_is_in_messages_after_enter \
+            product_png_paste_with_trailing_space_reaches_messages_after_enter \
             quoted_ignored_note_is_read_by_claude_after_enter \
             missing_png_path_stays_text_after_enter \
             file_completion_reports_whether_ignored_files_are_offered
@@ -171,7 +178,7 @@ jobs:
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net --mount -- bash -c '
-            set -e
+            set -euo pipefail
             ip link set lo up
             echo 443 > /proc/sys/net/ipv4/ip_unprivileged_port_start
             mount --bind "$1" /etc/hosts
