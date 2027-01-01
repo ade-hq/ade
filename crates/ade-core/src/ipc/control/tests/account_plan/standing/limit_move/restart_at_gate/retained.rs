@@ -1165,6 +1165,27 @@ impl QueuedTask {
 
     /// Nothing started and the task keeps its place with the limit of the worker's own account,
     /// through several looks of the queue.
+    /// Where a copy of the worker's conversation would lie in the other account's home.
+    fn copy_elsewhere(&self) -> std::path::PathBuf {
+        let scene = &self.scene;
+        let source = transcript(&scene.role.launch);
+        assert!(source.is_file(), "the worker has a conversation to copy");
+        let relative = source.strip_prefix(&scene.pair.first.home).unwrap();
+        scene.pair.second.home.join(relative)
+    }
+
+    /// No card asks a person about the task.
+    async fn asks_nobody(&mut self) {
+        let project = json!({"project_id": self.scene.pair.project});
+        let list = self.scene.owner.req("control.approval.list", project).await;
+        let asked = ok(&list)["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch");
+        assert!(asked.is_none(), "the person is asked for the task: {list}");
+    }
+
     async fn stays_held_through(&mut self, looks: Duration) {
         let began = Instant::now();
         while began.elapsed() < looks {
@@ -1258,6 +1279,10 @@ async fn a_task_waits_for_the_yes_to_a_copy_and_goes_out_soon_after_it() {
         "the queue tried the task again ahead of its pause with the plan unchanged"
     );
     queued.waits_stopped().await;
+    assert!(
+        !queued.copy_elsewhere().try_exists().unwrap(),
+        "the conversation was written into the other account's home without the project's yes"
+    );
 
     // The person's yes, as the waiting screen saves it: the accounts that the plan offers for a
     // copy go back as they were read, and no plan goes with them.
@@ -1328,6 +1353,31 @@ async fn a_task_starts_nobody_on_another_account_whose_payer_is_not_proved() {
     queued.goes_out_on_its_own_account().await;
 }
 
+/// ADE-1143: somebody signed the other account's client in with a key, outside adehq, so what is
+/// stored of that account still says subscription. The client is asked before anything is done
+/// there: nothing starts, no conversation is written into that home, no card asks a person to
+/// pay, and the task keeps its place with the limit and its time of the worker's own account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_starts_nobody_on_another_account_that_a_key_pays_for() {
+    let mut queued = QueuedTask::stopped_without_room().await;
+    let copied = queued.copy_elsewhere();
+    let scene = &queued.scene;
+    std::fs::write(scene.pair.second.home.join("auth-method"), "api_key").unwrap();
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    // The queue comes back to a held task after 0.6 and then 3 seconds here.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(4500) {
+        assert!(
+            !copied.try_exists().unwrap(),
+            "the conversation was written into the home of an account that a key pays for"
+        );
+        queued.asks_nobody().await;
+        assert_no_launch(&queued.scene.core);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    queued.waits_stopped().await;
+}
+
 /// ADE-1143: the plan names the other account for the stopped worker, and its room is gone before
 /// the start looks at it for the last time. Nothing is started half: the task keeps its place
 /// with the limit and its time, and goes out once where there is room.
@@ -1336,6 +1386,7 @@ async fn a_task_stays_queued_when_the_other_accounts_room_goes_before_the_start(
     let mut queued = QueuedTask::stopped_without_room().await;
     let task = queued.task.as_str().unwrap().to_owned();
     let service = queued.scene.core.service();
+    let copied = queued.copy_elsewhere();
     let scene = &queued.scene;
     let named = service.pty.park_before_start_elsewhere(&task);
     scene.pair.second.reading(&scene.core, 20, scene.reset);
@@ -1350,6 +1401,10 @@ async fn a_task_stays_queued_when_the_other_accounts_room_goes_before_the_start(
     });
     named.open();
     queued.stays_held_through(Duration::from_millis(1500)).await;
+    assert!(
+        !copied.try_exists().unwrap(),
+        "the conversation was written into the home of an account without room"
+    );
     queued.goes_out_on_its_own_account().await;
 }
 
