@@ -467,7 +467,10 @@ async function frames(
   for (const width of sizes) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.evaluate(() => document.fonts.ready);
-    const row = page.locator(".owner-attachments");
+    const row =
+      state === "button"
+        ? page.getByRole("button", { name: copy[language].attach, exact: true })
+        : page.locator(".owner-attachments");
     await expect(row).toBeVisible();
     expect(
       await row.evaluate(
@@ -729,7 +732,7 @@ test("Claude Code terminal inserts a photo into the draft @webkit", async ({
     await open(page, language, "claude_code");
     const attachments = page.locator(".owner-attachments");
     const words = copy[language];
-    const attach = attachments.getByRole("button", {
+    const attach = page.getByRole("button", {
       name: words.attach,
       exact: true,
     });
@@ -763,7 +766,7 @@ test("Claude Code terminal inserts a photo into the draft @webkit", async ({
       const page = await context.newPage();
       await open(page, "en", mode);
       await expect(
-        page.locator(".owner-attachments").getByRole("button", {
+        page.locator(".terminals-bar, .owner-attachments").getByRole("button", {
           name: copy.en.attach,
           exact: true,
           includeHidden: true,
@@ -776,32 +779,39 @@ test("Claude Code terminal inserts a photo into the draft @webkit", async ({
 
 test("an idle Claude Code tab keeps its terminal height when Attach is offered", async ({
   context,
-}) => {
+}, info) => {
   const heights: Record<"plain" | "offered", Record<string, number>> = {
     plain: {},
     offered: {},
   };
-  for (const [width, height] of [
-    [800, 600],
-    [1440, 900],
-  ] as const) {
-    for (const state of ["plain", "offered"] as const) {
-      const page = await context.newPage();
-      await page.setViewportSize({ width, height });
-      await open(page, "en", "claude_code", state === "offered");
-      const attach = page.getByRole("button", {
-        name: copy.en.attach,
-        exact: true,
-      });
-      if (state === "offered") await expect(attach).toBeEnabled();
-      else await expect(attach).toHaveCount(0);
-      await page.evaluate(() => document.fonts.ready);
-      const box = await page
-        .locator(".project-terminals .terminal-screen")
-        .boundingBox();
-      if (!box) throw new Error("Missing terminal box");
-      heights[state][`${width}x${height}`] = box.height;
-      await page.close();
+  for (const language of ["en", "ru"] as const) {
+    for (const [width, height] of [
+      [800, 600],
+      [1440, 900],
+    ] as const) {
+      for (const state of ["plain", "offered"] as const) {
+        const page = await context.newPage();
+        await page.setViewportSize({ width, height });
+        await open(page, language, "claude_code", state === "offered");
+        const attach = page.getByRole("button", {
+          name: copy[language].attach,
+          exact: true,
+        });
+        if (state === "offered") await expect(attach).toBeEnabled();
+        else await expect(attach).toHaveCount(0);
+        await page.evaluate(() => document.fonts.ready);
+        const box = await page
+          .locator(".project-terminals .terminal-screen")
+          .boundingBox();
+        if (!box) throw new Error("Missing terminal box");
+        heights[state][`${language} ${width}x${height}`] = box.height;
+        if (state === "offered")
+          await shot(page, {
+            path: info.outputPath(`${language}-idle-${width}.png`),
+            animations: "disabled",
+          });
+        await page.close();
+      }
     }
   }
   console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);

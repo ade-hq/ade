@@ -258,6 +258,15 @@ export function UnplugIcon() {
   );
 }
 
+/** ADE-1206: «Прикрепить», a paperclip. */
+export function PaperclipIcon() {
+  return (
+    <Icon>
+      <path d="m20 11.5-8 8a5 5 0 0 1-7-7L13.5 4a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L15 7.1" />
+    </Icon>
+  );
+}
+
 /** ADE-266: the output's links, paths and commands as a list. */
 export function ListIcon() {
   return (

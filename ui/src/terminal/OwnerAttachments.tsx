@@ -6,9 +6,11 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { CoreError, type CoreClient } from "../ipc/client";
 import { base64, type Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
+import { PaperclipIcon } from "../shell/icons";
 import { strings } from "../strings";
 import { runningAgent } from "./agents";
 import { photoFile, preparePhoto } from "./attachment-photo";
@@ -156,6 +158,8 @@ export function OwnerAttachments(props: {
   client?: CoreClient;
   active: boolean;
   insert?: AttachmentInsert;
+  /** The window's header row takes the button; a phone keeps it in the strip. */
+  buttonHost?: HTMLElement;
 }) {
   const panel = attachmentState<{
     selection?: Selection;
@@ -215,6 +219,7 @@ export function OwnerAttachments(props: {
   const busy = (state: ReturnType<typeof panel.current>) =>
     state.transferring || state.inserting;
   const phone = () => permitted()?.welcome.principal.kind === "phone";
+  const offered = () => Boolean(target() && permitted());
   const canChoose = (
     state: ReturnType<typeof panel.current>,
     readRow: (item: Row) => RowState,
@@ -646,24 +651,37 @@ export function OwnerAttachments(props: {
         ref={(element) => (camera = element)}
         onChange={(event) => void selected(event.currentTarget)}
       />
-      <Show when={(target() && permitted()) || rows().length > 0}>
+      <Show when={offered() && !phone() ? props.buttonHost : undefined} keyed>
+        {(mount) => (
+          <Portal mount={mount}>
+            <button
+              type="button"
+              class="quiet icon-button terminal-attach-file"
+              disabled={!canChoose(panel.view(), (item) => item.view())}
+              aria-label={text().attach}
+              title={text().attach}
+              onClick={() => choose(files)}
+            >
+              <PaperclipIcon />
+            </button>
+          </Portal>
+        )}
+      </Show>
+      {/* In the window the strip stands only while it has something to show. */}
+      <Show when={(offered() && (phone() || notice())) || rows().length > 0}>
         <div class="owner-attachments">
-          <Show when={target() && permitted()}>
+          <Show when={offered() && phone()}>
             <div class="owner-attachment-actions">
               <button
                 type="button"
                 class="quiet"
                 disabled={!canChoose(panel.view(), (item) => item.view())}
-                aria-expanded={
-                  phone() ? (menu() ? "true" : "false") : undefined
-                }
-                onClick={() =>
-                  phone() ? setMenu((open) => !open) : choose(files)
-                }
+                aria-expanded={menu() ? "true" : "false"}
+                onClick={() => setMenu((open) => !open)}
               >
                 {text().attach}
               </button>
-              <Show when={menu() && phone()}>
+              <Show when={menu()}>
                 <button
                   type="button"
                   class="quiet"
