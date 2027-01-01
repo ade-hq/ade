@@ -290,36 +290,50 @@ pub(super) fn may_begin(
     let (keeps, known) = {
         let read = look(service, store, terminal, process, adapter);
         if read.failed || read.keeps && read.rests {
+            service.trace("test.1066.read_keeps_or_failed");
             return false;
         }
         (read.keeps, read.elsewhere.is_some())
     };
     if !keeps && let Some(goes_on) = the_word(service, store, terminal, process, adapter, stands) {
+        service.trace("test.1066.word");
         return goes_on;
     }
     // Another payer that was there from the start is the person's word. The other clients have no
     // answer to who is signed in that a letter could wait for.
     if !keeps && known || adapter.binding.client != AccountClient::ClaudeCode {
+        service.trace("test.1066.known_payer");
         return !keeps;
     }
     let row = match seat(store, terminal, adapter) {
         Ok(Some((row, _))) => row,
-        Ok(None) => return !keeps,
-        Err(_) => return false,
+        Ok(None) => {
+            service.trace("test.1066.no_seat");
+            return !keeps;
+        }
+        Err(_) => {
+            service.trace("test.1066.read_error");
+            return false;
+        }
     };
     if keeps {
+        service.trace("test.1066.keeps");
         // The client named it, or the settings do. Only another sign-in is a reason to ask it again.
         if stands && !service.pty.asked_about(service, &row) {
+            service.trace("test.1066.wants_answer");
             service.pty.wants_an_answer(&row, terminal, adapter);
         }
         return false;
     }
     if !service.pty.plan_pays(service, &row) {
+        service.trace("test.1066.no_plan_answer");
         if stands {
+            service.trace("test.1066.wants_answer");
             service.pty.wants_an_answer(&row, terminal, adapter);
         }
         return false;
     }
+    service.trace("test.1066.plan_answer");
     // The settings can have changed since the last look.
     process.payer.read.lock().expect("payer poisoned").again_at = 0;
     let read = look(service, store, terminal, process, adapter);

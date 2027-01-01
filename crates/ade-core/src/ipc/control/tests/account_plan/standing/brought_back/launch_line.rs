@@ -4,7 +4,9 @@ use super::{
     *,
 };
 use crate::{
-    agents::continuation, notifications::Language, pty::tests_hook::Gate,
+    agents::{continuation, managed::queue_path},
+    notifications::Language,
+    pty::tests_hook::Gate,
     wire::agents::RecoveryCause,
 };
 
@@ -176,21 +178,20 @@ async fn a_moves_launch_line_waits_if_another_payer_is_known() {
     })
     .await;
     is_told(&dialogue, 2).await;
-    let answer = owner
-        .req(
-            "dialogue.turn",
-            json!({"terminal_id": role.terminal["id"], "expect_generation": 2,
-                "action": {"kind": "status"}}),
-        )
-        .await;
+    let path = queue_path(
+        core.service().platform.paths.as_ref(),
+        role.terminal["id"].as_str().unwrap(),
+        role.launch.session.parse().unwrap(),
+    );
+    let turns: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     let line = continuation::line(RecoveryCause::Reset, Language::English);
-    assert!(
-        ok(&answer)["waiting"]
-            .as_array()
-            .unwrap()
+    assert_eq!(
+        turns
             .iter()
-            .any(|turn| turn["text"] == line),
-        "the other payer held no launch line: {answer}",
+            .filter(|turn| turn["text"] == line && turn["view"]["state"] == "queued")
+            .count(),
+        1,
+        "the other payer must hold the launch line exactly once",
     );
     assert_eq!(texts(&dialogue), [FIRST, NEXT]);
 }
@@ -209,8 +210,18 @@ async fn a_letter_to_a_moved_dialogue_still_asks_who_pays() {
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
-    let role = moved(&core, &mut owner, &pair, &dialogue, || {}).await;
+    let mut role = moved(&core, &mut owner, &pair, &dialogue, || {}).await;
     is_told(&dialogue, 3).await;
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id": "next", "prompt": NEXT}),
+    )
+    .await;
+    role.reports("Stop", json!({"prompt_id": "next"})).await;
+    wait("the moved dialogue stands", || {
+        (role.state(&core) == "waiting_input").then_some(())
+    })
+    .await;
     let before = asked_who(&vendor);
     *vendor.method.lock().unwrap() = Some("silent");
     later(&core, 2 * MINUTE);
@@ -280,7 +291,47 @@ async fn a_direct_launch_on_unknown_terms_still_asks_about_its_prompt() {
     let launch = dialogue.launch();
     let _peer = verified_claude(&core, terminal, &launch, false).await;
     later(&core, 2 * MINUTE);
+    let started_waiting = Instant::now();
+    let mut traced_wait = false;
     wait("the payer question for the approved launch prompt", || {
+        if !traced_wait && started_waiting.elapsed() >= BOUND - Duration::from_secs(2) {
+            traced_wait = true;
+            let path = queue_path(
+                core.service().platform.paths.as_ref(),
+                terminal["id"].as_str().unwrap(),
+                launch.session.parse().unwrap(),
+            );
+            let turns: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let prompt = turns.iter().find(|turn| turn["text"] == BRIEF);
+            let state = adapter(&core, terminal)
+                .and_then(|view| view["binding"]["state"].as_str().map(str::to_owned));
+            println!(
+                "ADE-1066 D: told={}, adapter={state:?}, prompt={}, reads={}, auth={}, unanswered={}, late={}, unpaid={}",
+                dialogue.told(),
+                prompt.map_or(&Value::Null, |turn| &turn["view"]["state"]),
+                vendor.asked_of(&account),
+                asked_who(&vendor),
+                traced(&core, "changed_payer.unanswered"),
+                traced(&core, "changed_payer.late_answer"),
+                traced(&core, "changed_payer.unpaid"),
+            );
+            for stage in [
+                "read_keeps_or_failed",
+                "word",
+                "known_payer",
+                "no_seat",
+                "read_error",
+                "keeps",
+                "no_plan_answer",
+                "plan_answer",
+                "wants_answer",
+            ] {
+                let count = core.trace.0.lock().unwrap().iter().filter(|event| {
+                    matches!(event.stage, Stage::Core(name) if name.strip_prefix("test.1066.") == Some(stage))
+                }).count();
+                println!("ADE-1066 D: {stage}={count}");
+            }
+        }
         core.service().pty.silent_since(&account.id)
     })
     .await;

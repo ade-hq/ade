@@ -109,7 +109,7 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
 
     let before = asked_who(&vendor);
     let asked = || asked_who(&vendor) - before;
-    if !cfg!(target_os = "macos") {
+    if ade_platform::host_os() != ade_platform::HostOs::Macos {
         signs_in_anew(&pair, "{ }");
     }
     later(&core, 2 * MINUTE);
@@ -121,7 +121,7 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
     some_looks().await;
     assert_eq!(asked(), 1, "questions about the renewed sign-in");
 
-    if !cfg!(target_os = "macos") {
+    if ade_platform::host_os() != ade_platform::HostOs::Macos {
         signs_in_anew(&pair, "{  }");
     }
     later(&core, 2 * MINUTE);
@@ -131,7 +131,7 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
     is_told(&dialogue, 3).await;
 
     *vendor.method.lock().unwrap() = Some("api_key");
-    if !cfg!(target_os = "macos") {
+    if ade_platform::host_os() != ade_platform::HostOs::Macos {
         signs_in_anew(&pair, "{   }");
     }
     later(&core, 2 * MINUTE);

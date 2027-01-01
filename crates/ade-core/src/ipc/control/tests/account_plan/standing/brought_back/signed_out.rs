@@ -183,7 +183,7 @@ async fn a_silence_after_a_sign_out_brings_no_older_line_back() {
         assert!(still_open(&core, &role), "{method}: the wait ended");
         assert_eq!(queued(&core, &role), 1, "{method}: the letter was taken");
 
-        if !cfg!(target_os = "macos") {
+        if ade_platform::host_os() != ade_platform::HostOs::Macos {
             signs_in_anew(&pair, "{  }");
         }
         says_next(&core, &vendor, Some("silent")).await;
