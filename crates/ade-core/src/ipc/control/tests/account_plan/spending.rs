@@ -53,7 +53,7 @@ async fn answer_claude_models(listener: &TcpListener, synthetic: &str) {
         assert!(count > 0 && request.len() + count < 8192);
         request.extend_from_slice(&buffer[..count]);
     }
-    assert!(request.starts_with(b"GET /v1/models HTTP/1.1\r\n"));
+    assert!(request.starts_with(b"GET /v1/models?limit=100 HTTP/1.1\r\n"));
     assert!(
         String::from_utf8_lossy(&request)
             .lines()
