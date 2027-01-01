@@ -19,8 +19,8 @@ use crate::{
     wire::{
         accounts::MoveState,
         agents::{
-            AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
-            PromptContextArgs, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterRole, AdapterState,
+            AdapterVerification, PromptContextArgs, ReportArgs,
         },
     },
 };
@@ -458,8 +458,12 @@ impl Manager {
         let changed = wait.unwoken.look(service, store, tab, deaf, at);
         let late_mail = deaf && wait.unwoken.idle().is_some();
         drop(wait);
-        if late_mail {
-            self.look_for_late_mail(service, store, &session, &process, adapter);
+        if late_mail
+            || (adapter.binding.client == AccountClient::Codex
+                && adapter.binding.state == AdapterState::WaitingInput
+                && stands(adapter))
+        {
+            self.look_for_late_mail(service, store, &session, &process, adapter, at);
         }
         changed || deafness
     }

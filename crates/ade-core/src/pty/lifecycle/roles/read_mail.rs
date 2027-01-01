@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::accounts::moves::{OwnRecoveryRoute, RouteFailure};
+use crate::pty::input::WakeInput;
 
 pub(super) fn check_request(receipt: &Receipt, args: &RelaunchArgs) -> Result<()> {
     let principal = &receipt.request.principal;
@@ -47,6 +48,20 @@ pub(in crate::pty) fn eligible_role(role: &AdapterRole) -> bool {
     crate::agents::open_wait::keeps(role, false) && terminal_client(role.client)
 }
 
+pub(super) fn codex_role(role: &AdapterRole) -> bool {
+    role.client == AccountClient::Codex
+        && role
+            .control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Pm | ControlSet::Lead))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MailInput {
+    Terminal((u64, Option<i64>)),
+    Codex(WakeInput, Option<i64>),
+}
+
 /// The same live client must still own the session and must have no work or input to lose.
 /// An inbox delivery or a newly opened wait settles the press on the original generation.
 pub(super) fn source(
@@ -61,7 +76,7 @@ pub(super) fn source(
     if !service.lan.fence.allows(&receipt.request.principal) {
         return Err(crate::ipc::Fault::CapabilityRevoked.into_error());
     }
-    source_for(
+    Ok(source_for(
         manager,
         service,
         store,
@@ -72,7 +87,12 @@ pub(super) fn source(
             args.read_mail.as_deref(),
             args.expect_account_id.as_deref(),
         ),
-    )
+        false,
+    )?
+    .and_then(|input| match input {
+        MailInput::Terminal(input) => Some(input),
+        MailInput::Codex(..) => None,
+    }))
 }
 
 pub(super) fn source_for(
@@ -82,7 +102,8 @@ pub(super) fn source_for(
     role: &AdapterRole,
     row: &TerminalRecord,
     (generation, session_id, account_id): (u64, Option<&str>, Option<&str>),
-) -> Result<Option<(u64, Option<i64>)>> {
+    codex: bool,
+) -> Result<Option<MailInput>> {
     expect_generation(row.generation, Some(generation))?;
     let binding = verified_binding(role)?;
     if binding.id.as_deref() != session_id || binding.client != role.client {
@@ -99,7 +120,12 @@ pub(super) fn source_for(
         .claude_generation(&row.id, row.generation)
         .map_err(store_failure)?
         .ok_or_else(|| not_resumable("unverified"))?;
-    if !eligible_role(role) || crate::pty::open_wait::managed(&adapter) {
+    let eligible = if codex {
+        codex_role(role)
+    } else {
+        eligible_role(role)
+    };
+    if !eligible || crate::pty::open_wait::managed(&adapter) {
         return Err(not_resumable("mail_client"));
     }
     let session = manager.session(row)?;
@@ -133,7 +159,7 @@ pub(super) fn source_for(
     {
         return Ok(None);
     }
-    if process.writer.line_stands() {
+    if !codex && process.writer.line_stands() {
         return Err(crate::pty::rest::refused(true));
     }
     let last_write = process.writer.last_write();
@@ -148,8 +174,7 @@ pub(super) fn source_for(
     if adapter.binding.state != AdapterState::WaitingInput
         || adapter.binding.session.id != binding.id
         || adapter.binding.session.verification != AdapterVerification::Verified
-        || !process.at_rest(&adapter, last_write)
-        || !process.deaf(&adapter)
+        || (!codex && (!process.at_rest(&adapter, last_write) || !process.deaf(&adapter)))
         || process.managed_busy()
         || process.has_owed_observations()
         || process.work_since(service, &adapter, &row.id).is_some()
@@ -161,7 +186,32 @@ pub(super) fn source_for(
     {
         return Err(crate::pty::rest::refused(false));
     }
-    Ok(Some((process.writer.owner_input().position, last_write)))
+    if codex {
+        let input = process
+            .codex_mail_input(&adapter)
+            .ok_or_else(|| crate::pty::rest::refused(true))?;
+        if !adapter.profile.current()
+            || (adapter.turn.end.is_none() && input.person != 0)
+            || !crate::pty::return_stop::codex_between_turns(&adapter)
+            || adapter.carried().is_some()
+            || !matches!(
+                process.left_by_turns(&[]),
+                crate::agents::turn_end::Left::Nothing
+            )
+            || process.ownership_waits()
+            || process.gate_pending.load(Ordering::Acquire)
+        {
+            return Err(crate::pty::rest::refused(false));
+        }
+        return Ok(Some(MailInput::Codex(
+            input,
+            adapter.turn.end.as_ref().map(|end| end.at),
+        )));
+    }
+    Ok(Some(MailInput::Terminal((
+        process.writer.owner_input().position,
+        last_write,
+    ))))
 }
 
 pub(super) fn settled(
@@ -243,6 +293,7 @@ pub(super) fn read_before_gates(
 pub(super) struct PayerProof {
     account: AccountRecord,
     mark: Option<crate::accounts::sign_in_mark::Mark>,
+    codex_session: Option<String>,
 }
 
 impl PayerProof {
@@ -259,18 +310,36 @@ impl PayerProof {
         let account = payer_account(shared, id)?;
         refuse_metered(&account)?;
         let client = account.account.client;
+        let binding = &launch.plan.generation.binding;
+        let codex_session = if client == AccountClient::Codex
+            && binding.session_mode == AdapterSessionMode::Resume
+        {
+            Some(
+                binding
+                    .session
+                    .id
+                    .clone()
+                    .ok_or_else(|| not_resumable("pending"))?,
+            )
+        } else {
+            None
+        };
         let cwd = launch.plan.spec.cwd.clone();
         let mark = (client == AccountClient::ClaudeCode).then(|| service.sign_in_mark(&account));
         if client == AccountClient::Antigravity {
             billing_route::pin_antigravity_subscription(service, &account, &mut launch.plan, None)
                 .map_err(|cause| cause.error(id))?;
         } else {
+            let billing = match codex_session.as_deref() {
+                Some(session) => service.codex_resume_billing(&account, session, true)?,
+                None => billing_route::CodexBilling::New,
+            };
             service
                 .own_recovery_route(
                     &account,
                     &cwd,
                     &launch.plan.spec.env,
-                    billing_route::CodexBilling::New,
+                    billing,
                     OwnRecoveryRoute::AfterOtherReset,
                 )
                 .map_err(|cause| match cause {
@@ -281,13 +350,17 @@ impl PayerProof {
                 service,
                 &account,
                 &mut launch.plan,
-                billing_route::CodexBilling::New,
+                billing,
                 true,
             ) {
                 return Err(managed_plan::billing_unverified(id));
             }
         }
-        Ok(Self { account, mark })
+        Ok(Self {
+            account,
+            mark,
+            codex_session,
+        })
     }
 
     pub(super) fn check(
@@ -356,13 +429,12 @@ impl PayerProof {
             // The pin proves credits off for this launch. The stored account is unchanged.
             current.account.overage = crate::wire::accounts::AccountOverage::None;
         } else {
+            let billing = match self.codex_session.as_deref() {
+                Some(session) => service.codex_resume_billing(&current, session, true)?,
+                None => billing_route::CodexBilling::New,
+            };
             service
-                .recovery_route_stands(
-                    &current,
-                    &plan.spec.cwd,
-                    &plan.spec.env,
-                    billing_route::CodexBilling::New,
-                )
+                .recovery_route_stands(&current, &plan.spec.cwd, &plan.spec.env, billing)
                 .map_err(|_| managed_plan::billing_unverified(id))?;
         }
         let checked = gate::check_person_start_with_account(

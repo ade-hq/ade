@@ -79,11 +79,15 @@ impl Line {
 
     #[cfg(test)]
     fn typed(&mut self, data: &[u8]) -> bool {
-        self.input(data).typed
+        self.input(data, |_, _| {}).typed
     }
 
     /// Shares the line's key and paste parsing with the writer's input accounting.
-    pub fn input<'a>(&mut self, data: &'a [u8]) -> Input<'a> {
+    pub fn input<'a>(
+        &mut self,
+        data: &'a [u8],
+        mut owner_key: impl FnMut(&[u8], bool),
+    ) -> Input<'a> {
         let mut typed = false;
         let mut clicked = false;
         let mut after_paste_click = None;
@@ -99,11 +103,13 @@ impl Line {
                 owner.extend_from_slice(&data[kept_from..offset]);
                 if matches!(key, Key::PasteClick) {
                     after_paste_click = Some(owner.len());
+                    owner_key(&[], false);
                 }
                 offset += length;
                 kept_from = offset;
                 continue;
             }
+            owner_key(&data[offset..offset + length], matches!(key, Key::Enter));
             escape |= matches!(key, Key::Escape) && length == data.len();
             typed |= !(matches!(key, Key::Silent) && data[offset] == 0x1b);
             self.backslash = data[offset] == b'\\';

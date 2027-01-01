@@ -1,5 +1,7 @@
 //! Ordinary queued mail after a silent terminal generation.
 
+mod codex_wake_count;
+
 use super::{super::dispatch_wake::terminal_call, *};
 use crate::{
     pty::tests_hook::{Gate, park_at},
