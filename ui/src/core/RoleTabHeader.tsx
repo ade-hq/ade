@@ -95,7 +95,7 @@ import {
   useRoleRecovery,
   useRoleSets,
 } from "./RoleControl";
-import { RecoveryForm } from "./RoleRecovery";
+import { RecoveryForm, nobodyReturns } from "./RoleRecovery";
 import { handedIn, handedInTitle } from "./handed-in";
 import { endsWithReset } from "./holds";
 import { hookStatus } from "./hook-status";
@@ -4279,6 +4279,11 @@ function createRoleTab(props: RoleTabHeaderProps) {
                       <RoleAction
                         label={strings.control.recovery.menu}
                         icon={<GearIcon />}
+                        hintNote={
+                          nobodyReturns(recovery())
+                            ? strings.control.recovery.nobodyReturns
+                            : undefined
+                        }
                         run={closeThen(() => toggleOptions("recovery"))}
                       />
                     </>
