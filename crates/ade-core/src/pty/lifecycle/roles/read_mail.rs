@@ -312,6 +312,8 @@ pub(super) fn read_before_gates(
     pressed: &mut managed_plan::PressedCharges,
 ) -> Result<()> {
     let mut account = payer_account(store, id)?;
+    // A linked key gives its own reason, ahead of the words for a paid account.
+    service.require_start_key(&account)?;
     if account.account.client == AccountClient::ClaudeCode
         && !account.account.has_no_plan()
         && account.account.overage != crate::wire::accounts::AccountOverage::Possible
