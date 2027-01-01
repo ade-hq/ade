@@ -542,6 +542,14 @@ export function AgentRow(
 }
 
 export function MoveRow(props: AgentRowProps) {
+  // A running agent in the managed dialogue has no terminal view: the press opens its dialogue.
+  const action = () => {
+    const { state } = props.terminal;
+    const running = state !== "exited" && state !== "lost";
+    return running && answeredInDialogue(props.terminal)
+      ? text.openDialogue
+      : strings.overview.waiting.openTerminal;
+  };
   return (
     <LinkRow
       id={props.terminal.id}
@@ -551,13 +559,17 @@ export function MoveRow(props: AgentRowProps) {
       whole={waitsForTry(props.terminal)}
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
-      action={strings.overview.waiting.openTerminal}
+      action={action()}
       marked={props.waiting.isMarked(
         props.terminal.id,
         props.terminal.account_move_blocked?.block_id,
       )}
       onOpen={() =>
-        props.open.terminal(props.projectId, props.terminal.id, true)
+        props.open.terminal(
+          props.projectId,
+          props.terminal.id,
+          action() === strings.overview.waiting.openTerminal,
+        )
       }
     />
   );

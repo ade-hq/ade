@@ -337,12 +337,22 @@ async fn an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try() {
         assert_eq!(left_out["until"], Value::Null, "{left_out}");
         assert_eq!(reads(&team, TOO_OLD), 1);
         assert_no_launch(&team.core);
+        let before = traced(&team.core, TRIED);
         if restarts {
             team.restarts().await;
             listens(&team);
         }
         two_looks(&team.core).await;
+        if restarts {
+            // A new core does not know which file was tried, so it asks that account once. That
+            // try can end after the two looks.
+            wait("the one try of the new core", || {
+                (traced(&team.core, TRIED) > before).then_some(())
+            })
+            .await;
+        }
         let tries = traced(&team.core, TRIED);
+        assert!(!restarts || tries == before + 1, "{tries} after {before}");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(traced(&team.core, TRIED), tries, "a try with the same file");
 

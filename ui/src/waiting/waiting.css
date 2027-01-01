@@ -296,9 +296,9 @@
   min-width: 0;
 }
 
-/* The row starts with its inset, an icon and the gap before the words. */
+/* The row starts with its inset, an icon and the gap before the words, and ends with its inset. */
 .ov-row + .read-waiting-mail {
-  padding-inline-start: calc(var(--space-2) + 1.125rem + 0.625rem);
+  padding-inline: calc(var(--space-2) + 1.125rem + 0.625rem) var(--space-2);
 }
 
 .read-waiting-mail > button {
