@@ -301,6 +301,44 @@ async fn known_question_answer_then_a_matching_message_wakes_standing_codex() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn message_sent_during_the_launch_turn_can_settle_for_codex_mail() {
+    let mut codex = Codex::start("pm").await;
+    codex.begin("launch").await;
+    codex.keys(&[MESSAGE.as_bytes(), ENTER]).await;
+    codex
+        .finish("launch", "Read the project instructions.")
+        .await;
+    codex.begin("queued-owner-message").await;
+    codex.finish("queued-owner-message", MESSAGE).await;
+    codex
+        .wakes_once("one message sent during the launch turn")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_approval_during_a_turn_without_owner_input_keeps_codex_wake_available() {
+    let mut codex = Codex::start("lead").await;
+    codex.begin("launch-asks").await;
+    codex_native_event(
+        &codex.core,
+        codex.terminal(),
+        &codex.launch,
+        "PermissionRequest",
+        json!({"session_id":codex.launch.session}),
+    );
+    let state = adapter(&codex.core, codex.terminal()).unwrap();
+    assert_eq!(state["binding"]["state"], "waiting_approval");
+    codex.keys(&[ENTER]).await;
+    codex
+        .finish("launch-asks", "Read the project instructions.")
+        .await;
+    codex.message("after-approval", MESSAGE).await;
+    codex
+        .wakes_once("Enter answers the launch turn's approval")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_mail_wakes_an_untouched_standing_codex_role() {
     let codex = Codex::start("pm").await;
     codex.deliver(1);
@@ -501,6 +539,18 @@ async fn queued_codex_turn_cannot_settle_the_later_burst_enter() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unmatched_turn_after_a_bare_slash_word_closes_standing_codex_wake() {
+    let mut codex = Codex::start("lead").await;
+    codex.keys(&[b"/review", ENTER]).await;
+    codex.begin("slash-turn").await;
+    codex.finish("slash-turn", "Review the changes.").await;
+    codex.message("after-slash", MESSAGE).await;
+    codex
+        .keeps_mail_unread("an unmatched turn after an excluded slash Enter")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unmatched_recalled_message_closes_the_standing_codex_generation() {
     let mut codex = Codex::start("lead").await;
     codex.message("original", MESSAGE).await;
@@ -511,6 +561,30 @@ async fn unmatched_recalled_message_closes_the_standing_codex_generation() {
     codex
         .keeps_mail_unread("the recalled turn had no counted line")
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recalled_turn_cannot_settle_a_later_submission_of_the_same_text() {
+    let mut codex = Codex::start("lead").await;
+    codex.message("original", MESSAGE).await;
+    // A catalogue refresh can leave /model without its expected picker.
+    codex.keys(&[b"/model", ENTER, UP, ENTER]).await;
+    codex.keys(&[MESSAGE.as_bytes(), ENTER]).await;
+    // The earlier recalled copy can start after the later Enter and match its text.
+    codex.begin("recalled-copy").await;
+    codex.finish("recalled-copy", MESSAGE).await;
+    codex
+        .keeps_mail_unread("an equal counted line behind a possible recall")
+        .await;
+
+    let queued = queued_ids(&codex.core, codex.role());
+    codex.begin("typed-copy").await;
+    codex.finish("typed-copy", MESSAGE).await;
+    establish_quiet(&codex.core, codex.terminal());
+    regular_look(&codex.core, codex.terminal(), 2);
+    expect_no_launch(&codex.launches);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), queued);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

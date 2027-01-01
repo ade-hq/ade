@@ -2425,6 +2425,27 @@ impl Manager {
             message_limit_question(service, &store, &session.id, process.generation)
         })
         .flatten();
+        // A known question or idle boundary can exempt an Enter from the wake count. Order that
+        // observation with admitting the bytes so a binding or question report cannot overtake it.
+        let wake_store = (person
+            && process.codex_role
+            && data.iter().any(|byte| matches!(byte, b'\r' | b'0'..=b'9')))
+        .then(|| service.store_handle())
+        .flatten();
+        let wake_store = wake_store
+            .as_ref()
+            .map(|store| store.lock().expect("store poisoned"));
+        let wake = wake_store
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .claude_generation(&session.id, process.generation)
+                    .ok()
+                    .flatten()
+            })
+            .map_or(input::WakeContext::Uncertain, |adapter| {
+                process.codex_wake_context(&adapter)
+            });
         let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
         let (completion, activity) = if process.claude_resume {
@@ -2459,8 +2480,9 @@ impl Manager {
             }
             submitted
         } else {
-            reserved.submit_with_activity(data)?
+            reserved.submit_with_wake(data, None, wake)?
         };
+        drop(wake_store);
         if process.writer.line_stands() != stood {
             process.adapter_dirty.store(true, Ordering::Release);
         }

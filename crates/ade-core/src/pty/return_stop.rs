@@ -1,7 +1,7 @@
 //! Return stops use generation-scoped turn evidence and the PTY writer fence.
 use super::{
     Manager, Result, Running, Session,
-    input::{OwnerInput, WakeInput},
+    input::{OwnerInput, WakeContext, WakeInput},
     lifecycle::SharedStore,
     same_codex_binding, store_failure,
 };
@@ -50,6 +50,8 @@ pub(super) struct Evidence {
     codex_end: Option<String>,
     codex_session: Option<AdapterSession>,
     codex_mail_settled: Option<u64>,
+    codex_mail_submissions: u64,
+    codex_mail_closed: bool,
     kept: Option<Kept>,
     #[cfg(test)]
     before_fence: Option<Box<dyn FnOnce() + Send>>,
@@ -117,20 +119,43 @@ impl Running {
         adapter: &crate::claude::Generation,
     ) -> Option<WakeInput> {
         let evidence = self.stop_evidence();
-        let (input, wake) = self.writer.mail_input();
+        let (_, wake) = self.writer.mail_input();
         if wake.person == 0 {
             return Some(wake);
         }
-        (wake.submitted == Some(wake.person)
+        (!evidence.codex_mail_closed
+            && !wake.possible_recall
+            && wake
+                .submitted
+                .is_some_and(|sent| sent.person == wake.person)
             && evidence.codex_mail_settled == evidence.complete
             && evidence.codex_mail_settled.is_some()
             && evidence.codex_binding_current(&adapter.binding.session)
-            && evidence.submissions == input.submissions
-            && evidence.clear_input(input, 0, 0).is_some()
+            && evidence.codex_mail_submissions == wake.submissions
             && evidence.codex_end.as_deref().is_some_and(|turn| {
                 crate::agents::codex_binding::completed_turn_started(adapter, turn).is_some()
             }))
         .then_some(wake)
+    }
+
+    pub(super) fn codex_wake_context(&self, adapter: &crate::claude::Generation) -> WakeContext {
+        if adapter.binding.session.verification != AdapterVerification::Verified
+            || !adapter.profile.current()
+        {
+            return WakeContext::Uncertain;
+        }
+        match adapter.binding.state {
+            AdapterState::WaitingApproval => {
+                crate::wire::accounts::parse_limit_timestamp(&adapter.binding.state_since)
+                    .map_or(WakeContext::Uncertain, |since| WakeContext::Question {
+                        since,
+                    })
+            }
+            AdapterState::WaitingInput if codex_between_turns(adapter) => WakeContext::Rest {
+                settled: self.stop_evidence().codex_mail_submissions,
+            },
+            _ => WakeContext::Uncertain,
+        }
     }
 
     /// Only a later strictly settled submission can account for a paste inside the client.
@@ -162,12 +187,12 @@ impl Running {
     ) {
         let mut evidence = self.return_stop.lock().expect("PTY return stop poisoned");
         let (input, wake) = self.writer.mail_input();
-        let submissions = evidence.submissions;
         // Keep even an unconfirmed idle report for the queued warning. The stop itself
         // still needs confirmed_idle against the latest write.
         evidence.observe(
             report,
             input,
+            wake,
             self.writer.resting_since(self.writer.last_write()),
             adapter.binding.state,
             |turn| crate::agents::codex_binding::completed_turn_started(adapter, turn),
@@ -188,9 +213,6 @@ impl Running {
             && evidence.complete == Some(evidence.observation)
         {
             evidence.codex_session = Some(adapter.binding.session.clone());
-            if evidence.submissions > submissions && wake.submitted == Some(wake.person) {
-                evidence.codex_mail_settled = evidence.complete;
-            }
         }
     }
 
@@ -202,11 +224,26 @@ impl Running {
     }
 }
 
+pub(super) fn codex_between_turns(adapter: &crate::claude::Generation) -> bool {
+    use crate::agents::codex_binding;
+    match &adapter.turn.end {
+        Some(end) => {
+            end.outcome == TurnOutcome::Done && codex_binding::last_turn_done(adapter) == Some(true)
+        }
+        None => {
+            !adapter.prompt_passed()
+                && adapter.ended_well_at().is_none()
+                && !codex_binding::running_now(adapter)
+        }
+    }
+}
+
 impl Evidence {
     fn invalidate_codex(&mut self) {
         *self = Self {
             armed: self.armed,
             observation: self.observation,
+            codex_mail_closed: self.codex_mail_closed,
             warned: std::mem::take(&mut self.warned),
             ..Self::default()
         };
@@ -224,6 +261,7 @@ impl Evidence {
         &mut self,
         report: &ReportArgs,
         input: OwnerInput,
+        wake: WakeInput,
         writer_idle: bool,
         state: AdapterState,
         completed_turn_started: impl FnOnce(&str) -> Option<i64>,
@@ -296,24 +334,41 @@ impl Evidence {
                 }
                 self.codex_end = Some(turn.to_owned());
                 self.complete = Some(self.observation);
-                if input.submissions == self.submissions + 1
-                    && report
-                        .payload
-                        .get("input-messages")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|messages| {
-                            messages
-                                .iter()
-                                .filter_map(serde_json::Value::as_str)
-                                .any(matches_prompt)
-                        })
-                    && input.submitted.is_some_and(|(_, submitted)| {
-                        completed_turn_started(turn).is_some_and(|started| started > submitted)
+                let messages = report
+                    .payload
+                    .get("input-messages")
+                    .and_then(serde_json::Value::as_array);
+                let matches = |digest| {
+                    messages.is_some_and(|messages| {
+                        messages
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .any(|text| <[u8; 32]>::from(Sha256::digest(text)) == digest)
                     })
-                    && writer_idle
-                {
+                };
+                let strict_submission = input.submitted.filter(|(digest, _)| {
+                    input.submissions == self.submissions + 1 && matches(*digest)
+                });
+                let mail_submission = wake.submitted.filter(|sent| {
+                    !self.codex_mail_closed
+                        && !wake.possible_recall
+                        && wake.submissions == self.codex_mail_submissions + 1
+                        && matches(sent.digest)
+                });
+                let started = (writer_idle
+                    && (strict_submission.is_some() || mail_submission.is_some()))
+                .then(|| completed_turn_started(turn))
+                .flatten();
+                if strict_submission.is_some_and(|(_, sent)| started.is_some_and(|at| at > sent)) {
                     self.submissions = input.submissions;
                     self.settled_input = input.person_position;
+                }
+                if mail_submission.is_some_and(|sent| started.is_some_and(|at| at > sent.at)) {
+                    self.codex_mail_submissions = wake.submissions;
+                    self.codex_mail_settled = self.complete;
+                } else if wake.unmatched_turn_can_close {
+                    // The unmatched turn can come from an Enter excluded from the count.
+                    self.codex_mail_closed = true;
                 }
             }
             (
@@ -929,9 +984,14 @@ mod tests {
             payload_bytes: 0,
             host: None,
         };
-        evidence.observe(&report, input, true, AdapterState::WaitingInput, |_| {
-            turn_started
-        });
+        evidence.observe(
+            &report,
+            input,
+            WakeInput::default(),
+            true,
+            AdapterState::WaitingInput,
+            |_| turn_started,
+        );
     }
 
     #[test]

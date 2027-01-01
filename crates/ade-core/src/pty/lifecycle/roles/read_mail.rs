@@ -190,20 +190,9 @@ pub(super) fn source_for(
         let input = process
             .codex_mail_input(&adapter)
             .ok_or_else(|| crate::pty::rest::refused(true))?;
-        let rested = match &adapter.turn.end {
-            Some(end) => {
-                end.outcome == crate::agents::turn_end::TurnOutcome::Done
-                    && crate::agents::codex_binding::last_turn_done(&adapter) == Some(true)
-            }
-            None => {
-                input.person == 0
-                    && !adapter.prompt_passed()
-                    && adapter.ended_well_at().is_none()
-                    && !crate::agents::codex_binding::running_now(&adapter)
-            }
-        };
         if !adapter.profile.current()
-            || !rested
+            || (adapter.turn.end.is_none() && input.person != 0)
+            || !crate::pty::return_stop::codex_between_turns(&adapter)
             || adapter.carried().is_some()
             || !matches!(
                 process.left_by_turns(&[]),
