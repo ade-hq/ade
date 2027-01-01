@@ -1,0 +1,95 @@
+name: ADE-1066 macOS warning notice
+
+on:
+  push:
+    branches: [real/ade-1066-macos-wait-notice]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  TEST_NAME: ipc::control::tests::stop_reasons::warnings::nothing_is_told_while_the_tab_waits_stands_at_a_limit_or_has_a_question_or_a_wait_open
+
+jobs:
+  baseline:
+    name: Original first reply
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare the original release tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 39710a4180edbf10f77e29e2358041e878920bc3
+          test "$(git rev-parse HEAD^^)" = e4a99aebd69b15a0f66139fddeb0c9f11b3e289b
+          git switch --detach e4a99aebd69b15a0f66139fddeb0c9f11b3e289b
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { readFileSync, writeFileSync } from "node:fs";
+          const file = "crates/ade-core/src/ipc/control/tests/stop_reasons/warnings.rs";
+          const source = readFileSync(file, "utf8");
+          const request = 'let first = wait.req("event.wait", args(1_000)).await;';
+          assert.equal(source.split(request).length, 2);
+          writeFileSync(file, source.replace(request, request + '\n                eprintln!("ADE-1066 original first reply: {first}");'));
+          JS
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Capture the whole first reply once
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features sandbox "$TEST_NAME" -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/warning-baseline.log"
+          grep -q 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/warning-baseline.log"
+
+  measurement:
+    name: Measure the repaired case 20 times
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the repaired release tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 39710a4180edbf10f77e29e2358041e878920bc3
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/ade-1066-macos-wait-notice.yml'
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run exactly 20 measurements
+        run: |
+          set -euo pipefail
+          passed=0
+          for attempt in {1..20}; do
+            echo "ADE-1066 measurement $attempt of 20"
+            log="$RUNNER_TEMP/warning-$attempt.log"
+            if cargo test --locked -p ade-core --lib --features sandbox "$TEST_NAME" -- --exact --nocapture 2>&1 | tee "$log" &&
+              grep -q 'test result: ok. 1 passed; 0 failed' "$log"; then
+              passed=$((passed + 1))
+            fi
+          done
+          echo "ADE-1066 measurement: $passed of 20 passed"
+          test "$passed" -eq 20
