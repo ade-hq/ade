@@ -207,11 +207,15 @@ pub(super) fn pristine_codex_mail<'a>(
     at: i64,
 ) -> Option<&'a AdapterSession> {
     if adapter.binding.client != AccountClient::Codex
+        || adapter.binding.session.verification != AdapterVerification::Pending
         || !idle_since(process, adapter).is_some_and(|since| at.saturating_sub(since) >= BOUND_MS)
+        || adapter.prompt_passed()
+        || adapter.began_turn()
+        || adapter.turn.end.is_some()
     {
         return None;
     }
-    pristine_binding(adapter)
+    verified_resume_source(adapter)
 }
 
 impl Unwoken {

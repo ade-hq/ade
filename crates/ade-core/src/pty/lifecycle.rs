@@ -1880,7 +1880,9 @@ impl Manager {
             #[cfg(test)]
             super::tests_hook::passes("after stopping before end write", &session.id);
             let mut ending = self.end_processes(service, store, session, process, stopped);
-            ending.mail_stop = matches!(&writer, EndWriter::Mail);
+            if let EndWriter::Mail(mail_stop) = &writer {
+                ending.mail_stop = Some(*mail_stop);
+            }
             ending
         });
         #[cfg(test)]
@@ -1969,7 +1971,7 @@ impl Manager {
             at: now(),
             record_drain,
             continue_gate,
-            mail_stop: false,
+            mail_stop: None,
             limited: None,
             captured: None,
             again: Instant::now(),
@@ -2073,12 +2075,19 @@ impl Manager {
                 }
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
-            adapter.end(at);
-            if ending.mail_stop {
+            if matches!(ending.mail_stop, Some(MailStop::SilentCodex))
+                && super::unread::verified_resume_source(&adapter).is_some()
+            {
+                adapter.end_silent_codex_mail(at);
+            } else {
+                adapter.end(at);
+            }
+            let mail_stop = ending.mail_stop.is_some();
+            if mail_stop {
                 adapter.mail_resume_refusal =
                     Some(crate::wire::terminals::MailResumeRefusal::Start);
             }
-            if !(record_drain || continue_gate || ending.mail_stop) {
+            if !(record_drain || continue_gate || mail_stop) {
                 store
                     .save_claude(&row.id, &adapter)
                     .map_err(store_failure)?;
@@ -2091,7 +2100,7 @@ impl Manager {
             {
                 self.usage_committed(&binding.account_id);
             }
-            if record_drain || continue_gate || ending.mail_stop {
+            if record_drain || continue_gate || mail_stop {
                 stopped_adapter = Some(adapter);
             }
         }
@@ -2195,7 +2204,7 @@ impl Manager {
         // began during the stop also leaves that decision to duty or startup.
         if continue_gate {
             match &mut writer {
-                EndWriter::Other(_) | EndWriter::Mail => {
+                EndWriter::Other(_) | EndWriter::Mail(_) => {
                     service.defer_gate_move(&row.id, generation.n);
                 }
                 EndWriter::Gate(moving) if service.window_close_pending() => {
@@ -3423,7 +3432,14 @@ struct End {
 enum EndWriter<'a> {
     Gate(&'a mut Option<gates::GateMove>),
     Other(Option<(&'a Receipt, &'a OperationProgress)>),
-    Mail,
+    Mail(MailStop),
+}
+
+#[derive(Clone, Copy)]
+enum MailStop {
+    Ordinary,
+    /// The writer closed a silent Codex resume with the person's mark still at zero.
+    SilentCodex,
 }
 
 struct StoppedGeneration {
@@ -3442,7 +3458,7 @@ pub(super) struct Ending {
     at: i64,
     record_drain: bool,
     continue_gate: bool,
-    mail_stop: bool,
+    mail_stop: Option<MailStop>,
     /// Saved before a non-shutdown end clears the adapter's live limit.
     limited: Option<Option<i64>>,
     /// Read once: this takes the outgoing agent's note out of its folder.

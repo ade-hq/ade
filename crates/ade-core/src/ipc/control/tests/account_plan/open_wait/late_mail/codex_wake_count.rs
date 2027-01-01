@@ -5,6 +5,7 @@ use std::io::Write as _;
 const DOWN: &[u8] = b"\x1b[B";
 const UP: &[u8] = b"\x1b[A";
 const ENTER: &[u8] = b"\r";
+const LEFT_CLICK: &[u8] = b"\x1b[<0;2;2M";
 const MESSAGE: &str = "Check the build.";
 
 struct Codex {
@@ -405,6 +406,84 @@ async fn passive_terminal_reports_do_not_hold_a_silent_codex_wake() {
     codex
         .reads_after_silent_wake("attach, resize and terminal reports", &letters)
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_polled_left_click_does_not_hold_a_silent_codex_wake() {
+    let mut codex = Codex::start("pm").await;
+    let since = codex.resume_silently(false).await;
+    codex.attach_to_silent_resume().await;
+    codex.keys(&[LEFT_CLICK]).await;
+    wait("the adapter poll to persist mouse activity", || {
+        adapter(&codex.core, codex.terminal())?["last_input"].as_i64()
+    })
+    .await;
+
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    codex.look_at(since + 61_000);
+    codex
+        .reads_after_silent_wake(
+            "a left click already recorded by the adapter poll",
+            &letters,
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_left_click_after_silent_codex_wake_proof_preserves_the_session() {
+    let mut codex = Codex::start("pm").await;
+    let since = codex.resume_silently(false).await;
+    codex.attach_to_silent_resume().await;
+    let proof = ReleaseOnDrop::at(PROVED, codex.terminal());
+    let finished = ReleaseOnDrop::at(FINISHED, codex.terminal());
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    codex.look_at(since + 61_000);
+    proof.reached(PROVED).await;
+    codex.keys(&[LEFT_CLICK]).await;
+    drop(proof);
+    finished.reached(FINISHED).await;
+    drop(finished);
+
+    let ended = adapter(&codex.core, codex.terminal()).unwrap();
+    assert_eq!(
+        ended["binding"]["session"]["verification"], "verified",
+        "the silent mail stop must preserve the verified session after a click during admission"
+    );
+    assert_eq!(ended["binding"]["session"]["id"], codex.launch.session);
+    assert!(ended["last_input"].is_i64());
+    codex
+        .reads_after_silent_wake("a left click during silent wake admission", &letters)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_left_click_then_a_key_holds_silent_codex_mail_unread() {
+    let mut codex = Codex::start("pm").await;
+    let since = codex.resume_silently(false).await;
+    codex.attach_to_silent_resume().await;
+    codex.keys(&[LEFT_CLICK, b"x"]).await;
+    let letters = queue_ci_notices(&codex.core, &codex.project, codex.role(), 1);
+    codex.look_at(since + 61_000);
+    expect_no_launch(&codex.launches);
+    assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+    assert_eq!(queued_ids(&codex.core, codex.role()), letters);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_stop_after_a_left_click_unverifies_a_silent_codex_resume() {
+    let mut codex = Codex::start("pm").await;
+    codex.resume_silently(false).await;
+    codex.attach_to_silent_resume().await;
+    codex.keys(&[LEFT_CLICK]).await;
+
+    ok(&codex
+        .owner
+        .mutation("agent.stop", stop(&codex.source), Uuid::now_v7())
+        .await);
+    source_end(&codex.core, codex.terminal());
+    let ended = adapter(&codex.core, codex.terminal()).unwrap();
+    assert!(ended["last_input"].is_i64());
+    assert_eq!(ended["binding"]["session"]["verification"], "unverified");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
