@@ -24,11 +24,6 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
-import {
-  addLateAnswers,
-  answerIsLate,
-  releaseAnswers,
-} from "./support/late-answer";
 import { today } from "./support/next-try";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -192,6 +187,43 @@ async function open(page: Page, language: Language, shown: Preview) {
   await expect(page.locator("html")).toHaveAttribute("lang", language);
 }
 
+/** As in late-answer, but keep both reads pending so the card opens provisionally. */
+async function holdOpeningReads(page: Page) {
+  await page.addInitScript(() => {
+    type Bridge = { invoke(command: string, args: unknown): Promise<unknown> };
+    const decoder = new TextDecoder();
+    const held: (() => void)[] = [];
+    let pending = true;
+    let bridge: Bridge;
+    Object.assign(window, {
+      releaseOpeningReads() {
+        pending = false;
+        for (const send of held) send();
+      },
+    });
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      configurable: true,
+      get: () => bridge,
+      set(value: Bridge) {
+        bridge = value;
+        const invoke = value.invoke.bind(value);
+        bridge.invoke = async (command, args) => {
+          if (pending && command === "core_send") {
+            const { op } = JSON.parse(
+              decoder.decode((args as Uint8Array).subarray(1)),
+            ) as { op?: string };
+            if (op === "account.list" || op === "account.plan.preview") {
+              held.push(() => void invoke(command, args));
+              return null;
+            }
+          }
+          return invoke(command, args);
+        };
+      },
+    });
+  });
+}
+
 const current = (page: Page, language: Language) =>
   page
     .locator(".account-plan-status p")
@@ -257,14 +289,16 @@ for (const language of ["ru", "en"] as const)
         page,
       }, info) => {
         await page.setViewportSize({ width, height });
-        await addLateAnswers(page, "account.list");
+        await holdOpeningReads(page);
         await open(page, language, preview(null));
-        await answerIsLate(page);
         const card = page.locator(".stopped-role");
         const start = card.locator(".role-tab-action > button");
         const line = card.locator("[data-launch-account]");
         const account = page.locator(".role-tab-header .role-tab-account dd");
-        await expect(start).toBeVisible();
+        await expect(line).toHaveAttribute(
+          "data-launch-account",
+          "provisional",
+        );
         // The opening scroll runs once, in the first frame after entry.
         await page.evaluate(async () => {
           await document.fonts.ready;
@@ -272,12 +306,21 @@ for (const language of ["ru", "en"] as const)
             requestAnimationFrame(() => requestAnimationFrame(() => done())),
           );
         });
-        await expect(account).not.toHaveText("Claude, ночной");
+        await expect
+          .poll(() => page.evaluate(() => window.scrollY))
+          .toBeGreaterThan(0);
+        await expect(account.filter({ hasText: "Claude, ночной" })).toHaveCount(
+          0,
+        );
         const before = await start.boundingBox();
         expect(before).not.toBeNull();
         await frame(page, info, "before-list");
 
-        await releaseAnswers(page);
+        await page.evaluate(() =>
+          (
+            window as unknown as { releaseOpeningReads(): void }
+          ).releaseOpeningReads(),
+        );
         await expect(account).toHaveText("Claude, ночной");
         await expect(line).toHaveText(text.next);
         await frame(page, info, "after-list");
