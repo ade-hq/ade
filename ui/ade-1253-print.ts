@@ -1,7 +1,13 @@
 import { test } from "@playwright/test";
 
-// Loaded only by the disposable workflow. Keep the real scroll and the test's
-// timing. Sample painted frames and capture the synchronous scroll boundary.
+declare global {
+  interface Window {
+    openingSamples?: string[];
+  }
+}
+
+// Buffer the samples until the verdict. The opening scroll must run before
+// any background sampling forces a layout of the provisional card.
 function observeOpening() {
   const name = (element: Element) =>
     element.localName +
@@ -37,6 +43,8 @@ function observeOpening() {
     return blocks;
   };
 
+  const samples: string[] = [];
+  window.openingSamples = samples;
   let previous = "";
   function sample(event: string, target?: Element, options?: unknown) {
     const ms = performance.now();
@@ -79,38 +87,47 @@ function observeOpening() {
     });
     if (state === previous && !target && event !== "scroll") return;
     previous = state;
-    console.log(
-      "opening " +
-        JSON.stringify({
-          ms,
-          event,
-          target: target && name(target),
-          options,
-          state: JSON.parse(state),
-        }),
+    samples.push(
+      JSON.stringify({
+        ms,
+        event,
+        target: target && name(target),
+        options,
+        state: JSON.parse(state),
+      }),
     );
   }
 
-  const original = Element.prototype.scrollIntoView;
-  Element.prototype.scrollIntoView = function (options) {
-    sample("before", this, options);
-    original.call(this, options);
-    sample("after", this, options);
-  };
-  window.addEventListener("scroll", () => sample("scroll"), true);
+  let observing = false;
   const frame = () => {
     sample("frame");
     requestAnimationFrame(frame);
   };
-  requestAnimationFrame(frame);
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (options) {
+    if (!observing && !this.closest(".stopped-role")) {
+      return original.call(this, options);
+    }
+    sample("before", this, options);
+    original.call(this, options);
+    sample("after", this, options);
+    if (!observing) {
+      observing = true;
+      window.addEventListener("scroll", () => sample("scroll"), true);
+      requestAnimationFrame(frame);
+    }
+  };
 }
 
-test.beforeEach(async ({ page }, info) => {
-  const label = `${info.repeatEachIndex} ${info.parallelIndex} ${info.title.slice(-6)}`;
-  page.on("console", (message) => {
-    if (message.type() === "log" && message.text().startsWith("opening ")) {
-      console.log(`ADE1253 ${label} ${message.text().slice(8)}`);
-    }
-  });
+test.beforeEach(async ({ page }) => {
   await page.addInitScript(observeOpening);
+});
+
+test.afterEach(async ({ page }, info) => {
+  const label = `${info.repeatEachIndex} ${info.parallelIndex} ${info.title.slice(-6)}`;
+  const samples = await page.evaluate(() => window.openingSamples ?? []);
+  for (const sample of samples) console.log(`ADE1253 ${label} ${sample}`);
+  console.log(
+    `ADE1253 verdict ${label} ${info.status} ${samples.length} samples`,
+  );
 });
