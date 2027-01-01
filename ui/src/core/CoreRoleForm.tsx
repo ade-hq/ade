@@ -470,8 +470,22 @@ export function CoreRoleForm(props: {
     orderAsked() === orderKey() &&
     !shownLaunchOrder();
   const checkingLaunchAccount = () => askedOrder() && launchOrder.waiting();
-  /** The check named nobody: the person names the account in the field. */
-  const chooseLaunchAccount = () => askedOrder() && !launchOrder.waiting();
+  /** The check named nobody and there is an account to name: the person names it in the field. */
+  const chooseLaunchAccount = () =>
+    askedOrder() && !launchOrder.waiting() && !lacking();
+  /** The check found no account of the client: what a refused start would have said. */
+  const orderLacks = (): Record<string, unknown> | undefined => {
+    if (!askedOrder() || launchOrder.waiting()) return undefined;
+    const refusal = launchOrder.refused();
+    if (
+      refusal instanceof CoreError &&
+      refusal.payload.code === "no_account" &&
+      !Array.isArray(refusal.payload.details.candidates)
+    )
+      return refusal.payload.details;
+    // No answer and nothing in the field to choose either.
+    return accounts().length ? undefined : { client: startClient() };
+  };
   const launchOrderAdvice = () => {
     const refusal = chooseLaunchAccount() ? launchOrder.refused() : undefined;
     return refusal instanceof CoreError
@@ -610,6 +624,7 @@ export function CoreRoleForm(props: {
     if (local()) return undefined;
     const details =
       refusedForAccount() ??
+      orderLacks() ??
       (!props.single && unnamed.waiting() && !naming() && picked()
         ? { client: picked() }
         : undefined);
