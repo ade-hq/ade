@@ -1394,7 +1394,21 @@ fn named_reap_keeps_standing_and_running_codex_until_stopped() {
             "--json",
         ],
     );
-    let reply = answer(&root, "lead");
+    // With a brief the command waits 30 s for a Codex launch to confirm it (control.md 6.4), and
+    // this Codex never does. The usual bound comes on top of the product's own.
+    let confirmed_by = Instant::now() + Duration::from_secs(30) + BOUND;
+    let answered = root.temp.path().join("lead.answer");
+    let reply = loop {
+        if let Ok(bytes) = fs::read(&answered) {
+            fs::remove_file(&answered).unwrap();
+            break serde_json::from_slice::<Value>(&bytes).unwrap();
+        }
+        assert!(
+            Instant::now() < confirmed_by,
+            "the start did not answer within its 30 s and the usual bound"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(reply["status"], 5, "{reply}");
     let launch: Value = serde_json::from_str(reply["stdout"].as_str().unwrap()).unwrap();
     assert_eq!(launch["outcome"], "unverified");

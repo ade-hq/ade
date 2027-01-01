@@ -603,7 +603,7 @@ For every client, positive token usage counted for this terminal and generation 
 
 A start without a prompt has nothing to confirm and goes from `spawned` to `exited` only.
 
-`ade role start` and `ade role relaunch` with a brief wait for the condition `launch_settled` (7.3), which holds after 30 s at the latest, and print the role's key, the terminal id, the generation and the state:
+`ade role start` and `ade role relaunch` with a brief wait for the condition `launch_settled` (7.3), which holds after 30 s at the latest. A launch with `no_source` holds it at once, so for that one the command waits on for `brief_running` or `ended`, for the same 30 s, and ends the moment the brief is confirmed. `ControlLaunch` itself still says `no_source` at once. Event: a lead starts a Codex worker, reads `Started, brief not confirmed` in the same second and goes to look at the screen, while the worker took the brief seconds later. The command then prints the role's key, the terminal id, the generation and the state:
 
 | State | Exit | Printed besides |
 | --- | --- | --- |
