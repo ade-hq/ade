@@ -209,7 +209,8 @@ fn stop_stands(
 }
 
 /// Whether the account of an agent stopped at the start bound was asked after its stop, at `ended`,
-/// and stands below the bound now.
+/// and stands below the bound now. Only a reading that measured says so: one without a window, or
+/// one that has gone stale, shows no room.
 pub(crate) fn room_at_start_bound(
     service: &Service,
     store: &Store,
@@ -227,7 +228,9 @@ pub(crate) fn room_at_start_bound(
         return Ok(false);
     }
     let at = now();
-    Ok(gate::used_up(&row, at).is_none() && gate::start_bound::held(service, &row, at).is_none())
+    Ok(service.start_verdict_at(&row, at) == LimitVerdict::Room
+        && gate::used_up(&row, at).is_none()
+        && gate::start_bound::held(service, &row, at).is_none())
 }
 
 /// What has come since a stop that could lift its limit before the reset.

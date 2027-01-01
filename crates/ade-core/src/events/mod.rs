@@ -776,7 +776,18 @@ impl Hub {
                 snapshot,
             },
         );
-        let text = encode(&frame);
+        // The tabs of the first answer reach the page as the events after it do: only a page that
+        // knows both stop kinds is sent them as they are.
+        let kinds = (outbox.account_limit_policy, outbox.start_bound);
+        let text = if kinds == (true, true) {
+            encode(&frame)
+        } else {
+            let mut value = serde_json::to_value(&frame).expect("wire response serializes");
+            if let Some(object) = value.as_object_mut() {
+                crate::wire::accounts::for_page(object, kinds.0, kinds.1);
+            }
+            encode(&value)
+        };
         if text.len() as u64 > self.limits.max_frame_bytes {
             return Err(Fault::ResponseTooLarge(self.limits.max_frame_bytes));
         }

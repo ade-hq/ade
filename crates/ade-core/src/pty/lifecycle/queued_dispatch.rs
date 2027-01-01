@@ -428,7 +428,9 @@ impl Manager {
             };
             roles::check_lease(store, &role, &row, &binding, stopping)?;
             super::window_close::check_resume_limit(service, store, &row)?;
-            if entry.idle_input.is_some()
+            // Work that kept its place through a move that lost its agent would take the session
+            // up on an account that the plan chose then. The plan is asked as for an idle agent.
+            if (entry.idle_input.is_some() || kept_after_lost_move(store, entry, &row)?)
                 && !stopping
                 && !self.idle_dispatch_account_allowed(
                     service,
@@ -608,6 +610,24 @@ impl Manager {
         }
         super::moves::refuse_moving(&session)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        if entry.idle_input.is_none() {
+            // The plan can have changed while the payer and the approval were asked. The last
+            // look is made where nothing else can start the agent.
+            let store = shared.lock().expect("store poisoned");
+            let current = roles::role_terminal(&store, &launch.role)?;
+            if kept_after_lost_move(&store, entry, &current)?
+                && !self.idle_dispatch_account_allowed(
+                    service,
+                    &store,
+                    &entry.principal,
+                    (&current, &launch.role),
+                    &binding,
+                    None,
+                )?
+            {
+                return Err(chain::conflict("changed"));
+            }
+        }
         if entry.idle_input.is_some() {
             {
                 let store = shared.lock().expect("store poisoned");
@@ -804,10 +824,7 @@ impl Manager {
                                 .is_some_and(|binding| account == Some(binding.account_id.as_str()))
                     }
                     Some(moved) => {
-                        !held_by_vendor_limit(held)
-                            && moved.state == MoveState::Failed
-                            && moved.outcome == Some(MoveOutcome::OldLost)
-                            && moved.generation + 1 == row.generation
+                        !held_by_vendor_limit(held) && lost_its_agent(&moved, row.generation)
                     }
                     None => false,
                 }
@@ -1099,6 +1116,42 @@ fn held_by_limit(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
                 .is_some_and(|reason| {
                     reason == start_bound::REACHED || reason == "project_threshold_reached"
                 })
+}
+
+/// A move of adehq's own that lost its agent: the agent it started on the other account never
+/// answered, or the core ended while the move ran. Either leaves the agent stopped on the
+/// generation after the one that the move took, `stopped`.
+fn lost_its_agent(moved: &MoveRecord, stopped: u64) -> bool {
+    moved.op_id.is_none()
+        && moved.state == MoveState::Failed
+        && moved.generation + 1 == stopped
+        && (moved.outcome == Some(MoveOutcome::OldLost)
+            || moved.outcome.is_none()
+                && moved
+                    .failure
+                    .as_ref()
+                    .is_some_and(|failure| failure.code == "interrupted"))
+}
+
+/// Whether this entry kept its place through such a move and is bound to the stopped generation
+/// that the move left. The move's record says so, as `follow` reads it: the entry is older than
+/// the move. Work given later to the stopped agent is an ordinary task for it.
+fn kept_after_lost_move(
+    store: &Store,
+    entry: &QueuedDispatch,
+    row: &TerminalRecord,
+) -> Result<bool> {
+    if entry.idle_input.is_some() || entry.target_generation != row.generation {
+        return Ok(false);
+    }
+    let moved = store
+        .latest_account_move(&row.id)
+        .map_err(store_failure)?
+        .filter(|moved| lost_its_agent(moved, row.generation));
+    Ok(moved.is_some_and(|moved| {
+        crate::wire::accounts::parse_limit_timestamp(&entry.view.created_at)
+            .is_some_and(|given| given <= moved.created_at)
+    }))
 }
 
 /// Whether this is a queued entry of automatic work that follows its agent through a move of
