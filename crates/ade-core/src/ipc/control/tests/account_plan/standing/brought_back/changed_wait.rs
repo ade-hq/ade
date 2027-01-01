@@ -2,6 +2,8 @@
 //! while another payer is there the wait hands nothing over (docs/contracts/accounts.md 1.7).
 use super::{
     changed_payer::{By, asked_who, changed_row, later, some_looks},
+    lifted::held,
+    long_silence::row_that,
     *,
 };
 use crate::wire::control::ControlApprovalLetter;
@@ -326,4 +328,48 @@ async fn a_wait_asks_once_who_pays_before_it_runs_out() {
         let questions = 1 + usize::from(method.is_some());
         assert_eq!(asked_who(&vendor) - before, questions, "{method:?}: in all");
     }
+}
+
+/// Half an hour has passed since this agent met its limit, which has no date.
+fn limit_is_handed_off(core: &Core, role: &Role) {
+    let service = core.service();
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let limit = {
+        let store = store(core);
+        let store = store.lock().unwrap();
+        store.undated_limit(terminal, generation).unwrap()
+    };
+    let (_, limit) = limit.expect("the scene: a limit without a date");
+    (service.pty).test_look_at_undated_limits(&service, limit.since + 30 * MINUTE);
+}
+
+/// Events: another payer is known, and then the agent meets a limit without a date. Nothing works there
+/// and nothing is paid, so its row is the limit, while the tab keeps the line of the payer. The limit
+/// ends, and the same change of the payer is the row again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut role = at_rest(&core, &mut owner, &pair).await;
+    let _open = waits(&core, &role, 60_000).await;
+    client_names(&vendor, &mut owner, &pair, "api_key").await;
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    let known = row_that(&core, &role, true).await;
+    assert_eq!(known["reason"], "payer_changed", "the scene: {known}");
+    assert_eq!(known["paid_elsewhere"]["kind"], "key", "the scene: {known}");
+
+    // Its client says nothing of the limits, so no reading ends this one.
+    *vendor.five_hour.lock().unwrap() = None;
+    meets_its_limit(&core, &mut role).await;
+    limit_is_handed_off(&core, &role);
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["reason"], "limit", "the limit is not the row: {row}");
+    let line = held(&core, &role).await;
+    assert_eq!(line["id"], known["id"], "the line of the payer in the tab");
+
+    ends_a_turn_well(&core, &mut role).await;
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["id"], known["id"], "the row after the limit: {row}");
+    assert_eq!(queued(&core, &role), 1, "the letter was handed over");
 }
