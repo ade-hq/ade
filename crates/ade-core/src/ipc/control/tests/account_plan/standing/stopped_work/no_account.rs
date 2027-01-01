@@ -128,8 +128,77 @@ async fn a_recovery_that_waits_for_a_hold_names_its_end_and_no_old_one() {
         &worker.work.ended(&core),
     );
 
+    const LIFT_REQUEST: &str = "test.hold_lift.request";
+    core.service().trace(LIFT_REQUEST);
     lift(&core, &pair.project, &held).await;
-    says(&core, &worker.work, "after the hold", Some(reset), true).await;
+    let timeout = std::fmt::from_fn(|f| {
+        let ended = worker.work.ended(&core);
+        let fields = json!({
+            "reason": ended["reason"],
+            "until": ended["until"],
+            "goes_on": ended["goes_on"],
+            "wait_over": ended["wait_over"],
+        });
+        writeln!(
+            f,
+            "what the work says after the hold (expected until {})",
+            timestamp(reset)
+        )?;
+        writeln!(f, "work: {fields}")?;
+
+        let store = store(&core);
+        match store.try_lock() {
+            Ok(store) => {
+                let role = worker.started["role"]["id"].as_str().unwrap();
+                let terminal = worker.started["terminal"]["id"].as_str().unwrap();
+                let episode = store.open_episode(role).map(|episode| {
+                    episode.map(|episode| {
+                        json!({
+                            "state": episode.state,
+                            "reason": episode.reason,
+                            "wait_reason": episode.wait_reason,
+                            "account": episode.account_id,
+                            "due": episode.due_at,
+                            "wait_due": episode.wait_due_at,
+                            "checked": episode.checked_at,
+                            "probe": episode.probe,
+                            "attempts": episode.attempts,
+                            "deadline": episode.deadline_at,
+                        })
+                    })
+                });
+                let skips = store
+                    .active_move_block(terminal)
+                    .map(|block| block.map(|block| block.skipped));
+                let hold = store.latest_pick_hold(&pair.second.id);
+                writeln!(
+                    f,
+                    "open episode: {episode:?}\nblock skips: {skips:?}\nhold: {hold:?}"
+                )?;
+            }
+            Err(error) => writeln!(f, "open episode, block skips and hold unavailable: {error}")?,
+        }
+
+        let events = match core.trace.0.try_lock() {
+            Ok(events) => events.clone(),
+            Err(error) => return writeln!(f, "trace unavailable: {error}"),
+        };
+        let Some(lift) = events
+            .iter()
+            .find(|event| event.stage == Stage::Core(LIFT_REQUEST))
+        else {
+            return writeln!(f, "lift request missing from trace");
+        };
+        writeln!(f, "trace since lift request:")?;
+        for event in events.iter().filter(|event| event.at >= lift.at) {
+            writeln!(f, "+{:?} {:?}", event.at - lift.at, event.stage)?;
+        }
+        Ok(())
+    });
+    wait(timeout, || {
+        says_now(&core, &worker.work, Some(reset), true).then_some(())
+    })
+    .await;
     told_once(&core, &worker.work, TRIES, free);
     assert_no_launch(&core);
 }
