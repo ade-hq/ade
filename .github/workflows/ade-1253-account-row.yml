@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 17
     env:
       BASE: 39710a4180edbf10f77e29e2358041e878920bc3
-      CASES: ec701bc2cbeda4638b9c20744be54ddb57c64979
+      CASES: c069a9b28f117a51d546841a7841a15a58fb849a
       SPEC: ui/e2e/who-chose.spec.ts
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
