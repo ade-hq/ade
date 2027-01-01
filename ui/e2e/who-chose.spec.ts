@@ -15,6 +15,7 @@ import {
   addControlCore,
   ago,
   endMove,
+  heldRoleLists,
   mainAccount,
   nightAccount,
   planQuestions,
@@ -24,6 +25,11 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  releaseAnswers,
+} from "./support/late-answer";
 import { today } from "./support/next-try";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -138,7 +144,12 @@ const returned: Common_AccountMove = {
   updated_at: ago(0),
 };
 
-async function open(page: Page, language: Language, shown: Preview) {
+async function open(
+  page: Page,
+  language: Language,
+  shown: Preview,
+  holdRoleList = false,
+) {
   await page.addInitScript((value) => {
     localStorage.setItem("ade.ui.language.v1", value);
   }, language);
@@ -147,6 +158,7 @@ async function open(page: Page, language: Language, shown: Preview) {
   const running = shown.active !== null;
   await addControlCore(page, {
     available: true,
+    holdRoleList,
     approvals,
     sessions: [],
     consents: [],
@@ -183,45 +195,9 @@ async function open(page: Page, language: Language, shown: Preview) {
   });
   await page.goto(
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    { waitUntil: holdRoleList ? "domcontentloaded" : "load" },
   );
   await expect(page.locator("html")).toHaveAttribute("lang", language);
-}
-
-/** As in late-answer, but keep both reads pending so the card opens provisionally. */
-async function holdOpeningReads(page: Page) {
-  await page.addInitScript(() => {
-    type Bridge = { invoke(command: string, args: unknown): Promise<unknown> };
-    const decoder = new TextDecoder();
-    const held: (() => void)[] = [];
-    let pending = true;
-    let bridge: Bridge;
-    Object.assign(window, {
-      releaseOpeningReads() {
-        pending = false;
-        for (const send of held) send();
-      },
-    });
-    Object.defineProperty(window, "__TAURI_INTERNALS__", {
-      configurable: true,
-      get: () => bridge,
-      set(value: Bridge) {
-        bridge = value;
-        const invoke = value.invoke.bind(value);
-        bridge.invoke = async (command, args) => {
-          if (pending && command === "core_send") {
-            const { op } = JSON.parse(
-              decoder.decode((args as Uint8Array).subarray(1)),
-            ) as { op?: string };
-            if (op === "account.list" || op === "account.plan.preview") {
-              held.push(() => void invoke(command, args));
-              return null;
-            }
-          }
-          return invoke(command, args);
-        };
-      },
-    });
-  });
 }
 
 const current = (page: Page, language: Language) =>
@@ -285,23 +261,32 @@ for (const language of ["ru", "en"] as const)
     });
 
     if (width === 390)
-      test(`ADE-1253 a late account list leaves Start in place and the whole account line in view, ${at}`, async ({
+      test(`ADE-1253 late role details and fonts leave Start in place and the whole account line in view, ${at}`, async ({
         page,
       }, info) => {
         await page.setViewportSize({ width, height });
-        await holdOpeningReads(page);
-        await open(page, language, preview(null));
+        // The initial plan read keeps the card provisional. The role list
+        // supplies the control line, and Inter can wrap the output button.
+        await addLateAnswers(page, "account.plan.get");
+        let releaseFonts!: () => void;
+        const fonts = new Promise<void>((resolve) => (releaseFonts = resolve));
+        await page.route("**/fonts/inter-*.woff2", async (route) => {
+          await fonts;
+          await route.continue();
+        });
+        await open(page, language, preview(null), true);
+        await answerIsLate(page);
+        await expect.poll(() => heldRoleLists(page)).toBeGreaterThan(0);
         const card = page.locator(".stopped-role");
         const start = card.locator(".role-tab-action > button");
         const line = card.locator("[data-launch-account]");
-        const account = page.locator(".role-tab-header .role-tab-account dd");
+        const control = page.locator(".role-tab-header .role-control");
         await expect(line).toHaveAttribute(
           "data-launch-account",
           "provisional",
         );
         // The opening scroll runs once, in the first frame after entry.
         await page.evaluate(async () => {
-          await document.fonts.ready;
           await new Promise<void>((done) =>
             requestAnimationFrame(() => requestAnimationFrame(() => done())),
           );
@@ -309,23 +294,30 @@ for (const language of ["ru", "en"] as const)
         await expect
           .poll(() => page.evaluate(() => window.scrollY))
           .toBeGreaterThan(0);
-        await expect(account.filter({ hasText: "Claude, ночной" })).toHaveCount(
-          0,
-        );
-        const before = await start.boundingBox();
-        expect(before).not.toBeNull();
-        await frame(page, info, "before-list");
+        await expect(control).toHaveCount(0);
+        await expect(
+          card.locator(".dialogue-mode-buttons button"),
+        ).toBeVisible();
+        const position = () =>
+          start.evaluate((button) => {
+            const { x, y } = button.getBoundingClientRect();
+            return { x, y };
+          });
+        const before = await position();
+        await shot(page, {
+          path: info.outputPath(`ade-1253-before-${at}.png`),
+          animations: "disabled",
+        });
 
-        await page.evaluate(() =>
-          (
-            window as unknown as { releaseOpeningReads(): void }
-          ).releaseOpeningReads(),
-        );
-        await expect(account).toHaveText("Claude, ночной");
+        releaseFonts();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
+        await expect(control).toBeVisible();
+        await releaseAnswers(page);
         await expect(line).toHaveText(text.next);
-        await frame(page, info, "after-list");
+        await frame(page, info, "after-opening");
         expect
-          .soft(await start.boundingBox(), "Start after account.list")
+          .soft(await position(), "Start after the role list and fonts")
           .toEqual(before);
         await expect(line).toBeInViewport({ ratio: 1 });
       });
