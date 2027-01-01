@@ -254,6 +254,8 @@ interface Feed {
   ];
   /** Rises when a notice of a changed step was stored, read or closed, and when `watchMakers` says so. */
   toldRevision: [Accessor<number>, (update: (value: number) => number) => void];
+  /** `watchAccounts` listens for this project. */
+  accounts: boolean;
   mergeObservations: Map<string, { key: string | null; revision: number }>;
   taskActions: TaskJournalActions;
 }
@@ -326,6 +328,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         actionRevision: createSignal(0),
         policyRevision: createSignal(0),
         toldRevision: createSignal(0),
+        accounts: false,
         mergeObservations: new Map(),
         taskActions: createTaskJournalActions({
           projectId,
@@ -944,8 +947,31 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     }
   }
 
+  /**
+   * One listener for a project on each live connection: an account event that
+   * may change the project's makers moves the revision of its steps, whether
+   * its tasks are followed or not. It starts when the steps are first read or
+   * the tasks first followed and stays, so a project that is read and followed
+   * counts one event once.
+   */
+  function watchAccounts(feed: Feed) {
+    if (feed.accounts) return;
+    feed.accounts = true;
+    createRoot(() => {
+      createEffect(core.currentClient, (client) => {
+        if (!client) return;
+        const changesMakers = watchMakers(feed.projectId);
+        return client.onEvent((event) => {
+          if (changesMakers(event))
+            feed.toldRevision[1]((revision) => revision + 1);
+        });
+      });
+    });
+  }
+
   /** Follows the project's `tasks` topic on each live connection. */
   function follow(feed: Feed) {
+    watchAccounts(feed);
     return createRoot((dispose) => {
       createEffect(core.currentClient, (client) => {
         // Reads of the earlier connection go stale, and the owner's actions
@@ -974,10 +1000,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
               return resync(client, feed);
             })
             .catch(() => undefined);
-        const changesMakers = watchMakers(feed.projectId);
         const unlisten = client.onEvent((event) => {
-          if (changesMakers(event))
-            feed.toldRevision[1]((revision) => revision + 1);
           if (!("sub" in event) || sub === undefined || event.sub !== sub)
             return;
           if (event.name === "events.lagged") {
@@ -1405,13 +1428,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const feed = feedOf(projectId);
         return feed.policyRevision[0]() + feed.toldRevision[0]();
       },
-      read: async (projectId, background = false, signal) =>
-        (await liveClient()).request(
+      // Whoever reads the steps of a project hears of its accounts from then on.
+      read: async (projectId, background = false, signal) => {
+        watchAccounts(feedOf(projectId));
+        return (await liveClient()).request(
           "strictness.get",
           { project_id: projectId },
           undefined,
           { background, read: true, signal },
-        ),
+        );
+      },
       async set(projectId, step, branch) {
         const client = untrack(core.currentClient);
         if (!client) throw new CoreNotReady("disconnected");
