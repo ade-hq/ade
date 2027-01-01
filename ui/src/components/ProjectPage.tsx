@@ -562,16 +562,21 @@ export function ProjectPage(props: {
           host.openRole(roleId);
           return;
         }
+        const before = terminals.currentLaunchAttempt();
         start.click();
-        if (!terminals.action.running()) {
+        const attempt = terminals.currentLaunchAttempt();
+        if (
+          attempt === before ||
+          attempt?.op !== "agent.start" ||
+          attempt.args.role.key !== role.key
+        ) {
           host.openRole(roleId);
           return;
         }
         // Focus the replacement row only if this press started an agent.
-        const attempt = terminals.attemptedLaunch();
         focusWhen(() => {
           if (
-            terminals.attemptedLaunch() !== attempt ||
+            terminals.currentLaunchAttempt() !== attempt ||
             terminals.startRefusal(role.key)
           )
             return;

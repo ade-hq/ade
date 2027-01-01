@@ -25,7 +25,7 @@ jobs:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
       ENGINE: ${{ matrix.engine }}
-      PROOF: 301791c50b8a6eabd415abc3f58296e4d3e9e558
+      PROOF: e28f4104f369bc280a92e84d28494db12dee22d4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +49,7 @@ jobs:
         run: bun run build
       - name: Pull pinned Playwright image
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run the six named cases once
+      - name: Run the nine named cases once
         run: |
           set -o pipefail
           mkdir -p artifacts/ade-1234
@@ -60,11 +60,27 @@ jobs:
             'Waiting role Start from the palette keeps the stale account'
             'A single-agent start without a plan keeps the launch order shown in its form'
             'A single-agent start without a plan keeps the picked account shown in its form'
+            'ADE-1234 palette Start focuses the new row after a held account preview'
+            'ADE-1234 palette Start focuses the new row without a held account preview'
+            'ADE-913 the waiting-role palette opens the checking row and a fresh press starts on the shown account'
           )
+          # ADE-913 keeps its product tags. Include it in this nine-case WebKit probe.
+          if [[ $ENGINE == webkit ]]; then
+            cat > ui/playwright.ade-1234-probe.config.ts <<'CONFIG'
+          import base from "./playwright.config";
+          export default {
+            ...base,
+            projects: base.projects?.map((project) =>
+              project.name === "webkit" ? { ...project, grepInvert: undefined } : project,
+            ),
+          };
+          CONFIG
+            export ADE_PLAYWRIGHT_CONFIG=ui/playwright.ade-1234-probe.config.ts
+          fi
           printf -v filter '%s|' "${titles[@]}"
-          selection=(--project="$ENGINE" --grep="(${filter%|})$" ui/e2e/roster-start.spec.ts ui/e2e/start-account.spec.ts)
+          selection=(--project="$ENGINE" --grep="(${filter%|})( @[^ ]+)*$" ui/e2e/roster-start.spec.ts ui/e2e/start-account.spec.ts)
           bash scripts/browser-e2e.sh --list --reporter=list "${selection[@]}" | tee artifacts/ade-1234/selected.log
-          grep -Fx 'Total: 6 tests in 2 files' artifacts/ade-1234/selected.log
+          grep -Fx 'Total: 9 tests in 2 files' artifacts/ade-1234/selected.log
           for title in "${titles[@]}"; do
             test "$(grep -Fc -- "› $title" artifacts/ade-1234/selected.log)" = 1
           done

@@ -510,7 +510,15 @@ export function createProjectTerminals(
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
   // the plan, and the role whose person then asked for another account.
-  const [attemptedLaunch, setAttemptedLaunch] = createSignal<AttemptedLaunch>();
+  const [attemptedLaunch, publishAttemptedLaunch] =
+    createSignal<AttemptedLaunch>();
+  // Palette Start reads the attempt during the row's click, before Solid may
+  // publish the signal while an account refresh is pending.
+  let currentLaunchAttempt: AttemptedLaunch | undefined;
+  const setAttemptedLaunch = (attempt: AttemptedLaunch | undefined) => {
+    currentLaunchAttempt = attempt;
+    publishAttemptedLaunch(attempt);
+  };
   const { retry: launchResolutionRetry, refresh: refreshLaunchResolution } =
     createResolutionRetry(() => core.accounts());
   const clearRosterAttempt = (roleId?: string) => {
@@ -777,12 +785,11 @@ export function createProjectTerminals(
     const args: Args<"agent.relaunch"> = { ...launch.args, managed: false };
     setRelaunchActivity(args.role_id);
     if (roster) setAttemptedLaunch({ op: "agent.relaunch", args, roster });
-    else
-      setAttemptedLaunch((attempted) =>
-        attempted?.op === "agent.relaunch" && attempted.roster
-          ? { ...attempted, roster: undefined }
-          : attempted,
-      );
+    else if (
+      currentLaunchAttempt?.op === "agent.relaunch" &&
+      currentLaunchAttempt.roster
+    )
+      setAttemptedLaunch({ ...currentLaunchAttempt, roster: undefined });
     const attempted = attemptedLaunch();
     const clear = () => {
       if (roster && attemptedLaunch() === attempted)
@@ -1546,6 +1553,7 @@ export function createProjectTerminals(
     awaitingFullLimit,
     attemptedAgent,
     attemptedLaunch,
+    currentLaunchAttempt: () => currentLaunchAttempt,
     launchResolutionRetry,
     refreshLaunchResolution,
     relaunch,
