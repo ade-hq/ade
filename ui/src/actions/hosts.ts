@@ -9,6 +9,7 @@ import {
   arriving,
   focusQuietly,
   revealQuietly,
+  type RoleStartEnter,
 } from "./arrival";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import type { AgentProgram } from "../terminal/agents";
@@ -51,7 +52,7 @@ export interface ProjectHost {
    * Starts a role that never started with its row's start action, unless an
    * operation is running, and shows its row.
    */
-  startRole(roleId: string): void;
+  startRole(roleId: string, deadline: number, enter?: RoleStartEnter): void;
   /**
    * Presses the «Открыть в IDE» it shows (ADE-268): the header's, or the
    * «Код» tab's on that tab.

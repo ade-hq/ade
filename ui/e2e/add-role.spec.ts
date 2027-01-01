@@ -2116,17 +2116,21 @@ async function openSingleAgentSandbox(
   return { panel, form, sandbox, on, checkout, submit };
 }
 
+const singleAgentSandboxAccount = accounts.find(
+  ({ id }) => id === mainAccount,
+)!;
 const singleAgentStart = {
   project_id: teamProject.id,
   role: { key: "agent", title: "Agent" },
   client: "claude_code",
+  expect_account_id: singleAgentSandboxAccount.id,
 } satisfies Partial<Args<"agent.start">>;
 
 test(
   "single agent starts in the project checkout with the sandbox off by default",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
-    const { panel, sandbox, on, submit } = await openSingleAgentSandbox(
+    const { panel, form, sandbox, on, submit } = await openSingleAgentSandbox(
       page,
       "en",
       {
@@ -2134,6 +2138,11 @@ test(
       },
     );
     await whileOpen(sandbox, () => expect(on).toBeEnabled());
+    await expect(
+      form.getByRole("combobox", { name: "Account", exact: true }),
+    ).toHaveText(
+      en.terminal.single.launchOrderAccount(singleAgentSandboxAccount.label),
+    );
     await submit.click();
     await expect(panel.locator(".role-tab-header")).toBeVisible();
     await expect(panel.locator(".worktree-sandbox-mark")).toHaveCount(0);
@@ -2166,6 +2175,11 @@ test(
     await expect(checkout).toHaveText(singleAgentWorktree.path);
     await expect(form.getByText(hint, { exact: true })).toHaveCount(0);
     await expect(submit).toBeEnabled();
+    await expect(
+      form.getByRole("combobox", { name: "Account", exact: true }),
+    ).toHaveText(
+      en.terminal.single.launchOrderAccount(singleAgentSandboxAccount.label),
+    );
     await submit.click();
     await expect(panel.locator(".role-tab-header")).toBeVisible();
     await expect(panel.getByText("Sandboxed", { exact: true })).toBeVisible();

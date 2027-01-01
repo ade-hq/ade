@@ -3915,6 +3915,113 @@ for (const interrupted of [false, true]) {
   );
 }
 
+for (const heldPreview of [false, true]) {
+  test(
+    heldPreview
+      ? "palette Start from Overview accepts an Enter tap after a delayed account name"
+      : "palette Start from Overview accepts an Enter tap with a fast account answer",
+    async ({ page }) => {
+      const role = {
+        ...controlRoles.find(({ id }) => id === leadRole)!,
+        model: "claude-opus-5-5",
+      };
+      const account = {
+        ...accounts.find(({ id }) => id === mainAccount)!,
+        overage: "none" as const,
+      };
+      await page.clock.install();
+      await page.setViewportSize({ width: 1024, height: 700 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      if (heldPreview) await addLateAnswers(page, "account.plan.preview");
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [account],
+        roles: [role],
+        terminals: [],
+        launches: ["no_account"],
+        planPreviews: {
+          [role.id]: {
+            outcome: null,
+            active: null,
+            next: {
+              account_id: account.id,
+              client: role.client,
+              model: role.model,
+              transition: "start",
+            },
+            reason: null,
+            retry_at: null,
+            limits: [],
+            auto_move: false,
+            skipped: [],
+          },
+        },
+      });
+      await ready(page, `/?project=${teamId}`);
+      await expect(projectTab(page, "Обзор")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      await page.keyboard.press("Control+K");
+      const palette = racePalette(page);
+      const search = palette.getByRole("combobox");
+      const label = ru.actions.labels.roleStart;
+      const choices = palette.getByRole("option", { name: label, exact: true });
+      await search.fill(label);
+      await choices.click();
+      await search.fill(role.title);
+      await expect(choices.filter({ hasText: role.title })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      const starts = async () =>
+        (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+      const row = page.locator(
+        `.agent-row-waiting[data-role-key="${role.key}"]`,
+      );
+      const start = row.getByRole("button", {
+        name: ru.team.roster.live.start(role.title),
+        exact: true,
+      });
+      expect(await starts()).toEqual([]);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+      await page.keyboard.down("Enter");
+      await page.clock.runFor(64);
+      await expect(palette).toBeHidden();
+      await expect(start).toBeVisible();
+      if (heldPreview) {
+        await answerIsLate(page);
+        await expect(start).toHaveAttribute("aria-busy", "true");
+        await page.clock.runFor(64);
+        await releaseAnswers(page);
+      }
+      await expect(row).toContainText(
+        ru.core.launchAccount.newByPlan(account.label),
+      );
+      await page.clock.runFor(128);
+      if (heldPreview) expect(await starts()).toEqual([]);
+      await page.keyboard.up("Enter");
+      await page.clock.runFor(64);
+
+      await expect.poll(starts).toMatchObject([
+        {
+          op: "agent.start",
+          args: { role: { key: role.key }, expect_account_id: account.id },
+        },
+      ]);
+      await page.clock.runFor(64);
+      expect(await starts()).toHaveLength(1);
+    },
+  );
+}
+
 const threadTaskId = "01a254bc-f780-7004-8001-b22000000001";
 const threadAssignmentId = "01a254bc-f780-7006-8001-b22000000001";
 const threadHolder = { kind: "cli", session: "thread-worker" } as const;

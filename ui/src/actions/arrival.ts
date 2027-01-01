@@ -71,6 +71,13 @@ interface Arrival {
   armed: boolean;
   /** The owner's keys and pointers since the action began. */
   inputs: number;
+  /** The Enter that chose the palette action. */
+  enter?: {
+    downAt: number;
+    upAt?: number;
+    repeated?: boolean;
+    waitingForStart?: boolean;
+  };
   /** App-initiated history traversals still waiting for their popstate. */
   historyMoves: number;
   /** A newer palette action or the owner's own move took over. */
@@ -102,6 +109,9 @@ const settleFrames = 4;
 const pendingMs = 15000;
 /** The longest wait for the page to show where the address points. */
 const showMs = 10000;
+
+/** A choosing Enter released within 500 ms is a tap unless it repeated. */
+const startEnterHoldMs = 500;
 
 const controls =
   'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -322,8 +332,26 @@ function onInput(event: Event) {
   const dialog =
     event.target instanceof Element ? event.target.closest("dialog") : null;
   if (dialog?.open && !arrival.dialogs.has(dialog)) return;
+  const enter = arrival.enter;
+  if (
+    enter?.waitingForStart &&
+    enter.upAt === undefined &&
+    event instanceof KeyboardEvent &&
+    event.key === "Enter" &&
+    event.repeat
+  ) {
+    enter.repeated = true;
+    event.preventDefault();
+    return;
+  }
   arrival.armed = false;
   arrival.inputs += 1;
+}
+
+function onKeyUp(event: KeyboardEvent) {
+  const enter = current?.enter;
+  if (enter && enter.upAt === undefined && event.key === "Enter")
+    enter.upAt = performance.now();
 }
 
 function endArrival(arrival: Arrival, superseded: boolean) {
@@ -337,6 +365,7 @@ function endArrival(arrival: Arrival, superseded: boolean) {
   current = undefined;
   window.removeEventListener("pointerdown", onInput, true);
   window.removeEventListener("keydown", onInput, true);
+  window.removeEventListener("keyup", onKeyUp, true);
   window.removeEventListener("popstate", onHistory, true);
 }
 
@@ -377,6 +406,12 @@ export function noteMove(): void {
   if (arrival && !arrival.armed) endArrival(arrival, true);
 }
 
+/** The original choosing key while a waiting-role start is pending. */
+export interface RoleStartEnter {
+  state(): "down" | "held" | "tap";
+  stop(): void;
+}
+
 /** What the action and what it started carry along (see the top). */
 export interface ArrivalTicket {
   /**
@@ -391,6 +426,8 @@ export interface ArrivalTicket {
   mark(): number;
   /** Superseded, or the owner pressed or typed since `mark`. */
   stale(mark: number): boolean;
+  /** Counts repeats of the choosing Enter as a hold while Start waits. */
+  watchStartEnter(): RoleStartEnter | undefined;
 }
 
 function ticketOf(arrival: Arrival): ArrivalTicket {
@@ -425,6 +462,26 @@ function ticketOf(arrival: Arrival): ArrivalTicket {
     mark: () => arrival.inputs,
     stale: (mark) =>
       arrival.superseded || arrival.inputs !== mark || movedOn(arrival),
+    watchStartEnter() {
+      const enter = arrival.enter;
+      if (!enter) return;
+      enter.waitingForStart = true;
+      return {
+        state() {
+          if (enter.repeated) return "held";
+          if (enter.upAt !== undefined)
+            return enter.upAt - enter.downAt <= startEnterHoldMs
+              ? "tap"
+              : "held";
+          return performance.now() - enter.downAt >= startEnterHoldMs
+            ? "held"
+            : "down";
+        },
+        stop() {
+          enter.waitingForStart = false;
+        },
+      };
+    },
   };
 }
 
@@ -432,7 +489,7 @@ function ticketOf(arrival: Arrival): ArrivalTicket {
  * The palette runs an action: its ticket, which supersedes the one before.
  * The palette runs the action itself through the ticket's `act`.
  */
-export function beginArrival(): ArrivalTicket {
+export function beginArrival(enterDownAt?: number): ArrivalTicket {
   cancelArrival();
   const here = placeNow();
   const arrival: Arrival = {
@@ -440,6 +497,7 @@ export function beginArrival(): ArrivalTicket {
     own: here,
     armed: true,
     inputs: 0,
+    enter: enterDownAt === undefined ? undefined : { downAt: enterDownAt },
     historyMoves: 0,
     superseded: false,
     ended: false,
@@ -453,6 +511,7 @@ export function beginArrival(): ArrivalTicket {
   current = arrival;
   window.addEventListener("pointerdown", onInput, true);
   window.addEventListener("keydown", onInput, true);
+  if (arrival.enter) window.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("popstate", onHistory, true);
   schedule(arrival);
   return ticketOf(arrival);

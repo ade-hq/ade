@@ -9,7 +9,11 @@ import type {
   ProjectRunItem,
   RoleItem,
 } from "../../actions/context";
-import { expectArrival, rebaseArrival } from "../../actions/arrival";
+import {
+  arrivalTicket,
+  expectArrival,
+  rebaseArrival,
+} from "../../actions/arrival";
 import {
   focusWhen,
   projectHosts,
@@ -817,11 +821,25 @@ export function createPaletteContext(deps: {
         else setShownMail(item);
       },
       startRole(projectId, roleId) {
+        const timeout = 10_000;
+        const deadline = performance.now() + timeout;
+        const ticket = arrivalTicket();
+        const mark = ticket?.mark() ?? 0;
+        const enter = ticket?.watchStartEnter();
+        const connected = core?.terminalClient();
         openProject(projectId);
         // A refused start brings no agent's row: the focus settles on
         // «Агенты» after the core's reply, which the start's request holds
         // the palette's ticket for (reviews B34, B37).
-        projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
+        projectHosts.whenShown(
+          projectId,
+          (host) => {
+            if (!ticket?.stale(mark) && core?.terminalClient() === connected)
+              host.startRole(roleId, deadline, enter);
+            else enter?.stop();
+          },
+          timeout,
+        );
       },
       runProject(projectId, intent) {
         // The header shows on every tab, so the project's tab stays. It
