@@ -2947,3 +2947,145 @@ async fn a_queued_task_at_the_bound_goes_out_at_once_where_extra_usage_is_proved
     queued.admitted_once().await;
     assert!(queued.scene.moves().is_empty());
 }
+
+/// The places of the queue that answered "changed", as the core traced them.
+fn stale_looks(core: &Core) -> Vec<&'static str> {
+    let trace = core.trace.0.lock().unwrap();
+    trace
+        .iter()
+        .filter_map(|event| match event.stage {
+            Stage::Core(place) if place.starts_with("dispatch_queue.changed") => Some(place),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ADE-1256: the gate has reserved the idle worker's end and has not finished it. A try that the
+/// queue makes in that time refuses nothing: the task waits for the end and then for room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_is_not_refused_while_the_gate_ends_its_idle_worker() {
+    let parked = |scene: &Scene, _: &Value| {
+        ReleaseOnDrop(tests_hook::park_at("after gate reserves end", scene.id()))
+    };
+    let (mut queued, stopping) =
+        QueuedTask::prepared_by((true, 98, false), "", false, Gives::Work, |_| (), parked).await;
+    assert!(
+        stopping.0.parks_within(BOUND),
+        "the gate never chose to stop the idle worker"
+    );
+    let service = queued.scene.core.service();
+    // One try of the queue's own that begins and ends while the end is reserved.
+    let before = ReleaseOnDrop(
+        service
+            .pty
+            .park_before_dispatch_pass(queued.task.as_str().unwrap()),
+    );
+    assert!(
+        before.0.parks_within(BOUND),
+        "the queue made no try during the reserved end"
+    );
+    let after = ReleaseOnDrop(
+        service
+            .pty
+            .park_after_dispatch_pass(queued.op.as_str().unwrap()),
+    );
+    drop(before);
+    assert!(
+        after.0.parks_within(BOUND),
+        "the try during the reserved end did not finish"
+    );
+    let entry = queued.entry().await;
+    assert_eq!(
+        entry["state"],
+        "queued",
+        "the try during the gate's reserved end refused the task, stale looks {:?}: {entry}",
+        stale_looks(&queued.scene.core)
+    );
+    assert_eq!(queued.scene.generations(), [1]);
+    assert_no_launch(&queued.scene.core);
+
+    // The gate goes on, with nowhere to move the worker.
+    let scene = &queued.scene;
+    scene.pair.second.reading(&scene.core, 100, scene.reset);
+    drop(after);
+    drop(stopping);
+    wait("the stop at the start bound", || {
+        let stopped = store(&scene.core)
+            .lock()
+            .unwrap()
+            .generation(scene.id(), 1)
+            .unwrap()?;
+        stopped.ended_at.map(|_| ())
+    })
+    .await;
+    scene.gate_ended_source("start_bound");
+    queued.waits_stopped().await;
+    queued.goes_out_on_its_own_account().await;
+}
+
+/// ADE-1256: the idle worker begins a turn between the queue's two looks at it. Nothing is
+/// refused, no second start follows, and the brief reaches that turn as one letter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_task_is_not_refused_when_its_worker_begins_a_turn_between_the_looks() {
+    let (mut queued, looks) = QueuedTask::prepared_by(
+        (true, 20, false),
+        "",
+        false,
+        Gives::Work,
+        |_| (),
+        |scene, task| {
+            let service = scene.core.service();
+            ReleaseOnDrop(
+                service
+                    .pty
+                    .park_between_dispatch_looks(task.as_str().unwrap()),
+            )
+        },
+    )
+    .await;
+    assert!(
+        looks.0.parks_within(BOUND),
+        "the queue never took its first look at the idle worker"
+    );
+    let service = queued.scene.core.service();
+    let after = ReleaseOnDrop(
+        service
+            .pty
+            .park_after_dispatch_pass(queued.op.as_str().unwrap()),
+    );
+    queued
+        .scene
+        .role
+        .reports("UserPromptSubmit", json!({"prompt":"Count on"}))
+        .await;
+    drop(looks);
+    assert!(
+        after.0.parks_within(BOUND),
+        "the try that met the turn did not finish"
+    );
+    let entry = queued.entry().await;
+    assert_ne!(
+        entry["state"],
+        "refused",
+        "a turn between the two looks refused the task, stale looks {:?}: {entry}",
+        stale_looks(&queued.scene.core)
+    );
+    drop(after);
+    queued.admitted_once().await;
+    let (mut worker, _) = queued
+        .scene
+        .core
+        .capability(&queued.scene.role.launch)
+        .await;
+    let inbox = worker
+        .req("mail.inbox", json!({"task_id": queued.task}))
+        .await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    let briefs = letters.iter().filter(|letter| {
+        letter["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(BOUND_BRIEF))
+    });
+    assert_eq!(briefs.count(), 1, "{inbox}");
+    assert_eq!(queued.scene.generations(), [1]);
+}

@@ -239,6 +239,9 @@ impl Manager {
                         continue;
                     }
                     Err(error) => {
+                        if error.details.get("reason").and_then(Value::as_str) == Some("changed") {
+                            name_stale(service, "dispatch_queue.changed.follow");
+                        }
                         let mut store = shared.lock().expect("store poisoned");
                         if settle(service, &mut store, &entry, error).is_err() {
                             service.trace("dispatch_queue.settlement_failed");
@@ -343,6 +346,9 @@ impl Manager {
                     self.pass_choice();
                     continue;
                 }
+                if error.details.get("reason").and_then(Value::as_str) == Some("changed") {
+                    name_stale(service, "dispatch_queue.changed.try");
+                }
                 let mut store = shared.lock().expect("store poisoned");
                 if settle(service, &mut store, &entry, error).is_err() {
                     service.trace("dispatch_queue.settlement_failed");
@@ -403,7 +409,6 @@ impl Manager {
         limit_retry_due: bool,
         own_hold: &mut Option<super::Failure>,
     ) -> Result<()> {
-        let ended_since = |_| chain::conflict("changed");
         let receipt = receipts::request(
             &entry.principal,
             service.status_data().core.instance_id,
@@ -461,7 +466,7 @@ impl Manager {
                 if row.generation > entry.target_generation {
                     return Ok(None);
                 }
-                return Err(chain::conflict("changed"));
+                return Err(stale(service, "dispatch_queue.changed.generation_behind"));
             }
             let generation = store
                 .generation(&row.id, row.generation)
@@ -507,7 +512,7 @@ impl Manager {
                 )?
                 .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
-                .ok_or_else(|| chain::conflict("changed"))?
+                .ok_or_else(|| stale(service, "dispatch_queue.changed.idle_proof"))?
                 .binding
             } else {
                 roles::verified_binding(&role)?.clone()
@@ -527,7 +532,7 @@ impl Manager {
                     metered,
                 )?
             {
-                return Err(chain::conflict("changed"));
+                return Err(stale(service, "dispatch_queue.changed.idle_account"));
             }
             let account = resume_source(store, &row, &binding)?;
             Ok(Some((task, caller, role, row, binding, account, stopping)))
@@ -539,7 +544,7 @@ impl Manager {
             };
             first
                 .sees(self, &store, &role, Some(&row))
-                .map_err(ended_since)?;
+                .map_err(|_| stale(service, "dispatch_queue.changed.first_seen"))?;
             let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
                 && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
             let account = if binding.client == crate::wire::agents::AccountClient::Antigravity {
@@ -578,11 +583,11 @@ impl Manager {
                 return Ok(());
             };
             if role.project_id != project_id {
-                return Err(chain::conflict("changed"));
+                return Err(stale(service, "dispatch_queue.changed.role_project"));
             }
             if let Some(metered) = metered {
                 if account.as_deref() != Some(metered) {
-                    return Err(chain::conflict("changed"));
+                    return Err(stale(service, "dispatch_queue.changed.metered_account"));
                 }
                 return Err(
                     crate::accounts::billing_route::AntigravityRefusal::ExtraCharges.error(metered),
@@ -605,7 +610,9 @@ impl Manager {
         drop(turn);
         drop(order);
         // After the approval's state: a stop does not refuse a task that still waits for it.
-        first.holds(&before).map_err(ended_since)?;
+        first
+            .holds(&before)
+            .map_err(|_| stale(service, "dispatch_queue.changed.before_start"))?;
         let start = task_start(
             service,
             shared,
@@ -725,7 +732,9 @@ impl Manager {
                 roles::role_location(service, &store, &project_id, &roles::role_cwd(&row))?;
             let registered = role.removed_at.is_none();
             let now = roles::Basis::read(self, &store, &role, &row, &location, registered)?;
-            first.holds(&now).map_err(ended_since)?;
+            first
+                .holds(&now)
+                .map_err(|_| stale(service, "dispatch_queue.changed.last_look"))?;
             before.stands(&now)?;
         }
         super::moves::refuse_moving(&session)?;
@@ -747,7 +756,7 @@ impl Manager {
                     None,
                 )?
             {
-                return Err(chain::conflict("changed"));
+                return Err(stale(service, "dispatch_queue.changed.lost_move_account"));
             }
         }
         if entry.idle_input.is_some() {
@@ -770,7 +779,7 @@ impl Manager {
                 super::handovers::refuse(&store, &launch.role.id)?;
                 let current = roles::role_terminal(&store, &launch.role)?;
                 if current.generation != source.generation {
-                    return Err(chain::conflict("changed"));
+                    return Err(stale(service, "dispatch_queue.changed.generation_moved"));
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
@@ -1085,7 +1094,6 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
     ) -> Result<Follow> {
-        let changed = || chain::conflict("changed");
         let (role, row, caller, task, checkout) = {
             let mut store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
@@ -1108,7 +1116,7 @@ impl Manager {
                 return Ok(Follow::Same);
             }
             if row.generation < entry.target_generation {
-                return Err(changed());
+                return Err(stale(service, "dispatch_queue.changed.follow_behind"));
             }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
@@ -1174,7 +1182,7 @@ impl Manager {
             let running = matches!(row.state, State::Starting | State::Running);
             // A letter that a person's stop held was for the start that the person made.
             if !rolled_back && !running && held_by_person {
-                return Err(changed());
+                return Err(stale(service, "dispatch_queue.changed.held_stopped"));
             }
             let (caller, task) = authority(&store, entry, &role.project_id)?;
             // The held role has already started. Deliver to that generation.
@@ -1210,7 +1218,7 @@ impl Manager {
                 let mut current = store
                     .queued_dispatch(&entry.view.op_id)
                     .map_err(store_failure)?
-                    .ok_or_else(changed)?;
+                    .ok_or_else(|| stale(service, "dispatch_queue.changed.rebind_entry"))?;
                 current.target_generation = row.generation;
                 current.idle_input = idle.map(|idle| idle.position);
                 let mutation = crate::store::tasks::TaskMutation {
@@ -1254,7 +1262,7 @@ impl Manager {
             .queued_dispatch(&entry.view.op_id)
             .map_err(store_failure)?
             .filter(|current| current.approval_revision == entry.approval_revision)
-            .ok_or_else(changed)?;
+            .ok_or_else(|| stale(service, "dispatch_queue.changed.letter_entry"))?;
         if store
             .running_move(&role.id)
             .map_err(store_failure)?
@@ -1313,7 +1321,6 @@ impl Manager {
         role: &crate::wire::agents::AdapterRole,
         binding: &crate::wire::agents::AdapterSession,
     ) -> Result<()> {
-        let changed = || chain::conflict("changed");
         let idle = self
             .dispatch_idle_with_refusal(
                 service,
@@ -1329,20 +1336,34 @@ impl Manager {
                     && idle.binding.id == binding.id
                     && idle.binding.client == binding.client
             })
-            .ok_or_else(changed)?;
+            .ok_or_else(|| stale(service, "dispatch_queue.changed.fence_idle_proof"))?;
         let process = self
             .get(&row.id)
             .and_then(|session| session.running())
             .filter(|process| process.generation == row.generation)
-            .ok_or_else(changed)?;
+            .ok_or_else(|| stale(service, "dispatch_queue.changed.fence_process"))?;
         if !process
             .writer
             .stop_for_dispatch(idle.position, idle.last_write)
         {
-            return Err(changed());
+            return Err(stale(service, "dispatch_queue.changed.fence_input"));
         }
         Ok(())
     }
+}
+
+/// The answer of a look that found the agent or the entry other than expected. The trace names the
+/// place that gave it.
+fn stale(service: &Service, place: &'static str) -> tasks::TaskFault {
+    name_stale(service, place);
+    chain::conflict("changed")
+}
+
+fn name_stale(service: &Service, place: &'static str) {
+    service.trace(place);
+    // A failed case prints its own output, so the line names the place there.
+    #[cfg(test)]
+    eprintln!("queued dispatch: {place}");
 }
 
 fn dispatch_gate_pending(session: &Session, generation: u64) -> bool {
