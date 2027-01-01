@@ -1103,6 +1103,9 @@ process.stdin.resume();
               );
               if (!account)
                 throw new Error("Owner pages fixture account missing");
+              // A letter begins a turn only where the client says that somebody is
+              // signed in. The folder goes with the core of this suite.
+              await changeHome(account.home.canonical_path, "complete-sign-in");
               await request("control.overage.set", {
                 project_id: projectId,
                 account_id: account.id,

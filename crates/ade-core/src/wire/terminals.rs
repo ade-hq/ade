@@ -15,6 +15,7 @@ pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
 pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
 pub(crate) const READ_WAITING_MAIL_FEATURE: &str = "read_waiting_mail";
 pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
+pub(crate) const PAYER_CHANGED_WAIT_FEATURE: &str = "payer_changed_wait";
 pub(crate) const LIMIT_GOES_ON_FEATURE: &str = "limit_goes_on";
 
 /// The reasons of `Waits` that came after the first list, and which of them a connection knows. A
@@ -25,6 +26,7 @@ pub(crate) struct LateWaits {
     pub unread_routing: bool,
     pub read_waiting_mail: bool,
     pub try_failed: bool,
+    pub payer_changed: bool,
     pub limit_goes_on: bool,
     pub refused_starts: bool,
 }
@@ -33,6 +35,7 @@ impl LateWaits {
     pub fn all(self) -> bool {
         self.unread
             && self.try_failed
+            && self.payer_changed
             && self.limit_goes_on
             && self.refused_starts
             && self.read_waiting_mail
@@ -43,6 +46,7 @@ impl LateWaits {
             WaitReason::Unread => self.unread,
             WaitReason::TryFailed => self.try_failed,
             WaitReason::StartRefused => self.refused_starts,
+            WaitReason::PayerChanged => self.payer_changed,
             _ => true,
         }
     }
@@ -79,7 +83,8 @@ wire_enum!(WaitReason {
     LimitReset,
     Unread,
     TryFailed,
-    StartRefused
+    StartRefused,
+    PayerChanged
 });
 
 wire_enum!(RestartObstacle {
@@ -132,6 +137,23 @@ pub struct Waits {
     /// With `limit_reset`: no announced reset is over, the account's own answer showed room.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_room: bool,
+}
+
+wire_enum!(SignedOut { Nobody, Expired });
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LettersHeld {
+    /// Stays while this one change lasts. `agent.go_on` names it.
+    pub id: String,
+    pub since: Timestamp,
+    /// What pays there now, or hides who pays. Absent: the client does not answer that, or
+    /// `signed_out` says why there is no payer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_elsewhere: Option<PaidElsewhere>,
+    /// The client did answer: nobody is signed in there, or the sign-in has expired. It waits for a
+    /// new sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<SignedOut>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +238,14 @@ pub struct Terminal {
     pub account_return_delay: Option<AccountReturnDelay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// Another payer than the plan came during the agent's work, or its client does not say who pays,
+    /// so adehq hands over no letter and no event there (accounts.md 1.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letters_held: Option<LettersHeld>,
+    /// The client does not say who is signed in, whether or not something waits for that: the `id`
+    /// that `letters_held` has or would have. A person's answer names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer_unanswered: Option<String>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -377,7 +407,8 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` goes with.
+    /// `unread_wait`, `try_failed_wait`, `payer_changed_wait` and `limit_goes_on`, which `limit_room`
+    /// goes with.
     pub(crate) fn filter_features(
         &mut self,
         (agents, accounts, window_close, restore_next_check, late): (
@@ -392,6 +423,8 @@ impl Terminal {
             self.agent = None;
             self.hand_session = None;
             self.waits = None;
+            self.letters_held = None;
+            self.payer_unanswered = None;
             self.return_stop_pending = false;
             self.handed_in = None;
             self.dialogue_downloading = false;

@@ -893,6 +893,11 @@ export type Wire = {
       result: Common_agent_answer_result;
       idempotent: false;
     };
+    "agent.go_on": {
+      args: Common_agent_go_on_args;
+      result: Common_agent_go_on_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -1731,9 +1736,12 @@ export type Wire = {
         expected_verdict_revision: Common_U32;
         option_id: string;
         words: string;
+        held_shown?: string;
       };
       result: {
         proposal: Owner_pages_proposal;
+        kept?: "key" | "unknown" | "asking";
+        letters_held?: Common_LettersHeld;
       };
       idempotent: true;
     };
@@ -2127,6 +2135,8 @@ export type Common_Terminal = {
   limit_goes_on?: boolean;
   limit_room?: true;
   background?: Common_Background;
+  letters_held?: Common_LettersHeld;
+  payer_unanswered?: string;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -2801,6 +2811,13 @@ export type Common_agent_answer_args = {
 };
 
 export type Common_agent_answer_result = Record<string, unknown>;
+
+export type Common_agent_go_on_args = {
+  terminal_id: Common_Uuid7;
+  id: string;
+};
+
+export type Common_agent_go_on_result = Record<string, unknown>;
 
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
@@ -4003,10 +4020,12 @@ export type Common_mail_send_args = {
   task_id?: Common_Uuid7;
   expected_task?: Common_ExpectedTask;
   reply_to?: Common_Uuid7;
+  held_shown?: string;
 };
 
 export type Common_mail_result = {
   message: Common_TaskMail;
+  letters_held?: Common_LettersHeld;
 };
 
 export type Common_mail_inbox_args = {
@@ -4046,6 +4065,7 @@ export type Common_mail_list_result = {
 export type Common_event_wait_args = {
   for: Common_TaskWaitFor[];
   wait_ms: number;
+  ends_in_ms?: number;
 };
 
 export type Common_event_wait_result = {
@@ -4061,6 +4081,7 @@ export type Common_event_wait_result = {
   }[];
   messages: Common_TaskMail[];
   note?: string;
+  held?: true;
   now: Common_Timestamp;
 };
 
@@ -4273,6 +4294,13 @@ export type Owner_pages_verdict = {
   words: string;
   at: Common_Timestamp;
   by: Owner_pages_verdict_actor;
+};
+
+export type Common_LettersHeld = {
+  id: string;
+  since: Common_Timestamp;
+  paid_elsewhere?: Common_PaidElsewhere;
+  signed_out?: "nobody" | "expired";
 };
 
 export type Owner_pages_decision = {
@@ -4824,7 +4852,8 @@ export type Common_Waits = {
     | "resumed_idle"
     | "limit_reset"
     | "unread"
-    | "try_failed";
+    | "try_failed"
+    | "payer_changed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
   paid_elsewhere?: Common_PaidElsewhere;
@@ -6666,6 +6695,7 @@ export type Common_TaskUnreadDispatch = {
   title: string;
   resume: boolean;
   resume_by_owner: boolean;
+  kept?: Common_TaskMailKept;
 };
 
 export type Common_TaskReviewGrant = {
@@ -8999,6 +9029,8 @@ export type Common_ErrorV1 = Common_Error & {
   Common_TaskDetailsByCode &
   unknown;
 
+export type Common_TaskMailKept = "key" | "unknown" | "asking";
+
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
   tasks: Common_SprintOutcomeTask[];
@@ -9071,6 +9103,7 @@ export type Common_TaskMailDelivery = {
     result: "confirmed" | "unconfirmed" | "no_source" | "pending";
   } | null;
   failed: "role_removed" | "not_acknowledged" | null;
+  kept?: Common_TaskMailKept;
 };
 
 export type Common_TaskMergeCheckItem = {

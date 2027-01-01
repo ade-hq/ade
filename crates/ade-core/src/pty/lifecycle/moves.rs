@@ -20,7 +20,7 @@ use crate::{
     accounts::{
         billing_route,
         gate::Gates,
-        moves::{BillingCheck, TargetRequest, no_plan_pays, skipped},
+        moves::{BillingCheck, Payers, PaysNow, TargetRequest, no_plan_pays, skipped},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -370,6 +370,19 @@ pub(in crate::pty) fn check_own_account_pays(
     service.check_own_payer(row, cwd, billing)
 }
 
+/// Who pays for the next turn of an agent of Claude Code on its own account. Its client is asked now,
+/// so this is called with no store lock held. It refuses no account for what it may charge extra, as
+/// `check_own_account_pays` does before a start.
+pub(in crate::pty) fn pays_now(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> PaysNow {
+    billing_environment(service, row.account.client).map_or(PaysNow::Untold(None), |env| {
+        service.pays_now(row, cwd, &env)
+    })
+}
+
 /// What adehq itself reads of who pays in place of the plan for the session that is open on the
 /// agent's own account. No client is asked and nothing here takes the store, so it may run with the
 /// store held.
@@ -400,6 +413,29 @@ pub(in crate::pty) fn has_another_payer(
 ) -> bool {
     billing_environment(service, row.account.client)
         .map_or(true, |env| service.has_another_payer(row, cwd, &env))
+}
+
+/// All that names another payer than the plan there, by the settings and by the client. As
+/// `paid_elsewhere`, it asks nobody and does not take the store.
+pub(in crate::pty) fn payers(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> Payers {
+    let client = row.account.client;
+    if matches!(
+        client,
+        AccountClient::Antigravity | AccountClient::OpenCode2
+    ) {
+        return if row.account.has_no_plan() {
+            Payers::by_kind()
+        } else {
+            Payers::default()
+        };
+    }
+    billing_environment(service, client)
+        .map(|env| service.payers(row, cwd, &env))
+        .unwrap_or_default()
 }
 
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form

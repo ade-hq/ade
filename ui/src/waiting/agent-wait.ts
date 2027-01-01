@@ -3,11 +3,13 @@
 // also beside another wait of the same tab.
 import type {
   Common_AccountClient,
+  Common_LettersHeld,
   Common_PaidElsewhere,
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
 import { accountNamed } from "../core/comes-back";
+import { heldLine } from "../core/letters-held";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
 import { heldDispatchWait, undatedLimitWait } from "./unread";
@@ -63,6 +65,7 @@ const titles = {
   resumed_idle: "resumedIdle",
   limit_reset: "limitReset",
   try_failed: "tryFailed",
+  payer_changed: "payerChanged",
 } as const satisfies Record<
   Exclude<Common_Waits["reason"], "move_blocked" | "unread">,
   keyof typeof strings.waiting
@@ -131,6 +134,7 @@ export const unreadOpensLetters = (wait: Common_Waits) =>
 export function waitReason(
   wait: Common_Waits,
   client?: Common_AccountClient,
+  held?: Common_LettersHeld,
 ): string | undefined {
   if (undatedLimitWait(wait)) {
     const program = strings.accounts.clients[client ?? "codex"];
@@ -138,6 +142,8 @@ export function waitReason(
       ? strings.waiting.undatedLimit.adviceWithoutReader(program)
       : strings.waiting.undatedLimit.advice(program);
   }
+  // The line of the tab, word for word.
+  if (wait.reason === "payer_changed") return heldLine(held ?? wait, client);
   if (keptLetter(wait))
     return payerUnknown(wait) ?? strings.waiting.payer.letterByKey;
   const unknown =
@@ -147,10 +153,10 @@ export function waitReason(
 
 /** What stands under the title of a tab's row in a list. */
 export function rowReason(terminal: Common_Terminal, wait: Common_Waits) {
-  return waitReason(wait, terminal.agent?.client);
+  return waitReason(wait, terminal.agent?.client, terminal.letters_held);
 }
 
-/** The title where no small line stands under it: a kept letter says why there too. */
+/** The title where no small line stands under it: what keeps the letters is said there too. */
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   if (undatedLimitWait(wait)) {
     const client = terminal.agent?.client ?? "codex";
@@ -162,5 +168,7 @@ export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   }
   const title = waitTitle(terminal, wait);
   if (letterWait(wait)) return `${title}. ${letterLine(terminal)}`;
-  return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
+  return keptLetter(wait) || wait.reason === "payer_changed"
+    ? `${title}. ${waitReason(wait, terminal.agent?.client, terminal.letters_held)}`
+    : title;
 }

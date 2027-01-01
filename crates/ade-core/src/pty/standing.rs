@@ -75,14 +75,42 @@ enum Pays {
 }
 
 /// The sign-in that an answer was given for.
-struct SignedIn {
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SignedIn {
     folder: FileId,
     mark: Mark,
 }
 
 impl SignedIn {
+    /// The one that was there before the client was asked.
+    pub(super) fn before(row: &AccountRecord, mark: Mark) -> Self {
+        Self {
+            folder: row.file_id.clone(),
+            mark,
+        }
+    }
+
+    /// The one that the client has just answered for. `before`: how it looked before the question.
+    pub(super) fn answered(service: &Service, row: &AccountRecord, before: Mark) -> Self {
+        Self {
+            // Where the settings name a token the client names no plan, so its answer has no mark.
+            mark: if recovery_payer::scoped() {
+                before
+            } else {
+                service.accounts.proofs.plan_mark(row).unwrap_or(before)
+            },
+            folder: row.file_id.clone(),
+        }
+    }
+
+    /// Whether another sign-in in its place would show. On macOS the client keeps it in the keychain,
+    /// where adehq does not look.
+    pub(super) fn is_seen(&self) -> bool {
+        !recovery_payer::scoped()
+    }
+
     /// Whether the account still has it. Only the files are looked at, so this may run under a lock.
-    fn still_stands(&self, service: &Service, row: Option<&AccountRecord>) -> bool {
+    pub(super) fn still_stands(&self, service: &Service, row: Option<&AccountRecord>) -> bool {
         row.is_some_and(|row| {
             row.file_id == self.folder && self.mark.allows_start(&service.sign_in_mark(row))
         })
@@ -516,15 +544,7 @@ impl Manager {
         }
         let pays = match refused {
             Some(_) => Pays::Another,
-            // Where the settings name a token the client names no plan, so its answer has no mark.
-            None => Pays::Plan(SignedIn {
-                mark: if recovery_payer::scoped() {
-                    before
-                } else {
-                    service.accounts.proofs.plan_mark(&record).unwrap_or(before)
-                },
-                folder: record.file_id,
-            }),
+            None => Pays::Plan(SignedIn::answered(service, &record, before)),
         };
         #[cfg(test)]
         self.pass_gate(&format!("{}/line", role.terminal));

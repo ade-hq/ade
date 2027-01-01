@@ -129,7 +129,11 @@ export interface TeamSession {
    * The owner's answer to a question an agent put to them; null when the team
    * no longer holds the question and nothing was sent.
    */
-  answer(questionId: string, text: string): Promise<AnswerKept | null>;
+  answer(
+    questionId: string,
+    text: string,
+    heldShown?: string,
+  ): Promise<AnswerKept | null>;
   /** The question as the core gave it; the demo has none. */
   questionMail(questionId: string): Common_TaskMail | undefined;
   retryQuestions?: TeamLink["retryQuestions"];
@@ -364,12 +368,12 @@ export function createTeamSession(
     questionMail: (questionId) => link?.question(questionId),
     retryQuestions: link?.retryQuestions,
 
-    async answer(questionId, message) {
+    async answer(questionId, message, heldShown) {
       const body = message.trim();
       const question = team.questions?.find((item) => item.id === questionId);
       if (!body || !question) return null;
       if (link) {
-        const kept = await link.answer(question, body);
+        const kept = await link.answer(question, body, heldShown);
         setTeam((draft) => {
           draft.questions = (draft.questions ?? []).filter(
             (item) => item.id !== questionId,

@@ -2,6 +2,7 @@
 // their tasks and what happened on each task. Card T drew it on demo data;
 // S3-T6 adds the parts of tasks.md 9.2 and the core-backed source
 // (`core-team-source.ts`), which maps the task journal onto these types.
+import type { AnswerWaits } from "./held-answer";
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
 import type { HolderStop, HolderWarning } from "./stop";
@@ -136,6 +137,8 @@ export interface Delivery {
   /** The way in that is open now, for a queued message. */
   reach: "waiting" | "nudge" | "on_read" | "stopped" | "owner";
   failed?: "role_removed" | "not_acknowledged" | null;
+  /** What keeps a queued message from its agent (accounts.md 1.7). */
+  kept?: "key" | "unknown" | "asking";
 }
 
 export interface TaskMessage {
@@ -481,9 +484,10 @@ export interface Task {
 
 /**
  * What became of the owner's answer (tasks.md 3.6): `sent` to the one who
- * asked, or `noted` on the task, since the question was no longer open.
+ * asked, `noted` on the task, since the question was no longer open, or stored
+ * until the agent may have it.
  */
-export type AnswerKept = "sent" | "noted";
+export type AnswerKept = "sent" | "noted" | AnswerWaits;
 
 /** A question an agent put to the owner that has no answer yet. */
 export interface OwnerQuestion {
@@ -755,6 +759,8 @@ export interface TeamLink {
   answer(
     question: Pick<OwnerQuestion, "id" | "from" | "taskId">,
     text: string,
+    /** The line on a silent client that the person has read (`createHeldAnswer`). */
+    heldShown?: string,
   ): Promise<AnswerKept>;
   /** A question the window has read, as the core gave it, closed or not. */
   question(questionId: string): Common_TaskMail | undefined;

@@ -7,6 +7,15 @@ use crate::{
 };
 use payer_files::{Names, assert_value_stays_in, is_only_brought_back, only_brought_back};
 
+mod changed_payer;
+mod changed_wait;
+mod extra_charges;
+mod lifted;
+mod long_silence;
+mod persons_answer;
+mod signed_out;
+mod signed_out_limits;
+
 fn letter(core: &Core, pair: &Pair, role: &Role) {
     let letter = NewMail {
         id: Uuid::now_v7().to_string(),
@@ -59,11 +68,17 @@ async fn a_letter_begins_no_turn_there_until_the_person_writes() {
         let Some(dialogue) = Dialogue::install(&core).await else {
             return;
         };
-        let args = json!({
+        let mut args = json!({
             "project_id": pair.project, "client": "claude_code", "managed": true,
             "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
             "control": {"set": "worker"},
         });
+        if names.is_some() {
+            // Only by its name does the person start an agent on an account with another payer.
+            args["account_id"] = json!(pair.first.id);
+        }
+        // The other payer was there before the window was opened.
+        let file = names.map(|names| names.written(&core, &pair.first));
         let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
         let launch = dialogue.launch();
         let terminal = ok(&response)["terminal"].clone();
@@ -77,7 +92,6 @@ async fn a_letter_begins_no_turn_there_until_the_person_writes() {
         if marked {
             only_brought_back(&core, &role.terminal);
         }
-        let file = names.map(|names| names.written(&core, &pair.first));
         letter(&core, &pair, &role);
         println!("only brought back {marked}, {names:?}");
         let (Some(names), Some(file), true) = (names, file, marked) else {
