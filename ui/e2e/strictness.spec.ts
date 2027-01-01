@@ -950,6 +950,12 @@ for (const width of [390, 800, 1440])
       await expect(chip).toHaveCount(1);
       await expect(chip).toHaveText("Быстро");
       await expect(chip).toHaveAttribute("title", taskSource);
+      if (width === 390) {
+        await row(task).evaluate((card) =>
+          card.scrollIntoView({ block: "center" }),
+        );
+        await expect(chip).toBeInViewport({ ratio: 1 });
+      }
       await page.evaluate(() => document.fonts.ready);
       await noSideScroll(page, width);
       await shot(page, {
