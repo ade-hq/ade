@@ -1,6 +1,7 @@
 use super::*;
 use crate::wire::tasks::{TaskActor, TaskCiRequirement, TaskHandin};
 
+mod destination;
 mod texts;
 
 fn policy(independence: TaskIndependence, rounds: u64, ci: TaskCiChecks) -> TaskPolicy {

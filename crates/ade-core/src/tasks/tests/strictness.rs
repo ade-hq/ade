@@ -8,6 +8,7 @@ use crate::{
 
 mod briefs;
 mod changed;
+mod task_step;
 
 struct Shop<'a> {
     core: &'a Core,
