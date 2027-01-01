@@ -37,14 +37,24 @@ import { everythingWaits, nothingWaits } from "./support/waiting-core";
 
 /** The builds of the page, and what is shown when the core restarts. */
 const variants = [
-  // What the snapshot alone costs with the rows standing: no event follows it.
-  { name: "V0", repair: false, stable: false, shown: "worktree", events: 0 },
-  { name: "R", repair: true, stable: false, shown: "worktree", events: 0 },
-  // R2: the repair, and who is in a folder keeps its object while the people
-  // are the same. With «Worktree» shown, and with it opened once and hidden.
-  { name: "R2", repair: true, stable: true, shown: "worktree", events: 60 },
-  { name: "R2", repair: true, stable: true, shown: "hidden", events: 60 },
-] as const;
+  // Where the time goes between the page's script and the engine's own work:
+  // the repair with «Worktree» shown and no event after the snapshot, as it
+  // is, and with one thing taken away just before the core stops.
+  { name: "R", take: "nothing" },
+  // The rules of the stylesheets that have `:has()`.
+  { name: "R-has", take: "has" },
+  // Every stylesheet.
+  { name: "R-css", take: "css" },
+  // The list of rows out of the document: the page's script goes on writing
+  // to the rows, and the engine has nothing of them to style or lay out.
+  { name: "R-list", take: "list" },
+].map((variant) => ({
+  ...variant,
+  repair: true,
+  stable: false,
+  shown: "worktree",
+  events: 0,
+}));
 /** How many worktrees the open project has. */
 const worktrees = 1084;
 /** The core that comes after the first one. */
@@ -118,6 +128,20 @@ type Numbers = {
   };
   /** Chromium only; empty elsewhere. */
   longFrames: LongFrame[];
+  /**
+   * The frame of the core whose handling took the page longest: what kind it
+   * was, when it came, until the page's handler returned, until the next task
+   * ran, and until the next frame was drawn.
+   */
+  longest: {
+    kind: string;
+    at: number;
+    returnedMs: number;
+    nextTaskMs: number;
+    nextFrameMs: number;
+  };
+  /** The sum of the handlers' own time for all frames of the core. */
+  handledMs: number;
 };
 
 /** From a press to what it asked for, and to a page that answers again. */
@@ -227,6 +251,38 @@ function measured(scene: Scene) {
     bytes: 0,
     requests: 0,
   };
+  const longest = {
+    kind: "",
+    at: 0,
+    returnedMs: 0,
+    nextTaskMs: 0,
+    nextFrameMs: 0,
+  };
+  let handledMs = 0;
+  /** Hands a frame of the core to the page and times what follows. */
+  const handed = (body: Uint8Array, hand: () => void) => {
+    if (!snapshotAt || done) return hand();
+    const began = performance.now();
+    hand();
+    const returnedMs = performance.now() - began;
+    handledMs += returnedMs;
+    const kind =
+      body[0] === 0
+        ? (/"(?:name|t)":"([^"]+)"/.exec(
+            decoder.decode(body.subarray(1, 200)),
+          )?.[1] ?? "text")
+        : "data";
+    const mine = { kind, at: began - snapshotAt, returnedMs };
+    setTimeout(() => {
+      const nextTaskMs = performance.now() - began;
+      if (nextTaskMs <= longest.nextTaskMs) return;
+      Object.assign(longest, mine, { nextTaskMs, nextFrameMs: 0 });
+      requestAnimationFrame(() => {
+        if (longest.at === mine.at)
+          longest.nextFrameMs = performance.now() - began;
+      });
+    }, 0);
+  };
   const frame = () => {
     const now = performance.now();
     if (snapshotAt) {
@@ -254,6 +310,8 @@ function measured(scene: Scene) {
           harnessMs,
           built: since(builtAtStop),
           replay: { ...replay, events: sent },
+          longest: { ...longest },
+          handledMs,
           longFrames: longFrames.sort((a, b) => b.ms - a.ms).slice(0, 5),
         });
       }
@@ -390,7 +448,7 @@ function measured(scene: Scene) {
         replay.frames++;
         replay.bytes += body.length;
       }
-      callback({ index, message: body });
+      handed(body, () => callback({ index, message: body }));
     });
     goodbyes.set(id, () => {
       const said = encoder.encode(
@@ -536,7 +594,7 @@ function seven(): Common_Terminal[] {
 test.use({ viewport: { width: 1440, height: 900 } });
 
 for (const variant of variants)
-  test(`a restart of the core, ${variant.name}, ${variant.shown}, ${variant.events} events`, async ({
+  test(`a restart of the core, ${variant.name}`, async ({
     page,
     browserName,
   }, info) => {
@@ -646,6 +704,40 @@ for (const variant of variants)
       ).toBeVisible();
     }
 
+    // What this build takes away, and how much of it there was.
+    const taken = await page.evaluate((take) => {
+      if (take === "list") {
+        const list = document.querySelector(".core-worktree-list");
+        const rows = list?.querySelectorAll(".wt-item").length ?? 0;
+        list?.remove();
+        // The rows stay the page's: its script writes to them as before.
+        Object.assign(window, { ADE_TAKEN_LIST: list });
+        return rows;
+      }
+      if (take === "css") {
+        for (const sheet of document.styleSheets) sheet.disabled = true;
+        return document.styleSheets.length;
+      }
+      if (take !== "has") return 0;
+      let removed = 0;
+      const clear = (rules: CSSRuleList, drop: (index: number) => void) => {
+        for (let index = rules.length - 1; index >= 0; index--) {
+          const rule = rules[index];
+          if (
+            rule instanceof CSSStyleRule &&
+            rule.selectorText.includes(":has(")
+          ) {
+            drop(index);
+            removed++;
+          } else if (rule instanceof CSSGroupingRule)
+            clear(rule.cssRules, (at) => rule.deleteRule(at));
+        }
+      };
+      for (const sheet of document.styleSheets)
+        clear(sheet.cssRules, (at) => sheet.deleteRule(at));
+      return removed;
+    }, variant.take);
+
     const stopped = page.locator('[data-core="failed"]');
     await page.evaluate(() =>
       (window as unknown as { ADE_MEASURE: Measure }).ADE_MEASURE.stop(),
@@ -655,13 +747,16 @@ for (const variant of variants)
     await expect(stopped).toHaveAttribute("data-trying", "");
 
     const numbers = await measure(page);
-    await expect(live).toHaveText("Ядро: работает");
+    // Without its stylesheets the page may show more than one such line.
+    await expect(live.first()).toHaveText("Ядро: работает");
 
     const metrics = {
       engine: browserName,
       variant: variant.name,
       shown: variant.shown,
       events: variant.events,
+      take: variant.take,
+      taken,
       worktrees,
       run: info.repeatEachIndex,
       ...numbers,
