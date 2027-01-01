@@ -802,8 +802,11 @@ test(
             .filter({ hasText: name })
             .getByText(notice, { exact: true }),
         ).toBeVisible();
+      // No «Повторить» among the attachments: a file that cannot be read is not tried again.
       await expect(
-        page.getByRole("button", { name: words.retry, exact: true }),
+        page
+          .locator(".owner-attachments")
+          .getByRole("button", { name: words.retry, exact: true }),
       ).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
       await shot(page, {
