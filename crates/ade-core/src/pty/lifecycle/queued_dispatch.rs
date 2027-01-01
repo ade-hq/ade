@@ -117,6 +117,16 @@ impl Manager {
         self.park_restart_of(&format!("{task}/dispatch-source"))
     }
 
+    /// Holds the start of this task from the queue after it asked who pays and before its last
+    /// look at the agent.
+    #[cfg(test)]
+    pub(crate) fn park_after_dispatch_payer(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-payer"))
+    }
+
     #[cfg(test)]
     pub(crate) fn park_after_dispatch_pass(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
         self.park_restart_of(&format!("{op}/dispatch-after"))
@@ -689,6 +699,8 @@ impl Manager {
             )?,
             None => launch.ask_payer(service, shared, &entry.principal, false)?,
         };
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/dispatch-payer", entry.view.task_id));
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
         launch.approval = Some(approval);
