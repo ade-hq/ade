@@ -1,0 +1,100 @@
+name: ADE-1066 platform regressions
+
+on:
+  push:
+    branches: [proof/ade-1066-platform-repair]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  proof:
+    name: ADE-1066 on ${{ matrix.part }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: Windows native
+            runner: windows-2025
+            features: sandbox
+          - part: Windows loopback
+            runner: windows-2025
+            features: test-loopback,sandbox
+          - part: macOS control
+            runner: macos-15
+            features: sandbox
+          - part: macOS loopback
+            runner: macos-15
+            features: test-loopback,sandbox
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the platform proof tree
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 94ec4010b32390d01ee385850333e3c24f006523
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/ade-1066-platform-repair.yml
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Put the Windows test folders on drive D
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the two folder identity cases
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" \
+            standing::brought_back::signed_out_limits::a_plan_named_before_ -- --nocapture |
+            tee "$RUNNER_TEMP/ade-1066-folder.log"
+          grep -q 'test result: ok. 2 passed; 0 failed' "$RUNNER_TEMP/ade-1066-folder.log"
+      - name: Run the held-letter control case
+        if: matrix.part == 'macOS control'
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" \
+            project_run::a_single_agent_can_wait_read_and_ack_run_mail_with_ordinary_mail_excluded -- --nocapture |
+            tee "$RUNNER_TEMP/ade-1066-project-run.log"
+          grep -q 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/ade-1066-project-run.log"
+      - name: Run the four standing regressions
+        if: matrix.part == 'macOS loopback'
+        run: |
+          set -euo pipefail
+          for name in \
+            limit_move::a_message_that_waits_at_the_limit_follows_the_line_to_the_other_account \
+            brought_back::lifted::the_word_is_over_once_the_plan_has_paid_again \
+            brought_back::signed_out::a_silence_after_a_sign_out_brings_no_older_line_back \
+            brought_back::signed_out_limits::a_question_without_an_answer_after_a_sign_out_holds_nothing_for_good; do
+            cargo test --locked -p ade-core --lib --features "$FEATURES" "standing::$name" -- --nocapture |
+              tee "$RUNNER_TEMP/ade-1066-standing.log"
+            grep -q 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/ade-1066-standing.log"
+          done
