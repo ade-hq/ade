@@ -152,7 +152,7 @@ export function CodexStartActions(props: {
           <ErrorMessage
             error={new CoreError(cause())}
             plain
-            texts={heldStartText}
+            texts={reordering() ? undefined : heldStartText}
           />
         )}
       </Show>
