@@ -3265,7 +3265,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     else press.begin(event);
     pressedMenuStart = { ...snapshot, press: menuPress() };
   };
-  let startButton: HTMLButtonElement | undefined;
+  const [startButton, setStartButton] = createSignal<HTMLButtonElement>();
   const startAccountId = createUniqueId();
   const checkStartCharges = () => {
     if (!startCost() || !props.controls.accounts()) return undefined;
@@ -3322,6 +3322,20 @@ function createRoleTab(props: RoleTabHeaderProps) {
     ]
       .filter(Boolean)
       .join(" ") || undefined;
+  const startActionReason = () => {
+    if (managedFallback()) return undefined;
+    return props.startOnly
+      ? startReason()
+      : startSession() === "resume"
+        ? resumeReason()
+        : busyReason();
+  };
+  const startActionUnavailable = () => {
+    return (
+      !managedFallback() &&
+      Boolean(naming(startSession()) || awaitingAccount(startSession()))
+    );
+  };
   const startActionProps = (): Parameters<typeof RoleAction>[0] => ({
     get label() {
       if (startChecksCharges())
@@ -3336,7 +3350,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     },
     freshEnter: true,
     singleClick: true,
-    buttonRef: (button) => (startButton = button),
+    buttonRef: setStartButton,
     get accessibleName() {
       return props.rosterStart?.(primaryStartsFresh());
     },
@@ -3351,12 +3365,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       return props.startOnly ? startCostId : undefined;
     },
     get reason() {
-      if (managedFallback()) return undefined;
-      return props.startOnly
-        ? startReason()
-        : startSession() === "resume"
-          ? resumeReason()
-          : busyReason();
+      return startActionReason();
     },
     get hideReason() {
       return (
@@ -3372,10 +3381,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
       );
     },
     get unavailable() {
-      return (
-        !managedFallback() &&
-        Boolean(naming(startSession()) || awaitingAccount(startSession()))
-      );
+      return startActionUnavailable();
     },
     get describedBy() {
       return props.startOnly
@@ -3934,39 +3940,83 @@ function createRoleTab(props: RoleTabHeaderProps) {
   };
   const focusStoppedStart = (session: LaunchSession) => {
     showStoppedStart(session);
-    const active = expectArrival({ target: () => startButton });
+    const active = expectArrival({ target: startButton });
     onSettled(() => {
-      if (active()) focusQuietly(startButton, { preventScroll: true });
+      if (active()) focusQuietly(startButton(), { preventScroll: true });
     });
   };
-  let menuFocus: AbortController | undefined;
-  onCleanup(() => menuFocus?.abort());
+  const [menuFocus, setMenuFocus] = createSignal<{
+    session: LaunchSession;
+    request: AbortController;
+    opener: Element | null;
+  }>();
+  const menuFocusStayed = (
+    target: EventTarget | null,
+    opener: Element | null,
+  ) =>
+    !target ||
+    target === opener ||
+    target === document.body ||
+    target === document.documentElement;
+  onCleanup(() => menuFocus()?.request.abort());
+  createEffect(
+    () => {
+      const wish = menuFocus();
+      if (!wish || wish.request.signal.aborted) return;
+      const active = document.activeElement;
+      if (
+        menuOpen() ||
+        paletteSession() !== wish.session ||
+        !menuFocusStayed(active, wish.opener)
+      )
+        return { wish, button: undefined };
+      // Release the menu gesture's held terms before focusing the fresh Start.
+      if (
+        startSession() !== wish.session ||
+        startActionReason() ||
+        startActionUnavailable()
+      )
+        return;
+      const button = startButton();
+      if (button) return { wish, button };
+    },
+    (ready) => {
+      if (!ready || ready.wish.request.signal.aborted) return;
+      ready.wish.request.abort();
+      setMenuFocus(undefined);
+      const active = document.activeElement;
+      if (
+        ready.button?.isConnected &&
+        !ready.button.disabled &&
+        menuFocusStayed(active, ready.wish.opener)
+      )
+        focusQuietly(ready.button, { preventScroll: true });
+    },
+  );
   const focusStartAfterMenu = (session: LaunchSession) => {
-    menuFocus?.abort();
-    const focus = new AbortController();
-    menuFocus = focus;
-    const cancel = () => focus.abort();
-    window.addEventListener("pointerdown", cancel, {
-      capture: true,
-      signal: focus.signal,
-    });
-    window.addEventListener("keydown", cancel, {
-      capture: true,
-      signal: focus.signal,
-    });
-    window.addEventListener("blur", cancel, { signal: focus.signal });
+    menuFocus()?.request.abort();
+    const request = new AbortController();
+    const active = document.activeElement;
+    const opener =
+      active === menuButton || menuPanel?.contains(active) ? active : null;
+    const cancel = () => {
+      request.abort();
+      setMenuFocus(undefined);
+    };
+    const capture = { capture: true, signal: request.signal };
+    window.addEventListener("pointerdown", cancel, capture);
+    window.addEventListener("keydown", cancel, capture);
+    window.addEventListener("blur", cancel, { signal: request.signal });
+    document.addEventListener(
+      "focusin",
+      (event) => {
+        if (!menuFocusStayed(event.target, opener)) cancel();
+      },
+      capture,
+    );
     closeMenu();
     showStoppedStart(session);
-    onSettled(() => {
-      if (focus.signal.aborted) return;
-      focus.abort();
-      if (
-        !menuOpen() &&
-        paletteSession() === session &&
-        startButton?.isConnected
-      )
-        focusQuietly(startButton, { preventScroll: true });
-    });
+    setMenuFocus({ session, request, opener });
   };
   const runMenuStart = (
     label: string,
