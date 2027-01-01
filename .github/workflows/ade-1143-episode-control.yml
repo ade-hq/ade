@@ -1,0 +1,70 @@
+name: ADE-1143 episode timing control
+
+on:
+  push:
+    branches: [real/ade-1143-episode-control]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  proof:
+    name: episode timing control (${{ matrix.mode }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: native
+            features: sandbox
+          - mode: loopback
+            features: test-loopback,sandbox
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the test-only proof and prepare fixtures
+        run: |
+          set -euo pipefail
+          base=d19878f20f2912837dd5f939787842d0875866be
+          proof=c023ffb95acffb2c11c6d07907cf97ac19d18914
+          test "$(git rev-parse HEAD~2)" = "$base"
+          test "$(git rev-parse HEAD^)" = "$proof"
+          test "$(git diff --name-only "$proof" HEAD)" = .github/workflows/ade-1143-episode-control.yml
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Compile the library test binary
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ade-core --lib --features "$FEATURES" --no-run --message-format=json > "$RUNNER_TEMP/1143-episode-build.jsonl"
+          jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable] | unique | if length == 1 then .[0] else error("expected one ade-core library test binary") end' "$RUNNER_TEMP/1143-episode-build.jsonl" > "$RUNNER_TEMP/1143-episode-bin"
+      - name: Run just the episode timing control
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          binary=$(cat "$RUNNER_TEMP/1143-episode-bin")
+          name=ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::status_line::the_scene_is_through_its_waits_before_the_recovery_opens_the_episode
+          listed=$("$binary" --list)
+          test "$(grep -Fxc "$name: test" <<< "$listed")" = 1
+          timeout --kill-after=5s 90s "$binary" "$name" --exact --nocapture
