@@ -528,9 +528,12 @@ async fn a_claude_code_draft_gets_a_raw_photo_path_or_a_fenced_literal_path() {
             assert_eq!(tab.writes.recv_timeout(BOUND).unwrap(), expected.as_bytes());
             tab.no_input();
         }
-        let listed = owner
-            .req("terminal.list", json!({"project_id":tab.project}))
-            .await;
+        let listed = call(
+            &mut owner,
+            "terminal.list",
+            json!({"project_id":tab.project}),
+        )
+        .await;
         let current = &ok(&listed)["terminals"][0];
         assert_eq!(current["id"], tab.terminal["id"]);
         assert_eq!(current["unsent_line"], true);
@@ -641,7 +644,7 @@ mod hand_started {
     async fn observe(owner: &mut Client, terminal: &Value, client: &str) {
         tokio::time::timeout(BOUND, async {
             loop {
-                let listed = owner.req("terminal.list", json!({})).await;
+                let listed = call(owner, "terminal.list", json!({})).await;
                 let current = &ok(&listed)["terminals"][0];
                 if current["hand_session"]["client"] == client {
                     assert_eq!(current["id"], terminal["id"]);
