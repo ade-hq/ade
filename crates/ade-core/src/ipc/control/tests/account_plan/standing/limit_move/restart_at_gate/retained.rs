@@ -549,6 +549,11 @@ impl QueuedTask {
             "recovery_retry_ms = 100\n"
         });
         let vendor = (!moves).then(|| with_readings(&mut core));
+        if proved_off {
+            // The updated client from before the first launch, as `with_extra_usage` has it.
+            let vendor = vendor.as_ref().expect("a project that waits");
+            vendor.updated.store(true, Ordering::SeqCst);
+        }
         let mut scene = Scene::with_core(core).await;
         if let Some(vendor) = &vendor {
             vendor.says(20, scene.reset);
@@ -580,17 +585,23 @@ impl QueuedTask {
         scene.at_ceiling(used).await;
         if proved_off {
             let vendor = vendor.as_ref().expect("a project that waits");
-            // The client has been updated since the accounts were added, and its full reply
-            // carries the charge switch beside the same window.
-            vendor.updated.store(true, Ordering::SeqCst);
+            // The client's full reply carries the charge switch beside the same window.
             *vendor.charge_windows.lock().unwrap() = Some((used.into(), scene.reset));
-            crate::ipc::control::tests::account_plan::standing::extra_usage::extra_usage_for(
-                vendor,
-                &mut scene.owner,
-                &scene.pair.first,
-                false,
-            )
-            .await;
+            let first = &scene.pair.first;
+            vendor
+                .extra_usage
+                .lock()
+                .unwrap()
+                .insert(first.home.clone(), false);
+            // The worker's session lives on this account, where a person's reading request is
+            // answered from the stored reading. A start asks the client beside the session.
+            let before = vendor.asked_of(first);
+            let service = scene.core.service();
+            let id = first.id.clone();
+            tokio::task::spawn_blocking(move || service.read_limits_for_start(&id).unwrap())
+                .await
+                .unwrap();
+            assert!(vendor.asked_of(first) > before);
             let listed = scene.owner.req("account.list", json!({})).await;
             let row = ok(&listed)["accounts"]
                 .as_array()
