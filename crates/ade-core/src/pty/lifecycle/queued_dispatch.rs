@@ -889,7 +889,7 @@ impl Manager {
             };
             let cwd = row.cwd_canonical.as_path();
             let pick = managed_plan::at_limit(service, shared, &plan, role, binding.client, from)?
-                .of_client(binding.client)
+                .of_client(role, binding.client)
                 .look(service, shared, plan, cwd, from)?;
             let chosen = pick.selected.account_id.as_str();
             // Who pays there is asked of the client itself, under no lock and before anything is

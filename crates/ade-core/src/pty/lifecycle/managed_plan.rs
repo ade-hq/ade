@@ -60,7 +60,7 @@ use stored_token::NamedPlan;
 pub(super) use stored_token::TokenQuestion;
 pub(super) use successor::{
     chosen_client, failback, failback_overloaded_until, running_overloaded, start_fresh_on,
-    successor,
+    successor, within_client,
 };
 
 /// The evaluator's reason for an account a choice leaves out.
@@ -1669,6 +1669,7 @@ pub(super) struct AtLimit {
     pub(super) review: Option<pick::ReviewInput>,
     pub(super) request: pick::Request,
     pub(super) asked: Asked,
+    kind: Kind,
 }
 
 pub(super) fn at_limit(
@@ -1694,16 +1695,16 @@ pub(super) fn at_limit(
         review,
         request,
         asked,
+        kind,
     })
 }
 
 impl AtLimit {
     /// Only accounts of this client are looked at: a conversation that is resumed stays with the
-    /// client that holds it, whatever the plan ranks first.
-    pub(super) fn of_client(mut self, client: AccountClient) -> Self {
-        if let pick::Intent::Successor(successor) = &mut self.request.intent {
-            successor.client = Some(client);
-        }
+    /// client that holds it, whatever the plan ranks first. That holds for a role without a saved
+    /// model too, whose request goes by the kind's table.
+    pub(super) fn of_client(mut self, role: &AdapterRole, client: AccountClient) -> Self {
+        self.request = within_client(self.request, role, self.kind, client);
         self
     }
 
