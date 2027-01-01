@@ -1,0 +1,371 @@
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::io::Write as _;
+
+const DOWN: &[u8] = b"\x1b[B";
+const UP: &[u8] = b"\x1b[A";
+const ENTER: &[u8] = b"\r";
+const MESSAGE: &str = "Check the build.";
+
+struct Codex {
+    core: Core,
+    owner: Client,
+    window: Client,
+    project: String,
+    account: Account,
+    source: Value,
+    launch: Launch,
+    launches: mpsc::Receiver<Launch>,
+    stream: Value,
+    rollout: PathBuf,
+}
+
+impl Codex {
+    async fn start(seat: &str) -> Self {
+        let core = Core::start(FakeContainment::Cgroup);
+        let launches = fake_codex(&core);
+        core.service().pty.test_park_periodic_gate_checks();
+        core.service().pty.test_queue_turn_gates();
+        let mut owner = mailbox_window(&core).await;
+        let project = core.project("team");
+        let account = Account::create_codex(&mut owner, "codex").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        super::super::super::paid_sign_in::trust_hooks(&core, &account);
+        plan(&core, &project, &[(&account, None)], &[], false);
+        account.reading(&core, 20, now() + FIVE_HOURS);
+        let started = owner
+            .mutation(
+                "agent.start",
+                json!({"project_id":project,"role":{"key":seat,"title":seat},"client":"codex",
+                    "account_id":account.id,"model":"gpt-6.2-sol","effort":"high",
+                    "cwd":{"kind":"project"},"control":{"set":seat}}),
+                Uuid::now_v7(),
+            )
+            .await;
+        let source = ok(&started).clone();
+        let terminal = &source["terminal"];
+        let launch = launches
+            .recv_timeout(BOUND)
+            .expect("the fixture Codex starts");
+        write_codex_rollout(&account, &launch);
+        prove_codex(&core, terminal, &launch, false).await;
+        let idle = codex_wait(&mut owner, terminal, json!(["turn_ended"])).await;
+        assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
+        let mut window = core.owner().await;
+        let attached = terminal_call(
+            &mut window,
+            "terminal.attach",
+            json!({"terminal_id":terminal["id"],"mode":"control"}),
+        )
+        .await;
+        let rollout = account.home.join(format!(
+            "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+            launch.session
+        ));
+        Self {
+            core,
+            owner,
+            window,
+            project,
+            account,
+            source,
+            launch,
+            launches,
+            stream: attached["stream"].clone(),
+            rollout,
+        }
+    }
+
+    fn terminal(&self) -> &Value {
+        &self.source["terminal"]
+    }
+
+    fn role(&self) -> &str {
+        self.source["role"]["id"].as_str().unwrap()
+    }
+
+    async fn keys(&mut self, keys: &[&[u8]]) {
+        for bytes in keys {
+            let written = terminal_call(
+                &mut self.window,
+                "terminal.input",
+                json!({"stream":self.stream,"expect_generation":1,"data":STANDARD.encode(bytes)}),
+            )
+            .await;
+            assert_eq!(written["written"], bytes.len());
+        }
+    }
+
+    async fn model_menu(&mut self) {
+        self.keys(&[b"/model", ENTER, DOWN, ENTER]).await;
+    }
+
+    async fn record(&self, turn: &str, event: &str) {
+        let after = now();
+        let at = wait(
+            "the rollout record follows the last input or record",
+            || {
+                let at = now();
+                (at > after).then_some(at)
+            },
+        )
+        .await;
+        let row = json!({"type":"event_msg","timestamp":timestamp(at),
+            "payload":{"type":event,"turn_id":turn}});
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&self.rollout)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    }
+
+    async fn begin(&self, turn: &str) {
+        self.record(turn, "task_started").await;
+        wait("the running Codex turn", || {
+            (adapter(&self.core, self.terminal())?["binding"]["state"] == "running").then_some(())
+        })
+        .await;
+    }
+
+    async fn finish(&mut self, turn: &str, message: &str) {
+        self.record(turn, "task_complete").await;
+        let terminal = self.terminal().clone();
+        let payload = json!({"type":"agent-turn-complete","thread-id":self.launch.session,
+            "turn-id":turn,"input-messages":[message]});
+        self.owner
+            .send(&json!({"t":"ntf","op":"adapter.report","args":{
+                "terminal_id":terminal["id"],"generation":terminal["generation"],
+                "source":"codex_notify","event":null,"payload":payload,
+                "truncated":false,"payload_bytes":payload.to_string().len(),
+            }}))
+            .await;
+        // The same connection handles the notification before answering terminal.wait.
+        let idle = codex_wait(&mut self.owner, &terminal, json!(["turn_ended"])).await;
+        assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
+        assert_eq!(idle["met"][0]["condition"], "turn_ended");
+        wait(
+            "the normal Codex end is recorded with no child work",
+            || {
+                let state = adapter(&self.core, &terminal)?;
+                let end = &state["turn"]["end"];
+                (end["outcome"] == "done" && end["processes"] == "nothing").then_some(())
+            },
+        )
+        .await;
+    }
+
+    async fn message(&mut self, turn: &str, text: &str) {
+        self.keys(&[text.as_bytes(), ENTER]).await;
+        self.begin(turn).await;
+        self.finish(turn, text).await;
+    }
+
+    fn deliver(&self, count: usize) -> Vec<String> {
+        let letters = queue_ci_notices(&self.core, &self.project, self.role(), count);
+        establish_quiet(&self.core, self.terminal());
+        regular_look(&self.core, self.terminal(), 2);
+        letters
+    }
+
+    async fn wakes_once(&mut self, scene: &str) {
+        self.deliver(2);
+        let resumed = self.launches.recv_timeout(BOUND).unwrap_or_else(|error| {
+            panic!("{scene}: two late letters must resume idle standing Codex once: {error}")
+        });
+        assert_eq!(resumed.session, self.launch.session);
+        assert!(
+            resumed
+                .args
+                .windows(2)
+                .any(|pair| { pair[0] == "resume" && pair[1] == self.launch.session }),
+            "the wake must resume the original Codex conversation"
+        );
+        assert_eq!(
+            resumed.env.get(OsStr::new("CODEX_HOME")),
+            Some(self.account.home.as_os_str())
+        );
+        assert!(
+            resumed
+                .args
+                .iter()
+                .any(|arg| arg.contains(&crate::agents::open_wait::read_mail(2))),
+            "the resume prompt must include the two unread letters"
+        );
+        wait("the original tab has the resumed generation", || {
+            terminal_generation(&self.core, self.terminal(), 2)
+        })
+        .await;
+        expect_no_launch(&self.launches);
+    }
+
+    async fn keeps_mail_unread(&mut self, scene: &str) {
+        let queued = self.deliver(1);
+        assert!(
+            matches!(
+                self.launches.recv_timeout(BOUND),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
+            "{scene}: late mail must leave the source running"
+        );
+        assert_live_source(&self.core, self.terminal(), &self.launch.session);
+        assert_eq!(queued_ids(&self.core, self.role()), queued, "{scene}");
+        let terminal = self.source.clone();
+        let row = listed_mailbox_pm(&mut self.owner, &terminal).await;
+        assert_eq!(row["unread_mail_count"], 1, "{scene}: {row}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_menu_then_a_matching_message_wakes_standing_codex() {
+    let mut codex = Codex::start("pm").await;
+    codex.keys(&[ENTER]).await;
+    codex.model_menu().await;
+    codex.message("after-menu", MESSAGE).await;
+    codex.wakes_once("/model and Down+Enter").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn known_question_answer_then_a_matching_message_wakes_standing_codex() {
+    let mut codex = Codex::start("lead").await;
+    let earlier = "Run the check.";
+    codex.keys(&[earlier.as_bytes(), ENTER]).await;
+    codex.begin("asks").await;
+    codex_native_event(
+        &codex.core,
+        codex.terminal(),
+        &codex.launch,
+        "PermissionRequest",
+        json!({"session_id":codex.launch.session}),
+    );
+    let state = adapter(&codex.core, codex.terminal()).unwrap();
+    assert_eq!(state["binding"]["state"], "waiting_approval");
+    codex.keys(&[DOWN, ENTER]).await;
+    codex.finish("asks", earlier).await;
+    codex.message("after-question", MESSAGE).await;
+    codex
+        .wakes_once("known permission question and Down+Enter")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slash_with_arguments_keeps_the_standing_codex_draft() {
+    let mut codex = Codex::start("pm").await;
+    codex.message("before-plan", MESSAGE).await;
+    codex.keys(&[b"/plan keep my draft", ENTER]).await;
+    // The stand-in emits no new turn: Codex can restore this line to the composer.
+    codex.keeps_mail_unread("/plan with arguments").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unsettled_queued_message_keeps_standing_codex_mail_unread() {
+    let mut codex = Codex::start("pm").await;
+    let earlier = "Run the check.";
+    codex.keys(&[earlier.as_bytes(), ENTER]).await;
+    codex.begin("active").await;
+    codex.keys(&[MESSAGE.as_bytes(), ENTER]).await;
+    codex.finish("active", earlier).await;
+    // Codex can still hold the first copy. A later identical completion cannot settle both.
+    codex.message("one-copy", MESSAGE).await;
+    codex.keeps_mail_unread("unsettled queued copy").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_codex_turn_cannot_settle_the_later_burst_enter() {
+    let mut codex = Codex::start("pm").await;
+    let earlier = "Run the check.";
+    codex.keys(&[earlier.as_bytes(), ENTER]).await;
+    codex.begin("active").await;
+    codex
+        .keys(&[MESSAGE.as_bytes(), b"\t", b"keep this draft\r"])
+        .await;
+    codex.finish("active", earlier).await;
+    // The TUI can put the burst's Enter into the composer as a newline and still drain B.
+    codex.begin("queued").await;
+    codex.finish("queued", MESSAGE).await;
+    codex
+        .keeps_mail_unread("Tab-queued turn after an unmatched burst Enter")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unmatched_recalled_message_closes_the_standing_codex_generation() {
+    let mut codex = Codex::start("lead").await;
+    codex.message("original", MESSAGE).await;
+    codex.keys(&[UP, ENTER]).await;
+    codex.begin("recalled").await;
+    codex.finish("recalled", MESSAGE).await;
+    codex.message("after-recall", "Check the next build.").await;
+    codex
+        .keeps_mail_unread("the recalled turn had no counted line")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn arrow_enter_during_a_turn_keeps_standing_codex_mail_unread() {
+    let mut codex = Codex::start("lead").await;
+    codex.keys(&[MESSAGE.as_bytes(), ENTER]).await;
+    codex.begin("active").await;
+    codex.keys(&[DOWN, ENTER]).await;
+    codex.finish("active", MESSAGE).await;
+    codex.message("after-active", "Check the next build.").await;
+    codex
+        .keeps_mail_unread("Down+Enter during a running turn")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_enters_cannot_disappear_from_standing_codex_wake_proof() {
+    let scenes: &[(&str, &[&[u8]])] = &[
+        (
+            "edited slash word",
+            &[b"/modell", b"\x7f", ENTER, DOWN, ENTER],
+        ),
+        (
+            "pasted slash word",
+            &[b"\x1b[200~/model\x1b[201~", ENTER, DOWN, ENTER],
+        ),
+        ("Left+Enter", &[b"\x1b[D", ENTER]),
+        ("Ctrl+P and Enter", &[b"\x10", ENTER]),
+        ("digit outside a known question", &[b"1", ENTER]),
+    ];
+    for &(scene, keys) in scenes {
+        let mut codex = Codex::start("pm").await;
+        codex.keys(keys).await;
+        codex.message("later-matching", MESSAGE).await;
+        codex.keeps_mail_unread(scene).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_stop_keeps_the_strict_enter_count_after_a_codex_menu() {
+    // The hand-in proof is available even on a base with no automatic Codex mail path.
+    for used_menu in [false, true] {
+        let mut codex = Codex::start("worker").await;
+        if used_menu {
+            codex.model_menu().await;
+        }
+        codex.message("matching", MESSAGE).await;
+
+        let id = codex.terminal()["id"].as_str().unwrap();
+        codex.core.db().execute(
+            "INSERT INTO task_return_stops (terminal_id, generation, owner_input, observation) VALUES (?1, 1, 0, 0)",
+            [id],
+        ).unwrap();
+        let service = codex.core.service();
+        let caller = Caller::Role {
+            role_id: codex.role().into(),
+            terminal_id: id.into(),
+            generation: 1,
+            seat: crate::wire::control::ControlSet::Worker,
+        };
+        service.pty.arm_return_stop(&service, &caller);
+        assert_eq!(
+            service.pty.test_retry_return_stop(&service, id),
+            !used_menu,
+            "the same matching turn proves a worker stop only with the strict count in step"
+        );
+        if used_menu {
+            assert_live_source(&codex.core, codex.terminal(), &codex.launch.session);
+        }
+    }
+}
