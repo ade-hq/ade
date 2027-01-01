@@ -1294,7 +1294,8 @@ export const en = {
       key_locked: "The key was not read: the key store is locked.",
       key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
-      key_spending_off: "Set a spending limit before starting on this key.",
+      key_spending_off:
+        "adehq cannot start agents on this key yet. Choose another account.",
       key_spending_replaced: "Spending is off: the key was replaced.",
       key_spending_restored:
         "Spending is off: adehq data was restored from a backup.",
@@ -7354,7 +7355,7 @@ export const en = {
       listedModels: (count: number, vendor: string) =>
         `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
       spendingOff:
-        "Agents cannot start on this key yet: adehq needs a spending limit first. You can add and check the key now.",
+        "adehq cannot start agents on this key yet. You can add and check the key now.",
       previousKeyInUse:
         "Agents already running switch to the new key within a minute. Until then the previous key pays.",
       retry: "Retry",
@@ -9610,7 +9611,11 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
-        key_spending_off: "the key needs a spending limit",
+        key_spending_off: "adehq cannot start agents on this key yet",
+        key_spending_restored:
+          "spending on the key is off after a restore from a backup",
+        key_spending_replaced:
+          "spending on the key is off since the key was replaced",
         key_missing: "the key is missing on this device",
         key_locked: "the key store is locked",
         key_rejected: "the vendor rejected the key",

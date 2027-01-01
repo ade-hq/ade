@@ -108,7 +108,7 @@ for (const scene of [
     key: "Ключ",
     cancel: "Отмена",
     notice:
-      "Запускать агентов с этим ключом пока нельзя: сначала в adehq появится предел расходов. Добавить и проверить ключ можно уже сейчас.",
+      "Запускать агентов с этим ключом adehq пока не умеет. Добавить и проверить ключ можно уже сейчас.",
   },
   {
     language: "en",
@@ -120,7 +120,7 @@ for (const scene of [
     key: "Key",
     cancel: "Cancel",
     notice:
-      "Agents cannot start on this key yet: adehq needs a spending limit first. You can add and check the key now.",
+      "adehq cannot start agents on this key yet. You can add and check the key now.",
   },
 ]) {
   test(`key launch notice stands above both fields in ${scene.language}`, async ({

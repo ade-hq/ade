@@ -373,8 +373,16 @@ pub(crate) fn words(
         ),
         "account_removed" => ("the account was removed", "аккаунт удалён"),
         "key_spending_off" => (
-            "the key needs a spending limit",
-            "для ключа нужен предел расходов",
+            "adehq cannot start agents on this key yet",
+            "adehq пока не запускает агентов на этом ключе",
+        ),
+        "key_spending_restored" => (
+            "spending on the key is off after a restore from a backup",
+            "траты на ключе выключены после восстановления из копии",
+        ),
+        "key_spending_replaced" => (
+            "spending on the key is off since the key was replaced",
+            "траты на ключе выключены после замены ключа",
         ),
         "key_missing" => (
             "the key is missing on this device",

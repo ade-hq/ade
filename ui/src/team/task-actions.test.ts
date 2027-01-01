@@ -160,7 +160,7 @@ test("dispatch shows the general refusal for an unfamiliar idle reason", () => {
   );
 });
 
-test("a refused queued dispatch tells the person the key needs a spending limit", () => {
+test("a refused queued dispatch tells the person that agents cannot start on the key yet", () => {
   const previous = language();
   const refusal: Wire["error"] = {
     ...denied,
@@ -171,12 +171,12 @@ test("a refused queued dispatch tells the person the key needs a spending limit"
     setLanguage("en");
     flush();
     expect(dispatchError(refusal)).toBe(
-      "Set a spending limit before starting on this key.",
+      "adehq cannot start agents on this key yet. Choose another account.",
     );
     setLanguage("ru");
     flush();
     expect(dispatchError(refusal)).toBe(
-      "Задайте предел расходов перед запуском на этом ключе.",
+      "adehq пока не запускает агентов на этом ключе. Выберите другой аккаунт.",
     );
   } finally {
     setLanguage(previous);
