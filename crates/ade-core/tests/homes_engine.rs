@@ -21,7 +21,7 @@ use ade_core::homes::{
     snapshot,
     source::RefusedWhy,
 };
-use ade_platform::{Paths, fake::test_paths, fixture_fs};
+use ade_platform::{HostOs, Paths, fake::test_paths, fixture_fs, host_os};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -249,17 +249,24 @@ fn a_claude_created_home_gets_exactly_the_rows_of_2_1() {
         .iter()
         .find(|target| target.kind == TargetKind::Dir)
         .unwrap();
+    // The files are written with the default mode; Windows files have no permission bits, so
+    // the platform reads 0 there (`ade_platform::permission_bits`).
+    let mode = if host_os() == HostOs::Windows {
+        0
+    } else {
+        0o644
+    };
     assert_eq!(
         skill.hash,
         hashing::dir_hash(&[
             hashing::FileDigest {
                 path: "SKILL.md".into(),
-                mode: 0o644,
+                mode,
                 sha256: hashing::sha256_hex(b"---\nname: demo\n---\nbody\n"),
             },
             hashing::FileDigest {
                 path: "helper.sh".into(),
-                mode: 0o644,
+                mode,
                 sha256: hashing::sha256_hex(b"echo x\n"),
             },
         ])
