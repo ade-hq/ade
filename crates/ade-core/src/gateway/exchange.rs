@@ -150,6 +150,8 @@ pub enum Failure {
 pub enum Outcome {
     Settled,
     NotSent,
+    /// The vendor refused before any answer and does not bill such a refusal.
+    NotBilled,
     Unresolved(UsageIssue),
     ModelStopped,
 }
@@ -354,7 +356,19 @@ impl Upstream {
             model.regional_price,
         );
         let relay_issue = match self.post(provider, false, key).json(&body).send().await {
-            Ok(response) => relay(provider, response, &mut usage, writer).await,
+            Ok(response) => {
+                let unbilled = unbilled_refusal(provider, response.status());
+                let issue = relay(provider, response, &mut usage, writer).await;
+                if unbilled {
+                    store
+                        .lock()
+                        .map_err(|_| Failure::Storage)?
+                        .release_unbilled_gateway(hold.line)
+                        .map_err(|_| Failure::Storage)?;
+                    return Ok(Outcome::NotBilled);
+                }
+                issue
+            }
             Err(error) => {
                 // With redirects, proxies and retries disabled, this is the
                 // original connection attempt. No HTTP bytes can precede it.
@@ -363,7 +377,7 @@ impl Upstream {
                     store
                         .lock()
                         .map_err(|_| Failure::Storage)?
-                        .release_gateway_before_send(hold.line)
+                        .release_unbilled_gateway(hold.line)
                         .map_err(|_| Failure::Storage)?;
                 }
                 write(
@@ -541,6 +555,13 @@ async fn relay<W: AsyncWrite + Unpin>(
         }
     }
     issue
+}
+
+/// Anthropic bills only successful calls, so its rate limit, answered before any reply began, has
+/// spent nothing. Whether other refusals of its are as clear is not decided; they keep the hold,
+/// as every refusal of OpenAI does.
+fn unbilled_refusal(provider: Provider, status: reqwest::StatusCode) -> bool {
+    matches!(provider, Provider::Anthropic) && status.as_u16() == 429
 }
 
 async fn small_json(response: &mut Response) -> Option<Value> {
