@@ -38,6 +38,7 @@ import {
   failReads,
   putReviewTask,
   roundGrants,
+  stepsAsked,
   stepsSet,
   taskStepsSet,
 } from "./support/strictness-core";
@@ -1144,12 +1145,15 @@ for (const width of [390, 800, 1440])
         "Для выгрузки ничего отдельного, пусть будет как у проекта.",
       );
       await addSteps(page, careful, ["main"]);
+      // A core that has a task's step to approve offers tasks.
       await addControlCore(page, {
         available: true,
+        waiting: nothingWaits().waiting,
         approvals: [quick, strict, reset],
         roles,
         sessions: [],
         consents: [],
+        ci: { state: "connect_github" },
       });
       await page.goto(`/?project=${teamId}`);
       const waiting = page.getByRole("region", { name: "Ждёт вас" });
@@ -1233,3 +1237,64 @@ for (const width of [390, 800, 1440])
       ).toEqual([]);
     },
   );
+
+// Event: the person answers the PM's Careful for a task on the waiting list of
+// all projects and has opened no project in this window, so nothing follows
+// that project's tasks. The account of the second maker is removed on the
+// phone, and later added again.
+test(
+  "a step proposed for a task closes its yes on the waiting list of all projects, where no project is open",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const strict = taskProposal(
+      2,
+      "PAY-8",
+      null,
+      "careful",
+      "Журнал возвратов проверяйте как следует.",
+    );
+    await addSteps(page, careful, ["main"]);
+    const { waiting } = nothingWaits();
+    await addControlCore(page, {
+      available: true,
+      waiting,
+      approvals: [strict],
+      sessions: [],
+      consents: [],
+    });
+    await page.goto("/?section=overview");
+    const card = page
+      .locator(".waiting-page")
+      .locator(`[data-approval="${strict.id}"]`);
+    await card.locator(".approval-row").click();
+    const yes = card.getByRole("button", { name: "Разрешить" });
+    await expect(yes).toBeEnabled();
+    await expect(card).not.toContainText(noMaker);
+    // The card has read the steps while the project had two makers.
+    await expect.poll(() => stepsAsked(page)).toContain(teamId);
+
+    await changeAccounts(
+      page,
+      { name: "account.removed", data: { account_id: nightAccount } },
+      { [teamId]: lost },
+    );
+    await expect(card).toContainText(noMaker);
+    await expect(yes).toBeDisabled();
+    await expect(card.getByRole("button", { name: "Отклонить" })).toBeEnabled();
+
+    const back = accounts.find(({ id }) => id === nightAccount)!;
+    await changeAccounts(
+      page,
+      { name: "account.added", data: { account: back } },
+      { [teamId]: careful },
+    );
+    await expect(yes).toBeEnabled();
+    await expect(card).not.toContainText(noMaker);
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "control.approval.decide",
+      ),
+    ).toEqual([]);
+  },
+);

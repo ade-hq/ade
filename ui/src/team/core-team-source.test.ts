@@ -843,6 +843,59 @@ describe("the core-backed team source", () => {
     expect(source.policyRevision?.(projectId)).toBe(0);
   });
 
+  // Event: the waiting list of all projects shows a card whose yes depends on
+  // the project's makers, and nobody has opened that project in this window,
+  // so its tasks are not followed. An account is removed on the phone. Later
+  // the person opens the project's page as well.
+  test("the steps of a project that is only read are read again when its accounts change, once (ADE-1130)", async () => {
+    const core = new FakeCore();
+    const [current, setCurrent] = createSignal<CoreClient | undefined>(
+      undefined,
+    );
+    const source = createCoreTeamSource({
+      currentClient: current,
+    } as unknown as CoreSource);
+    setCurrent(await core.harness.connect(welcome));
+    flush();
+    await tick();
+    const steps = () => source.strictness?.revision(projectId) ?? Number.NaN;
+    const say = async (name: string, data: object) => {
+      core.harness.frame({
+        t: "evt",
+        sub: 3,
+        ev: 900,
+        name,
+        data,
+      } as unknown as ServerFrame);
+      flush();
+      await tick();
+    };
+
+    // The card reads the steps, and nothing follows the project's tasks.
+    const read = steps();
+    await source.strictness?.read(projectId);
+    expect(core.sent("events.subscribe")).toEqual([]);
+    expect(steps()).toBe(read);
+    await say("account.removed", { account_id: "a1" });
+    expect(steps()).toBe(read + 1);
+
+    // Followed as well, one event is still one change.
+    const link = source.link?.(projectId);
+    if (!link) throw new Error("the core-backed source has no link");
+    stops.push(link.watch(() => undefined));
+    flush();
+    await tick();
+    expect(core.sent("events.subscribe")).toHaveLength(1);
+    const followed = steps();
+    await say("account.added", { account: { id: "a2" } });
+    expect(steps()).toBe(followed + 1);
+    // Another project's accounts are not this one's.
+    await say("account.project.updated", {
+      settings: { project_id: "01a254bc-f780-7001-8001-0000000000a2" },
+    });
+    expect(steps()).toBe(followed + 1);
+  });
+
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {
     const first = new FakeCore();
     first.tasks = [summary("t1", "ALPHA-1")];
