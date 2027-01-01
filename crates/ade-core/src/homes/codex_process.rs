@@ -376,6 +376,21 @@ mod tests {
         record(table, root, shape, &|_| *table.round.borrow_mut() += 1)
     }
 
+    #[test]
+    fn an_oversleep_ends_the_launch_poll_at_its_deadline() {
+        let table = Table::default();
+        let shape = Shape::Native(PathBuf::from("codex"));
+        let recorded = record(&table, 10, &shape, &|delay| {
+            let mut round = table.round.borrow_mut();
+            *round += 1;
+            if *round == 1 {
+                std::thread::sleep(DEADLINE + delay);
+            }
+        });
+        assert_eq!(*table.round.borrow(), 1);
+        assert_eq!(recorded, Recorded::LaunchShape);
+    }
+
     fn launcher_tree(root: &Path) -> (PathBuf, PathBuf) {
         let package = root.join("lib/node_modules/@openai/codex");
         std::fs::create_dir_all(package.join("bin")).unwrap();
