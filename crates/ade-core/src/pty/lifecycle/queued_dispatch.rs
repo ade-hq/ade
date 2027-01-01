@@ -200,7 +200,7 @@ impl Manager {
             if held && has_stop {
                 self.pass_gate(&format!("{id}/held-dispatch"));
             }
-            if !has_stop && (entry.view.error.is_some() || held) {
+            if !has_stop {
                 match self.follow(service, &shared, &entry) {
                     Ok(Follow::Same) => {}
                     Ok(Follow::Deferred) => continue,
@@ -378,10 +378,11 @@ impl Manager {
             }
             let row = roles::role_terminal(store, &role)?;
             if row.generation != entry.target_generation {
-                // A held dispatch follows the successor once the hold is released.
-                if row.generation > entry.target_generation
-                    && entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
-                {
+                // The agent has begun anew since the entry was bound to it: by a person's start
+                // after a hold, by its own recovery, or while this start waited for its turn.
+                // Nothing starts on what was read of the old generation, and the next pass has
+                // `follow` say where the work goes.
+                if row.generation > entry.target_generation {
                     return Ok(None);
                 }
                 return Err(chain::conflict("changed"));
@@ -775,8 +776,10 @@ impl Manager {
         Ok(Some((start, brief)))
     }
 
-    /// The agent of a letter that waits for room has begun anew without it. The letter goes on to
-    /// that generation as a new one would: into its queue where it stands idle, else as mail.
+    /// The agent of queued work has begun anew without it. The work goes on to that generation as
+    /// new work would: into its queue where it stands idle, else as mail. Where that generation
+    /// has stopped again, the work stays bound to it for the queue's own start. Work that waits
+    /// for a person's yes is never sent as mail, which asks nobody.
     fn follow(
         &self,
         service: &Arc<Service>,
@@ -804,6 +807,9 @@ impl Manager {
             }
             if row.generation == entry.target_generation {
                 return Ok(Follow::Same);
+            }
+            if row.generation < entry.target_generation {
+                return Err(changed());
             }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
@@ -842,7 +848,9 @@ impl Manager {
             } else {
                 false
             };
-            if !rolled_back && !matches!(row.state, State::Starting | State::Running) {
+            let running = matches!(row.state, State::Starting | State::Running);
+            // A letter that a person's stop held was for the start that the person made.
+            if !rolled_back && !running && held_by_person {
                 return Err(changed());
             }
             let (caller, task) = authority(&store, entry, &role.project_id)?;
@@ -861,7 +869,11 @@ impl Manager {
                 )?
                 .idle()
             };
-            let ended = rolled_back
+            // The later generation has stopped again before the queue looked, as after a start
+            // by the agent's own recovery that met its limit once more. The work is not lost with
+            // it: it keeps its place and its hold, bound to the stopped agent, and its next due
+            // try starts that agent.
+            let ended = (rolled_back || !running)
                 && store
                     .generation(&row.id, row.generation)
                     .map_err(store_failure)?
@@ -869,7 +881,7 @@ impl Manager {
                         generation.state == GenerationState::Ended
                             && generation.survivors == Survivors::None
                     });
-            if rolled_back && idle.is_none() && !ended {
+            if (rolled_back || !running) && idle.is_none() && !ended {
                 return Ok(Follow::Deferred);
             }
             if idle.is_some() || ended {
@@ -888,11 +900,21 @@ impl Manager {
                 store
                     .apply(&[Change::MutateTask(&task, &mutation)])
                     .map_err(store_failure)?;
-                return Ok(if rolled_back {
+                return Ok(if rolled_back || ended {
                     Follow::Rebound
                 } else {
                     Follow::Settled
                 });
+            }
+            // A letter asks nobody. Work that waits for a person's yes, or that has not yet asked
+            // for the yes its reviewer needs, is not sent past it: the pass goes on, where a no
+            // or the end of that wait settles as before, and the work starts the agent once this
+            // generation stands idle or has ended.
+            let unheld = entry.view.error.is_none() && !held_by_person;
+            if entry.view.reason == Some(TaskDispatchQueueReason::ApprovalPending)
+                || unheld && entry.args.same_maker.is_some()
+            {
+                return Ok(Follow::Same);
             }
             let checkout = returns::Checkout::load(&store, &task, None)?;
             (role, row, caller, task, checkout)
