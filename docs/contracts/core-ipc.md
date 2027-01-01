@@ -251,7 +251,7 @@ Request schemas are the core's input contract and are strict. Response and event
 
 `payer_changed_wait` adds the value `payer_changed` to the same list, for the same two kinds of connection and in the same way.
 
-`letters_held` requires `agents`. It adds the operation `agent.go_on` (4.5.17). Only the local owner and a paired phone can negotiate it. The page offers the button only with it.
+`letters_held` requires `agents`. It adds the operation `agent.go_on` (4.5.18). Only the local owner and a paired phone can negotiate it. The page offers the button only with it.
 
 `wait_end` requires `tasks`. It adds the argument `ends_in_ms` of `event.wait` (tasks.md 4.2). Every caller of that operation can negotiate it. Event: `ade` was replaced with an update, and the core of the version before still runs.
 
@@ -1989,7 +1989,7 @@ The feature name is `agents` (2.7). A core sends nothing of this section, and di
 | `agent.client_prompts` | agents | read | project | none needed | `agent_client_prompts_args` / `agent_client_prompts_result` (adapters.md 2.1.3) |
 | `agent.question` | agents | read | terminal, owner and paired phone only | none needed | `agent_question_args` / `agent_question_result` (4.5.16) |
 | `agent.answer` | agents | input | terminal, owner and paired phone only | at most once | `agent_answer_args` / `agent_answer_result` (4.5.16) |
-| `agent.go_on` | agents | control | terminal, owner and paired phone only | by value | `agent_go_on_args` / `agent_go_on_result` (4.5.17) |
+| `agent.go_on` | agents | control | terminal, owner and paired phone only | by value | `agent_go_on_args` / `agent_go_on_result` (4.5.18) |
 | `dialogue.read` | agents | read | role (through its tab) | none needed | `dialogue_read_args` / `dialogue_read_result` (adapters.md 13) |
 | `dialogue.turn` | agents | read or write by action | role (through its tab), owner only | submission UUID | `dialogue_turn_request` / `dialogue_turn_response` in the agents schema (adapters.md 13.6) |
 | `role.list` | agents | read | project or none | none needed | `adapter_role_list_args` / `adapter_role_list_result` |
