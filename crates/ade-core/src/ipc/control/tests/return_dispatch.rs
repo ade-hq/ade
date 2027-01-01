@@ -999,10 +999,58 @@ async fn a_return_that_waits_for_the_yes_is_not_sent_past_it_to_a_worker_the_per
         "approved"
     );
     end_turn(&mut peer, &again, &started).await;
-    let resumed = core
-        .launches
-        .recv_timeout(BOUND)
-        .expect("the return never started the worker after the yes and the end of its turn");
+    let resumed = match core.launches.recv_timeout(BOUND) {
+        Ok(resumed) => resumed,
+        Err(waited) => {
+            // Diagnosis only: what the queue and the cards say where no start came.
+            let task = detail(&mut owner, &work.task).await;
+            let entry = queue_entry(&task, id);
+            let project = json!({"project_id":planner.project});
+            let cards = owner.req("control.approval.list", project.clone()).await;
+            let tabs = owner.req("terminal.list", project).await;
+            let tab = tabs["result"]["terminals"].as_array().and_then(|tabs| {
+                tabs.iter()
+                    .find(|tab| tab["id"] == work.worker["terminal"]["id"])
+            });
+            let mail = owner
+                .req(
+                    "mail.list",
+                    json!({
+                        "project_id":planner.project,
+                        "holder":{"kind":"role","role_id":work.worker["role"]["id"]},
+                    }),
+                )
+                .await;
+            // What the wire does not show: the generation the entry is bound to, and whether it
+            // holds the idle agent's line.
+            let stored = {
+                let store = core.service().store_handle().unwrap();
+                let store = store.lock().unwrap();
+                let stored = store.queued_dispatch(&id.to_string()).unwrap();
+                let bound = stored.map(|entry| {
+                    (
+                        entry.target_generation,
+                        entry.idle_input,
+                        entry.approval_revision,
+                    )
+                });
+                let tab = work.worker["terminal"]["id"].as_str().unwrap();
+                let generations: Vec<_> = (store.generations(Some(tab)).unwrap().into_iter())
+                    .map(|generation| (generation.n, generation.state, generation.survivors))
+                    .collect();
+                format!(
+                    "bound to (generation, idle line, revision) {bound:?}, generations {generations:?}"
+                )
+            };
+            panic!(
+                "the return never started the worker after the yes and the end of its turn: \
+                 {waited:?}\nthe card that got the yes: {card}\nqueue entry: {entry}\nall queue \
+                 entries: {}\nassignments: {}\nall approval cards: {cards}\nthe worker's tab: \
+                 {tab:?}\nthe worker's mail: {mail}\nstored: {stored}",
+                task["queued_dispatches"], task["assignments"]
+            );
+        }
+    };
     assert_resume(&started, &resumed, BRIEF);
     let task = settled(&mut owner, &work.task, id, "admitted").await;
     assert_eq!(work_assignments(&task).len(), 2, "{task}");
