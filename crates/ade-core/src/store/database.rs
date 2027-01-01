@@ -2656,6 +2656,58 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_step_51_preserves_and_can_reopen_the_v50_store() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let database = paths.dirs().state.join(DATABASE);
+        let before = populated_profile_store(paths, 50);
+        let old_rows = table_rows(&before);
+        // A column of the step's own name stops the step. The rows are read before it, and the
+        // stopped store is compared by hand: the schema helper expects that column from 51 only.
+        before
+            .execute(
+                "ALTER TABLE task_assignments ADD COLUMN review_slot TEXT",
+                [],
+            )
+            .unwrap();
+        let old_schema = profile_rows(&before, MIGRATION_OBJECTS);
+        drop(before);
+        let unchanged = |connection: &Connection| {
+            let version: i64 = connection
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 50);
+            for (sql, rows) in &old_rows {
+                assert_eq!(&sorted_rows(connection, sql), rows, "{sql}");
+            }
+            assert_eq!(profile_rows(connection, MIGRATION_OBJECTS), old_schema);
+        };
+
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let status = refused_open(paths, &guard);
+        assert_eq!(status.state, StoreState::MigrationFailed);
+        assert_eq!(status.schema_version, Some(50));
+        let backup = PathBuf::from(status.last_backup.unwrap());
+        assert_eq!(verify_backup(&backup, Some(50)).unwrap(), Verdict::Valid);
+        unchanged(&connect(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap());
+        let failed = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        unchanged(&failed);
+        failed
+            .execute("ALTER TABLE task_assignments DROP COLUMN review_slot", [])
+            .unwrap();
+        drop(failed);
+
+        let upgraded = Store::open(paths, &guard).unwrap();
+        assert_table_rows(&upgraded.connection, 51, &old_rows);
+        assert!(backup.exists());
+        assert_eq!(kept_versions(paths), [50, 50]);
+        let successful = PathBuf::from(upgraded.status().unwrap().last_backup.unwrap());
+        assert_stored_rows(&successful, 50, &old_rows);
+        assert_ne!(successful, backup);
+    }
+
+    #[test]
     fn a_v37_role_keeps_its_account_and_has_no_local_destination() {
         use rusqlite::types::Value;
 
