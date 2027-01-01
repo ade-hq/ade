@@ -6,8 +6,40 @@ use serde_json::Value;
 
 use super::common::{Error, Timestamp, Uuid7};
 
+/// A page that asks for it is sent the stop kind `start_bound`.
+pub const START_BOUND_FEATURE: &str = "start_bound";
+
+/// What one page is sent of the stop kinds, whatever the stored row says. A page that did not ask
+/// for `start_bound` gets the kind it knows, `project_threshold`, with the percent, the bound, the
+/// window and the reset as they are. A page without the limit policy gets no `project_threshold`.
+pub(crate) fn for_page(result: &mut super::JsonObject, limit_policy: bool, start_bound: bool) {
+    if !start_bound {
+        start_bound_as_threshold(result);
+    }
+    if !limit_policy {
+        strip_limit_policy(result);
+    }
+}
+
+fn start_bound_as_threshold(object: &mut super::JsonObject) {
+    if object.get("gate").and_then(Value::as_str) == Some("start_bound") {
+        object.insert("gate".into(), Value::from("project_threshold"));
+    }
+    for value in object.values_mut() {
+        start_bound_as_threshold_value(value);
+    }
+}
+
+fn start_bound_as_threshold_value(value: &mut Value) {
+    match value {
+        Value::Object(object) => start_bound_as_threshold(object),
+        Value::Array(values) => values.iter_mut().for_each(start_bound_as_threshold_value),
+        _ => {}
+    }
+}
+
 /// Remove projections introduced by the opt-in policy feature for older clients.
-pub(crate) fn strip_limit_policy(result: &mut super::JsonObject) {
+fn strip_limit_policy(result: &mut super::JsonObject) {
     use serde_json::Value;
 
     let threshold = |value: &Value, key: &str| {

@@ -78,6 +78,7 @@ struct Subscription {
     accounts: bool,
     account_profile_recovery: bool,
     account_limit_policy: bool,
+    start_bound: bool,
     window_close: bool,
     restore_next_check: bool,
     late_waits: LateWaits,
@@ -156,6 +157,7 @@ impl Subscription {
 #[derive(Default)]
 struct Outbox {
     account_limit_policy: bool,
+    start_bound: bool,
     agents: bool,
     accounts: bool,
     account_profile_recovery: bool,
@@ -303,6 +305,12 @@ impl Hub {
     pub(crate) fn enable_account_limit_policy(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.account_limit_policy = true;
+        }
+    }
+
+    pub(crate) fn enable_start_bound(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.start_bound = true;
         }
     }
 
@@ -784,6 +792,7 @@ impl Hub {
             accounts: outbox.accounts,
             account_profile_recovery: outbox.account_profile_recovery,
             account_limit_policy: outbox.account_limit_policy,
+            start_bound: outbox.start_bound,
             window_close: outbox.window_close,
             restore_next_check: outbox.restore_next_check,
             late_waits: outbox.late_waits,
@@ -884,6 +893,7 @@ impl Outbox {
             owner_pages,
             worktree_cleanup,
             account_limit_policy,
+            start_bound,
             ..
         } = *subscription;
         let visible = match &entry.data {
@@ -1001,7 +1011,8 @@ impl Outbox {
             ev: entry.ev,
             event: visible.as_ref().unwrap_or(&entry.data),
         };
-        let text = if account_limit_policy
+        // Only a page that knows both kinds is sent the frame as it is.
+        let text = if (account_limit_policy && start_bound)
             || !matches!(
                 entry.topic,
                 Topic::Accounts
@@ -1014,7 +1025,7 @@ impl Outbox {
         } else {
             let mut value = serde_json::to_value(&frame).expect("wire event serializes");
             if let Some(object) = value.as_object_mut() {
-                crate::wire::accounts::strip_limit_policy(object);
+                crate::wire::accounts::for_page(object, account_limit_policy, start_bound);
             }
             encode(&value)
         };
