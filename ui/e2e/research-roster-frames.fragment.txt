@@ -1,0 +1,63 @@
+
+// ADE-1238, appended to a copy of this file by the measurement branch's
+// workflow and part of no product case: a roster row with a disabled Start and
+// its reason, drawn at two widths, with where its parts stand.
+test("ADE-1238 frames of a disabled Start and its reason", async ({
+  page,
+}, info) => {
+  const stoppedRole = stopped(1, "Разработчик", true);
+  const tab = {
+    ...stoppedRole,
+    restore_limit: { resets_at: null },
+    agent: { ...stoppedRole.agent, notes: ["lease_held"] },
+  } satisfies Common_Terminal;
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [includedAccount, ...accounts.slice(1)],
+      planPreviews: { [tab.agent.role_id]: planned },
+    },
+    "common list",
+  );
+  const action = page.locator(".global-roster .global-roster-relaunch");
+  const button = action.getByRole("button");
+  const reason = action
+    .locator(".role-action-reason")
+    .getByText(ru.terminal.role.leaseHeld, { exact: true });
+  const item = page
+    .locator(".global-roster .roster-item")
+    .filter({ has: action });
+  for (const width of [800, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(button).toBeDisabled();
+    await expect(reason).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const boxes = await Promise.all(
+      [item, action, button, reason].map((each) => each.boundingBox()),
+    );
+    const styles = await button.evaluate((element) => {
+      const of = (each: Element) => {
+        const style = getComputedStyle(each);
+        return [style.position, style.insetBlockStart, style.insetInlineEnd];
+      };
+      const block = element.closest(".global-roster-relaunch");
+      return { button: of(element), block: block ? of(block) : null };
+    });
+    console.log(
+      `ADE-1238 frame ${info.project.name} ${width} ${JSON.stringify({
+        mark: await button.getAttribute("data-disabled"),
+        boxes,
+        styles,
+      })}`,
+    );
+    await shot(item, {
+      path: info.outputPath(`ade-1238-row-${info.project.name}-${width}.png`),
+      animations: "disabled",
+    });
+    await shot(page, {
+      path: info.outputPath(`ade-1238-page-${info.project.name}-${width}.png`),
+      animations: "disabled",
+    });
+  }
+});
