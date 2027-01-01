@@ -304,10 +304,6 @@ for (const language of ["ru", "en"] as const)
             return { x, y };
           });
         const before = await position();
-        await shot(page, {
-          path: info.outputPath(`ade-1253-before-${at}.png`),
-          animations: "disabled",
-        });
 
         releaseFonts();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
