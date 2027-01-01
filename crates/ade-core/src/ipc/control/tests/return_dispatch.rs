@@ -1261,6 +1261,22 @@ mod at_the_bound {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        // The person cancels the handover, and the return goes out once.
+        let cancel = json!({
+            "role_id": scene.work.worker["role"]["id"],
+            "action": "cancel",
+            "handover_id": preview["handover"]["id"],
+        });
+        mutate(&mut scene.owner, "agent.handover_confirm", cancel).await;
+        let resumed = scene.starts().await;
+        assert_home(&resumed, &scene.pair.second);
+        assert_resume(&scene.work.launch, &resumed, AGAIN);
+        let task = settled(&mut scene.owner, &scene.work.task, scene.op, "admitted").await;
+        assert_eq!(work_assignments(&task).len(), 2);
+        assert!(
+            scene.core.launches.try_recv().is_err(),
+            "the return started twice"
+        );
     }
 
     /// A project that waits, waits: the return stays in the queue with the limit and its time,
