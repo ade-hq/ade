@@ -3042,24 +3042,52 @@ fn after_one_try(
     to: &TaskHolder,
     role: Option<&AdapterRole>,
 ) -> Result<String> {
-    start_advice(store, &episode.project_id, to, role)
+    Ok(match start_way(store, &episode.project_id, to, role)? {
+        StartWay::Command(command) => command,
+        StartWay::Person | StartWay::Unread => PERSON.into(),
+    })
+}
+
+const PERSON: &str = "A person has to start it.";
+
+/// What the core answers a reader who would start a role again.
+enum StartWay {
+    /// The command that goes on with the role's session.
+    Command(String),
+    /// The core refuses this reader, or the session is not verified.
+    Person,
+    /// The check could not read what it needs, so it decided nothing.
+    Unread,
 }
 
 /// How the reader of a notice starts a role that nobody brings back: the command, where the core
-/// lets this reader send it for a verified session, and otherwise that a person has to.
+/// lets this reader send it for a verified session, and otherwise that a person has to. `None`
+/// where the check could not be read: that is no refusal, and nothing is said of a person.
 pub(crate) fn start_advice(
     store: &Store,
     project: &str,
     to: &TaskHolder,
     role: Option<&AdapterRole>,
-) -> Result<String> {
-    const PERSON: &str = "A person has to start it.";
+) -> Result<Option<String>> {
+    Ok(match start_way(store, project, to, role)? {
+        StartWay::Command(command) => Some(command),
+        StartWay::Person => Some(PERSON.into()),
+        StartWay::Unread => None,
+    })
+}
+
+fn start_way(
+    store: &Store,
+    project: &str,
+    to: &TaskHolder,
+    role: Option<&AdapterRole>,
+) -> Result<StartWay> {
     let verified = |role: &&AdapterRole| {
         let session = role.session.as_ref();
         session.is_some_and(|one| one.verification == AdapterVerification::Verified)
     };
     let Some(role) = role.filter(verified) else {
-        return Ok(PERSON.into());
+        return Ok(StartWay::Person);
     };
     let (kind, via, role_id, session, set) = match to {
         TaskHolder::Role { role_id } => (
@@ -3087,14 +3115,16 @@ pub(crate) fn start_advice(
         set,
         session,
     };
-    if check_role_mutation(store, &reader, "agent.relaunch", &role.id).is_err() {
-        return Ok(PERSON.into());
+    match check_role_mutation(store, &reader, "agent.relaunch", &role.id) {
+        // A recovery starts no account that can bill past its plan, so nobody is asked about one
+        // here.
+        Ok(()) => Ok(StartWay::Command(format!(
+            "To start it: `ade role relaunch {} --resume`.",
+            role.key
+        ))),
+        Err(cause) if cause.code == ErrorCode::Internal => Ok(StartWay::Unread),
+        Err(_) => Ok(StartWay::Person),
     }
-    // A recovery starts no account that can bill past its plan, so nobody is asked about one here.
-    Ok(format!(
-        "To start it: `ade role relaunch {} --resume`.",
-        role.key
-    ))
 }
 
 fn outcome_text(

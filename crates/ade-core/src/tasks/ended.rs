@@ -838,9 +838,12 @@ fn tell_record(
                 && ended.goes_on != Some(true) =>
         {
             let project = &task.summary.project_id;
-            crate::supervisor::duty::start_advice(store, project, &to, role.as_ref())
-                .inspect_err(|_| service.trace("tasks.start_advice_failed"))
-                .ok()
+            let advice = crate::supervisor::duty::start_advice(store, project, &to, role.as_ref());
+            let advice = advice.ok().flatten();
+            if advice.is_none() {
+                service.trace("tasks.start_advice_failed");
+            }
+            advice
         }
         _ => None,
     };
