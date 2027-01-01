@@ -153,18 +153,17 @@ export function askedModel(
   };
 }
 
-/** Start a saved, waiting role from any of its launch controls. */
-export function startWaitingRole(
+/** Send a saved role's start with the terms its launch control showed. */
+function startWaitingRole(
   controls: ProjectTerminalActions,
   role: Common_AdapterRole,
-  onFailure?: () => void,
   shown: {
     expect_account_id?: string;
     account_id?: string;
     client_chosen?: true;
     /** Chosen on the card of a role that has none. */
     model?: string;
-  } = {},
+  },
   resolution?: ShownResolution,
   keepFullAccountUnpinned?: boolean,
 ) {
@@ -187,7 +186,7 @@ export function startWaitingRole(
       ...shown,
     },
     undefined,
-    onFailure,
+    undefined,
     false,
     undefined,
     undefined,
@@ -375,7 +374,6 @@ export function createWaitingLaunch(
       startWaitingRole(
         controls,
         role(),
-        undefined,
         {
           ...(picked ? { account_id: picked } : shownArgs(preview())),
           ...(defaultFullAccount

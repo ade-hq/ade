@@ -9811,7 +9811,7 @@ test(
 );
 
 test(
-  "ADE-913 the waiting-role palette keeps its direct request while the plan is checking",
+  "ADE-913 the waiting-role palette opens the checking row and a fresh press starts on the shown account",
   { tag: ["@chromium", "@nightly-webkit"] },
   async ({ page }) => {
     const lead = {
@@ -9826,23 +9826,49 @@ test(
       { previews: byPlan, naming: "hold", control: true, roles: [lead] },
       "agents",
     );
-    const row = page.locator('.agent-row-waiting[data-role-key="lead"]');
+    const { row, start } = waitingRow(page, "en", lead);
+    const checking = row.getByText(en.accounts.plan.checking, { exact: true });
     await expect(row).toContainText(en.accounts.plan.checking);
-    await expect(
-      row.getByRole("button", { name: en.team.roster.live.start(lead.title) }),
-    ).toBeDisabled();
+    await expect(start).toBeDisabled();
+    await page
+      .getByRole("tab", { name: en.projectTabs.tabs.overview, exact: true })
+      .click();
+    await expect(row).toBeHidden();
 
     await page.keyboard.press("Control+K");
     const palette = page.getByRole("dialog", { name: en.shell.palette.title });
+    const search = palette.getByRole("combobox");
     const label = en.actions.labels.roleStart;
-    await palette.getByRole("combobox").fill(label);
-    const start = palette.getByRole("option", { name: label, exact: true });
-    await start.click();
-    await start.filter({ hasText: lead.title }).click();
-    await expect.poll(view.changed).toEqual(["agent.start"]);
-    const args = (await view.changes())[0]?.args;
-    expect(args).toMatchObject({ role: { key: lead.key } });
-    expect(args).not.toHaveProperty("expect_account_id");
+    const options = palette.getByRole("option", { name: label, exact: true });
+    await search.fill(label);
+    await options.click();
+    await search.fill(lead.title);
+    await expect(options.filter({ hasText: lead.title })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await page.keyboard.down("Enter");
+    await expect(palette).toBeHidden();
+    await expect(row).toBeInViewport();
+    await expect(checking).toBeInViewport();
+    await expect(start).toBeDisabled();
+    expect(await view.changes()).toEqual([]);
+
+    await view.nameAccounts();
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await expect(start).toBeEnabled();
+    await expect(start).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(await view.changes()).toEqual([]);
+
+    await page.keyboard.press("Enter");
+    await expect.poll(view.changes).toMatchObject([
+      {
+        op: "agent.start",
+        args: { role: { key: lead.key }, expect_account_id: planned.id },
+      },
+    ]);
   },
 );
 
