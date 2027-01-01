@@ -71,7 +71,7 @@ for (const [language, width, payerCopy, limitCopy] of [
     await expect(limit).toBeVisible();
     await expect(payer).toBeVisible();
     await payer.evaluate((element) =>
-      element.scrollIntoView({ block: "nearest" }),
+      element.scrollIntoView({ block: "center" }),
     );
     await expect(limit).toBeInViewport({ ratio: 1 });
     await expect(payer).toBeInViewport({ ratio: 1 });
