@@ -9175,6 +9175,8 @@ export const ru: typeof en = {
         duty: "Дежурная роль",
         outside: "Запуск вне adehq",
       },
+      /** A switch is on while «Никто» stands (ADE-1103). */
+      nobodyReturns: "Пока выбрано «Никто», adehq эту роль не вернёт.",
       authorityHints: {
         none: "Роль возобновляете только вы.",
         ade: "adehq ждёт, пока на аккаунте появится место, и сам возобновляет сессию.",

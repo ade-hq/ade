@@ -184,7 +184,7 @@ export function matchingResolutionRetry(
     : undefined;
 }
 
-/** A legacy lookup supplies text and an expectation. It never controls launch admission. */
+/** A legacy lookup supplies text and an expectation for the request that produced them. */
 export function createLegacyResolution(input: {
   actions: () => AccountActions | null;
   request: () => ResolveLaunch | undefined;
@@ -225,12 +225,14 @@ export function createLegacyResolution(input: {
   const [answer, setAnswer] = createSignal<{
     actions: AccountActions;
     key: string;
+    connection: unknown;
     resolution: AccountResolution;
     refusal: unknown;
     readAt?: number;
   }>();
   const [revision, setRevision] = createSignal(0);
   const [waiting, setWaiting] = createSignal(false);
+  const [settled, setSettled] = createSignal<readonly unknown[]>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const finishReading = () => {
     clearTimeout(timer);
@@ -242,6 +244,7 @@ export function createLegacyResolution(input: {
       [
         input.actions(),
         key(),
+        input.actions()?.shownConnection(),
         retried() !== undefined,
         input.order?.() !== undefined,
         defaultAccount(),
@@ -250,9 +253,12 @@ export function createLegacyResolution(input: {
       ] as const,
     { equals: sameStamp },
   );
-  createEffect(request, ([actions, key, retry, hasOrder]) => {
+  createEffect(request, (stamp) => {
+    const [actions, key, connection, retry, hasOrder] = stamp;
     setAnswer((held) =>
-      held?.actions === actions && held?.key === key
+      held?.actions === actions &&
+      held?.key === key &&
+      held.connection === connection
         ? { ...held, readAt: undefined }
         : undefined,
     );
@@ -262,18 +268,30 @@ export function createLegacyResolution(input: {
     let active = true;
     void actions.resolve(args).then(
       (resolution) => {
-        if (!active) return;
-        finishReading();
+        if (!active || request() !== stamp) return;
         setAnswer(
-          hasBinding(resolution)
-            ? { actions, key, resolution, refusal, readAt: performance.now() }
+          hasBinding(resolution) &&
+            resolution.binding.client === args.client &&
+            (!args.account_id ||
+              resolution.binding.account_id === args.account_id)
+            ? {
+                actions,
+                key,
+                connection,
+                resolution,
+                refusal,
+                readAt: performance.now(),
+              }
             : undefined,
         );
+        setSettled(stamp);
+        finishReading();
       },
       () => {
-        if (!active) return;
-        finishReading();
+        if (!active || request() !== stamp) return;
         setAnswer(undefined);
+        setSettled(stamp);
+        finishReading();
       },
     );
     return () => {
@@ -290,7 +308,9 @@ export function createLegacyResolution(input: {
       ? (retry.next ?? retry.previous.resolution)
       : order
         ? order.resolution
-        : held?.key === key() && held?.actions === input.actions()
+        : held?.key === key() &&
+            held?.actions === input.actions() &&
+            held?.connection === input.actions()?.shownConnection()
           ? held.resolution
           : undefined;
     const session = input.session();
@@ -307,6 +327,13 @@ export function createLegacyResolution(input: {
   return {
     shown,
     waiting,
+    pending: () => {
+      const stamp = request();
+      const [actions, key, , retry, hasOrder] = stamp;
+      return Boolean(
+        actions && key && !retry && !hasOrder && settled() !== stamp,
+      );
+    },
     readAgain() {
       clearTimeout(timer);
       setWaiting(true);
@@ -324,6 +351,7 @@ export function createLegacyResolution(input: {
       return at !== undefined &&
         performance.now() - at < maxAge &&
         held?.actions === input.actions() &&
+        held?.connection === input.actions()?.shownConnection() &&
         held?.key === key() &&
         !retried() &&
         !input.order?.()

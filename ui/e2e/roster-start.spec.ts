@@ -28,8 +28,11 @@ import {
 } from "./support/control-core";
 import {
   addLateAnswers,
+  answerIsLate,
   answerWith,
+  holdAnswers,
   publishEvent,
+  releaseAnswers,
 } from "./support/late-answer";
 
 const longName =
@@ -761,6 +764,127 @@ const paidAccount = {
   kind: "prepaid" as const,
   label: "Claude, оплаченный аккаунт команды международных переводов",
 };
+
+test(
+  "ADE-1092 390 roster opening leaves room for the four-row payer without another scroll",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The 390px opening and final payer wrapping are checked in both engines.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addLateAnswers(page);
+    const tab = stopped(1, longName);
+    const op = "account.plan.preview";
+    await open(page, [tab], {
+      accounts: [includedAccount, ...accounts.slice(1), paidAccount],
+      planPreviews: { [tab.agent.role_id]: chosenPreview(paidAccount) },
+    });
+    await expect(
+      row(page, tab).getByText(ru.core.launchAccount.paidStart, {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await holdAnswers(page, op);
+    await opener(page, tab).click();
+    await expect(page).toHaveURL(/[?&]tab=terminals(?:&|$)/);
+    await answerIsLate(page);
+
+    const card = page.locator(".role-view-terminal .stopped-role");
+    const startButton = card.getByRole("button", {
+      name: ru.terminal.role.start,
+      exact: true,
+    });
+    const output = card.getByRole("button", {
+      name: ru.terminal.transcript.show,
+      exact: true,
+    });
+    const payer = card.locator("[data-launch-account]");
+    const cost = card.locator(".role-launch-cost");
+    await expect(payer).toHaveText(ru.accounts.plan.checking);
+    await expect(cost).toHaveCount(0);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      );
+    });
+    const geometry = async () => ({
+      start: await startButton.boundingBox(),
+      output: await output.boundingBox(),
+      scroll: await page.evaluate(() => {
+        const body = document.querySelector(".pane .project-body");
+        const pane = body?.closest(".pane");
+        const scroller =
+          [body, pane].find(
+            (element) =>
+              element && getComputedStyle(element).overflowY === "auto",
+          ) ?? document.scrollingElement;
+        return scroller?.scrollTop;
+      }),
+    });
+    const payerRows = () =>
+      payer.evaluate((line) => {
+        const range = new Range();
+        range.selectNodeContents(line);
+        return [
+          ...new Set(Array.from(range.getClientRects(), (rect) => rect.y)),
+        ];
+      });
+    expect(
+      await payerRows(),
+      "The provisional account occupies one row",
+    ).toHaveLength(1);
+    const before = await geometry();
+    expect(before.start).not.toBeNull();
+    expect(before.output).not.toBeNull();
+
+    await releaseAnswers(page);
+    await expect(payer).toContainText(paidAccount.label);
+    await expect(payer).toContainText("Программа и модель:");
+    await expect(cost).toHaveText(ru.core.launchAccount.paidStart);
+    await expect(
+      page.locator(".project-terminals").getByText(ru.accounts.plan.checking, {
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    expect(
+      await payerRows(),
+      "The final account sentence occupies four rows",
+    ).toHaveLength(4);
+    const after = await geometry();
+    expect
+      .soft(after, "Late answers keep the roster opening's scroll and actions")
+      .toEqual(before);
+    for (const control of [startButton, payer, cost]) {
+      await expect.soft(control).toBeInViewport({ ratio: 1 });
+      const visible = await control.evaluate((element) => {
+        const range = new Range();
+        range.selectNodeContents(element);
+        const fragments = Array.from(range.getClientRects()).filter(
+          ({ width, height }) => width > 0 && height > 0,
+        );
+        return (
+          fragments.length > 0 &&
+          fragments.every(({ left, top, width, height }) =>
+            element.contains(
+              document.elementFromPoint(left + width / 2, top + height / 2),
+            ),
+          )
+        );
+      });
+      expect
+        .soft(visible, "Every visible fragment belongs to the intended row")
+        .toBe(true);
+    }
+    expect(
+      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
+    ).toEqual([]);
+  },
+);
 
 for (const [width, height] of [
   [390, 844],

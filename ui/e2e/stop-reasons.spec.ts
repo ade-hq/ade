@@ -919,7 +919,7 @@ for (const [language, width] of [
   test(`a stop that adehq made says why and what follows, ${at}`, async ({
     page,
   }, info) => {
-    const height = width === 390 ? 2600 : 1500;
+    const height = width === 390 ? 3200 : 1900;
     await open(page, language, width, height, "agents", ownStops);
     for (const [n, stop] of ownStops.entries()) {
       const line = rosterLine(page, n);
