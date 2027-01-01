@@ -561,10 +561,22 @@ impl QueuedTask {
     /// idle, ahead of the hooks and the task: a gate that a hook holds keeps the project's order
     /// of its roles, which this setting waits for.
     async fn prepared_for<T>(
-        (moves, used, proved_off): (bool, u8, bool),
+        figures: (bool, u8, bool),
         config: &str,
         recovers: bool,
         before: impl FnOnce(&Scene) -> T,
+    ) -> (Self, T) {
+        Self::prepared_by(figures, config, recovers, |_| (), |scene, _| before(scene)).await
+    }
+
+    /// `client` may put another double of the client in before the worker starts. `before` is
+    /// given the task as well, which exists then and is not yet handed out.
+    async fn prepared_by<T>(
+        (moves, used, proved_off): (bool, u8, bool),
+        config: &str,
+        recovers: bool,
+        client: impl FnOnce(&mut Core),
+        before: impl FnOnce(&Scene, &Value) -> T,
     ) -> (Self, T) {
         // A minute of the queue lasts 600 ms here.
         let reads = if proved_off {
@@ -574,6 +586,7 @@ impl QueuedTask {
         };
         let mut core = looks_often(&format!("recovery_retry_ms = 100\n{reads}{config}"));
         let vendor = (!moves).then(|| with_readings(&mut core));
+        client(&mut core);
         if proved_off {
             // The updated client from before the first launch, as `with_extra_usage` has it.
             let vendor = vendor.as_ref().expect("a project that waits");
@@ -663,7 +676,6 @@ impl QueuedTask {
                 "expect_revision": saved.map_or(0, |policy| policy.revision)});
             ok(&scene.owner.req("role.recovery.set", policy).await);
         }
-        let hooks = before(&scene);
         let created = lead
             .mutation(
                 "task.create",
@@ -672,6 +684,7 @@ impl QueuedTask {
             )
             .await;
         let task = ok(&created)["task"]["id"].clone();
+        let hooks = before(&scene, &task);
         let given = lead
             .mutation(
                 "task.dispatch",
@@ -1236,6 +1249,89 @@ async fn recovery_starts_the_worker_while_the_queue_is_held(between_the_looks: b
 
     // The queue's own start now finds the later generation.
     start.open();
+    queued.admitted_once().await;
+    let (mut worker, _) = queued.scene.core.capability(&launch).await;
+    let inbox = worker
+        .req("mail.inbox", json!({"task_id": queued.task}))
+        .await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    let briefs = letters.iter().filter(|letter| {
+        letter["text"]
+            .as_str()
+            .is_some_and(|text| text.contains(BOUND_BRIEF))
+    });
+    assert_eq!(briefs.count(), 1, "{inbox}");
+    assert_eq!(queued.scene.generations(), [1, 2]);
+    drop(peer);
+}
+
+/// ADE-1246: a task for an idle worker is at its first try, with no hold on it, when the worker's
+/// client dies and the recovery after a crash starts the worker again. The queue's try then finds
+/// a later generation. The task is not refused and does not wait for ever behind it: the next
+/// look takes the worker as it stands, and the brief reaches it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_try_is_not_refused_when_crash_recovery_starts_its_worker_first() {
+    use crate::ipc::control::tests::stop_reasons::Mortal;
+    // The worker's account has room, so nothing holds the task. The client is the double that
+    // `exit` ends with an error.
+    let (mut queued, first_try) = QueuedTask::prepared_by(
+        (true, 20, false),
+        "",
+        false,
+        |core| drop(Mortal::install(core)),
+        |scene, task| {
+            let service = scene.core.service();
+            service
+                .pty
+                .park_before_dispatch_pass(task.as_str().unwrap())
+        },
+    )
+    .await;
+    assert!(
+        first_try.parks_within(BOUND),
+        "the queue never came to the first try of the task"
+    );
+    let entry = queued.entry().await;
+    assert_eq!(entry["state"], "queued", "{entry}");
+    assert!(entry["error"].is_null(), "{entry}");
+    let scene = &mut queued.scene;
+    let saved = store(&scene.core)
+        .lock()
+        .unwrap()
+        .recovery_policy(scene.role_id())
+        .unwrap();
+    let policy = json!({"role_id": scene.role.id, "on_reboot": false, "on_crash": true,
+        "on_reset": false, "authority": "ade",
+        "expect_revision": saved.map_or(0, |policy| policy.revision)});
+    ok(&scene.owner.req("role.recovery.set", policy).await);
+    let service = scene.core.service();
+    service.pty.test_type(scene.id(), b"exit\r");
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the recovery after a crash never started the worker");
+    assert_resume(&launch, &scene.pair.first, &scene.role.launch);
+    assert!(
+        !launch.args.iter().any(|arg| arg.contains(BOUND_BRIEF)),
+        "the queue started the worker although its try is held: {:?}",
+        launch.args
+    );
+    let back = json!({"id": scene.role.terminal["id"], "generation": 2});
+    wait("the generation of the recovery", || {
+        terminal_generation(&scene.core, &scene.role.terminal, 2)
+    })
+    .await;
+    // The client takes the session up again and is in a turn when the queue looks.
+    let mut peer = verified_claude(&scene.core, &back, &launch, true).await;
+    let prompt = json!({
+        "hook_event_name": "UserPromptSubmit", "session_id": launch.session,
+        "prompt": "Count on",
+    });
+    hook(&mut peer, &back, "UserPromptSubmit", prompt).await;
+
+    // The first try now finds the later generation.
+    first_try.open();
     queued.admitted_once().await;
     let (mut worker, _) = queued.scene.core.capability(&launch).await;
     let inbox = worker
