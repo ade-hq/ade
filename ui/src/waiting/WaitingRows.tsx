@@ -15,7 +15,13 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { minutesSince } from "../core/approvals";
-import { AddMakerLink, ErrorMessage, createAnswerView } from "../core/parts";
+import {
+  AddMakerLink,
+  ErrorMessage,
+  createAnswerView,
+  useCore,
+} from "../core/parts";
+import { accountKeySettingsHref } from "../accounts/settings-link";
 import type {
   Common_TaskMail,
   Common_TaskSummary,
@@ -36,6 +42,7 @@ import {
   UnplugIcon,
 } from "../shell/icons";
 import { keepRow } from "../shell/list-place";
+import { openInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { ManagedRequest } from "../dialogue/ManagedApproval";
 import { branchRefusal, placeStep, stepName } from "../overview/strictness";
@@ -445,7 +452,38 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   unread: InboxIcon,
   try_failed: TerminalIcon,
   payer_changed: TerminalIcon,
+  key_sign_in: ShieldIcon,
 };
+
+export function KeySignInRow(props: {
+  account: string;
+  terminal: Common_Terminal;
+}) {
+  const core = useCore();
+  const account = () =>
+    core
+      ?.accounts()
+      ?.list()
+      .find(({ id }) => id === props.account);
+  const program = () =>
+    strings.accounts.clients[
+      account()?.client ?? props.terminal.agent?.client ?? "claude_code"
+    ];
+  const words = strings.terminal.role;
+  return (
+    <LinkRow
+      id={props.account}
+      icon={<ShieldIcon />}
+      title={text.keySignIn(account()?.label)}
+      where={[`${words.keySignInRefused(program())} ${words.keySignInRepair}`]}
+      whole
+      wide
+      at={props.terminal.waits?.since ?? props.terminal.created_at}
+      action={text.openKeyAccount}
+      onOpen={() => openInApp(accountKeySettingsHref(props.account))}
+    />
+  );
+}
 
 /**
  * What an agent's tab waits with. A request of its dialogue is answered here;

@@ -1297,7 +1297,8 @@ impl Service {
                                 idle_input = Some(idle.position);
                                 resume = Some(terminal);
                             }
-                            crate::pty::DispatchReadiness::Unread(unread) => {
+                            crate::pty::DispatchReadiness::Unread(unread)
+                            | crate::pty::DispatchReadiness::KeyRefused(unread, _) => {
                                 unread_dispatch = Some(unread);
                             }
                             crate::pty::DispatchReadiness::Mail => {}

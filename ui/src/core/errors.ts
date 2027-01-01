@@ -82,6 +82,18 @@ function unusableText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
+  if (code === "account_unusable" && details.reason === "key_route") {
+    return typeof details.path === "string" &&
+      (details.vendor === "Anthropic" || details.vendor === "OpenAI")
+      ? text.unusableKeyRoute(
+          details.path,
+          details.vendor,
+          typeof details.host === "string" ? details.host : undefined,
+        )
+      : text.unusable.key_route;
+  }
+  if (code === "account_unusable" && details.reason === "key_sign_in")
+    return `${text.unusable.key_sign_in} ${strings.terminal.role.keySignInRepair}`;
   if (code !== "account_unusable" || typeof details.reason !== "string")
     return undefined;
   if (details.reason === "project_threshold_reached") {

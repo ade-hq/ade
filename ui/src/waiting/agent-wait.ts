@@ -67,7 +67,7 @@ const titles = {
   try_failed: "tryFailed",
   payer_changed: "payerChanged",
 } as const satisfies Record<
-  Exclude<Common_Waits["reason"], "move_blocked" | "unread">,
+  Exclude<Common_Waits["reason"], "move_blocked" | "unread" | "key_sign_in">,
   keyof typeof strings.waiting
 >;
 
@@ -107,6 +107,8 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (letterWait(wait)) return terminal.title;
   if (terminal.agent?.notes.includes("ownership_question"))
     return `${terminal.title}: ${strings.terminal.role.copyQuestion}`;
+  if (wait.reason === "key_sign_in")
+    return strings.terminal.single.waiting.key_sign_in;
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.reason === "limit_reset" && payerUnknown(wait))
     return wait.by_room

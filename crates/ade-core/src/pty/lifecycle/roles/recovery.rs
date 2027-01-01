@@ -163,6 +163,7 @@ fn reached_blocker(
     let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
     Some((reason, until.filter(|_| known), known))
 }
+pub(crate) const KEY_LOCKED: &str = "key_locked";
 
 impl Attempt {
     /// Something was slow or busy and passes.
@@ -438,6 +439,10 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         account: account.map(str::to_owned),
     };
     Some(match detail("recovery") {
+        _ if policy == Some(KEY_LOCKED) => wait(KEY_LOCKED),
+        _ if policy == Some(crate::pty::key_sign_in::REASON) => {
+            wait(crate::pty::key_sign_in::REASON)
+        }
         _ if policy == Some(PAUSED) => wait(PAUSED),
         // Whether the project is paused is unknown until the file is repaired.
         _ if policy == Some(PolicyError::CODE) => wait(PolicyError::CODE),
@@ -490,6 +495,7 @@ struct ExactResume {
     project: ProjectRecord,
     binding: AdapterSession,
     resume_supported: bool,
+    /// The source account can still need a key-store question when its cached state refuses it.
     account: Option<AccountRecord>,
     /// Why the account of the attempt is not used.
     refusal: Option<RecoveryEndReason>,
@@ -585,6 +591,7 @@ fn route_key(row: &AccountRecord) -> String {
 /// What a client has to say before an attempt can go on. It can take a quarter of a minute, so it
 /// is asked while no lock is held, and the attempt then begins anew.
 enum Question {
+    Key(String),
     Limits(String),
     Charges(Box<duty::ChargeLook>),
     Route(Box<RouteQuestion>),
@@ -638,6 +645,7 @@ struct Timed {
 #[derive(Default)]
 struct Heard {
     open: Option<Question>,
+    key: Option<String>,
     limits: bool,
     charge_look: Option<Box<duty::ChargeLook>>,
     routes: u8,
@@ -652,7 +660,7 @@ impl Heard {
         episode: &Episode,
         share: bool,
         question: Question,
-    ) {
+    ) -> Result<()> {
         let scoped = recovery_payer::scoped()
             && episode
                 .session
@@ -664,6 +672,12 @@ impl Heard {
             })
         };
         match question {
+            Question::Key(account) => {
+                service
+                    .refresh_account_key(store, &account)
+                    .map_err(store_failure)?;
+                self.key = Some(account);
+            }
             Question::Limits(account) => {
                 self.limits = true;
                 let _ = service.read_limits_for_recovery(&account, waiting(&account));
@@ -690,7 +704,7 @@ impl Heard {
                         told: Ok(()),
                         agy: None,
                     });
-                    return;
+                    return Ok(());
                 }
                 let waiting = waiting(&account.account.id);
                 let at = now();
@@ -726,6 +740,7 @@ impl Heard {
                 });
             }
         }
+        Ok(())
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
@@ -884,6 +899,7 @@ impl Admission {
             .account(&self.account_id)
             .map_err(store_failure)?
             .ok_or_else(|| refused("account"))?;
+        service.require_start_key(&account)?;
         service
             .require_account_home(&account)
             .map_err(|_| refused("account"))?;
@@ -1387,7 +1403,7 @@ impl Manager {
             }
             #[cfg(test)]
             let routes_before = heard.routes;
-            heard.answer(service, store, episode, duty.is_none(), question);
+            heard.answer(service, store, episode, duty.is_none(), question)?;
             #[cfg(test)]
             if heard.routes != routes_before
                 && heard
@@ -1424,11 +1440,42 @@ impl Manager {
         } else {
             RecoverySource::Core
         };
-        let checks = || {
-            let mut guard = store.lock().expect("store poisoned");
-            self.recovery_checks(service, &mut guard, episode, writer)
+        let checks = |heard: &mut Heard| -> Result<_> {
+            let checked = {
+                let mut guard = store.lock().expect("store poisoned");
+                self.recovery_checks(service, &mut guard, episode, writer)?
+            };
+            let Ok(exact) = checked else {
+                return Ok(checked);
+            };
+            if let Some(account) = exact
+                .account
+                .as_ref()
+                .filter(|row| row.account.key.is_some())
+            {
+                // The outer attempt asks after releasing the locks. A locked key keeps
+                // this recovery on its source even if a left account could take the role.
+                if heard.key.as_deref() != Some(exact.attempted.as_str()) {
+                    heard.open = Some(Question::Key(exact.attempted.clone()));
+                    return Ok(Err(Attempt::busy(&exact.attempted)));
+                }
+                if service.key_start_issue(account) == Some(KEY_LOCKED) {
+                    return Ok(Err(Attempt::Wait {
+                        reason: KEY_LOCKED,
+                        until: None,
+                        evidence: false,
+                        account: Some(exact.attempted),
+                    }));
+                }
+                if !exact.plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
+                    && let Some(reason) = exact.refusal.as_ref()
+                {
+                    return Ok(Err(Attempt::GiveUp(reason.clone())));
+                }
+            }
+            Ok(Ok(exact))
         };
-        let mut exact = match checks()? {
+        let mut exact = match checks(heard)? {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
@@ -1492,7 +1539,7 @@ impl Manager {
             }
             // The lock was let go, so the checks are made again.
             order = Some(operations.lock().expect("role operations poisoned"));
-            exact = match checks()? {
+            exact = match checks(heard)? {
                 Ok(checked) => checked,
                 Err(attempt) => return Ok(attempt),
             };
@@ -1716,7 +1763,12 @@ impl Manager {
                 return Ok(Attempt::busy(attempted));
             }
         }
-        let Some(account) = exact.account.clone() else {
+        let Some(account) = exact
+            .account
+            .as_ref()
+            .filter(|_| exact.refusal.is_none())
+            .cloned()
+        else {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
             } else {
@@ -3033,6 +3085,19 @@ impl Manager {
         {
             return give_up(RecoveryEndReason::BindingChanged);
         }
+        if crate::pty::key_sign_in::unattended_refused(store, &row.id, row.generation, &attempted)
+            .map_err(store_failure)?
+        {
+            return stop(Attempt::Wait {
+                reason: crate::pty::key_sign_in::REASON,
+                until: None,
+                evidence: false,
+                account: Some(attempted),
+            });
+        }
+        let linked_key = account
+            .as_ref()
+            .is_some_and(|row| row.account.key.is_some());
         let outside = match &plan {
             Some(plan) => store
                 .outside_plan(&plan.plan, &role.id, &attempted)
@@ -3041,6 +3106,11 @@ impl Manager {
         };
         let refusal = if outside {
             Some(RecoveryEndReason::AccountPolicy)
+        } else if let Some(reason) = account
+            .as_ref()
+            .and_then(|row| service.key_start_issue(row))
+        {
+            Some(RecoveryEndReason::from_error_code(reason))
         } else {
             match &account {
                 None => Some(RecoveryEndReason::AccountRemoved),
@@ -3069,8 +3139,9 @@ impl Manager {
                 .try_failed(&episode.role_id, episode.current_generation)
                 .map_err(store_failure)?
                 .is_some();
-        // Let the charge read run before a stored metered refusal ends this try.
-        if !sign_in_waits
+        // Let the outer attempt check the key store or refresh a stored metered refusal.
+        if !linked_key
+            && !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
             && let Some(reason) = refusal.as_ref()
             && !matches!(reason, RecoveryEndReason::Metered)
@@ -3093,7 +3164,7 @@ impl Manager {
             binding,
             resume_supported,
             seen: account.as_ref().map(AccountRecord::changed_at),
-            account: account.filter(|_| refusal.is_none()),
+            account,
             refusal,
             sign_in_waits,
             attempted,

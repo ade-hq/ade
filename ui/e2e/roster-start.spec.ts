@@ -254,6 +254,189 @@ const signedOutAccounts = (id: string) =>
   );
 
 test(
+  "the running role tab shows why its API key was withheld",
+  { tag: "@nightly-webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tab = {
+      ...terminals[0]!,
+      id: id(94),
+      title: "Разработчик",
+      title_user: "Разработчик",
+      agent: { ...terminals[0]!.agent!, role_id: id(95) },
+    } satisfies Common_Terminal;
+    await open(page, [tab]);
+    await opener(page, tab).click();
+    const header = page.locator(".role-tab-header:visible");
+    const line = header.locator("[data-key-route-refusal]");
+    const waiting = header.locator(
+      '.role-tab-state[data-state="waiting_key"]:visible',
+    );
+    await expect(line).toHaveCount(0);
+
+    const path = "/home/user/.claude/settings.json";
+    const refusal = { path, vendor: "Anthropic" } as const;
+    await publishTerminal(page, {
+      ...tab,
+      key_route_refusal: { ...refusal, host: "gateway.example" },
+    });
+    await expect(line).toHaveText(
+      `В ${path} указан другой адрес сервиса: gateway.example. Ключ не передан. Уберите этот адрес или выберите другой аккаунт.`,
+    );
+    await expect(line).toHaveAttribute("role", "status");
+    await expect(waiting.first()).toHaveText("Ждёт");
+    await shot(page, {
+      path: info.outputPath("24-key-route-refusal.ru.390.png"),
+    });
+
+    await publishTerminal(page, { ...tab, key_route_refusal: refusal });
+    await expect(line).toHaveText(
+      `Из-за настроек в ${path} ключ может уйти не в Anthropic. Ключ не передан. Проверьте настройки или выберите другой аккаунт.`,
+    );
+    await publishTerminal(page, tab);
+    await expect(line).toHaveCount(0);
+    await expect(waiting).toHaveCount(0);
+
+    await publishTerminal(page, {
+      ...tab,
+      key_route_refusal: refusal,
+      state: "exited",
+      process: null,
+      exit: {
+        status: { kind: "unix_code", code: 1 },
+        reason: "exited",
+        forced: false,
+        at: ago(0),
+      },
+      agent: { ...tab.agent, state: "ended" },
+    });
+    await expect(waiting).toHaveCount(0);
+    await expect(
+      header.locator('.role-tab-state[data-state="ended"]:visible').first(),
+    ).toHaveText("Остановлен");
+    await expect(line).toBeVisible();
+  },
+);
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1200]) {
+    test(
+      `a refused Claude API key gives the wait and its account link (${language}, ${width})`,
+      { tag: "@nightly-webkit" },
+      async ({ page }, info) => {
+        const copy = {
+          ru: {
+            waiting: "Ждёт",
+            stopped: "Остановлен",
+            reason: "Claude Code не смог войти по ключу API.",
+            repair: "Проверьте или замените ключ в настройках аккаунта.",
+          },
+          en: {
+            waiting: "Waiting",
+            stopped: "Stopped",
+            reason: "Claude Code could not sign in with the API key.",
+            repair: "Check or replace the key in the account settings.",
+          },
+        }[language];
+        await page.setViewportSize({ width, height: 844 });
+        const tab = {
+          ...terminals[0]!,
+          id: id(96),
+          title: language === "ru" ? "Разработчик" : "Developer",
+          agent: { ...terminals[0]!.agent!, role_id: id(97) },
+        } satisfies Common_Terminal;
+        const subscription = accounts.find(({ id }) => id === mainAccount)!;
+        const linked: Common_Account = {
+          ...subscription,
+          kind: "api_key",
+          key: {
+            state: "stored",
+            added_at: subscription.created_at,
+            checked_at: subscription.created_at,
+          },
+        };
+        await open(
+          page,
+          [tab],
+          {
+            accounts: accounts.map((account) =>
+              account.id === mainAccount ? linked : account,
+            ),
+          },
+          "agents",
+          language,
+        );
+        await opener(page, tab).click();
+        const header = page.locator(".role-tab-header:visible");
+        const row = header.locator("[data-key-sign-in-refusal]");
+        const badge = header.locator(".role-tab-state:visible").first();
+        const refused = {
+          ...tab,
+          key_sign_in_refusal: { account_id: mainAccount },
+        };
+        await publishTerminal(page, refused);
+        await expect(row.getByRole("status")).toHaveText(
+          `${copy.reason} ${copy.repair}`,
+        );
+        await expect(badge).toHaveText(copy.waiting);
+        await expect(badge).toHaveAttribute("data-state", "waiting_decision");
+        const account = row.getByRole("link", {
+          name: copy.repair,
+          exact: true,
+        });
+        await expect(account).toHaveAttribute(
+          "href",
+          new RegExp(`[?&]settings=accounts.*#account-${mainAccount}$`),
+        );
+        await shot(page, {
+          path: info.outputPath(`key-sign-in-wait.${language}.${width}.png`),
+        });
+        await updateAccount(page, subscription);
+        await expect(row.getByRole("status")).toHaveText(copy.reason);
+        await expect(badge).toHaveText(copy.waiting);
+        await updateAccount(page, linked);
+
+        await publishTerminal(page, tab);
+        await expect(row).toHaveCount(0);
+        await publishTerminal(page, {
+          ...refused,
+          state: "exited",
+          process: null,
+          exit: {
+            status: { kind: "unix_code", code: 1 },
+            reason: "exited",
+            forced: false,
+            at: ago(0),
+          },
+          agent: { ...tab.agent, state: "ended" },
+        });
+        await expect(row).toBeVisible();
+        await expect(badge).toHaveText(copy.stopped);
+        await account.click();
+        await expect(page).toHaveURL(new RegExp(`#account-${mainAccount}$`));
+      },
+    );
+  }
+}
+
+test("a lost tab keeps its lost label beside the linked-key refusal", async ({
+  page,
+}) => {
+  const tab = {
+    ...stopped(1, "Разработчик"),
+    state: "lost",
+    key_sign_in_refusal: { account_id: mainAccount },
+  } satisfies Common_Terminal;
+  await open(page, [tab]);
+  await opener(page, tab).click();
+  const header = page.locator(".role-tab-header:visible");
+  await expect(header.locator("[data-key-sign-in-refusal]")).toBeVisible();
+  await expect(header.locator(".role-tab-state:visible").first()).toHaveText(
+    ru.terminal.role.lost,
+  );
+});
+
+test(
   "a stopped agent starts from its roster row and the page stays on Agents",
   {
     tag: "@nightly-webkit",

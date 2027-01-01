@@ -1681,6 +1681,135 @@
         }
       }
     },
+    "key_input": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[!-~]+$"
+    },
+    "key_add_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "op": { "const": "account.key_add" },
+        "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "args": {
+          "type": "object",
+          "required": ["client", "key"],
+          "additionalProperties": false,
+          "properties": {
+            "client": { "enum": ["claude_code", "codex"] },
+            "key": { "$ref": "#/$defs/key_input" },
+            "label": { "type": "string", "minLength": 1, "maxLength": 80 }
+          }
+        }
+      }
+    },
+    "key_add_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/key_added" }
+      }
+    },
+    "key_replace_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "op": { "const": "account.key_replace" },
+        "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "args": {
+          "type": "object",
+          "required": ["account_id", "key"],
+          "additionalProperties": false,
+          "properties": {
+            "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "key": { "$ref": "#/$defs/key_input" }
+          }
+        }
+      }
+    },
+    "key_replace_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "#/$defs/key_added" }
+      }
+    },
+    "key_check_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "unevaluatedProperties": false,
+      "properties": {
+        "op": { "const": "account.key_check" },
+        "op_id": false,
+        "args": { "$ref": "common.schema.json#/$defs/account_remove_args" }
+      }
+    },
+    "key_check_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "type": "object",
+          "required": ["key", "payer", "models"],
+          "additionalProperties": false,
+          "properties": {
+            "key": { "$ref": "common.schema.json#/$defs/AccountKey" },
+            "payer": { "const": "key" },
+            "models": { "$ref": "#/$defs/key_models" },
+            "models_error": { "const": "unsupported" }
+          }
+        }
+      }
+    },
+    "key_remove_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "required": ["op_id"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "op": { "const": "account.key_remove" },
+        "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "args": { "$ref": "common.schema.json#/$defs/account_remove_args" }
+      }
+    },
+    "key_remove_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": { "$ref": "common.schema.json#/$defs/account_create_result" }
+      }
+    },
+    "key_cleanup_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "account.key_cleanup" },
+        "op_id": false,
+        "args": {
+          "type": "object",
+          "required": ["op_id"],
+          "properties": { "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "key_cleanup_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "type": "object", "additionalProperties": false } }
+    },
+    "key_added": {
+      "type": "object",
+      "required": ["account", "payer", "models"],
+      "additionalProperties": false,
+      "properties": {
+        "account": { "$ref": "common.schema.json#/$defs/Account" },
+        "payer": { "const": "key" },
+        "models": { "$ref": "#/$defs/key_models" },
+        "models_error": { "const": "unsupported" }
+      }
+    },
+    "key_models": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/AccountModelOption" }
+    },
     "update_request": {
       "$ref": "envelope.schema.json#/$defs/request_base",
       "properties": {

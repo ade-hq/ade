@@ -1380,7 +1380,7 @@ pub enum SecretStoreState { Available, Locked, Unavailable { reason: String } }
 
 S1 defines the store; S6, S7, S10 and S12 put things in it:
 
-- API keys of endpoints and metered accounts the owner adds to ADE: the OpenAI-compatible speech endpoint (S6), and API-key accounts whose generated client configs carry `${VAR}` references filled at launch (S10).
+- API keys of endpoints and metered accounts the owner adds to ADE: the OpenAI-compatible speech endpoint (S6), and API keys of accounts 1.9, read by the core for the launch's helper.
 - Keys ADE makes for itself and must keep across restarts: the signing key of paired phone sessions and the LAN TLS private key (S7), and any persistent key S12 decides it needs.
 - Never: vendor client credentials (they stay in each client's own files or keyring, and ADE never reads them), the owner credential (memory only), anything outside a throwaway entry during tests.
 

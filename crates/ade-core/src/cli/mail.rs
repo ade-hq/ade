@@ -192,6 +192,7 @@ fn print(result: &Value, json_output: bool, inbox: bool) {
 /// Why a letter or a task waits for its agent, where its payer keeps it.
 pub(super) fn kept(said: &Value) -> Option<&'static str> {
     match said["kept"].as_str()? {
+        "key_sign_in" => Some("It waits in the queue. Do not send it again."),
         "asking" => {
             Some("It waits: adehq is asking who pays for the agent's work. Do not send it again.")
         }

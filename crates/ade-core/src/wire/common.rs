@@ -103,6 +103,7 @@ wire_enum!(ErrorCode {
     PairingCodeInvalid,
     NoAccount,
     AccountUnusable,
+    KeyUnusable,
     HomeNotADirectory,
     HomeTaken,
     ClientNotInstalled,

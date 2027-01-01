@@ -3765,6 +3765,266 @@
           }
         }
       }
+    },
+    {
+      "name": "link a vendor key",
+      "ref": "accounts.schema.json#/$defs/key_add_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_add",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "client": "claude_code",
+          "key": "fixture-only-add-value",
+          "label": "Fixture linked account"
+        }
+      }
+    },
+    {
+      "name": "linked account with vendor models",
+      "ref": "accounts.schema.json#/$defs/key_add_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "claude_code",
+            "label": "Fixture linked account",
+            "kind": "api_key",
+            "overage": "unknown",
+            "home": {
+              "path": "/fixture/ade/accounts/claude_code/019c0000-0000-7000-8000-000000000001",
+              "canonical_path": "/fixture/ade/accounts/claude_code/019c0000-0000-7000-8000-000000000001",
+              "location": "ade",
+              "origin": "created",
+              "state": "ok"
+            },
+            "is_default": false,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": null,
+            "projection": "ade",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z",
+            "key": {
+              "state": "stored",
+              "added_at": "2026-01-01T00:00:00.000Z",
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            },
+            "payer_ref": "b1c9"
+          },
+          "payer": "key",
+          "models": [
+            {
+              "id": "fixture-model",
+              "display_name": "Fixture model",
+              "output_micros_per_mtok": null,
+              "efforts": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "replace a linked vendor key",
+      "ref": "accounts.schema.json#/$defs/key_replace_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_replace",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "key": "fixture-only-replace-value"
+        }
+      }
+    },
+    {
+      "name": "replacement with the client catalogue unavailable",
+      "ref": "accounts.schema.json#/$defs/key_replace_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "codex",
+            "label": "Fixture linked account",
+            "kind": "api_key",
+            "overage": "unknown",
+            "home": {
+              "path": "/fixture/ade/accounts/codex/019c0000-0000-7000-8000-000000000001",
+              "canonical_path": "/fixture/ade/accounts/codex/019c0000-0000-7000-8000-000000000001",
+              "location": "ade",
+              "origin": "created",
+              "state": "ok"
+            },
+            "is_default": false,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": null,
+            "projection": "ade",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z",
+            "key": {
+              "state": "stored",
+              "added_at": "2026-01-01T00:00:00.000Z",
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            },
+            "payer_ref": "a2d8"
+          },
+          "payer": "key",
+          "models": [],
+          "models_error": "unsupported"
+        }
+      }
+    },
+    {
+      "name": "check the linked vendor key",
+      "ref": "accounts.schema.json#/$defs/key_check_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_check",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "valid key and current vendor models",
+      "ref": "accounts.schema.json#/$defs/key_check_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "key": {
+            "state": "stored",
+            "added_at": "2026-01-01T00:00:00.000Z",
+            "checked_at": "2026-01-01T00:00:00.000Z"
+          },
+          "payer": "key",
+          "models": [
+            {
+              "id": "fixture-model",
+              "display_name": "Fixture model",
+              "output_micros_per_mtok": null,
+              "efforts": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "retry key cleanup by the original submission ID",
+      "ref": "accounts.schema.json#/$defs/key_cleanup_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_cleanup",
+        "args": { "op_id": "019c0000-0000-7000-8000-000000000002" }
+      }
+    },
+    {
+      "name": "key cleanup succeeded",
+      "ref": "accounts.schema.json#/$defs/key_cleanup_response",
+      "message": { "t": "res", "id": 1, "ev": 1, "ok": true, "result": {} }
+    },
+    {
+      "name": "an unfinished add with a key to clean up",
+      "ref": "accounts.schema.json#/$defs/list_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "accounts": [],
+          "pending_key_adds": [
+            { "op_id": "019c0000-0000-7000-8000-000000000002", "vendor": "openai" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "remove the key from the linked account",
+      "ref": "accounts.schema.json#/$defs/key_remove_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_remove",
+        "op_id": "019c0000-0000-7000-8000-000000000002",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "name": "account after removing its key",
+      "ref": "accounts.schema.json#/$defs/key_remove_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "account": {
+            "id": "019c0000-0000-7000-8000-000000000001",
+            "client": "claude_code",
+            "label": "Fixture linked account",
+            "kind": "api_key",
+            "overage": "unknown",
+            "home": {
+              "path": "/fixture/ade/accounts/claude_code/019c0000-0000-7000-8000-000000000001",
+              "canonical_path": "/fixture/ade/accounts/claude_code/019c0000-0000-7000-8000-000000000001",
+              "location": "ade",
+              "origin": "created",
+              "state": "ok"
+            },
+            "is_default": false,
+            "sign_in": {
+              "state": "unknown",
+              "source": "none",
+              "method": null,
+              "identity": null,
+              "plan": null,
+              "expires_at": null,
+              "checked_at": null
+            },
+            "limits": null,
+            "projection": "ade",
+            "created_at": "2026-01-01T00:00:00.000Z",
+            "updated_at": "2026-01-01T00:00:00.000Z",
+            "key": {
+              "state": "missing",
+              "added_at": "2026-01-01T00:00:00.000Z",
+              "checked_at": "2026-01-01T00:00:00.000Z"
+            }
+          }
+        }
+      }
     }
   ]
 }

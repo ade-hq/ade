@@ -20,8 +20,8 @@ pub(crate) use carried_limit::{CarriedLimit, LeftLimit};
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
-    LOCAL_SETTINGS, Layer, forbids_bypass, forbids_full_access, launch_home, local_settings_root,
-    random_uuid, settings_layers, version_at_least,
+    LOCAL_SETTINGS, Layer, forbids_bypass, forbids_full_access, launch_home, linked_main_checkout,
+    local_settings_root, random_uuid, settings_layers, version_at_least,
 };
 pub use memory::PROJECT_FOLDERS;
 pub use usage::{Transcript, UsageRecord};
@@ -248,6 +248,26 @@ pub struct Generation {
     /// Only the latest own turn and any status line that arrived before its Stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vendor_quota_turn: Option<VendorQuotaTurn>,
+    /// This launch installed adehq's linked-key helper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) uses_owned_key: bool,
+    /// The committed key-store entry last handed to this client, never the key itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owned_key_slot: Option<Uuid>,
+    /// When this generation first got the currently recorded slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) owned_key_handed_at: Option<i64>,
+    /// The last unanswered Codex turn and slot for which this generation asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_codex_key_check: Option<(Uuid, Uuid)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_sign_in_refusal: Option<KeySignInRefusal>,
+    /// A proven turn of a manual retry ends the earlier refusal on the same account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) owned_key_succeeded: bool,
+    /// The managed mail turn that received the last linked-key refusal in this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) key_sign_in_mail_turn: Option<Uuid>,
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
@@ -437,6 +457,17 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeySignInRefusal {
+    pub(crate) account_id: String,
+    pub(crate) at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<Uuid>,
+    /// The client ID of a new prompt admitted after this failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_prompt: Option<String>,
+}
+
 impl Generation {
     /// The check of the project's plan stopped this generation at the end of a turn.
     pub(crate) fn stopped_by_plan(&self) -> bool {
@@ -451,6 +482,13 @@ impl Generation {
             vendor_prompt_at_stop: None,
             vendor_quota_confirmed_at: None,
             vendor_quota_turn: None,
+            uses_owned_key: false,
+            owned_key_slot: None,
+            owned_key_handed_at: None,
+            last_codex_key_check: None,
+            key_sign_in_refusal: None,
+            owned_key_succeeded: false,
+            key_sign_in_mail_turn: None,
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,

@@ -13,7 +13,7 @@ use ade_platform::{Environment, LaunchSpec};
 use serde_json::json;
 
 use crate::{
-    accounts::CODEX_OVERRIDES,
+    accounts::{CODEX_OVERRIDES, billing_route},
     claude::{Generation, LaunchAccount, LaunchPlan, LaunchRequest, LaunchedGeneration},
     homes::codex_hooks,
     supervisor::timestamp,
@@ -246,6 +246,29 @@ fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {
 }
 
 impl LaunchPlan {
+    pub(crate) fn install_codex_account_key_helper(&mut self, forwarder: &Path) -> io::Result<()> {
+        let [provider, settings] = billing_route::owned_codex_provider(forwarder)?;
+        billing_route::owned_key_environment(AccountClient::Codex, &mut self.spec.env);
+        self.insert_args(
+            0,
+            ["-c".into(), provider.into(), "-c".into(), settings.into()],
+            [
+                "-c",
+                "model_provider=\"adehq_key\"",
+                "-c",
+                "model_providers.adehq_key=<system key store>",
+            ],
+        );
+        self.recorded["env_names"] = json!(
+            self.spec
+                .env
+                .names()
+                .map(OsStr::to_string_lossy)
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
     /// Add `text` to the one `developer_instructions` of this launch: Codex reads the last value
     /// only, so the person's own, the answer language and the introduction share it, in this
     /// order. The record shows `shown` for the text and nothing of the person's. `Err`: theirs
