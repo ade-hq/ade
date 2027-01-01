@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     Manager, Result, Running, Session, Store, TerminalRecord,
-    brought_back::{answer_let_through, may_begin},
+    brought_back::{answer_let_through, keeps_letters, may_begin},
     ensure_open, expect_generation, terminal,
 };
 use crate::{
@@ -603,17 +603,18 @@ pub(super) fn tick(
     session: &Session,
     process: &Running,
 ) -> Option<Permission> {
-    let (noticed, others, stands) = {
+    let (noticed, others, admitted_prompt, stands) = {
         let runtime = process.managed.lock().expect("managed transport poisoned");
         let runtime = runtime.as_ref()?;
         (
             runtime.idle().then(|| runtime.noticed()),
             runtime.others_wait(),
+            runtime.has_admitted_prompt(),
             runtime.stands(),
         )
     };
     let held = process.writer.handover_held() || session.moving().is_some();
-    let looked = (!held && (noticed.is_some() || others))
+    let looked = (!held && (noticed.is_some() || others || admitted_prompt))
         .then(|| {
             let store = store.lock().expect("store poisoned");
             let adapter = store
@@ -632,18 +633,20 @@ pub(super) fn tick(
             } else {
                 mail
             };
-            Some((mail, keeps))
+            let keeps_admitted = admitted_prompt
+                && keeps_letters(service, &store, &session.id, process, &adapter).is_some();
+            Some((mail, keeps, keeps_admitted))
         })
         .flatten();
     // Without the record what others wrote waits for the next look.
-    let keeps = looked.is_none_or(|(_, keeps)| keeps);
-    let mail = looked.and_then(|(mail, _)| mail);
+    let (mail, keeps, keeps_admitted) = looked.unwrap_or((None, true, true));
     let mut runtime = process.managed.lock().expect("managed transport poisoned");
     let runtime = runtime.as_mut()?;
     if !held {
         // One that came since the look above waits for the next.
         let keeps = keeps && runtime.others_wait();
         runtime.keep_others(keeps);
+        runtime.keep_admitted_prompt(keeps_admitted);
     }
     if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");

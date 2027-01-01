@@ -2079,6 +2079,7 @@ impl Manager {
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.admitted_prompt = duty.is_none() && line.is_some();
         launch.plan.generation.continuation = Some(choice);
         let target = launch.row.generation;
         launch.recovery = Some(Admission {
@@ -2786,6 +2787,7 @@ impl Manager {
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
+        launch.admitted_prompt = duty.is_none() && line.is_some();
         launch.plan.generation.continuation = Some(choice);
         launch.recovery = Some(admission);
         launch.account_pick = Some(pick);
