@@ -119,7 +119,11 @@ export function CodexStartActions(props: {
         const { terminal } = await prepareOperation("agent.codex_task_setup", {
           start_id,
         }).attempt(client);
-        props.open?.terminal(terminal.project_id ?? project_id, terminal.id);
+        props.open?.terminal(
+          terminal.project_id ?? project_id,
+          terminal.id,
+          true,
+        );
       } else {
         await client.request("agent.codex_task_start_action", {
           start_id,
