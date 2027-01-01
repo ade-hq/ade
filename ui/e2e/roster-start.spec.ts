@@ -2947,3 +2947,199 @@ for (const width of [390, 1440]) {
     });
   });
 }
+
+for (const entry of ["roster", "palette"] as const) {
+  for (const payer of ["picked", "stale"] as const) {
+    test(`Waiting role Start from the ${entry} keeps the ${payer} account`, async ({
+      page,
+    }) => {
+      const role = roles[0]!;
+      const witness: typeof role = {
+        ...roles[1]!,
+        terminal_id: null,
+        state: "never_started",
+        control: {
+          ...roles[1]!.control!,
+          started_by: { kind: "owner" },
+          launch: null,
+        },
+      };
+      const accountA = includedAccount;
+      const accountB = {
+        ...accounts.find(({ id }) => id === nightAccount)!,
+        overage: "none" as const,
+      };
+      const emptyPlan = {
+        ...planned,
+        next: null,
+        reason: "no_eligible_option",
+      };
+      const nextPlan = {
+        ...planned,
+        next: { ...planned.next!, account_id: accountB.id },
+      };
+      const picked = payer === "picked";
+      await page.setViewportSize({ width: 1200, height: 960 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await addLateAnswers(page);
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [accountA, accountB],
+        roles: picked ? [role, witness] : [role],
+        terminals: [pm],
+        launches: ["started"],
+        planPreviews: picked
+          ? { [role.id]: emptyPlan, [witness.id]: emptyPlan }
+          : { [role.id]: planned },
+      });
+      await page.goto(`/?project=${teamId}&tab=agents`);
+
+      const words = ru.core.launchAccount;
+      const waiting = page.locator(
+        `.agent-row-waiting[data-role-key="${role.key}"]`,
+      );
+      const start = waiting.getByRole("button", {
+        name: startText.start(role.title),
+        exact: true,
+      });
+      if (picked) {
+        await answerWith(page, "account.resolve", {
+          account: accountB,
+          binding: {
+            client: accountB.client,
+            account_id: accountB.id,
+            resolved_by: "explicit",
+          },
+        } satisfies Result<"account.resolve">);
+        const account = waiting.getByRole("combobox", {
+          name: ru.wizard.core.pickAccount,
+          exact: true,
+        });
+        await account.click();
+        await page
+          .getByRole("option", { name: accountB.label, exact: true })
+          .click();
+        await expect(start).toBeEnabled();
+        await answerWith(page, "account.plan.preview", planned);
+        await updateAccount(page, { ...accountA, updated_at: ago(0) });
+        // The second row shows the refreshed plan while the first retains the pick.
+        await expect(
+          page.locator(`.agent-row-waiting[data-role-key="${witness.key}"]`),
+        ).toContainText(words.newByPlan(accountA.label));
+        await expect(account).toHaveText(accountB.label);
+      } else {
+        await expect(waiting).toContainText(words.newByPlan(accountA.label));
+        await holdAnswers(page, "account.plan.preview");
+        await answerWith(page, "account.plan.preview", nextPlan);
+        await updateAccount(page, { ...accountB, updated_at: ago(0) });
+        await answerIsLate(page);
+        await expect(waiting).toContainText(words.newByPlan(accountA.label));
+        // Keep the fixture's normal start path for a request with no expectation.
+        // A request pinned to A gets the core's conflict while the new preview is in flight.
+        await page.evaluate(
+          ({ from, to }) => {
+            const fixture = window as unknown as {
+              __TAURI_INTERNALS__: {
+                invoke: (command: string, payload: unknown) => Promise<unknown>;
+              };
+              ADE_CONTROL_REQUESTS: { op: string; args: unknown }[];
+              ADE_LATE_ANSWERS: { publish: (frame: object) => void };
+            };
+            const bridge = fixture.__TAURI_INTERNALS__;
+            const invoke = bridge.invoke.bind(bridge);
+            const decoder = new TextDecoder();
+            bridge.invoke = (command, payload) => {
+              if (command === "core_send") {
+                const frame = JSON.parse(
+                  decoder.decode((payload as Uint8Array).subarray(1)),
+                ) as {
+                  t: string;
+                  id: number;
+                  op?: string;
+                  args?: { expect_account_id?: string };
+                };
+                if (
+                  frame.t === "req" &&
+                  frame.op === "agent.start" &&
+                  frame.args?.expect_account_id === from
+                ) {
+                  fixture.ADE_CONTROL_REQUESTS.push({
+                    op: frame.op,
+                    args: frame.args,
+                  });
+                  fixture.ADE_LATE_ANSWERS.publish({
+                    t: "res",
+                    id: frame.id,
+                    ev: 1,
+                    ok: false,
+                    error: {
+                      code: "conflict",
+                      message: "The account changed since it was shown",
+                      retryable: true,
+                      admitted: false,
+                      details: {
+                        reason: "account_changed",
+                        expected_account_id: from,
+                        account_id: to,
+                      },
+                    },
+                  });
+                  return Promise.resolve(null);
+                }
+              }
+              return invoke(command, payload);
+            };
+          },
+          { from: accountA.id, to: accountB.id },
+        );
+      }
+
+      const requests = async () =>
+        (await controlRequests(page))
+          .filter(({ op }) => op === "agent.start")
+          .map(({ args }) => args);
+      expect(await requests()).toEqual([]);
+      await expect(start).toBeEnabled();
+      if (entry === "palette") {
+        await page.keyboard.press("Control+K");
+        const palette = page.getByRole("dialog", {
+          name: ru.shell.palette.title,
+        });
+        const label = ru.actions.labels.roleStart;
+        await palette.getByRole("combobox").fill(label);
+        const option = palette.getByRole("option", {
+          name: label,
+          exact: true,
+        });
+        await option.click();
+        await option.filter({ hasText: role.title }).click();
+      } else await start.click();
+
+      await expect.poll(requests).toHaveLength(1);
+      const [sent] = await requests();
+      expect(sent).toMatchObject({
+        role: { key: role.key },
+        ...(picked
+          ? { account_id: accountB.id, client_chosen: true }
+          : { expect_account_id: accountA.id }),
+      });
+      expect(sent).not.toHaveProperty(
+        picked ? "expect_account_id" : "account_id",
+      );
+      if (!picked) {
+        const item = page.locator(".roster-item").filter({ has: waiting });
+        await expect(item.getByRole("alert")).toContainText(
+          words.changed(accountA.label, accountB.label),
+        );
+        await releaseAnswers(page);
+        await expect(waiting).toContainText(words.newByPlan(accountB.label));
+        expect(await requests()).toHaveLength(1);
+      }
+    });
+  }
+}

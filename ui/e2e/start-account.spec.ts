@@ -13779,3 +13779,98 @@ test("@webkit ADE-1170 a threshold refusal opens project limit settings at 390",
   await expect(block.getByLabel(policy.percent)).toHaveValue("80");
   expect(await view.relaunches()).toHaveLength(1);
 });
+
+for (const choice of ["launch order", "picked account"] as const) {
+  test(`A single-agent start without a plan keeps the ${choice} shown in its form`, async ({
+    page,
+  }) => {
+    const defaultAccount = { ...legacyIncluded, is_default: true };
+    const nextAccount = {
+      ...planned,
+      is_default: false,
+      overage: "none" as const,
+    };
+    const byDefault = choice === "launch order";
+    const text = ru.terminal.single;
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      1024,
+      {
+        project: { ...teamProject, agent_mode: "single" },
+        previews: byPlan,
+        unplanned: true,
+        resolves: true,
+        control: true,
+        roles: [],
+        terminal: terminals[1]!,
+        accounts: [defaultAccount, nextAccount],
+        ...(byDefault
+          ? { refusals: [accountChanged(defaultAccount, nextAccount)] }
+          : {}),
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    await page.getByRole("button", { name: text.open, exact: true }).click();
+    const form = page.locator(".single-agent-start");
+    await form
+      .getByRole("combobox", { name: text.client, exact: true })
+      .click();
+    await page.getByRole("option", { name: "Codex", exact: true }).click();
+    const account = form.getByRole("combobox", {
+      name: text.account,
+      exact: true,
+    });
+    const start = form.locator('button[type="submit"]');
+    const shownDefault = text.launchOrderAccount(defaultAccount.label);
+    await expect(account).toHaveText(shownDefault);
+
+    if (byDefault) {
+      // The default has changed in the fixture before Start. Keep the lookup of
+      // the new default in flight, so the form still shows the old one.
+      await holdAnswers(page, "account.resolve");
+      await answerWith(
+        page,
+        "account.resolve",
+        resolvedLaunch({ ...nextAccount, is_default: true }, "client_default"),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await answerIsLate(page);
+      await expect(account).toHaveText(shownDefault);
+    } else {
+      await account.click();
+      await page
+        .getByRole("option", { name: nextAccount.label, exact: true })
+        .click();
+      await expect(account).toHaveText(nextAccount.label);
+    }
+
+    expect(await view.changed()).toEqual([]);
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    const [sent] = await view.changes();
+    expect(sent?.args).toMatchObject({
+      project_id: teamProject.id,
+      role: { key: "agent" },
+      client: "codex",
+      ...(byDefault
+        ? { expect_account_id: defaultAccount.id }
+        : { account_id: nextAccount.id }),
+    });
+    expect(sent?.args).not.toHaveProperty(
+      byDefault ? "account_id" : "expect_account_id",
+    );
+    if (byDefault) {
+      await expect(page.getByRole("alert")).toContainText(
+        view.words.changed(defaultAccount.label, nextAccount.label),
+      );
+      await releaseAnswers(page);
+      await expect(account).toHaveText(
+        text.launchOrderAccount(nextAccount.label),
+      );
+      expect(await view.changed()).toEqual(["agent.start"]);
+    }
+  });
+}
