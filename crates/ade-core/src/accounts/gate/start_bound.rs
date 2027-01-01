@@ -40,8 +40,9 @@ pub(crate) struct Held {
 }
 
 /// The window at the start bound and below the vendor's stop, by the stored reading: of several
-/// the one that resets last, an undated one before a dated. `Room` decides with the proof of this very moment that the vendor charges no extra, and the
-/// bound on the record is the one it decided by.
+/// the one that resets last, an undated one before a dated. `Room` decides with the proof of this
+/// very moment that the vendor charges no extra, and the bound on the record is the one it decided
+/// by.
 pub(crate) fn held(service: &Service, row: &AccountRecord, at: i64) -> Option<Held> {
     held_under(&service.accounts.limits, row, at)
 }
