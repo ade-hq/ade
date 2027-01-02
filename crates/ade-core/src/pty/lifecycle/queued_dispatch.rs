@@ -898,9 +898,9 @@ impl Manager {
                         service,
                         &store,
                         entry,
-                        &current,
-                        &launch.role,
+                        (&current, &launch.role),
                         &binding,
+                        &told.standing,
                     )?;
                 }
             }
@@ -1513,9 +1513,9 @@ impl Manager {
         service: &Service,
         store: &Store,
         entry: &QueuedDispatch,
-        row: &TerminalRecord,
-        role: &crate::wire::agents::AdapterRole,
-        binding: &crate::wire::agents::AdapterSession,
+        (row, role): (&TerminalRecord, &AdapterRole),
+        binding: &AdapterSession,
+        settles: &Cell<bool>,
     ) -> Result<()> {
         let idle = self
             .dispatch_idle_with_refusal(
@@ -1542,6 +1542,17 @@ impl Manager {
             .writer
             .stop_for_dispatch(idle.position, idle.last_write)
         {
+            // No stop is under way while this try holds the lifecycle lock, and the core's own
+            // shutdown is told apart. A seal over a process that still runs, with no end begun, is
+            // what a failed write left: no later look finds that input open again.
+            if process.writer.is_stopped()
+                && !process.writer.unsettled()
+                && !process.end_started.load(Ordering::Acquire)
+                && self.check_stopping().is_ok()
+                && matches!(process.tree.try_wait(), Ok(None))
+            {
+                return Err(standing(service, "dispatch_queue.changed.sealed", settles));
+            }
             return Err(stale(service, "dispatch_queue.changed.fence_input"));
         }
         Ok(())
@@ -1575,9 +1586,10 @@ fn name_changed(service: &Service, place: &'static str) {
 
 /// Whether the end of this generation is reserved. The gate marks the end before it gives up the
 /// store lock. Every other stop seals the input and marks the end only once the processes are
-/// closed, and holds the tab's lifecycle lock all that time. A sealed input with that lock free is
-/// what a failed write left, and nobody has begun its end. Nor does anybody end an agent whose
-/// input did not settle. Never called by a holder of the lifecycle lock, and it does not wait.
+/// closed, and holds the tab's lifecycle lock all that time, but for the core's own shutdown. A
+/// sealed input with that lock free has no end begun: a failed write left it, or the terminal has
+/// closed and the monitor has yet to end it. Input that did not settle seals it too, and no end is
+/// begun for it either. Never called by a holder of the lifecycle lock, and it does not wait.
 fn end_reserved(session: &Session, generation: u64) -> bool {
     session.running().is_some_and(|process| {
         process.generation == generation
