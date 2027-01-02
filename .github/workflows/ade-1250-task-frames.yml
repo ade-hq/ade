@@ -1,0 +1,41 @@
+name: ADE-1250 task frames
+on:
+  push:
+    branches: [real/ade-1250-task-frames]
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the exact product parent and the two capture files
+        run: |
+          test "$(git rev-parse HEAD^)" = "a565bbf503edfb6786e3fc90653bef9968856c4d"
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude)ui/e2e/ade-1250-task-frames.spec.ts' ':(exclude).github/workflows/ade-1250-task-frames.yml'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run types
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
+      - name: Capture the Russian task page in WebKit
+        run: node node_modules/@playwright/test/cli.js test ui/e2e/ade-1250-task-frames.spec.ts --project=webkit --config=ui/playwright.config.ts
+      - name: Check the number of frames
+        run: test "$(find artifacts/browser -name 'a565bbf50-ru-*.png' | wc -l)" -eq 9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1250-a565bbf50-ru-webkit
+          path: artifacts/browser/
+          if-no-files-found: warn
+          retention-days: 7
