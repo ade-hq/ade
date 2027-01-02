@@ -109,6 +109,35 @@ function page(source) {
   );
 }
 
+// ownerRequest adds an op_id, which core.status forbids. Reuse the same
+// connection as the phone harness, and leave the single account write intact.
+function readyCheck() {
+  const core = read("ui/e2e-phone/core.mjs");
+  const connect = core.slice(point(core, "async function withOwner("));
+  return String.raw`node --input-type=module - "$root/port.json" <<'READY'
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { setTimeout as wait } from "node:timers/promises";
+${connect}
+const owner = JSON.parse(readFileSync(process.argv[2], "utf8"));
+await withOwner(owner, "http://127.0.0.1", async (request) => {
+  const deadline = Date.now() + 60_000;
+  let backoff = 25;
+  for (;;) {
+    const { core } = await request("core.status", {});
+    const remaining = deadline - Date.now();
+    if (core.state === "ready" && remaining > 0) break;
+    if (core.state !== "starting" || remaining <= 0)
+      throw new Error("Core not ready for account setup: " + core.state);
+    await wait(Math.min(remaining, backoff));
+    backoff = Math.min(backoff * 2, 500);
+  }
+}, ["accounts"]);
+console.log("ADE-1206 core ready before account setup");
+READY
+`;
+}
+
 function harness(source, pagePath) {
   const guard = 'bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh"';
   const start = point(source, guard);
@@ -126,7 +155,11 @@ function harness(source, pagePath) {
     source,
     "# The LAN run: the window's part",
     "# ADE-459: real key presses",
-    account + "\nADE_E2E_SCRIPT=" + JSON.stringify(pagePath) + "\n\n",
+    readyCheck() +
+      account +
+      "\nADE_E2E_SCRIPT=" +
+      JSON.stringify(pagePath) +
+      "\n\n",
   );
   const end = point(source, "# ADE-114: «Новый проект» on the real core");
   return (

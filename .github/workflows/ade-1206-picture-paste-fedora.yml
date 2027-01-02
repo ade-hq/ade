@@ -23,16 +23,16 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Confirm the product tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = 6bf3c1241c0101287eaed29a8d21ff0eab77f770
-          test "$(git rev-parse HEAD~2)" = 1d251b206b4c21dd9dbc12a542f9891c36312d25
-          test "$(git rev-parse HEAD~3)" = fa37162017ee748604216d8683915c38230c24d4
-          git diff --exit-code HEAD~3 HEAD -- . ':!.github/workflows/ade-1206-picture-paste-fedora.yml' ':!scripts/ci/picture-paste-fedora.mjs'
-          git diff --exit-code HEAD~2 HEAD -- scripts/ci/picture-paste-fedora.mjs
+          test "$(git rev-parse HEAD^)" = 5e32a19fcd7e42e11946b0634e4909cde3d7b8e3
+          test "$(git rev-parse HEAD~2)" = 6bf3c1241c0101287eaed29a8d21ff0eab77f770
+          test "$(git rev-parse HEAD~3)" = 1d251b206b4c21dd9dbc12a542f9891c36312d25
+          test "$(git rev-parse HEAD~4)" = fa37162017ee748604216d8683915c38230c24d4
+          git diff --exit-code HEAD~4 HEAD -- . ':!.github/workflows/ade-1206-picture-paste-fedora.yml' ':!scripts/ci/picture-paste-fedora.mjs'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
