@@ -599,7 +599,7 @@ impl Running {
         Ok(())
     }
 
-    /// The dispatch decision and OpenCode's one-shot timestamp for the launch display.
+    /// The dispatch decision and OpenCode's acceptance time for the launch display.
     fn first_message_delivery(&self) -> (Option<bool>, Option<i64>) {
         if let Some(runtime) = self
             .managed
@@ -1611,6 +1611,21 @@ impl Manager {
         #[cfg(test)]
         tests_hook::passes("between the writes of a report", &report.terminal_id);
         if state != before {
+            let copy_proved = copied
+                && !state.ownership_delivery_unconfirmed()
+                && matches!(
+                    process
+                        .ownership_dialog
+                        .lock()
+                        .expect("ownership dialog poisoned")
+                        .delivery,
+                    claude_ownership::Delivery::Exact(_)
+                );
+            if copy_proved {
+                // A refused settlement must leave the previous binding available
+                // for the report retry. The exact transcript already proves delivery.
+                process.settle_dispatch(service, store, &report.terminal_id, true, at)?;
+            }
             store.save_claude(&report.terminal_id, &state)?;
             if before.key_sign_in_refusal.as_ref().map(|reason| reason.at)
                 != state.key_sign_in_refusal.as_ref().map(|reason| reason.at)
@@ -1622,8 +1637,7 @@ impl Manager {
                     .ownership_dialog
                     .lock()
                     .expect("ownership dialog poisoned");
-                if matches!(ownership.delivery, claude_ownership::Delivery::Exact(_))
-                    && !state.ownership_delivery_unconfirmed()
+                if copy_proved
                     && let Some(launch) =
                         process.launch.lock().expect("PTY launch poisoned").as_mut()
                 {

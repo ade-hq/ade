@@ -19,7 +19,8 @@ const LIST_LIMIT: u64 = 100;
 
 // A launch holds the notice before any reader has had it. An idle wait can
 // take the returned notice in the very same generation, with deliveries = 1.
-const LAUNCH_NOTICE: &str = "m.kind = 'notice' AND m.state = 'delivered' AND m.deliveries = 0
+pub(super) const LAUNCH_NOTICE: &str =
+    "m.kind = 'notice' AND m.state = 'delivered' AND m.deliveries = 0
     AND json_extract(m.notice, '$.event') = 'dispatched'
     AND EXISTS (SELECT 1 FROM task_dispatch_queue q JOIN generations g ON g.op_id = q.launch_op_id
         WHERE q.state = 'admitted' AND q.assignment_id = json_extract(m.notice, '$.assignment_id')
@@ -483,17 +484,24 @@ impl Store {
         taken: bool,
         at: Millis,
     ) -> Result<bool, StoreError> {
+        let generation = integer(generation)?;
+        if !taken {
+            let transaction = self.connection.transaction()?;
+            let Some(id) = launch_notice_id(&transaction, terminal, generation)? else {
+                return Ok(false);
+            };
+            release(&transaction, &[id], at)?;
+            transaction.commit()?;
+            return Ok(true);
+        }
         let changed = self.connection.execute(
             &format!(
-                "UPDATE messages AS m SET
-                     state = iif(?3, 'acked', 'queued'), acked_at = iif(?3, ?4, NULL),
-                     deliveries = iif(?3, 1, 0), delivered_at = iif(?3, ?4, NULL),
-                     delivered_terminal_id = iif(?3, delivered_terminal_id, NULL),
-                     delivered_generation = iif(?3, delivered_generation, NULL)
+                "UPDATE messages AS m SET state = 'acked', acked_at = ?3,
+                     deliveries = 1, delivered_at = ?3
                  WHERE m.delivered_terminal_id = ?1 AND m.delivered_generation = ?2
                    AND ({LAUNCH_NOTICE})"
             ),
-            params![terminal, integer(generation)?, taken, at],
+            params![terminal, generation, at],
         )?;
         Ok(changed != 0)
     }
@@ -776,11 +784,23 @@ pub(super) fn release(
         if used_up {
             fail(connection, id, TaskMailDeliveryFailed::NotAcknowledged, at)?;
         } else {
+            // Only a launch reservation follows its assignment. A real reader's
+            // delivery, even of the same notice, keeps its mailbox on release.
             connection.execute(
-                "UPDATE messages SET state = 'queued', delivered_at = NULL,
-                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
-                     deliveries = max(0, deliveries - (kind = 'notice'))
-                 WHERE id = ?1 AND state = 'delivered'",
+                &format!(
+                    "WITH destination AS (
+                         SELECT m.id, iif(a.id IS NULL, m.to_role_id, a.role_id) AS role_id,
+                                iif(a.id IS NULL, m.to_session, a.session) AS session
+                         FROM messages m LEFT JOIN task_assignments a
+                           ON a.id = json_extract(m.notice, '$.assignment_id') AND ({LAUNCH_NOTICE})
+                         WHERE m.id = ?1 AND m.state = 'delivered'
+                     )
+                     UPDATE messages AS m SET state = 'queued', delivered_at = NULL,
+                         delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
+                         to_role_id = d.role_id, to_session = d.session,
+                         deliveries = max(0, deliveries - (kind = 'notice'))
+                     FROM destination d WHERE m.id = d.id"
+                ),
                 [id],
             )?;
         }

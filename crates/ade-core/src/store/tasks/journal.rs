@@ -498,14 +498,17 @@ pub(in crate::store) fn move_mail(
     let (role, session) = holder_columns(Some(&args.to));
     let ids = args.task_ids.as_ref().map(to_json).transpose()?;
     connection.execute(
-                    "UPDATE messages SET to_role_id = ?4, to_session = ?5, state = 'queued',
-                         delivered_at = NULL, delivered_terminal_id = NULL, delivered_generation = NULL
-                     WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
-                       AND state IN ('queued','delivered')
-                       AND json_extract(notice, '$.event') IS NOT 'strictness_changed'
-                       AND (?6 IS NULL OR task_id IN (SELECT value FROM json_each(?6)))",
-                    params![args.project_id, from_role, from_session, role, session, ids],
-                )?;
+        &format!(
+            "UPDATE messages AS m SET to_role_id = ?4, to_session = ?5, state = 'queued',
+                 delivered_at = NULL, delivered_terminal_id = NULL, delivered_generation = NULL
+             WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
+               AND state IN ('queued','delivered') AND NOT ({})
+               AND json_extract(notice, '$.event') IS NOT 'strictness_changed'
+               AND (?6 IS NULL OR task_id IN (SELECT value FROM json_each(?6)))",
+            super::mail::LAUNCH_NOTICE
+        ),
+        params![args.project_id, from_role, from_session, role, session, ids],
+    )?;
     // The open questions of the workers under these tasks go along when they were read, too: the
     // new holder is the one who was asked now, and nobody has told it of them (tasks.md 3.6).
     connection.execute(

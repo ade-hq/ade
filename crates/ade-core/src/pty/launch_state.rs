@@ -116,7 +116,9 @@ impl Launch {
             return Some(false);
         }
         match Self::evidence(report)? {
-            "SessionStart" => None,
+            // A Codex completion can belong to a turn before this binding.
+            // Only a later, verified rollout start proves this brief.
+            "SessionStart" | "agent-turn-complete" => None,
             _ => Some(true),
         }
     }

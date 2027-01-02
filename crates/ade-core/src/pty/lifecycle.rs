@@ -1242,9 +1242,7 @@ impl Manager {
                     );
                 }
                 crate::tasks::publish(service, &store, since);
-                if run.is_some() {
-                    crate::tasks::mail::flush(service, &store);
-                }
+                crate::tasks::mail::flush(service, &store);
                 self.publish_updated(service, &store, row)?;
                 if let Some(receipt) = receipt {
                     publish_receipt(service, &store, receipt)?;
@@ -2275,11 +2273,9 @@ impl Manager {
             }
         }
         crate::tasks::publish(service, &store, since);
+        crate::tasks::mail::flush(service, &store);
         for task in service.warnings.ended(&row.id, process.generation) {
             crate::tasks::ended::show(service, &store, &task);
-        }
-        if run.is_some() {
-            crate::tasks::mail::flush(service, &store);
         }
         service.attachments.ended(service, &row.id, generation.n);
         self.remember(session, &generation, process);
