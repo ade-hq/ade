@@ -1,5 +1,5 @@
 //! Types and the answer reader that every managed serving adapter shares (local-engines.md 5).
-//! The names are those of the Strata bridge; Strata moves to them in 27-A.
+//! The names are those of the Strata bridge, which uses them from 27-A (local-engines.md 5.2).
 
 use std::time::Duration;
 
