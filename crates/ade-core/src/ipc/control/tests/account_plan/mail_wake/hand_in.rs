@@ -704,6 +704,208 @@ async fn opencode_takes_the_queued_brief_once_and_leaves_no_copy_after_exit() {
     assert!(messages.iter().all(|letter| letter.id != id));
 }
 
+/// The server is ready to answer the second launch, but the watcher has not
+/// yet seen its answer. Keep the reply back until the chosen writer is fenced.
+struct HeldPrompt {
+    server: Arc<Server>,
+}
+
+impl Drop for HeldPrompt {
+    fn drop(&mut self) {
+        self.server.0.lock().unwrap().holds = false;
+    }
+}
+
+async fn held_brief() -> (HandedIn, HeldPrompt, String) {
+    let mut at = HandedIn::worker().await;
+    at.lead.server.turn(false, "succeeded");
+    at.lead.stops().await;
+    let prompt = HeldPrompt {
+        server: at.lead.server.clone(),
+    };
+    prompt.server.0.lock().unwrap().holds = true;
+    let given = at.dispatches_again().await;
+    assert!(given["queued_dispatch"].is_object(), "{given}");
+    started_again(&mut at.lead, &at.task).await;
+    let lead = &at.lead;
+    // The event stream can show the turn before the HTTP answer comes back.
+    lead.server.turn(true, "started");
+    let shared = lead.core.service().store_handle().unwrap();
+    wait("the resumed session before the server answers", || {
+        let state = shared
+            .lock()
+            .unwrap()
+            .claude_generation(&lead.terminal, 2)
+            .unwrap()?;
+        (state.binding.session.resumable && state.binding.state == AdapterState::Running)
+            .then_some(())
+    })
+    .await;
+    let id: String = lead
+        .core
+        .db()
+        .query_row(
+            "SELECT id FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+         AND json_extract(notice, '$.event') = 'dispatched'
+         AND delivered_terminal_id = ?3 AND delivered_generation = 2
+         AND state = 'delivered' AND deliveries = 0",
+            params![at.task.as_str(), lead.role, lead.terminal],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(lead.server.0.lock().unwrap().messages, 1);
+    (at, prompt, id)
+}
+
+/// The writer holds the lifecycle fence. Let the real HTTP reply reach the
+/// monitor, then hold SQLite's write lock across the first settlement attempt.
+async fn refuse_settlement(lead: &Lead, prompt: HeldPrompt) -> Connection {
+    drop(prompt);
+    wait("the server took the second brief", || {
+        (lead.server.0.lock().unwrap().messages == 2).then_some(())
+    })
+    .await;
+    // The server counts the request just before writing its reply. Give the
+    // monitor its normal observation interval while the writer stays parked.
+    tokio::time::sleep(LOOKS).await;
+    let held = lead.core.db();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    held
+}
+
+async fn check_retry_and_next_start(lead: &mut Lead, id: &str) {
+    use crate::wire::tasks::TaskMailDeliveryState;
+    let watch = json!([{"terminal_id":lead.terminal,"generation":2}]);
+    let ended = lead
+        .owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":watch, "until":["ended"], "wait_ms":5000
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    let shared = lead.core.service().store_handle().unwrap();
+    let read = || shared.lock().unwrap().mail(id).unwrap().unwrap();
+    let after = read();
+    lead.server.0.lock().unwrap().runs = false;
+    let next = lead
+        .owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":lead.role, "expect_generation":2, "session":"resume"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&next)["terminal"]["generation"], 3);
+    wait("the third server", || {
+        (lead.server.0.lock().unwrap().servers.len() == 3).then_some(())
+    })
+    .await;
+    tokio::time::sleep(LOOKS).await;
+    assert_eq!(after.delivery.state, TaskMailDeliveryState::Acked);
+    assert_eq!(after.delivery.deliveries, 1);
+    assert_eq!(read().delivery.state, TaskMailDeliveryState::Acked);
+    assert_eq!(read().delivery.deliveries, 1);
+    assert_eq!(lead.server.0.lock().unwrap().messages, 2);
+    let mail = shared.lock().unwrap().role_queued_mail(&lead.role).unwrap();
+    assert!(mail.iter().all(|row| row.id != id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_retries_a_busy_settlement_on_the_adapter_tick() {
+    if !starts() {
+        return;
+    }
+    let (mut at, prompt, id) = held_brief().await;
+    let lead = &mut at.lead;
+    let (parked, waiting) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    lead.core
+        .service()
+        .pty
+        .pause_before_adapter_store(&lead.terminal, move || {
+            if parked.send(()).is_ok() {
+                let _ = release.recv_timeout(BOUND);
+            }
+        });
+    waiting.recv_timeout(BOUND).unwrap();
+    let held = refuse_settlement(lead, prompt).await;
+    let since = lead.core.trace.0.lock().unwrap().len();
+    resume.send(()).unwrap();
+    wait("the adapter write refused by the held store", || {
+        lead.core.trace.0.lock().unwrap()[since..]
+            .iter()
+            .any(|event| event.stage == Stage::Core("adapter.update_failed"))
+            .then_some(())
+    })
+    .await;
+    held.execute_batch("ROLLBACK;").unwrap();
+    let answer = lead
+        .owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":lead.terminal,"generation":2}],
+                "until":["brief_running"], "wait_ms":4000
+            }),
+        )
+        .await;
+    let launch = &ok(&answer)["tabs"][0]["launch"];
+    let mut args = stop(&lead.started);
+    args["expect_generation"] = json!(2);
+    ok(&lead
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await);
+    check_retry_and_next_start(lead, &id).await;
+    assert_eq!(launch["evidence"], "accepted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_retries_a_busy_settlement_when_writing_the_end() {
+    use crate::pty::tests_hook;
+    if !starts() {
+        return;
+    }
+    let (mut at, prompt, id) = held_brief().await;
+    let lead = &mut at.lead;
+    struct OpenOnDrop(Arc<tests_hook::Gate>);
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+    let ending = OpenOnDrop(tests_hook::park_at(
+        "after stopping before end write",
+        &lead.terminal,
+    ));
+    let retry = OpenOnDrop(tests_hook::park_at(
+        "before monitor retries end",
+        &lead.terminal,
+    ));
+    let mut owner = lead.core.owner().await;
+    let mut args = stop(&lead.started);
+    args["expect_generation"] = json!(2);
+    let stopped =
+        tokio::spawn(async move { owner.mutation("agent.stop", args, Uuid::now_v7()).await });
+    assert!(
+        ending.0.parks_within(BOUND),
+        "the stop holds the lifecycle fence"
+    );
+    let held = refuse_settlement(lead, prompt).await;
+    drop(ending);
+    let refused = retry.0.parks_within(BOUND);
+    held.execute_batch("ROLLBACK;").unwrap();
+    drop(retry);
+    assert!(refused, "the end was retained for the monitor");
+    let _ = stopped.await.unwrap();
+    check_retry_and_next_start(lead, &id).await;
+}
+
 /// The queued dispatch is admitted, after the owner's yes where it asks for one, and the worker
 /// runs again in its session.
 async fn started_again(lead: &mut Lead, task: &Value) {
