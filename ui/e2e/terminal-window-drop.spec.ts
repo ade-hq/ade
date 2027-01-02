@@ -10,6 +10,7 @@ import type {
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   epoch,
+  leadRole,
   roles,
   teamId,
   teamProject,
@@ -49,6 +50,7 @@ type Setup = FixtureBuild & {
   phone: boolean;
   project: typeof teamProject;
   terminal: (typeof terminals)[number];
+  second?: (typeof terminals)[number];
   roles: typeof roles;
   tasks: Common_TaskDetail[];
   epoch: string;
@@ -67,6 +69,7 @@ function bridge(setup: Setup) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   let terminal = setup.terminal;
+  const listed = () => (setup.second ? [terminal, setup.second] : [terminal]);
   const screen = enc.encode("\x1b[?2004hCodex fixture\r\n");
   const requests: Put[] = [];
   const moves: Common_task_update_args[] = [];
@@ -344,7 +347,7 @@ function bridge(setup: Setup) {
                 core: status,
                 projects: [setup.project],
                 roles: setup.roles,
-                terminals: [terminal],
+                terminals: listed(),
                 operations: [],
                 worktrees: [],
                 accounts: [],
@@ -354,7 +357,7 @@ function bridge(setup: Setup) {
           case "events.unsubscribe":
             return reply(id, {});
           case "terminal.list":
-            return reply(id, { terminals: [terminal] });
+            return reply(id, { terminals: listed() });
           case "role.list":
             return reply(id, { roles: setup.roles });
           case "worktree.list":
@@ -375,14 +378,18 @@ function bridge(setup: Setup) {
           case "task.update":
             return moved(id, frame.args as Common_task_update_args);
           case "terminal.attach": {
+            const attached = listed().find(
+              (tab) => tab.id === frame.args.terminal_id,
+            );
+            if (!attached) return refuse(id, "not_found");
             ++stream;
             reply(id, {
               stream,
               mode: "control",
               mode_used: "snapshot",
-              generation: terminal.generation,
-              state: terminal.state,
-              size: terminal.size,
+              generation: attached.generation,
+              state: attached.state,
+              size: attached.size,
               output_epoch: setup.epoch,
               seq_head: screen.length,
             });
@@ -393,8 +400,8 @@ function bridge(setup: Setup) {
               data: {
                 snap: 1,
                 seq: screen.length,
-                generation: terminal.generation,
-                ...terminal.size,
+                generation: attached.generation,
+                ...attached.size,
                 encoding: "vt-replay-1",
                 bytes: screen.length,
               },
@@ -440,6 +447,8 @@ const copy = {
       "Attachment added to the input line. Send your message to the agent",
     retry: "Try again",
     cancel: "Remove attachment",
+    otherTab:
+      "Another agent's tab still has an attachment. Insert or remove it there, then try again.",
   },
   ru: {
     prompt: "Отпустите, чтобы прикрепить",
@@ -449,6 +458,8 @@ const copy = {
     inserted: "Вложение добавлено в строку ввода. Отправьте сообщение агенту",
     retry: "Повторить",
     cancel: "Убрать вложение",
+    otherTab:
+      "Во вкладке другого агента осталось вложение. Вставьте или уберите его там, потом повторите.",
   },
 } as const;
 type Language = keyof typeof copy;
@@ -456,6 +467,7 @@ type Language = keyof typeof copy;
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAAEklEQVR4nGN4LuMvfzTCyPMqABMiA98JNQ7jAAAAAElFTkSuQmCC";
 const photo: Dropped = { name: "photo.png", data: png };
+const secondId = "01a254bc-f780-7002-8002-5eed00000005";
 const notes: Dropped = { name: "notes.txt", data: btoa("notes for the agent") };
 const at = "2026-12-15T10:00:00.000Z";
 
@@ -513,14 +525,17 @@ function task(
 async function open(
   page: Page,
   language: Language,
-  mode: "codex" | "shell" | "phone" | "claude_code" = "codex",
+  mode: "codex" | "shell" | "phone" | "claude_code" | "two-tabs" = "codex",
 ) {
   const base = terminals[0]!;
   const shell = mode === "shell";
   const phone = mode === "phone";
+  const twoTabs = mode === "two-tabs";
   const client = mode === "claude_code" ? "claude_code" : "codex";
   await page.setViewportSize(
-    phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    phone || twoTabs
+      ? { width: 390, height: 844 }
+      : { width: 1440, height: 900 },
   );
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
@@ -550,11 +565,23 @@ async function open(
             session: { ...base.agent!.session, client },
           },
     },
+    second: twoTabs
+      ? {
+          ...base,
+          id: secondId,
+          title: "Лид",
+          title_user: "Лид",
+          position: 1,
+          agent: { ...base.agent!, role_id: leadRole, state: "waiting_input" },
+        }
+      : undefined,
     roles: shell
       ? roles.filter((role) => role.terminal_id !== base.id)
-      : roles.map((role) =>
-          role.terminal_id === base.id ? { ...role, client } : role,
-        ),
+      : roles.map((role) => {
+          if (twoTabs && role.id === leadRole)
+            return { ...role, terminal_id: secondId, state: "waiting_input" };
+          return role.terminal_id === base.id ? { ...role, client } : role;
+        }),
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
   await expect(
@@ -1025,6 +1052,72 @@ test(
     expect(await requests(page)).toEqual([]);
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("gone.txt");
+  },
+);
+
+test(
+  "a picture pasted in another tab explains the refusal and attaches after the old row is removed",
+  {
+    annotation: [
+      pasteEngines,
+      {
+        type: "why-languages",
+        description: "The refusal has its own wording in both languages",
+      },
+    ],
+  },
+  async ({ page, context }, info) => {
+    for (const language of ["ru", "en"] as const) {
+      const current = language === "ru" ? page : await context.newPage();
+      await open(current, language, "two-tabs");
+      const words = copy[language];
+      const notice = current
+        .locator(".owner-attachments")
+        .getByText(words.otherTab, { exact: true });
+      const selectTab = async (id: string) => {
+        const tab = current.locator(`.terminal-tabs [data-terminal="${id}"]`);
+        await tab.click();
+        await expect(tab).toHaveAttribute("aria-selected", "true");
+        await expect(
+          current.locator(".project-terminals .terminal-screen"),
+        ).toHaveAttribute("data-attachment", "attached");
+      };
+      const firstId = terminals[0]!.id;
+      await selectTab(firstId);
+      await drop(current, await middle(current, terminalHalf), [
+        { name: "gone.txt", refused: "unreadable" },
+      ]);
+      await expect(rows(current)).toContainText(words.unreadable);
+
+      await selectTab(secondId);
+      await expect(rows(current)).toHaveCount(0);
+      await expect(current.locator(".terminal-attach-file")).toBeDisabled();
+      await pastePicture(current);
+      await expect(notice).toBeVisible();
+      expect(await requests(current)).toEqual([]);
+      expect(await typed(current)).toEqual([]);
+      if (language === "ru") {
+        await current.evaluate(() => document.fonts.ready);
+        await shot(current, {
+          path: info.outputPath("ru-paste-other-tab-390.png"),
+          animations: "disabled",
+        });
+      }
+
+      await selectTab(firstId);
+      await expect(notice).toHaveCount(0);
+      await expect(rows(current)).toContainText("gone.txt");
+      await rows(current).getByRole("button", { name: words.cancel }).click();
+      await expect(rows(current)).toHaveCount(0);
+      await selectTab(secondId);
+      await expect(current.locator(".terminal-attach-file")).toBeEnabled();
+      await expect(notice).toHaveCount(0);
+      await pastePicture(current);
+      await expectPicture(current, language);
+      expect((await requests(current))[0]).toMatchObject({
+        terminal_id: secondId,
+      });
+    }
   },
 );
 

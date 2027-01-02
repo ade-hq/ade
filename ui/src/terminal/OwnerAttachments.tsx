@@ -233,8 +233,18 @@ export function OwnerAttachments(props: {
     };
   };
 
+  const hasRows = (
+    selection: Selection | undefined,
+    readRow: (item: Row) => RowState,
+  ) => selection?.rows.some((item) => !readRow(item).removed);
+
   const notice = () => {
     const message = panel.view().feedback;
+    if (
+      message?.notice === "otherTab" &&
+      !hasRows(panel.view().selection, (item) => item.view())
+    )
+      return;
     return message && sameTarget(message.target, target())
       ? message.notice
       : undefined;
@@ -275,7 +285,7 @@ export function OwnerAttachments(props: {
       props.insert &&
       target() &&
       !busy(state) &&
-      !state.selection?.rows.some((item) => !readRow(item).removed),
+      !hasRows(state.selection, readRow),
     );
 
   const cancel = (upload: Upload, index?: number) =>
@@ -424,8 +434,18 @@ export function OwnerAttachments(props: {
     const current = target();
     const client = permitted();
     if (!current || !client || !props.insert) return false;
-    // A busy panel owns the paste too. Its existing rows explain the refusal.
-    if (!canChoose(panel.current(), (item) => item.current())) return true;
+    const state = panel.current();
+    if (!canChoose(state, (item) => item.current())) {
+      // The rows explain the refusal only in the tab that holds them.
+      const selection = state.selection;
+      if (
+        selection?.target.project === current.project &&
+        selection.target.terminal !== current.terminal &&
+        hasRows(selection, (item) => item.current())
+      )
+        panel.update({ feedback: { target: current, notice: "otherTab" } });
+      return true;
+    }
     choosing = undefined;
     setMenu(false);
     panel.update({ feedback: undefined });

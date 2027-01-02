@@ -623,6 +623,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_part_closes_the_file_and_returns_its_reserved_bytes() {
+        let root = scratch("read-failure");
+        let first = file(&root, "a.txt", b"12345678");
+        let second = file(&root, "b.txt", b"abcdef");
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![first.clone(), second]);
+        drops.claim("one", SMALL).unwrap();
+        assert_eq!(drops.read("one", 0, 0, SMALL).unwrap(), b"1234");
+        let failed = drops.read_with("one", 0, 4, SMALL, |_, _, _| {
+            Err(std::io::Error::other("read failed"))
+        });
+        assert_eq!(failed, None);
+        assert!(drops.drops().claimed["one"].files[0].is_none());
+        std::fs::remove_file(first).unwrap();
+        assert_eq!(drops.read("one", 0, 4, SMALL), None);
+        // Only the first four bytes count, leaving six for the second file.
+        assert_eq!(drops.drops().claimed["one"].served, 4);
+        assert_eq!(drops.read("one", 1, 0, SMALL).unwrap(), b"abcd");
+        assert_eq!(drops.read("one", 1, 4, SMALL).unwrap(), b"ef");
+        done(drops, &root);
+    }
+
+    #[test]
     fn the_next_drag_forgets_an_unclaimed_drop() {
         let root = scratch("next");
         let path = file(&root, "a.txt", b"a");
