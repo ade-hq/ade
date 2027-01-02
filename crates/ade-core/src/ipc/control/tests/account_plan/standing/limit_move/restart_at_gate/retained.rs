@@ -775,8 +775,33 @@ impl QueuedTask {
     /// The task stays in the queue and says for what: the refusal of the start, with the account,
     /// the bound that held and the reset. Nothing starts meanwhile, and the worker lives on.
     async fn waits_at(&mut self, bound: u8) {
+        let entry = self.says_what_it_waits_for().await;
+        self.holds(&entry, bound);
+        assert!(self.scene.moves().is_empty());
+        assert_no_launch(&self.scene.core);
+        // No stop at the gate here: the queue shows the reason, and the idle worker stays.
+        assert_eq!(self.scene.generations(), [1]);
+        assert!(
+            terminal_generation(&self.scene.core, &self.scene.role.terminal, 1).is_some(),
+            "the idle worker was stopped: {entry}"
+        );
+    }
+
+    /// The same wait for a worker that the gate has stopped at the project's threshold: its
+    /// generation has ended with no survivors, and nothing was moved, started or handed out.
+    async fn waits_stopped_at_threshold(&mut self, bound: u8) {
+        let entry = self.says_what_it_waits_for().await;
+        self.holds(&entry, bound);
+        assert!(self.scene.moves().is_empty());
+        assert_no_launch(&self.scene.core);
+        assert_eq!(self.scene.generations(), [1]);
+        self.scene.gate_ended_source("project_threshold");
+    }
+
+    /// The queued entry, once the queue has written on it what it waits for.
+    async fn says_what_it_waits_for(&mut self) -> Value {
         let began = Instant::now();
-        let entry = loop {
+        loop {
             if let Ok(launch) = self.scene.core.launches.try_recv() {
                 panic!(
                     "the task began a turn where the project waits: {:?}",
@@ -789,23 +814,14 @@ impl QueuedTask {
                 "the task must wait for room in the queue: {entry}"
             );
             if entry["error"].is_object() {
-                break entry;
+                return entry;
             }
             assert!(
                 began.elapsed() < BOUND,
                 "the queue never said what the task waits for: {entry}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        self.holds(&entry, bound);
-        assert!(self.scene.moves().is_empty());
-        assert_no_launch(&self.scene.core);
-        // No stop at the gate here: the queue shows the reason, and the idle worker stays.
-        assert_eq!(self.scene.generations(), [1]);
-        assert!(
-            terminal_generation(&self.scene.core, &self.scene.role.terminal, 1).is_some(),
-            "the idle worker was stopped: {entry}"
-        );
+        }
     }
 
     /// What the queue says of a task it keeps: the worker's account, the bound that held and the
@@ -3155,10 +3171,20 @@ async fn a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_
     assert!(entry.get("assignment_id").is_none(), "{entry}");
     assert_eq!(queued.scene.generations(), [1]);
     assert_no_launch(&queued.scene.core);
+    assert_eq!(
+        queued.briefs_sent_on().await,
+        0,
+        "a letter to the ended worker"
+    );
 
     drop(next);
-    queued.waits_at(99).await;
+    queued.waits_stopped_at_threshold(99).await;
     queued.goes_out_once_with_room().await;
+    assert_eq!(
+        queued.briefs_sent_on().await,
+        0,
+        "the brief went out as a letter too"
+    );
     let letters = store(&queued.scene.core)
         .lock()
         .unwrap()
