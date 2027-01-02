@@ -38,7 +38,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     cell::Cell,
-    sync::{Arc, Weak, atomic::Ordering},
+    sync::{Arc, TryLockError, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -64,6 +64,28 @@ pub(in crate::pty) struct Unanswered {
     /// task that a limit holds. A plan saved since then, the yes to a copy of the conversation
     /// included, may open another account for the work.
     plan: Option<i64>,
+    /// When the next try may come after a stale look that followed a question to a vendor's
+    /// client or about the payer.
+    look_again: Option<Instant>,
+}
+
+impl Unanswered {
+    /// The same entry after such a look, with its counts and its limit hold as they were.
+    fn stale(asked: Option<Self>, pause: Duration) -> Self {
+        let now = Instant::now();
+        let kept = asked.unwrap_or(Self {
+            times: 0,
+            at_limit: 0,
+            tried_at: now,
+            again_at: now,
+            plan: None,
+            look_again: None,
+        });
+        Self {
+            look_again: Some(now + pause),
+            ..kept
+        }
+    }
 }
 
 enum Follow {
@@ -80,6 +102,8 @@ struct Told {
     own_hold: Option<super::Failure>,
     /// Its "changed" names a standing fact, which a later look would find again: it settles.
     standing: Cell<bool>,
+    /// The try came as far as a question that a vendor's client or the payer may be asked.
+    asked: Cell<bool>,
 }
 
 pub(crate) async fn watch(service: Weak<Service>) {
@@ -136,6 +160,15 @@ impl Manager {
         task: &str,
     ) -> Arc<crate::pty::tests_hook::Gate> {
         self.park_restart_of(&format!("{task}/dispatch-payer"))
+    }
+
+    /// Holds the letter of this task after it is prepared and before the last look at its agent.
+    #[cfg(test)]
+    pub(crate) fn park_before_dispatch_letter(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-letter"))
     }
 
     #[cfg(test)]
@@ -207,6 +240,10 @@ impl Manager {
         seen.retain(|id, _| ids.contains(id));
         for id in ids {
             let asked = unanswered.get(&id).copied();
+            let paused = asked.and_then(|asked: Unanswered| asked.look_again);
+            if paused.is_some_and(|at| Instant::now() < at) {
+                continue;
+            }
             let early = asked.filter(|asked: &Unanswered| Instant::now() < asked.again_at);
             let retry = |times: i64| {
                 let pause = service.recovery.retry_ms.saturating_mul(times);
@@ -253,6 +290,10 @@ impl Manager {
                         if is_changed(&error) {
                             name_changed(service, "dispatch_queue.changed.follow");
                             if !told.standing.get() {
+                                if told.asked.get() {
+                                    let pause = retry(ASK_AGAIN_AFTER);
+                                    unanswered.insert(id, Unanswered::stale(asked, pause));
+                                }
                                 continue;
                             }
                         }
@@ -320,6 +361,7 @@ impl Manager {
                             tried_at,
                             again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
                             plan,
+                            look_again: None,
                         },
                     );
                     let at_start_bound = entry.idle_input.is_some() && held_at_start_bound(&error);
@@ -354,6 +396,7 @@ impl Manager {
                             tried_at,
                             again_at: tried_at + retry(ASK_AGAIN_AFTER),
                             plan: None,
+                            look_again: None,
                         },
                     );
                     #[cfg(test)]
@@ -364,12 +407,15 @@ impl Manager {
                     name_changed(service, "dispatch_queue.changed.try");
                 }
                 // A "changed" that only says the look is stale writes nothing and refuses
-                // nothing: the next pass reads the agent afresh.
+                // nothing: the next pass reads the agent afresh, after a pause where this one
+                // had already asked.
                 if !is_changed(&error) || told.standing.get() {
                     let mut store = shared.lock().expect("store poisoned");
                     if settle(service, &mut store, &entry, error).is_err() {
                         service.trace("dispatch_queue.settlement_failed");
                     }
+                } else if told.asked.get() {
+                    unanswered.insert(id, Unanswered::stale(asked, retry(ASK_AGAIN_AFTER)));
                 }
             } else if self.warn_return_stop(service, &shared, &entry).is_err() {
                 service.trace("return_stop.notice_failed");
@@ -592,6 +638,7 @@ impl Manager {
         let own_turn = self.role_turn(&project_id, &key);
         let _own_turn = own_turn.lock().expect("role turn poisoned");
         let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
+        told.asked.set(antigravity.is_some());
         let operations = self.project_role_operations(&project_id);
         let order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
@@ -646,6 +693,8 @@ impl Manager {
                 &told.standing,
             )
         })?;
+        // The reviewers' pool, the start's limits and its payer are asked from here on.
+        told.asked.set(true);
         let start = task_start(
             service,
             shared,
@@ -769,6 +818,18 @@ impl Manager {
                 standing(service, "dispatch_queue.changed.last_look", &told.standing)
             })?;
             before.stands(&now)?;
+            // The attempt was fixed when the work was queued. One handed in since counts on, and
+            // the start's admission would find the difference at every later try, after the idle
+            // agent was stopped for it.
+            let task = chain::find(&store, &Caller::Owner, "task.dispatch", &entry.view.task_id)?;
+            let list = chain::assignments(&store, &task)?;
+            if chain::attempt(&list, entry.args.purpose) != entry.view.attempt {
+                return Err(standing(
+                    service,
+                    "dispatch_queue.changed.attempt",
+                    &told.standing,
+                ));
+            }
         }
         super::moves::refuse_moving(&session)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -1302,9 +1363,16 @@ impl Manager {
             {
                 return Ok(Follow::Same);
             }
+            // A letter goes only to an agent that runs: nothing is prepared for another.
+            if !self.lives(&row) {
+                return Ok(Follow::Deferred);
+            }
             let checkout = returns::Checkout::load(&store, &task, None)?;
             (role, row, caller, task, checkout)
         };
+        // A review's letter asks the reviewers' pool.
+        told.asked
+            .set(entry.args.purpose == TaskDispatchPurpose::Review);
         let start = task_start(
             service,
             shared,
@@ -1313,6 +1381,8 @@ impl Manager {
             checkout,
             (&role, &row),
         );
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/dispatch-letter", entry.view.task_id));
         let mut store = shared.lock().expect("store poisoned");
         let role = roles::live_role(&store, &role.id)?;
         let mut current = store
@@ -1324,16 +1394,17 @@ impl Manager {
             .running_move(&role.id)
             .map_err(store_failure)?
             .is_some()
-            || roles::role_terminal(&store, &role)?.generation != row.generation
             || store
                 .person_stop(&role.id)
                 .map_err(store_failure)?
                 .is_some()
-            // The gate reserves an end under the store lock, which this look holds.
-            || self
-                .get(&row.id)
-                .is_some_and(|session| end_reserved(&session, row.generation))
         {
+            return Ok(Follow::Deferred);
+        }
+        // The stop of this generation can have begun, or come to its end, while the letter was
+        // prepared outside the store lock. The gate reserves an end under this lock.
+        let fresh = roles::role_terminal(&store, &role)?;
+        if fresh.generation != row.generation || !self.lives(&fresh) {
             return Ok(Follow::Deferred);
         }
         let (caller, mut task) = authority(&store, &current, &role.project_id)?;
@@ -1424,6 +1495,18 @@ impl Manager {
         Ok(idle.is_none_or(|idle| idle.position != position))
     }
 
+    /// Whether the agent of this generation runs, its process is there, and no end of it is
+    /// reserved.
+    fn lives(&self, row: &TerminalRecord) -> bool {
+        matches!(row.state, State::Starting | State::Running)
+            && self.get(&row.id).is_some_and(|session| {
+                session
+                    .running()
+                    .is_some_and(|process| process.generation == row.generation)
+                    && !end_reserved(&session, row.generation)
+            })
+    }
+
     /// Run under the lifecycle and store locks, so the queue and its input proof still match.
     fn fence_dispatch_stop(
         &self,
@@ -1490,13 +1573,18 @@ fn name_changed(service: &Service, place: &'static str) {
     eprintln!("queued dispatch: {place}");
 }
 
-/// Whether the end of this generation is reserved: somebody has begun it, or its input is sealed
-/// for a stop. Input that did not settle seals it too, and nobody ends the agent for that.
+/// Whether the end of this generation is reserved. The gate marks the end before it gives up the
+/// store lock. Every other stop seals the input and marks the end only once the processes are
+/// closed, and holds the tab's lifecycle lock all that time. A sealed input with that lock free is
+/// what a failed write left, and nobody has begun its end. Nor does anybody end an agent whose
+/// input did not settle. Never called by a holder of the lifecycle lock, and it does not wait.
 fn end_reserved(session: &Session, generation: u64) -> bool {
     session.running().is_some_and(|process| {
         process.generation == generation
             && (process.end_started.load(Ordering::Acquire)
-                || process.writer.is_stopped() && !process.writer.unsettled())
+                || process.writer.is_stopped()
+                    && !process.writer.unsettled()
+                    && matches!(session.lifecycle.try_lock(), Err(TryLockError::WouldBlock)))
     })
 }
 

@@ -229,6 +229,27 @@ pub(crate) fn fits(purpose: TaskPurpose, seat: ControlSet, holder: &TaskHolder) 
     }
 }
 
+/// Which round of its purpose an assignment given now would be: one more than those handed in.
+pub(crate) fn attempt(list: &[TaskAssignment], purpose: TaskDispatchPurpose) -> u64 {
+    let purpose = match purpose {
+        TaskDispatchPurpose::Lead => TaskPurpose::Lead,
+        TaskDispatchPurpose::Work => TaskPurpose::Work,
+        TaskDispatchPurpose::Review => TaskPurpose::Review,
+    };
+    list.iter()
+        .filter(|assignment| {
+            assignment.purpose == purpose
+                && assignment.end.as_ref().is_some_and(|end| {
+                    matches!(
+                        end.reason,
+                        TaskAssignmentEndReason::Returned | TaskAssignmentEndReason::Reviewed
+                    )
+                })
+        })
+        .count() as u64
+        + 1
+}
+
 pub(crate) struct Dispatch<'a> {
     pub(crate) caller: &'a Caller,
     pub(crate) op: &'a str,
@@ -409,19 +430,7 @@ pub(crate) fn dispatch(
     }
     let by = record::actor(caller)?;
     let id = Uuid::now_v7().to_string();
-    let attempt = list
-        .iter()
-        .filter(|assignment| {
-            assignment.purpose == purpose
-                && assignment.end.as_ref().is_some_and(|end| {
-                    matches!(
-                        end.reason,
-                        TaskAssignmentEndReason::Returned | TaskAssignmentEndReason::Reviewed
-                    )
-                })
-        })
-        .count() as u64
-        + 1;
+    let attempt = attempt(&list, args.purpose);
     let mut assignment = TaskAssignment {
         id: id.clone(),
         task_id: task.summary.id.clone(),
