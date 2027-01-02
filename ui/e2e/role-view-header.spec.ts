@@ -466,6 +466,9 @@ test(
       await expect(dialogueView).toHaveAttribute("aria-pressed", "true");
       await expect(dialogue).toBeVisible();
       await expect(terminal).toBeHidden();
+      if (width === 390) {
+        await expect(header).toHaveAttribute("data-compact", "");
+      }
       await page.evaluate(() => document.fonts.ready);
       let runningBoxes: Awaited<ReturnType<typeof headerBoxes>> | undefined;
 
@@ -481,10 +484,28 @@ test(
             reference[control],
             width + " Dialogue has " + control,
           ).not.toBeNull();
-          if (runningBoxes)
-            expect(reference[control], width + " stopped " + control).toEqual(
-              runningBoxes[control],
-            );
+          if (runningBoxes) {
+            if (width === 390 && control === "switch") {
+              expect(reference.switch!.x, "390 stopped switch x").toBe(
+                runningBoxes.switch!.x,
+              );
+              expect(reference.switch!.width, "390 stopped switch width").toBe(
+                runningBoxes.switch!.width,
+              );
+              expect(
+                reference.switch!.height,
+                "390 stopped switch height",
+              ).toBe(runningBoxes.switch!.height);
+              expect(
+                reference.switch!.y,
+                "390 stopped switch sits below the ended state chip",
+              ).toBeGreaterThan(runningBoxes.switch!.y);
+            } else {
+              expect(reference[control], width + " stopped " + control).toEqual(
+                runningBoxes[control],
+              );
+            }
+          }
         }
         if (state === running) {
           expect(reference.lead, width + " Dialogue has Stop").not.toBeNull();
@@ -888,7 +909,7 @@ for (const [language, catalog] of [
             {
               type: "why-widths",
               description:
-                "The compact header at 800×600, narrow rows at 430 and 800×900, project rail at 1024 and split at 1200 leave different room for the actions.",
+                "The compact header at 430×932 and 800×600, narrow rows at 800×900, project rail at 1024 and split at 1200 leave different room for the actions.",
             },
             {
               type: "why-languages",
@@ -910,7 +931,7 @@ for (const [language, catalog] of [
             verification: "verified" as const,
             resumable: true,
           };
-          const compact = width === 800 && height === 600;
+          const compact = width <= 703 || (width === 800 && height === 600);
           await addControlCore(page, {
             available: true,
             approvals: [],

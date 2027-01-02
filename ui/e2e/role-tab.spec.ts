@@ -1313,9 +1313,16 @@ for (const width of [390, 1024, 1200, 1440]) {
         await tab.click();
         await expect(tab).toHaveClass(/\bis-active\b/);
         await expect(header.locator(".terminal-tab.is-active")).toHaveCount(1);
-        await expect(
-          header.locator(".terminal-tabs-row > .tab-accounts-menu > button"),
-        ).toHaveText(ru ? "Аккаунты" : "Accounts");
+        const accountsButton = header.locator(
+          ".terminal-tabs-row > .tab-accounts-menu > button",
+        );
+        if (width === 390) {
+          await expect(accountsButton).toHaveAccessibleName(
+            ru ? "Аккаунты" : "Accounts",
+          );
+        } else {
+          await expect(accountsButton).toHaveText(ru ? "Аккаунты" : "Accounts");
+        }
         await expect(
           header.getByRole("button", {
             name: ru ? "Аккаунты" : "Accounts",
@@ -1325,13 +1332,70 @@ for (const width of [390, 1024, 1200, 1440]) {
         const actionRow = header.locator(
           ".role-tab-actions, .role-tab-header > .terminals-bar, .role-tab-header > .role-views",
         );
-        const buttons = order.map((label) =>
+        const expectedOrder =
+          width === 390
+            ? kind === "role"
+              ? [
+                  ru ? "Отключить" : "Detach",
+                  ru ? "Действия с выводом" : "Output actions",
+                  ...order,
+                ]
+              : kind === "detected"
+                ? [close, ru ? "Ещё действия" : "More actions", ...launchers]
+                : order
+            : order;
+        const buttons = expectedOrder.map((label) =>
           actionRow.getByRole("button", { name: label, exact: true }),
         );
         for (const button of buttons) await expect(button).toBeVisible();
-        await expect(actionRow.getByRole("button")).toHaveCount(order.length);
-        await expect(buttons[0]!).toHaveClass("quiet");
-        await expect(buttons[0]!.locator("svg:visible")).toHaveCount(0);
+        await expect(actionRow.getByRole("button")).toHaveCount(
+          expectedOrder.length,
+        );
+        if (width === 390) {
+          await expect(header).toHaveAttribute("data-compact", "");
+          if (kind === "role") {
+            const detailsToggle = header.locator(
+              ".role-details > .more-menu-toggle",
+            );
+            await expect(detailsToggle).toBeVisible();
+            await expect(detailsToggle).toHaveAccessibleName(
+              ru ? "Об агенте, Работает" : "About the agent, Running",
+            );
+            await detailsToggle.click();
+            const detailsState = header.locator(
+              ".role-details .role-tab-state",
+            );
+            await expect(detailsState).toBeVisible();
+            await expect(detailsState).toHaveText(running);
+            await detailsToggle.click();
+            await expect(buttons[0]!).toHaveClass(
+              "quiet icon-button terminal-attach",
+            );
+            await expect(buttons[0]!.locator("svg:visible")).toHaveCount(1);
+            await expect(buttons[1]!).toHaveClass(
+              "quiet terminal-output-toggle",
+            );
+            await expect(buttons[1]!.locator("svg:visible")).toHaveCount(1);
+            await expect(buttons[2]!).toHaveClass("quiet");
+            await expect(
+              buttons[2]!.locator("svg.role-action-short-icon:visible"),
+            ).toHaveCount(1);
+            await expect(buttons[3]!).toHaveClass("icon-button role-tab-more");
+          } else {
+            await expect(buttons[0]!).toHaveClass("quiet");
+            await expect(
+              buttons[0]!.locator("svg.role-action-short-icon:visible"),
+            ).toHaveCount(1);
+            if (kind === "detected") {
+              await expect(buttons[1]!).toHaveClass(
+                "icon-button more-menu-toggle",
+              );
+            }
+          }
+        } else {
+          await expect(buttons[0]!).toHaveClass("quiet");
+          await expect(buttons[0]!.locator("svg:visible")).toHaveCount(0);
+        }
         const bounds = await Promise.all(
           buttons.map((button) => button.boundingBox()),
         );
@@ -1362,6 +1426,27 @@ for (const width of [390, 1024, 1200, 1440]) {
               expect(earlier.x + earlier.width).toBeLessThanOrEqual(next.x);
             }
           }
+        } else if (width === 390) {
+          const firstLauncher = bounds.length - 2;
+          const topRow = bounds.slice(0, firstLauncher);
+          const launcherRow = bounds.slice(firstLauncher);
+          for (let index = 1; index < topRow.length; index++) {
+            const earlier = topRow[index - 1]!;
+            const next = topRow[index]!;
+            expect(earlier.x + earlier.width).toBeLessThanOrEqual(next.x);
+          }
+          const topBottom = Math.max(
+            ...topRow.map((box) => box!.y + box!.height),
+          );
+          expect(topBottom).toBeLessThanOrEqual(launcherRow[0]!.y);
+          expect(
+            launcherRow[0]!.x + launcherRow[0]!.width,
+          ).toBeLessThanOrEqual(launcherRow[1]!.x);
+          const positionsOfLaunchers = launcherRow.map((box) => box!.x);
+          if (standaloneLauncherPositions)
+            expect(positionsOfLaunchers).toEqual(standaloneLauncherPositions);
+          else standaloneLauncherPositions = positionsOfLaunchers;
+          await expect(header.locator(".role-tab-state")).toHaveText(running);
         } else {
           const positions = bounds.map((box) => box!.x);
           expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -1381,6 +1466,18 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(header.locator(".role-tab-title")).toContainText(
             standalone,
           );
+          const standaloneToggle = header.locator(
+            ".terminal-standalone-menu > .more-menu-toggle",
+          );
+          if (width === 390) {
+            await expect(header.locator(".role-tab-state")).toHaveAttribute(
+              "title",
+              standalone,
+            );
+            await expect(header.locator(".role-tab-facts")).toBeHidden();
+            await standaloneToggle.click();
+            await expect(header.locator(".role-tab-facts")).toBeVisible();
+          }
           await expect(header.locator(".role-tab-facts dt")).toHaveText(
             ru ? ["Аккаунт", "Лимит"] : ["Account", "Limit"],
           );
@@ -1390,6 +1487,10 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(header.locator(".role-tab-facts dd").last()).toHaveText(
             ru ? /^осталось 64\s*%$/ : "64% left",
           );
+          if (width === 390) {
+            await standaloneToggle.click();
+            await expect(header.locator(".role-tab-facts")).toBeHidden();
+          }
           if (hasStandaloneDialogue) {
             await actionRow
               .getByRole("button", { name: dialogue, exact: true })

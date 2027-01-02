@@ -1599,6 +1599,19 @@ for (const locale of ["ru", "en"] as const) {
       const title = ru ? "Диалог" : "Dialogue";
       const header = page.locator(".terminal-head[data-role]");
       const facts = header.locator(".role-tab-facts");
+      const detailsToggle = header.locator(".role-details > .more-menu-toggle");
+      if (width === 390) {
+        await expect(detailsToggle).toBeVisible();
+        await expect(detailsToggle).toHaveAccessibleName(
+          ru ? "Об агенте" : "About the agent",
+        );
+        await expect(
+          header.locator('.role-summary > .role-tab-state[data-state="ended"]'),
+        ).toBeVisible();
+        await expect(facts).toBeHidden();
+        await detailsToggle.click();
+        await expect(facts).toBeVisible();
+      }
       await expect(facts.locator("dd")).toHaveText([
         "GPT-5.5",
         ru ? "Высокое" : "High",
@@ -1620,6 +1633,10 @@ for (const locale of ["ru", "en"] as const) {
         { separator: false, lines: 1 },
         { separator: false, lines: 1 },
       ]);
+      if (width === 390) {
+        await detailsToggle.click();
+        await expect(facts).toBeHidden();
+      }
 
       for (const name of [
         title,

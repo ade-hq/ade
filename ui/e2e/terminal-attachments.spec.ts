@@ -790,7 +790,7 @@ test("Claude Code terminal inserts a photo into the draft @webkit", async ({
       const page = await context.newPage();
       await open(page, "en", mode);
       await expect(
-        page.locator(".terminals-bar, .owner-attachments").getByRole("button", {
+        page.locator(".terminal-head, .owner-attachments").getByRole("button", {
           name: copy.en.attach,
           exact: true,
           includeHidden: true,

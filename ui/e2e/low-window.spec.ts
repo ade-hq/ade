@@ -188,13 +188,23 @@ test("ADE-800 keeps the strip at its start after a title update at 800×600 @web
   expect(await tab.strip.evaluate((row) => row.scrollLeft)).toBe(0);
 });
 
-test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
+test("ADE-800 reveals the selected terminal in a single-row strip on a phone @webkit", async ({
   page,
 }) => {
   const { strip, selected } = await openLateTab(page, 390, 844);
-  expect(
-    await strip.evaluate((row) => row.getBoundingClientRect().height),
-  ).toBeGreaterThan(844);
+  await expect(strip).toHaveCSS("flex-wrap", "nowrap");
+  const layout = await strip.evaluate((row) => {
+    const active = row.querySelector('[aria-selected="true"]')!;
+    const activeTop = active.getBoundingClientRect().top;
+    return {
+      oneRow: [...row.children].every(
+        (item) => Math.abs(item.getBoundingClientRect().top - activeTop) <= 1,
+      ),
+      scrollable: row.scrollWidth > row.clientWidth,
+      scrolled: row.scrollLeft > 0,
+    };
+  });
+  expect(layout).toEqual({ oneRow: true, scrollable: true, scrolled: true });
   await expect(selected).toBeInViewport({ ratio: 1 });
 });
 

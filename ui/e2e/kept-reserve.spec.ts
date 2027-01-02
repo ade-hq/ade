@@ -268,10 +268,21 @@ test.describe("an agent whose other account keeps its reserve", () => {
           .filter({ hasText: "adehq" });
         await expect(notice.locator("p")).toHaveText(text.tab);
         await expect(notice.locator("li")).toHaveCount(0);
-        if (stop === "bound")
-          await expect(page.locator(".role-tab-gate").first()).toHaveText(
-            text.ceiling,
-          );
+        if (stop === "bound") {
+          const gateLine = page.locator(".role-tab-gate").first();
+          if (width === 390) {
+            const warning = page.locator(".role-tab-header .role-warning");
+            await expect(warning).toBeVisible();
+            await expect(warning).toHaveText(text.ceiling);
+            await expect(gateLine).toBeHidden();
+            await warning.click();
+            await expect(gateLine).toBeVisible();
+            await expect(gateLine).toHaveText(text.ceiling);
+            await page.locator(".role-details > .more-menu-toggle").click();
+          } else {
+            await expect(gateLine).toHaveText(text.ceiling);
+          }
+        }
         await notice.scrollIntoViewIfNeeded();
         await expectShown(notice.locator("p"), time);
         await frame(page, info, `tab-${stop}`);
@@ -352,6 +363,14 @@ test.describe("an agent whose other account keeps its reserve", () => {
       );
       const notice = page.locator("div.role-tab-notice");
       const gateLine = page.locator(".role-tab-gate");
+      if (width === 390) {
+        const warning = page.locator(".role-tab-header .role-warning");
+        await expect(warning).toBeVisible();
+        await expect(gateLine).toBeHidden();
+        await warning.click();
+        await expect(gateLine).toBeVisible();
+        await page.locator(".role-details > .more-menu-toggle").click();
+      }
       await expect(gateLine).toHaveCount(1);
       await expect(notice.locator("p")).toHaveText(text.tab);
       await expect(notice.locator("li")).toHaveText([text.spare]);

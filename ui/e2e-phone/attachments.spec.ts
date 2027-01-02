@@ -83,7 +83,7 @@ async function open(page: Page, request: APIRequestContext, carrier: Carrier) {
   );
   await expect(
     page
-      .locator(".owner-attachments")
+      .locator(".terminal-head[data-compact] .terminal-attach-menu")
       .getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
 }
@@ -97,10 +97,12 @@ async function choose(
   kind: "Photos" | "Camera" | "Files",
   files: (typeof photo)[],
 ) {
-  const row = page.locator(".owner-attachments");
-  await row.getByRole("button", { name: "Attach", exact: true }).click();
+  const menu = page.locator(
+    ".terminal-head[data-compact] .terminal-attach-menu",
+  );
+  await menu.getByRole("button", { name: "Attach", exact: true }).click();
   const picker = page.waitForEvent("filechooser");
-  await row.getByRole("button", { name: kind, exact: true }).click();
+  await menu.getByRole("button", { name: kind, exact: true }).click();
   const chooser = await picker;
   if (kind === "Camera")
     expect(await chooser.element().getAttribute("capture")).toBe("environment");

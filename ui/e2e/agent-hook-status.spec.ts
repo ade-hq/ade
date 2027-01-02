@@ -242,6 +242,14 @@ for (const language of languages) {
       for (const [index, problem] of problems.entries()) {
         await page.goto(tabUrl(tabs[index]!));
         const line = lineOf(page);
+        if (width === 390) {
+          const warning = headerOf(page).locator(".role-warning");
+          await expect(warning).toBeVisible();
+          await expect(warning).toHaveText(problem.text[language]);
+          await expect(line).toBeHidden();
+          await warning.click();
+          await expect(line).toBeVisible();
+        }
         await expect(line).toHaveCount(1);
         await expect(line).toHaveAttribute("data-hook-status", problem.kind);
         await expect(line.getByRole("status")).toHaveText(
@@ -329,6 +337,15 @@ for (const language of languages) {
         await frame(page, info, `${place}-long-${language}-${width}`);
       }
       await page.goto(tabUrl(item));
+      if (width === 390) {
+        const warning = headerOf(page).locator(".role-warning");
+        await expect(warning).toBeVisible();
+        await expect(warning).toHaveText(
+          problems.find((problem) => problem.kind === "silent")!.text[language],
+        );
+        await expect(lineOf(page)).toBeHidden();
+        await warning.click();
+      }
       await expect(lineOf(page)).toBeVisible();
       await frame(page, info, `header-long-${language}-${width}`);
     });
@@ -353,6 +370,18 @@ for (const language of languages) {
       await page.goto(tabUrl(item));
       const header = headerOf(page);
       const row = header.locator(".role-tab-limit-unknown");
+      const limitMessage =
+        language === "ru"
+          ? "Лимит неизвестен: adehq не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё."
+          : "The limit is unknown: adehq could not connect its status line to Claude Code, and limit readings come through it.";
+      if (width === 390) {
+        const warning = header.locator(".role-warning");
+        await expect(warning).toBeVisible();
+        await expect(warning).toHaveText(limitMessage);
+        await expect(row).toBeHidden();
+        await warning.click();
+        await expect(row).toBeVisible();
+      }
       await expect(row.locator("dt")).toHaveText(
         language === "ru" ? "Лимит" : "Limit",
       );
@@ -360,9 +389,7 @@ for (const language of languages) {
         language === "ru" ? "неизвестен" : "unknown",
       );
       await expect(header.locator('[data-limit="unknown"]')).toHaveText(
-        language === "ru"
-          ? "Лимит неизвестен: adehq не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё."
-          : "The limit is unknown: adehq could not connect its status line to Claude Code, and limit readings come through it.",
+        limitMessage,
       );
       await expect(header.locator(".role-tab-facts")).not.toContainText(
         /\d\s*%/,
@@ -558,9 +585,35 @@ for (const width of [390, 1440])
     for (const [index, item] of tabs.entries()) {
       await page.goto(tabUrl(item));
       const notice = headerOf(page).locator('[data-launch="unverified"]');
-      // Whichever is expected first: its counterpart must then be absent.
-      await expect(index === 0 ? notice : lineOf(page)).toBeVisible();
-      await expect(index === 0 ? lineOf(page) : notice).toHaveCount(0);
+      if (width === 390) {
+        if (index === 0) {
+          await expect(
+            headerOf(page).locator(
+              '.role-summary > .role-tab-state[data-launch="unverified"]',
+            ),
+          ).toBeVisible();
+          const detailNotice = headerOf(page).locator(
+            '.role-details [data-launch="unverified"]',
+          );
+          await expect(detailNotice).toBeHidden();
+          await headerOf(page)
+            .locator(".role-details > .more-menu-toggle")
+            .click();
+          await expect(detailNotice).toBeVisible();
+          await expect(lineOf(page)).toHaveCount(0);
+        } else {
+          const warning = headerOf(page).locator(".role-warning");
+          await expect(warning).toBeVisible();
+          await expect(lineOf(page)).toBeHidden();
+          await warning.click();
+          await expect(lineOf(page)).toBeVisible();
+          await expect(notice).toHaveCount(0);
+        }
+      } else {
+        // Whichever is expected first: its counterpart must then be absent.
+        await expect(index === 0 ? notice : lineOf(page)).toBeVisible();
+        await expect(index === 0 ? lineOf(page) : notice).toHaveCount(0);
+      }
       await frame(
         page,
         info,
@@ -600,14 +653,21 @@ test("the Dialogue's own Codex notice is not said twice in one view", async ({
   // Narrow: the terminal alone has no notice, so the header says it.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(notice).toBeHidden();
+  const warning = headerOf(page).locator(".role-warning");
+  await expect(warning).toBeVisible();
+  await expect(lineOf(page)).toBeHidden();
+  await warning.click();
+  await expect(lineOf(page)).toBeVisible();
   await expect(lineOf(page)).toHaveAttribute(
     "data-hook-status",
     "not_approved",
   );
+  await headerOf(page).locator(".role-details > .more-menu-toggle").click();
   await page
     .getByRole("group", { name: "Что показать у роли" })
     .getByRole("button", { name: "Диалог" })
     .click();
   await expect(notice).toBeVisible();
+  await expect(warning).toHaveCount(0);
   await expect(lineOf(page)).toHaveCount(0);
 });
