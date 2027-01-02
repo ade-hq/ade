@@ -862,15 +862,15 @@ const outsideHeader = (page: Page) =>
     return outside;
   });
 
-test("an idle Claude Code tab keeps its terminal height when Attach is offered", async ({
-  context,
-}, info) => {
-  const heights: Record<"plain" | "offered", Record<string, number>> = {
-    plain: {},
-    offered: {},
-  };
-  const outside: Record<string, string[]> = {};
-  for (const language of ["en", "ru"] as const) {
+for (const language of ["en", "ru"] as const) {
+  test(`an idle Claude Code tab keeps its terminal height when Attach is offered in ${language}`, async ({
+    context,
+  }, info) => {
+    const heights: Record<"plain" | "offered", Record<string, number>> = {
+      plain: {},
+      offered: {},
+    };
+    const outside: Record<string, string[]> = {};
     for (const [width, height] of [
       [800, 600],
       [1440, 900],
@@ -925,14 +925,14 @@ test("an idle Claude Code tab keeps its terminal height when Attach is offered",
         await page.close();
       }
     }
-  }
-  console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);
-  console.log(
-    `ADE-1206 header buttons past the card: ${JSON.stringify(outside)}`,
-  );
-  expect.soft(outside).toEqual({});
-  expect(heights.offered).toEqual(heights.plain);
-});
+    console.log(`ADE-1206 terminal heights: ${JSON.stringify(heights)}`);
+    console.log(
+      `ADE-1206 header buttons past the card: ${JSON.stringify(outside)}`,
+    );
+    expect.soft(outside).toEqual({});
+    expect(heights.offered).toEqual(heights.plain);
+  });
+}
 
 test("the inserted line leaves on Close and on the agent's next turn, and the terminal regains its height", async ({
   page,
