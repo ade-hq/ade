@@ -190,15 +190,38 @@ for (const language of ["ru", "en"] as const) {
       const { pm, lead, limited, worker } = team(language);
       await open(page, [pm, lead, limited, worker], language, width);
       const header = page.locator(".project-terminals .role-tab-header");
+      const details = header.getByRole("button", {
+        name:
+          language === "ru" ? /^Об агенте(?:$|,)/ : /^About the agent(?:$|,)/,
+      });
       const visit = async (item: Common_Terminal) => {
         await page.goto(
           `/?project=${teamId}&tab=terminals&terminal=${item.id}`,
         );
-        await expect(
-          header.getByRole("heading", { name: item.title, exact: true }),
-        ).toBeAttached();
+        if (width === 390) {
+          await expect(
+            page.locator(
+              '.project-terminals .terminal-tab[aria-selected="true"] .terminal-tab-name',
+            ),
+          ).toContainText(item.title);
+          await expect(details).toBeVisible();
+          await details.click();
+          await expect(
+            header.getByRole("heading", { name: item.title, exact: true }),
+          ).toBeVisible();
+          await details.click();
+        } else {
+          await expect(
+            header.getByRole("heading", { name: item.title, exact: true }),
+          ).toBeAttached();
+        }
       };
-      const mark = header.getByText(deaf, { exact: true });
+      const mark =
+        width === 390
+          ? header
+              .locator(".role-summary > .deaf-mark")
+              .getByText(deaf, { exact: true })
+          : header.getByText(deaf, { exact: true });
       const button = header.getByRole("button", { name: read, exact: true });
       const marked = async (available: boolean) => {
         await expect(mark).toBeVisible();
@@ -215,7 +238,7 @@ for (const language of ["ru", "en"] as const) {
         expect(below!.height).toBeGreaterThanOrEqual(24);
       };
       const unmarked = async () => {
-        await expect(mark).toHaveCount(0);
+        await expect(header.getByText(deaf, { exact: true })).toHaveCount(0);
         await expect(button).toHaveCount(0);
       };
 

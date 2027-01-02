@@ -1537,20 +1537,53 @@ for (const width of widths) {
       `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
     );
     const header = page.locator(".project-terminals .role-tab-header");
-    const notice = header.locator('[data-launch="unverified"]');
-    await expect(notice).toContainText("Запуск не подтверждён");
-    await expect(notice).toContainText(
-      "За 30 секунд от Claude Code не пришло подтверждение",
-    );
-    await expect(header.locator(".role-control")).toHaveAttribute(
-      "data-set",
-      "worker",
-    );
-    await noSideScroll(page, width);
-    await shot(header, {
-      path: info.outputPath(`role-unverified-${String(width)}.png`),
-      animations: "disabled",
-    });
+    if (width === 390) {
+      const summary = header.locator(
+        '.role-summary > .role-tab-state[data-launch="unverified"]',
+      );
+      const detail = header.locator(
+        '.role-details .role-launch[data-launch="unverified"]',
+      );
+      const details = header.getByRole("button", {
+        name: "Об агенте",
+        exact: true,
+      });
+      await expect(summary).toBeVisible();
+      await expect(summary).toContainText("Запуск не подтверждён");
+      await expect(detail).toBeHidden();
+      await details.click();
+      await expect(detail).toBeVisible();
+      await expect(detail).toContainText("Запуск не подтверждён");
+      await expect(detail).toContainText(
+        "За 30 секунд от Claude Code не пришло подтверждение",
+      );
+      await expect(header.locator(".role-control")).toBeVisible();
+      await expect(header.locator(".role-control")).toHaveAttribute(
+        "data-set",
+        "worker",
+      );
+      await noSideScroll(page, width);
+      await shot(header, {
+        path: info.outputPath(`role-unverified-${String(width)}.png`),
+        animations: "disabled",
+      });
+      await details.click();
+    } else {
+      const notice = header.locator('[data-launch="unverified"]');
+      await expect(notice).toContainText("Запуск не подтверждён");
+      await expect(notice).toContainText(
+        "За 30 секунд от Claude Code не пришло подтверждение",
+      );
+      await expect(header.locator(".role-control")).toHaveAttribute(
+        "data-set",
+        "worker",
+      );
+      await noSideScroll(page, width);
+      await shot(header, {
+        path: info.outputPath(`role-unverified-${String(width)}.png`),
+        animations: "disabled",
+      });
+    }
 
     const more = header.getByRole("button", { name: "Ещё действия" });
     await more.click();
@@ -1573,10 +1606,24 @@ for (const width of widths) {
     });
     await form.getByRole("button", { name: "Сохранить" }).click();
     await expect(form).toHaveCount(0);
-    await expect(header.locator(".role-control")).toHaveAttribute(
-      "data-set",
-      "reviewer",
-    );
+    if (width === 390) {
+      const details = header.getByRole("button", {
+        name: "Об агенте",
+        exact: true,
+      });
+      await details.click();
+      await expect(header.locator(".role-control")).toBeVisible();
+      await expect(header.locator(".role-control")).toHaveAttribute(
+        "data-set",
+        "reviewer",
+      );
+      await details.click();
+    } else {
+      await expect(header.locator(".role-control")).toHaveAttribute(
+        "data-set",
+        "reviewer",
+      );
+    }
     expect(await writes(page)).toEqual([
       {
         op: "role.set_control",

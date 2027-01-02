@@ -634,15 +634,23 @@ for (const language of ["ru", "en"] as const)
         await page.goto(
           `/?project=${teamId}&tab=terminals&terminal=${tabId(n)}`,
         );
-        const note = page
-          .locator(".project-terminals .role-tab-header .role-tab-notice")
+        const header = page.locator(".project-terminals .role-tab-header");
+        const note = header
+          .locator(".role-tab-notice")
           .filter({ hasText: key(n) });
-        await expect(note).toBeVisible();
-        await expect(note).toHaveText(
-          new RegExp(
-            `^${key(n)} ${pattern(stops[n]!.words[language], true).source.slice(1)}`,
-          ),
+        const expectedText = new RegExp(
+          `^${key(n)} ${pattern(stops[n]!.words[language], true).source.slice(1)}`,
         );
+        if (width === 390) {
+          const warning = header.locator(".role-warning");
+          await expect(warning).toBeVisible();
+          await expect(warning).toHaveAttribute("data-tone", "danger");
+          await expect(warning).toHaveText(expectedText);
+          await expect(note).toBeHidden();
+          await warning.click();
+        }
+        await expect(note).toBeVisible();
+        await expect(note).toHaveText(expectedText);
         await expectWholeWords(note);
         // On a phone it stands below the list of the tabs.
         await note.scrollIntoViewIfNeeded();
@@ -830,10 +838,19 @@ for (const theme of ["dark", "light"] as const) {
         await page.goto(
           `/?project=${teamId}&tab=terminals&terminal=${tabId(n)}`,
         );
-        const note = page
-          .locator(".project-terminals .role-tab-header .role-tab-notice")
+        const header = page.locator(".project-terminals .role-tab-header");
+        const note = header
+          .locator(".role-tab-notice")
           .filter({ hasText: key(n) })
           .locator(".stop-words");
+        if (width === 390) {
+          const warning = header.locator(".role-warning");
+          await expect(warning).toBeVisible();
+          await expect(warning).toHaveAttribute("data-tone", toneOf(n));
+          await expect(warning).toContainText(key(n));
+          await expect(note).toBeHidden();
+          await warning.click();
+        }
         await expect(note).toBeVisible();
         expect(await tonesSeen(note)).toEqual([toneOf(n)]);
       }
@@ -1043,10 +1060,20 @@ for (const [language, width] of [
     await page.goto(
       `/?project=${teamId}&tab=terminals&terminal=${tabId(longCommand)}`,
     );
-    const note = page
-      .locator(".project-terminals .role-tab-header .role-tab-notice")
+    const header = page.locator(".project-terminals .role-tab-header");
+    const note = header
+      .locator(".role-tab-notice")
       .filter({ hasText: key(longCommand) });
     const said = pattern(warnings[longCommand]!.words[language]);
+    if (width === 390) {
+      const warning = header.locator(".role-warning");
+      await expect(warning).toBeVisible();
+      await expect(warning).toHaveAttribute("data-tone", "warn");
+      await expect(warning).toContainText(key(longCommand));
+      await expect(note).toBeHidden();
+      await warning.click();
+      await expect(note).toBeVisible();
+    }
     await expect(note.locator(".stop-words")).toHaveText(said);
     await expectWholeWords(note);
     await note.scrollIntoViewIfNeeded();
@@ -1274,8 +1301,25 @@ for (const language of ["ru", "en"] as const)
             const state = header.locator(".role-tab-state");
             await expect(state).toHaveText(resumed);
             await expect.poll(() => tonesSeen(state)).toEqual(["warn"]);
+            await expect(header.locator(".role-warning")).toHaveCount(0);
             await expect(header.locator(".stop-words")).toHaveCount(0);
+            const details = header.getByRole("button", {
+              name:
+                language === "ru"
+                  ? /^Об агенте(?:$|,)/
+                  : /^About the agent(?:$|,)/,
+            });
+            await details.click();
+            await expect(header.locator(".stop-words")).toHaveCount(0);
+            await details.click();
           } else {
+            const warning = header.locator(".role-warning");
+            await expect(warning).toBeVisible();
+            await expect(warning).toHaveAttribute("data-tone", "danger");
+            await expect(warning).toContainText(key(n));
+            await expect(note).toBeHidden();
+            await warning.click();
+            await expect(note).toBeVisible();
             await expect(note.locator(".stop-words")).toHaveText(
               pattern(atLimits[n]!.words[language], true),
             );

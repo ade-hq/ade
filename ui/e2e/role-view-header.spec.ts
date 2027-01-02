@@ -961,12 +961,21 @@ for (const [language, catalog] of [
               ),
             ).toHaveCount(0);
             await expect(header).toHaveAttribute("data-compact", "");
-            await expect(
-              roleHeader.getByRole("button", {
-                name: labels.role.details,
-                exact: true,
-              }),
-            ).toBeVisible();
+            const detailsButton = roleHeader.getByRole("button", {
+              name: labels.role.details,
+              exact: true,
+            });
+            await expect(detailsButton).toBeVisible();
+            if (width <= 703) {
+              const clientName = roleHeader.locator(
+                ".role-tab-title .client-name",
+              );
+              await expect(clientName).toBeHidden();
+              await detailsButton.click();
+              await expect(clientName).toBeVisible();
+              await detailsButton.click();
+              await expect(clientName).toBeHidden();
+            }
           } else {
             await expect(
               roleHeader.locator(".role-tab-title .client-name"),

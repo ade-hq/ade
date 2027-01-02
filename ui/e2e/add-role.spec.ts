@@ -1214,15 +1214,34 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
         }),
       ).toBeVisible();
       const header = page.locator(".role-tab-header[data-standalone]");
-      await expect(header.locator(".terminal-standalone")).toHaveText(
-        ru ? "Вне роли проекта" : "Outside a project role",
-      );
-      await expect(
-        header.getByRole("button", {
-          name: ru ? "Сделать ролью" : "Make a role",
+      const standaloneText = ru ? "Вне роли проекта" : "Outside a project role";
+      const makeRole = header.getByRole("button", {
+        name: ru ? "Сделать ролью" : "Make a role",
+        exact: true,
+      });
+      if (width === 390) {
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "title",
+          standaloneText,
+        );
+        await expect(
+          header.locator(".role-tab-title > span.visually-hidden"),
+        ).toHaveText(standaloneText);
+        await expect(makeRole).toBeHidden();
+        const more = header.getByRole("button", {
+          name: ru ? "Ещё действия" : "More actions",
           exact: true,
-        }),
-      ).toBeVisible();
+        });
+        await more.click();
+        await expect(makeRole).toBeVisible();
+        await more.click();
+        await expect(makeRole).toBeHidden();
+      } else {
+        await expect(header.locator(".terminal-standalone")).toHaveText(
+          standaloneText,
+        );
+        await expect(makeRole).toBeVisible();
+      }
       const close = header.getByRole("button", {
         name: ru ? "Завершить терминал" : "Close terminal",
       });
@@ -1631,11 +1650,25 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
           await expect(
             page.getByRole("tab", { name: /Claude Code/, selected: true }),
           ).toBeVisible();
-          await expect(
-            page.locator(
-              ".role-tab-header[data-standalone] .terminal-standalone",
-            ),
-          ).toHaveText(ru ? "Запущен вручную" : "Started by hand");
+          const handText = ru ? "Запущен вручную" : "Started by hand";
+          if (width === 390) {
+            const standalone = page.locator(
+              ".role-tab-header[data-standalone]",
+            );
+            await expect(standalone.locator(".role-tab-state")).toHaveAttribute(
+              "title",
+              handText,
+            );
+            await expect(
+              standalone.locator(".role-tab-title > span.visually-hidden"),
+            ).toHaveText(handText);
+          } else {
+            await expect(
+              page.locator(
+                ".role-tab-header[data-standalone] .terminal-standalone",
+              ),
+            ).toHaveText(handText);
+          }
           await capture(page, info, `ade-318-terminal-${width}-${language}`);
           await page
             .getByRole("tab", {

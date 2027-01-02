@@ -397,11 +397,15 @@ test("@webkit a running tab shows its reported model and effort on a phone", asy
   await page.goto(
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
   );
+  const header = page.locator(".terminal-head .role-tab-header");
+  const details = header.getByRole("button", { name: /^Об агенте(?:$|,)/ });
   const facts = page.locator(".terminal-head .role-tab-facts");
   const defaults = facts.getByText(ru.modelPicker.defaultModelAndEffort, {
     exact: true,
   });
+  await expect(details).toBeVisible();
   await expect(defaults).toHaveCount(1);
+  await expect(defaults).toBeHidden();
   await expect(
     facts.getByText(ru.modelPicker.default, { exact: true }),
   ).toHaveCount(0);
@@ -417,6 +421,7 @@ test("@webkit a running tab shows its reported model and effort on a phone", asy
       },
     },
   });
+  await details.click();
   await expect(
     facts.getByText("Claude Haiku 5.5", { exact: true }),
   ).toBeVisible();

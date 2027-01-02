@@ -299,8 +299,33 @@ for (const width of [390, 1440] as const)
           await wholeState(state);
           expect(await isColor(state, color)).toBe(true);
           const note = header.locator("[data-comes-back-note]");
-          if (name === "starting") await expect(note).toHaveCount(0);
-          else await whole(note);
+          if (width === 390) {
+            const warning = header.locator(".role-warning");
+            const details = header.getByRole("button", {
+              name: new RegExp(`^${words.terminal.role.details}(?:$|,)`),
+            });
+            if (name === "starting") {
+              await expect(warning).toHaveCount(0);
+              await expect(note).toHaveCount(0);
+              await details.click();
+              await expect(note).toHaveCount(0);
+              await details.click();
+            } else {
+              await expect(warning).toBeVisible();
+              await expect(warning).toHaveAttribute(
+                "data-tone",
+                name === "failed" ? "danger" : "warn",
+              );
+              await expect(note).toBeHidden();
+              await warning.click();
+              await whole(note);
+              await details.click();
+            }
+          } else if (name === "starting") {
+            await expect(note).toHaveCount(0);
+          } else {
+            await whole(note);
+          }
           if (name === "failed")
             // On the stopped role's card, under the header.
             await expect(
@@ -369,6 +394,14 @@ test(
     const state = header.locator(".role-tab-state");
     await expect(state).toHaveAttribute("data-comes-back", "waiting");
     const note = header.locator("[data-comes-back-note]");
+    const warning = header.locator(".role-warning");
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveAttribute("data-tone", "warn");
+    await expect(warning).toHaveText(
+      "Агент вернётся, когда Claude Code ответит, есть ли доплата.",
+    );
+    await expect(note).toBeHidden();
+    await warning.click();
     await expect(note).toBeVisible();
     await expect(note).toHaveText(
       "Агент вернётся, когда Claude Code ответит, есть ли доплата.",

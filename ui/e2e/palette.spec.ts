@@ -2075,6 +2075,35 @@ function layout(page: Page) {
   });
 }
 
+/** Layout of `url` opened directly by address under the same scroll position. */
+async function layoutAtAddress(
+  page: Page,
+  url: string,
+  expected: Awaited<ReturnType<typeof layout>>,
+) {
+  await page.goto(url);
+  await expect(
+    page.locator(".project-page .project-panel:not([hidden])"),
+  ).toBeVisible();
+  await page.addStyleTag({
+    content: `
+      .project-panel { padding-block: 150vh 300vh; }
+      * { overflow-anchor: none; }
+    `,
+  });
+  await markScroller(page);
+  await page.evaluate(
+    ({ scroll, pageY }) => {
+      const area = document.querySelector("[data-scroll-probe]");
+      if (area && typeof scroll === "number") area.scrollTop = scroll;
+      window.scrollTo(0, pageY);
+    },
+    { scroll: expected.scroll, pageY: expected.page },
+  );
+  await frames(page);
+  return layout(page);
+}
+
 /** Ten frames: any focus the palette queued has landed by then. */
 function frames(page: Page) {
   return page.evaluate(
@@ -3536,7 +3565,29 @@ for (const width of [390, 800]) {
               page.getByRole("button", { name: row.refused, exact: true }),
               kept ?? before,
             );
-          else expect(await layout(page)).toEqual(kept ?? before);
+          else if (
+            width === 390 &&
+            (row.tab === "terminals") !== (row.to.tab === "terminals")
+          ) {
+            const originLayout = kept ?? before;
+            const actual = await layout(page);
+            expect(actual.scroll).toEqual(originLayout.scroll);
+            expect(actual.page).toEqual(originLayout.page);
+            expect(actual.bar).toMatchObject({
+              x: originLayout.bar?.x,
+              width: originLayout.bar?.width,
+              height: originLayout.bar?.height,
+            });
+            expect(await landed(page, focus, anywhere)).toBe(true);
+            await row.afterLanding?.(page);
+            const expected = await layoutAtAddress(
+              page,
+              page.url(),
+              originLayout,
+            );
+            expect(actual).toEqual(expected);
+            return;
+          } else expect(await layout(page)).toEqual(kept ?? before);
           expect(await landed(page, focus, anywhere)).toBe(true);
           await row.afterLanding?.(page);
         } catch (error) {
@@ -4659,6 +4710,13 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
         Awaited<ReturnType<typeof recordPlacementPress>> | undefined;
       let mouseHeld = false;
       let failure: { error: unknown } | undefined;
+      let addressOracle:
+        | {
+            actual: Awaited<ReturnType<typeof layout>>;
+            before: Awaited<ReturnType<typeof layout>>;
+            destination: string;
+          }
+        | undefined;
 
       try {
         await addControlCore(page, {
@@ -4896,8 +4954,16 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
             '.handover-model :is(button, [role="combobox"], select, input)';
           await expect.poll(() => landed(page, focus)).toBe(true);
           await frames(page);
-          expect(await layout(page)).toEqual(before);
+          const actual = await layout(page);
+          expect(actual.scroll).toEqual(before.scroll);
+          expect(actual.page).toEqual(before.page);
+          expect(actual.bar).toMatchObject({
+            x: before.bar?.x,
+            width: before.bar?.width,
+            height: before.bar?.height,
+          });
           expect(await landed(page, focus)).toBe(true);
+          addressOracle = { actual, before, destination: page.url() };
         }
         stage = "complete";
       } catch (error) {
@@ -4927,6 +4993,14 @@ test.describe("narrow B40 palette placement (ADE-399)", () => {
           throw new Error("Missing palette press evidence");
       } catch (error) {
         failure ??= { error };
+      }
+      if (!failure && addressOracle) {
+        const expected = await layoutAtAddress(
+          page,
+          addressOracle.destination,
+          addressOracle.before,
+        );
+        expect(addressOracle.actual).toEqual(expected);
       }
       if (failure) throw failure.error;
     });

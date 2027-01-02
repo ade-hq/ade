@@ -490,6 +490,12 @@ for (const width of [390, 1440]) {
       { terminals: [terminal] },
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
+    if (width === 390) {
+      const details = header.getByRole("button", { name: /^Об агенте(?:$|,)/ });
+      await expect(details).toBeVisible();
+      await expect(header.locator(".role-tab-title .client-name")).toBeHidden();
+      await details.click();
+    }
     await expect(
       header.getByRole("heading", { level: 5, name: terminal.title }),
     ).toHaveAttribute("title", terminal.title);
