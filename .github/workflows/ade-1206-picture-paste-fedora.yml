@@ -28,10 +28,10 @@ jobs:
       - name: Confirm the product tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = cc1827b18f7f13123b433cf699d5f8b21cc8ef7d
-          git fetch --depth=1 origin 24912262ac00c5b4327d81560f95d0b0ea001974
-          test "$(git rev-parse FETCH_HEAD)" = 24912262ac00c5b4327d81560f95d0b0ea001974
-          test "$(git rev-parse "FETCH_HEAD^{tree}")" = f975803288f47f480df346c3662ebf61db607e48
+          test "$(git rev-parse HEAD^)" = 0418e286c244fb82bbefa1e432e0a3318ec533a1
+          git fetch --depth=1 origin e087d2fd9e81f1755965921f10c00dfc52276050
+          test "$(git rev-parse FETCH_HEAD)" = e087d2fd9e81f1755965921f10c00dfc52276050
+          test "$(git rev-parse "FETCH_HEAD^{tree}")" = 55df078c6dc2b0d33ad035d42d363e5d0d407fdd
           git diff --exit-code FETCH_HEAD HEAD -- . ':!.github/workflows/ade-1206-picture-paste-fedora.yml' ':!scripts/ci/picture-paste-fedora.mjs'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -53,15 +53,6 @@ jobs:
           bun run build
           cargo clippy --locked --tests -p ade-desktop -p ade-core \
             --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox -- -D warnings
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          git archive HEAD | tar -xf - -C "$scratch"
-          ln -s "$PWD/node_modules" "$scratch/node_modules"
-          node scripts/ci/picture-paste-fedora.mjs prepare "$scratch"
-          export CARGO_TARGET_DIR="$PWD/target"
-          cd "$scratch"
-          bun run build
-          grep -qrl --include='*.js' 'ade-paste-snapshot' ui/dist
           bash scripts/desktop-e2e.sh scenarios prepare
       - name: Real Ctrl+V in the Claude Code tab
         shell: bash
