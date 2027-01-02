@@ -972,6 +972,7 @@ async fn restarting_the_core_preserves_the_unconfirmed_launch_notice() {
     assert_eq!(record["delivery"]["state"], "delivered");
     assert_eq!(record["delivery"]["deliveries"], 0);
     core.restart();
+    let _owner = core.owner().await;
     let shared = core.service().store_handle().unwrap();
     let store = shared.lock().unwrap();
     let id = record["id"].as_str().unwrap();
@@ -984,20 +985,14 @@ async fn restarting_the_core_preserves_the_unconfirmed_launch_notice() {
         .generation(resumed["terminal"]["id"].as_str().unwrap(), 2)
         .unwrap()
         .unwrap();
-    if generation.ended_at.is_some() {
-        assert_eq!(
-            after.delivery.state,
-            crate::wire::tasks::TaskMailDeliveryState::Queued
-        );
-        assert_eq!(queued.iter().filter(|letter| letter.id == id).count(), 1);
-    } else {
-        assert_eq!(
-            after.delivery.state,
-            crate::wire::tasks::TaskMailDeliveryState::Delivered
-        );
-        assert!(store.mail_delivery(id).unwrap().is_none());
-        assert!(queued.iter().all(|letter| letter.id != id));
-    }
+    assert_eq!(generation.state, crate::store::GenerationState::Ended);
+    assert!(generation.ended_at.is_some());
+    assert_eq!(
+        after.delivery.state,
+        crate::wire::tasks::TaskMailDeliveryState::Queued
+    );
+    assert!(store.mail_delivery(id).unwrap().is_none());
+    assert_eq!(queued.iter().filter(|letter| letter.id == id).count(), 1);
 }
 
 /// What this subscriber has been told about the role's tab since it last looked.
