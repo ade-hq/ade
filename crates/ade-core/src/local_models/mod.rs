@@ -2,6 +2,8 @@
 
 mod engines;
 mod fit;
+#[cfg(test)]
+mod kept_free_tests;
 mod llama;
 mod managed;
 mod ollama;
@@ -16,7 +18,7 @@ use std::{
 };
 
 use ade_platform::{
-    CardMemory, InferenceMemory, MachineLoadSource, Platform, PlatformError, card_memory,
+    CardMemory, InferenceMemory, MachineLoadSource, Paths, Platform, PlatformError, card_memory,
     covering_mount, inference_memory, rocm_host,
 };
 use serde_json::json;
@@ -29,8 +31,8 @@ use crate::{
     wire::{
         common::{Error, ErrorCode},
         local_models::{
-            Action, CatalogueModel, GpuMemory, InstalledModel, Job, JobKind, JobState, Problem,
-            Runtime, RuntimeState, View,
+            Action, CatalogueModel, GpuKeptFree, GpuMemory, InstalledModel, Job, JobKind, JobState,
+            Problem, Runtime, RuntimeState, View,
         },
     },
 };
@@ -57,6 +59,8 @@ pub(crate) struct Registry {
     llama: Option<Llama>,
     /// The Strata and vLLM adapters; None in a registry built without a platform.
     engines: Option<Engines>,
+    /// Where the two settings of local-engines.md 11.4 are read; None without a platform.
+    paths: Option<Arc<dyn Paths>>,
 }
 
 impl Default for Registry {
@@ -80,6 +84,7 @@ impl Default for Registry {
             managed: None,
             llama: None,
             engines: None,
+            paths: None,
         }
     }
 }
@@ -150,6 +155,7 @@ impl Registry {
             managed: Managed::new(platform),
             llama: Llama::new(platform),
             engines: Some(Engines::new(platform)),
+            paths: Some(platform.paths.clone()),
             ..Self::default()
         };
         registry.lock().rocm = engines::host_prerequisites(rocm_host());
@@ -163,6 +169,8 @@ impl Registry {
     pub(crate) fn view(&self) -> View {
         let managed = self.managed.as_ref().map(Managed::snapshot);
         let llama = self.llama.as_ref().map(Llama::snapshot);
+        // Read before the state's lock, since it reads a file (local-engines.md 11.4).
+        let kept = self.paths.as_deref().map(crate::settings::gpu_kept_free);
         // The adapters' locks are taken before the state's and released before it is taken.
         let (strata, vllm) = self.engines.as_ref().map_or_else(
             || (Slot::empty(), Slot::empty()),
@@ -232,7 +240,13 @@ impl Registry {
                     let vllm = reviewed::vllm_memory(model).map(|need| (need, &*state.cards));
                     (
                         model.name.clone(),
-                        fit::reviewed(&model.profiles, ram_available_bytes, &gpus, vllm),
+                        fit::reviewed_keeping(
+                            &model.profiles,
+                            ram_available_bytes,
+                            &gpus,
+                            vllm,
+                            kept.unwrap_or_default(),
+                        ),
                     )
                 })
                 .collect(),
@@ -243,8 +257,10 @@ impl Registry {
             engines,
             // Devices come with the device inventory (local-engines.md 11.1).
             devices: Vec::new(),
-            // The two settings come with the settings registry (local-engines.md 11.4).
-            gpu_kept_free: None,
+            gpu_kept_free: kept.map(|kept| GpuKeptFree {
+                with_screen_bytes: kept.with_screen,
+                without_screen_bytes: kept.without_screen,
+            }),
             using_managed: state.managed_api.is_some() && !lost,
             managed,
             llama: Some(llama),

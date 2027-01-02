@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{
     launch::{LaunchProfile, MODELS_LIMIT, ToolParser, context_tokens, readiness},
-    memory::{MemoryShare, ModelMemory, check_total, launch_share},
+    memory::{KeptFree, MemoryShare, ModelMemory, check_total_keeping, launch_share_keeping},
     output::{Answer, AnswerBuilder},
     placement::{CheckedPlacement, DeviceMask},
 };
@@ -147,6 +147,9 @@ struct Launch {
 /// Reads the host's cards as they are now.
 type CardReader = Arc<dyn Fn() -> BoxFuture<'static, Vec<CardMemory>> + Send + Sync>;
 
+/// Reads what a launch keeps free on a card, as the settings say now (local-engines.md 11.4).
+type KeptFreeReader = Arc<dyn Fn() -> KeptFree + Send + Sync>;
+
 /// One controller for the `vllm` slot. `start`, `apply`, `rollback` and `stop` make blocking
 /// platform calls: run them on a blocking-capable thread, as the other runtime adapters do.
 pub struct VllmServing {
@@ -157,6 +160,7 @@ pub struct VllmServing {
     runtime_folder: PathBuf,
     paths: Arc<dyn Paths>,
     cards: CardReader,
+    kept_free: KeptFreeReader,
     /// When a server of this slot last ended.
     ended: Option<Instant>,
 }
@@ -171,6 +175,10 @@ impl VllmServing {
             runtime_folder: platform.paths.dirs().runtime.clone(),
             paths: platform.paths.clone(),
             cards: Arc::new(|| Box::pin(card_memory())),
+            kept_free: {
+                let paths = platform.paths.clone();
+                Arc::new(move || crate::settings::gpu_kept_free(paths.as_ref()))
+            },
             ended: None,
         }
     }
@@ -371,7 +379,12 @@ impl VllmServing {
     async fn check_total_memory(&self, settings: &VllmSettings) -> Result<(), ServingError> {
         match settings.needed_per_card()? {
             None => Ok(()),
-            Some(needed) => check_total(&settings.requested.devices, &(self.cards)().await, needed),
+            Some(needed) => check_total_keeping(
+                &settings.requested.devices,
+                &(self.cards)().await,
+                needed,
+                (self.kept_free)(),
+            ),
         }
     }
 
@@ -398,10 +411,12 @@ impl VllmServing {
         let Some(needed) = settings.needed_per_card()? else {
             return Ok(None);
         };
+        // Read once for the launch: a change holds from the next one (local-engines.md 11.4).
+        let kept = (self.kept_free)();
         let (mut largest, mut unchanged) = (None, 0);
         loop {
             let cards = (self.cards)().await;
-            let share = launch_share(&settings.requested.devices, &cards, needed);
+            let share = launch_share_keeping(&settings.requested.devices, &cards, needed, kept);
             let returning = match &share {
                 Ok(share) if largest.is_none_or(|largest| *share > largest) => {
                     largest = Some(*share);
