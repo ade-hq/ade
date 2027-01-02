@@ -1,0 +1,307 @@
+name: ADE probe
+run-name: ADE-1264 full browser (incl. nightly WebKit) and phone verification on fbadccd2b
+
+# Disposable hosted verification carrier for ADE-1264 on exact product commit
+# fbadccd2ba9c2b6a5110ff1991c5e62126f9b275 (real/ ref only, never merged).
+# Runs all Chromium (7 shards) and WebKit (8 shards, with ADE_BROWSER_NIGHT=true
+# so every @nightly-webkit case runs too) browser specs plus both phone e2e
+# engines (2 parts each) in one bounded, read-only, secret-free workflow.
+on:
+  push:
+    branches:
+      - "real/DXVSI/probe-ade-1264-browser-phone*"
+      - "real/ade-1264-browser-phone*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1264-browser-phone-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PRODUCT_SHA: fbadccd2ba9c2b6a5110ff1991c5e62126f9b275
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  preflight:
+    name: Static checks and carrier tree verification
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # First, before any step that can quote source (scripts/check-policy.mjs).
+      - name: Private-content check
+        timeout-minutes: 2
+        run: node scripts/check-public.mjs
+
+      - name: Verify carrier commit adds only .github/workflows/probe.yml on exact product
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          parent="$(git rev-parse HEAD^)"
+          if [[ "$parent" != "$PRODUCT_SHA" ]]; then
+            echo "::error::Carrier parent is $parent, expected $PRODUCT_SHA"
+            exit 1
+          fi
+          changed="$(git diff --name-only "$PRODUCT_SHA" HEAD | LC_ALL=C sort)"
+          if [[ "$changed" != ".github/workflows/probe.yml" ]]; then
+            echo "::error::Carrier diff must contain only .github/workflows/probe.yml"
+            printf '%s\n' "$changed"
+            exit 1
+          fi
+
+      - &bun
+        name: Install pinned Bun
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - &restore-bun
+        name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - &install
+        name: Install locked dependencies
+        timeout-minutes: 3
+        run: bun install --frozen-lockfile
+
+      - name: Format, lint, types and policy checks
+        timeout-minutes: 3
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+          node scripts/check-policy.mjs
+          node scripts/check-inventory.mjs
+
+  browser-webkit:
+    name: Browser e2e (WebKit, incl. nightly) shard ${{ matrix.shard }}/8
+    needs: preflight
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3", "4", "5", "6", "7", "8"]
+    env:
+      PLAYWRIGHT_PROJECT: webkit
+      ADE_BROWSER_SHARD_TOTAL: "8"
+      ADE_BROWSER_MINUTES: "18"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps: &browser-steps
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - name: Build web assets
+        timeout-minutes: 3
+        run: bun run build
+
+      - &pull-playwright
+        name: Pull pinned Playwright image
+        timeout-minutes: 4
+        run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Run browser e2e
+        timeout-minutes: ${{ fromJSON(env.ADE_BROWSER_MINUTES) }}
+        shell: bash
+        env:
+          ADE_BROWSER_SHARD: ${{ matrix.shard }}
+          ADE_BROWSER_TIMINGS: "1"
+          ADE_BROWSER_NIGHT: "true"
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/browser-logs
+          warn_near_limit() {
+            if ((SECONDS >= ADE_BROWSER_MINUTES * 48)); then
+              echo "::warning title=Browser part near its limit::$PLAYWRIGHT_PROJECT part $ADE_BROWSER_SHARD of $ADE_BROWSER_SHARD_TOTAL took $SECONDS s of its $((ADE_BROWSER_MINUTES * 60)) s"
+            fi
+          }
+          trap warn_near_limit EXIT
+          bun run e2e:browser \
+            --project="$PLAYWRIGHT_PROJECT" \
+            --workers="$(nproc)" \
+            --shard="$ADE_BROWSER_SHARD/$ADE_BROWSER_SHARD_TOTAL" \
+            2>&1 | tee "artifacts/browser-logs/${PLAYWRIGHT_PROJECT}-shard-${ADE_BROWSER_SHARD}-of-${ADE_BROWSER_SHARD_TOTAL}.log"
+
+      - name: Upload browser logs, screenshots and timings
+        if: always()
+        uses: &upload-artifact actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-probe-browser-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.shard }}-of-${{ env.ADE_BROWSER_SHARD_TOTAL }}-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/
+            !artifacts/browser-selection.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload browser test selection
+        if: always()
+        uses: *upload-artifact
+        with:
+          name: ade-shard-selection-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.shard }}-of-${{ env.ADE_BROWSER_SHARD_TOTAL }}
+          path: artifacts/browser-selection.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  browser-chromium:
+    name: Browser e2e (Chromium) shard ${{ matrix.shard }}/7
+    needs: preflight
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3", "4", "5", "6", "7"]
+    env:
+      PLAYWRIGHT_PROJECT: chromium
+      ADE_BROWSER_SHARD_TOTAL: "7"
+      ADE_BROWSER_MINUTES: "12"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps: *browser-steps
+
+  phone:
+    name: Build phone wasm and run phone e2e (${{ matrix.name }})
+    needs: preflight
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.job-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            name: Chromium 1/2
+            part: 1
+            step-minutes: 14
+            job-minutes: 16
+          - engine: chromium
+            name: Chromium 2/2
+            part: 2
+            step-minutes: 14
+            job-minutes: 16
+          - engine: webkit
+            name: WebKit 1/2
+            part: 1
+            step-minutes: 18
+            job-minutes: 20
+          - engine: webkit
+            name: WebKit 2/2
+            part: 2
+            step-minutes: 18
+            job-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - *checkout
+      - *setup-node
+      - *bun
+      - *restore-bun
+      - *install
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - *pull-playwright
+      - name: Build phone wasm and run phone e2e through a local relay
+        timeout-minutes: ${{ matrix.step-minutes }}
+        shell: bash
+        env:
+          PHONE_ENGINE: ${{ matrix.engine }}
+          PHONE_PART: ${{ matrix.part }}
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/phone-logs
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$PHONE_ENGINE" "$PHONE_PART" \
+            2>&1 | tee "artifacts/phone-logs/phone-${PHONE_ENGINE}-part-${PHONE_PART}.log"
+
+      - name: Upload phone e2e logs and screenshots
+        if: always()
+        uses: *upload-artifact
+        with:
+          name: ade-probe-phone-${{ matrix.engine }}-part-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: |
+            artifacts/phone-logs/
+            artifacts/phone/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload the traces of failed phone cases
+        if: failure()
+        uses: *upload-artifact
+        with:
+          name: ade-probe-phone-${{ matrix.engine }}-part-${{ matrix.part }}-traces-attempt-${{ github.run_attempt }}
+          path: artifacts/phone/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify:
+    name: Verify full browser shard coverage and run summary
+    needs: [preflight, browser-webkit, browser-chromium, phone]
+    if: ${{ always() && github.repository == 'ade-hq/ade' && needs.preflight.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - *setup-node
+      - name: Download browser test selections
+        timeout-minutes: 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ade-shard-selection-*
+          path: ${{ runner.temp }}/ade-browser-selections
+
+      - name: Require every browser test (including nightly WebKit) exactly once
+        timeout-minutes: 2
+        env:
+          GATE_JOB_PLAN: '{"night":true,"skipped":{}}'
+        run: node scripts/ci/browser-shards.mjs "$RUNNER_TEMP/ade-browser-selections"
+
+      - name: Report matrix outcomes
+        if: always()
+        timeout-minutes: 1
+        shell: bash
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          WEBKIT: ${{ needs.browser-webkit.result }}
+          CHROMIUM: ${{ needs.browser-chromium.result }}
+          PHONE: ${{ needs.phone.result }}
+        run: |
+          echo "product=$PRODUCT_SHA preflight=$PREFLIGHT browser-webkit=$WEBKIT browser-chromium=$CHROMIUM phone=$PHONE"
+          [[ "$PREFLIGHT" == success && "$WEBKIT" == success && "$CHROMIUM" == success && "$PHONE" == success ]]
