@@ -771,7 +771,6 @@ test("both full-gate loopback receipts reject missing, cut, unbuilt and newly fa
 
 test("the list is sorted and has no name twice", () => {
   const { known, flaky } = readList(readFileSync(LIST, "utf8"));
-  assert.ok(known.size);
   for (const names of [[...known], [...flaky]])
     assert.deepEqual(names, names.toSorted());
   assert.throws(() => readList("core --lib: a\ncore --lib: a\n"), /repeated/);

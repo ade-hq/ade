@@ -3,7 +3,6 @@
 # A name that is not here makes the nightly run red. Take a line out when its test is repaired;
 # failures.txt in the run's artifact has the names of that run in this form.
 
-# Until ADE-473: Claude Code's limits cannot be read on Windows, so the role has no account to move to.
 
 # Timeouts that are red in one run and green in the next. They are never news.
 [comes and goes]
