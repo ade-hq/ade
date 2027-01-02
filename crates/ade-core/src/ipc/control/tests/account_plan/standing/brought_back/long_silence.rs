@@ -3,10 +3,12 @@
 use super::{
     changed_payer::{asked_who, changed_row, later, shown_row, some_looks},
     changed_wait::{
-        Parked, at_rest, at_rest_as, client_names, limit_is_handed_off, noted, queued, waits,
+        Parked, at_rest, at_rest_as, client_names, in_time, limit_is_handed_off, noted, queued,
+        waits,
     },
-    lifted::{held, press, tab},
-    signed_out::{OVER, without_a_sign_in},
+    extra_charges::answers,
+    lifted::{held, press, signs_in_anew, tab},
+    signed_out::without_a_sign_in,
     *,
 };
 use crate::pty::tests_hook;
@@ -349,29 +351,109 @@ async fn a_silence_that_is_over_in_the_same_moment_is_not_told() {
 }
 
 /// Event: the client said nobody is signed in, or that the sign-in expired, and half an hour passes.
-/// That is not silence: adehq sends no silence notice and never marks the account as silent.
+/// That is not silence: adehq sends one desktop notice per account with sign-out wording, never the
+/// silence wording, and delivers the held letter once the person signs in again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_signed_out_account_is_never_told_as_silent() {
-    for (method, why) in OVER {
+    let cases = [
+        (
+            NOBODY,
+            "nobody",
+            "ru",
+            "В «first» никто не вошёл. Письма для агента ждут полчаса. Войдите в аккаунт, и adehq их передаст.",
+        ),
+        (
+            EXPIRED,
+            "expired",
+            "ru",
+            "Вход в «first» истёк. Письма для агента ждут полчаса. Войдите в аккаунт, и adehq их передаст.",
+        ),
+        (
+            NOBODY,
+            "nobody",
+            "en",
+            "Nobody is signed in to “first”. Letters for the agent have waited for half an hour. Sign in, and adehq delivers them.",
+        ),
+        (
+            EXPIRED,
+            "expired",
+            "en",
+            "The sign-in to “first” has expired. Letters for the agent have waited for half an hour. Sign in, and adehq delivers them.",
+        ),
+    ];
+    for (method, why, lang, expected) in cases {
         let (core, vendor, mut owner, pair) = fixture().await;
         let role = at_rest(&core, &mut owner, &pair).await;
         let scene = (&core, &*vendor, &pair);
-        let (_open, line) = without_a_sign_in(scene, &role, method).await;
-        assert_eq!(line["signed_out"], why, "{method}: the scene: {line}");
-        notices_in(&core, "en");
-        let service = core.service();
-        service.pty.age_silence(31 * MINUTE, 0);
-        some_looks().await;
-        some_looks().await;
-        let notices = service.notifications.test_desktop_notices();
+        let (mut open, line) = without_a_sign_in(scene, &role, method).await;
+        assert_eq!(line["signed_out"], why, "{method} ({lang}): {line}");
+        notices_in(&core, lang);
+        let (title, text, address) = the_notice(&core).await;
+        assert_eq!(title, "dev, team", "{method} ({lang}): title");
+        assert_eq!(text, expected, "{method} ({lang}): text");
         assert!(
-            notices.is_empty(),
-            "{method}: signed-out account got a silence notice: {notices:?}"
+            !text.contains("не отвечает") && !text.contains("has not said"),
+            "{method} ({lang}): silence words in {text}"
         );
+        assert_eq!(address, address_of(&pair, &role), "{method} ({lang}): tab");
+        assert_eq!(traced(&core, TOLD), 1, "{method} ({lang}): told once");
         assert_eq!(
-            traced(&core, TOLD),
+            traced(&core, "notifications.silent_about_payer"),
             0,
-            "{method}: signed-out account was marked as silent"
+            "{method} ({lang}): silence notice trace"
+        );
+
+        signs_in_anew(&pair, "{ }");
+        answers(&vendor, None);
+        later(&core, 2 * MINUTE);
+        let answer = in_time(&mut open, "the letter after signing in again").await;
+        assert_eq!(ok(&answer)["state"], "met", "{method} ({lang}): {answer}");
+        noted(&core, &role).await;
+        let row = row_that(&core, &role, false).await;
+        assert_eq!(row, Value::Null, "{method} ({lang}): row after sign-in");
+        assert_eq!(
+            core.service().notifications.test_desktop_notices().len(),
+            1,
+            "{method} ({lang}): told once"
+        );
+    }
+
+    let plural = [
+        (
+            NOBODY,
+            "ru",
+            "Агенты ждут: 2",
+            "В «first» никто не вошёл. Письма для агентов ждут полчаса. Войдите в аккаунт, и adehq их передаст.",
+        ),
+        (
+            EXPIRED,
+            "en",
+            "Agents waiting: 2",
+            "The sign-in to “first” has expired. Letters for the agents have waited for half an hour. Sign in, and adehq delivers them.",
+        ),
+    ];
+    for (method, lang, expected_title, expected_text) in plural {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let first = at_rest(&core, &mut owner, &pair).await;
+        let second = at_rest_as(&core, &mut owner, &pair, "second").await;
+        let scene = (&core, &*vendor, &pair);
+        let (_open_first, _) = without_a_sign_in(scene, &first, method).await;
+        let _open_second = waits(&core, &second, 60_000).await;
+        letter(&core, &pair, &second);
+        notices_in(&core, lang);
+        let (title, text, address) = the_notice(&core).await;
+        assert_eq!(title, expected_title, "{method} ({lang}): plural title");
+        assert_eq!(text, expected_text, "{method} ({lang}): plural text");
+        let waiting = [address_of(&pair, &first), address_of(&pair, &second)];
+        assert!(
+            waiting.contains(&address),
+            "{method} ({lang}): opens waiting tab: {address:?}"
+        );
+        assert_eq!(traced(&core, TOLD), 1, "{method} ({lang}): told once");
+        assert_eq!(
+            traced(&core, "notifications.silent_about_payer"),
+            0,
+            "{method} ({lang}): silence notice trace"
         );
     }
 }
