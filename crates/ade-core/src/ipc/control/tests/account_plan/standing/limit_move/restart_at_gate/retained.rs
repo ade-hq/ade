@@ -3194,7 +3194,26 @@ async fn a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_
 
     drop(next);
     queued.waits_stopped_at_threshold(99).await;
+
+    // Room under the reset of the stopped window lifts nothing: the stored threshold stop holds
+    // through three of the queue's minutes of 600 ms.
+    let scene = &queued.scene;
+    let vendor = queued.vendor.as_ref().expect("a project that waits");
+    vendor.says(20, scene.reset);
+    scene.pair.first.reading(&scene.core, 20, scene.reset);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(3 * 600) {
+        let entry = queued.entry().await;
+        assert_eq!(entry["state"], "queued", "{entry}");
+        assert_no_launch(&queued.scene.core);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    queued.waits_stopped_at_threshold(99).await;
+
+    // A later reset from the vendor shows that the stopped window has lifted.
+    queued.scene.reset += 60 * MINUTE;
     queued.goes_out_once_with_room().await;
+    assert_eq!(queued.scene.generations(), [1, 2]);
     assert_eq!(
         queued.briefs_sent_on().await,
         0,
