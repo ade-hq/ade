@@ -1654,13 +1654,14 @@ fn an_approval_from_before_step_51_still_merges_the_task() {
                  DROP TABLE account_spending;
                  ALTER TABLE accounts DROP COLUMN key_binding;
                  ALTER TABLE task_assignments DROP COLUMN review_slot;
+                 ALTER TABLE generations DROP COLUMN session_end_proof;
                  PRAGMA user_version = 50;",
             )
             .unwrap();
         })
         .await;
         let read = |sql: &str| -> i64 { repo.db.query_row(sql, [], |row| row.get(0)).unwrap() };
-        assert_eq!(read("PRAGMA user_version"), 53);
+        assert_eq!(read("PRAGMA user_version"), 54);
         assert_eq!(
             read("SELECT count(*) FROM task_assignments WHERE review_slot IS NOT NULL"),
             0

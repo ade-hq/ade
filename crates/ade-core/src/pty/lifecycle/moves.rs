@@ -69,6 +69,33 @@ enum Exit {
 
 type Step<T = ()> = std::result::Result<T, Exit>;
 
+enum MoveStop {
+    Source(AccountClient),
+    RollbackTarget,
+}
+
+fn move_stop_proved(
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+    stop: MoveStop,
+) -> std::result::Result<bool, crate::store::StoreError> {
+    // A launch refused before its generation was recorded left nothing.
+    let Some(record) = store.generation(terminal, generation)? else {
+        return Ok(true);
+    };
+    if record.ended_at.is_none() {
+        return Ok(false);
+    }
+    if record.survivors == Survivors::None {
+        return Ok(true);
+    }
+    match stop {
+        MoveStop::Source(client) => store.has_session_end_proof(terminal, generation, client),
+        MoveStop::RollbackTarget => Ok(false),
+    }
+}
+
 pub(super) fn unsupported(reason: &str) -> Failure {
     error(
         ErrorCode::MoveNotSupported,
@@ -3376,8 +3403,12 @@ impl Run {
                 self.relaunch.as_ref().and_then(|launch| launch.grace_ms),
             )
             .map_err(|_| Exit::Failed(timeout("stop", started.elapsed())))?;
-        self.ended(self.record.generation, started)
-            .map_err(Exit::Failed)
+        self.ended(
+            self.record.generation,
+            started,
+            MoveStop::Source(self.record.client),
+        )
+        .map_err(Exit::Failed)
     }
 
     /// What a Codex session goes on with on the target, and on the source if the move fails.
@@ -3410,20 +3441,16 @@ impl Run {
         Ok(CodexRights { target, source })
     }
 
-    /// Whether the generation ended with no process of it left that could
-    /// still write the session (adapters.md I4).
-    fn ended(&self, generation: u64, started: Instant) -> std::result::Result<(), Failure> {
-        let record = self
-            .store
-            .lock()
-            .expect("store poisoned")
-            .generation(&self.record.terminal_id, generation)
-            .map_err(store_failure)?;
-        // A launch refused before its generation was recorded left nothing.
-        let Some(record) = record else {
-            return Ok(());
-        };
-        if record.ended_at.is_none() || record.survivors == Survivors::Possible {
+    fn ended(
+        &self,
+        generation: u64,
+        started: Instant,
+        stop: MoveStop,
+    ) -> std::result::Result<(), Failure> {
+        let store = self.store.lock().expect("store poisoned");
+        if !move_stop_proved(&store, &self.record.terminal_id, generation, stop)
+            .map_err(store_failure)?
+        {
             return Err(timeout("stop", started.elapsed()));
         }
         Ok(())
@@ -4240,7 +4267,8 @@ impl Run {
             self.manager()
                 .stop_role_generation(&self.service, &self.store, &self.session, generation, None)
                 .map_err(Exit::Failed)?;
-            self.ended(generation, started).map_err(Exit::Failed)?;
+            self.ended(generation, started, MoveStop::RollbackTarget)
+                .map_err(Exit::Failed)?;
         }
         self.begin_step()?;
         if self.unattended_pick() {
@@ -4566,6 +4594,30 @@ mod tests {
     use super::*;
 
     const MOVED: &str = "018f0000-0000-7000-8000-000000000001";
+
+    #[test]
+    fn a_failed_move_target_with_possible_survivors_keeps_rollback_held() {
+        use crate::store::{AfterExit, SessionEndProof};
+
+        let root = tempfile::tempdir().unwrap();
+        let service = super::super::session_end_tests::fixture(root.path());
+        let shared = service.store_handle().unwrap();
+        let mut store = shared.lock().unwrap();
+        let mut target = store.generation("t", 1).unwrap().unwrap();
+        target.n = 2;
+        target.state = GenerationState::Ended;
+        target.ended_at = Some(3);
+        target.end_reason = Some(EndReason::Closed);
+        store
+            .apply(&[Change::EndGeneration(
+                &target,
+                AfterExit::Stays,
+                Some(SessionEndProof::Tab),
+            )])
+            .unwrap();
+        assert!(move_stop_proved(&store, "t", 2, MoveStop::Source(AccountClient::Codex)).unwrap());
+        assert!(!move_stop_proved(&store, "t", 2, MoveStop::RollbackTarget).unwrap());
+    }
 
     fn confirmed(source: StartSource, session_id: &str) -> Confirmation {
         Confirmation::Confirmed(crate::claude::SessionStartEvidence {

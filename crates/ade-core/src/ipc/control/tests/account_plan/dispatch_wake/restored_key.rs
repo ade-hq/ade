@@ -68,13 +68,19 @@ async fn restoring_a_backup_switches_spending_off_before_queued_dispatch_can_sta
     let detail = task_detail(&mut team.owner, &task).await;
     assert_eq!(detail["queued_dispatches"][0]["state"], "queued");
 
-    let backup = core
-        .root
-        .path()
-        .join("ade-v53-20261228T000000.000000000Z.sqlite3");
-    core.db()
-        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
-        .unwrap();
+    let backup = {
+        let db = core.db();
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let backup = core
+            .root
+            .path()
+            .join(format!("ade-v{version}-20261228T000000.000000000Z.sqlite3"));
+        db.execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+            .unwrap();
+        backup
+    };
     core.service().pty.begin_stop();
     release.send(()).unwrap();
     fence.await.unwrap();

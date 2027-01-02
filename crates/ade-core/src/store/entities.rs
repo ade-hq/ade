@@ -514,8 +514,15 @@ pub(super) fn apply_changes(
             Change::PutGeneration(record) => {
                 write_generation(connection, record, AfterExit::Stays)?;
             }
-            Change::EndGeneration(record, after) => {
+            Change::EndGeneration(record, after, proof) => {
                 write_generation(connection, record, *after)?;
+                if let Some(proof) = proof {
+                    connection.execute(
+                        "UPDATE generations SET session_end_proof = ?3
+                         WHERE terminal_id = ?1 AND n = ?2 AND state = 'ended' AND ended_at IS NOT NULL",
+                        params![record.terminal_id, sqlite_integer(record.n)?, to_json(proof)?],
+                    )?;
+                }
             }
             Change::RecordGateContinuation(terminal, generation) => {
                 super::gate_continuations::record(connection, terminal, *generation)?;

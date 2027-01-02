@@ -65,6 +65,7 @@ pub(crate) struct Lease {
 pub(crate) struct Left {
     pub tree: Arc<dyn ProcessTree>,
     pub record: RecordedTree,
+    pub unit: Option<ade_platform::UnitState>,
 }
 
 impl Lease {
@@ -107,12 +108,13 @@ impl Lease {
                 .stop(Signal::Terminate, Duration::ZERO)
                 .map(|stop| stop.unit)
         };
-        if unit.is_ok_and(|unit| unit.proves_empty()) {
+        if unit.as_ref().is_ok_and(|unit| unit.proves_empty()) {
             return None;
         }
         Some(Left {
             tree: self.tree.clone(),
             record: self.record.clone(),
+            unit: unit.ok(),
         })
     }
 

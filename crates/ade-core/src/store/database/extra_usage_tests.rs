@@ -17,7 +17,7 @@ fn upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan() 
 
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
-    assert_table_rows(&store.connection, 53, &before);
+    assert_table_rows(&store.connection, 54, &before);
     let account = store.account("original").unwrap().unwrap();
     assert_eq!(account.account.overage, AccountOverage::None);
     assert_eq!(account.charges.codex_top_up, Some(CodexTopUp::Off));
@@ -58,6 +58,7 @@ fn upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan() 
             (50, 51),
             (51, 52),
             (52, 53),
+            (53, 54),
         ],
     );
     assert_stored_rows(&backups[0], 41, &before);

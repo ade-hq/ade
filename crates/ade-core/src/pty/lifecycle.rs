@@ -67,8 +67,9 @@ use crate::{
     notifications::Language,
     store::{
         AccountRecord, Change, Completion, EndReason, GenerationRecord, GenerationState,
-        OperationLookup, OperationProgress, OperationScope, OperationTarget, ProjectRecord, Store,
-        TerminalRecord, UnitKind, WorktreeRecord, saved_session, store_attempt,
+        OperationLookup, OperationProgress, OperationScope, OperationTarget, ProjectRecord,
+        SessionEndProof, Store, TerminalRecord, UnitKind, WorktreeRecord, saved_session,
+        store_attempt,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -1384,7 +1385,7 @@ impl Manager {
             } else {
                 let role_plan = &role;
                 let mut view =
-                    self.view_with_generation(service, &store, row.clone(), &generation)?;
+                    self.view_with_generation(service, &store, row.clone(), &generation, None)?;
                 view.refused_starts.retain(|line| {
                     line.new_role.is_some()
                         || line
@@ -1469,7 +1470,7 @@ impl Manager {
                         .revoke(service, &row.id, row.generation);
                     let mut end = stop_generation(&process, Duration::ZERO);
                     let tab_left = !end.stop.unit.proves_empty();
-                    end_server(&process, &mut end);
+                    let _ = end_server(&process, &mut end);
                     if end.stop.unit.proves_empty() {
                         service
                             .control_roles
@@ -1998,7 +1999,7 @@ impl Manager {
                 look.wait();
             }
         }
-        end_server(process, &mut end);
+        let server_unit = end_server(process, &mut end);
         service.control_roles.end(
             service,
             &session.id,
@@ -2007,6 +2008,7 @@ impl Manager {
         );
         Ending {
             end,
+            server_unit,
             reason,
             final_seq,
             at: now(),
@@ -2053,6 +2055,7 @@ impl Manager {
         let mut drain_at_limit = false;
         let continue_gate = ending.continue_gate;
         let mut stopped_adapter = None;
+        let mut session_end = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
         let mut limited = ending.limited;
@@ -2060,6 +2063,13 @@ impl Manager {
             .claude_generation(&row.id, process.generation)
             .map_err(crate::store::dispatch_journal::at!())?
         {
+            if matches!(reason, EndReason::Closed | EndReason::Exited) {
+                session_end = session_end_proof(
+                    adapter.binding.client,
+                    &ending.end.stop.unit,
+                    ending.server_unit.as_ref(),
+                );
+            }
             drain_at_limit = crate::store::held_limit(&adapter).is_some();
             let previous_stop =
                 crate::wire::accounts::parse_limit_timestamp(&adapter.binding.state_since);
@@ -2192,7 +2202,7 @@ impl Manager {
             });
         }
         changes.extend([
-            Change::EndGeneration(&generation, after),
+            Change::EndGeneration(&generation, after, session_end),
             Change::PutTerminal(&row),
         ]);
         if continue_gate {
@@ -2214,7 +2224,8 @@ impl Manager {
         })?;
         crate::project_run::changes(&run, &mut changes);
         let result = if let EndWriter::Other(Some((receipt, progress))) = writer {
-            let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+            let view =
+                self.view_with_generation(service, &store, row.clone(), &generation, session_end)?;
             let agent = view.agent.as_ref().ok_or_else(internal)?;
             let mut role = store
                 .role(&agent.role_id)
@@ -2316,13 +2327,14 @@ impl Manager {
         store: &Store,
         row: TerminalRecord,
         generation: &GenerationRecord,
+        session_end: Option<SessionEndProof>,
     ) -> Result<crate::wire::terminals::Terminal> {
         let mut generations = store
             .generations(Some(&row.id))
             .map_err(crate::store::dispatch_journal::at!())?;
         let current = generations.last_mut().ok_or_else(internal)?;
         *current = generation.clone();
-        self.view(service, store, row, &generations)
+        self.view_with_session_end(service, store, row, &generations, session_end)
             .map_err(crate::store::dispatch_journal::at!())
     }
 
@@ -3546,6 +3558,7 @@ struct StoppedGeneration {
 /// write is repeated from here: the reason and the time stay those of the end itself.
 pub(super) struct Ending {
     end: End,
+    server_unit: Option<UnitState>,
     reason: EndReason,
     final_seq: u64,
     at: i64,
@@ -3598,11 +3611,9 @@ fn stop_generation(process: &Running, grace: Duration) -> End {
 /// End the private server of the generation, if it has one, and wait for it: it writes the session,
 /// so the generation leaves no survivors only when its tab and this server are both proved gone.
 /// The tab has ended and the server has answered the last look at its session.
-fn end_server(process: &Running, end: &mut End) {
+fn end_server(process: &Running, end: &mut End) -> Option<UnitState> {
     let mut server = process.server.lock().expect("OpenCode server poisoned");
-    let Some(lease) = server.as_mut() else {
-        return;
-    };
+    let lease = server.as_mut()?;
     if let Some(monitor) = process
         .opencode
         .lock()
@@ -3613,7 +3624,7 @@ fn end_server(process: &Running, end: &mut End) {
     }
     let Some(left) = lease.end() else {
         *server = None;
-        return;
+        return Some(UnitState::Empty);
     };
     // One tree is recorded for the next core, and an empty tab says nothing about the server.
     if end.stop.unit.proves_empty() {
@@ -3621,6 +3632,113 @@ fn end_server(process: &Running, end: &mut End) {
             reason: "the private server is not proved gone",
         };
         end.tree = Some(left.record);
+    }
+    left.unit
+}
+
+fn session_end_proof(
+    client: crate::wire::agents::AccountClient,
+    tab: &UnitState,
+    server: Option<&UnitState>,
+) -> Option<SessionEndProof> {
+    if *tab != UnitState::SessionEmpty {
+        return None;
+    }
+    let proof = SessionEndProof::for_client(client);
+    match (proof, server) {
+        (SessionEndProof::Tab, _) => Some(proof),
+        (
+            SessionEndProof::TabAndPrivateServer,
+            Some(UnitState::Empty | UnitState::SessionEmpty),
+        ) => Some(proof),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod session_end_tests {
+    use super::*;
+
+    pub(super) fn fixture(root: &Path) -> Service {
+        let (platform, _) =
+            ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root)).unwrap();
+        let projects = platform.paths.canonicalize(root).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let db =
+            rusqlite::Connection::open(platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+        db.execute(
+            "INSERT INTO projects (id,key,name,path,canonical_path,file_id,common_dir,
+               common_dir_file_id,state,added_at,updated_at)
+             VALUES ('p','fixture','Fixture',?1,?1,'1:1',?1,'1:2','ok',0,0)",
+            [projects.as_str()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO worktrees (id,project_id,path,canonical_path,location,origin,
+               state,created_at,updated_at)
+             VALUES ('w','p',?1,?1,'sibling','ade','ready',0,0)",
+            [projects.as_str()],
+        )
+        .unwrap();
+        db.execute_batch(
+            "INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+               VALUES ('r','p','worker','Worker','codex','never_started',0,0);
+             INSERT INTO terminals (id,project_id,worktree_id,role_id,cwd,cwd_canonical,
+               shell_program,shell_args,env_names,cols,rows,state,generation,position,created_at,updated_at)
+               SELECT 't','p','w','r',path,canonical_path,'sh','[]','[]',80,24,'exited',1,0,0,0
+               FROM worktrees WHERE id = 'w';
+             INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,
+               core_instance,started_at,survivors,launch)
+               SELECT 't',1,'running','fixture-boot','session',cwd_canonical,'fixture',0,'possible',
+                 json_object('client','codex','session_id','conversation')
+               FROM terminals WHERE id = 't';",
+        )
+        .unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            projects,
+            crate::ipc::default_limits(),
+            Manager::new(4096, 10, Duration::from_secs(1)),
+        )
+        .unwrap();
+        *service.store.write().unwrap() = Some(Arc::new(Mutex::new(store)));
+        service
+    }
+
+    #[test]
+    fn session_end_proof_requires_every_expected_writer_to_be_gone() {
+        use crate::wire::agents::AccountClient::{Codex, OpenCode2};
+
+        let empty = UnitState::SessionEmpty;
+        assert_eq!(
+            session_end_proof(Codex, &empty, None),
+            Some(SessionEndProof::Tab)
+        );
+        assert_eq!(session_end_proof(OpenCode2, &empty, None), None);
+        for stopped_server in [UnitState::SessionEmpty, UnitState::Empty] {
+            assert_eq!(
+                session_end_proof(OpenCode2, &empty, Some(&stopped_server)),
+                Some(SessionEndProof::TabAndPrivateServer)
+            );
+        }
+        for held in [
+            UnitState::Live { members: 1 },
+            UnitState::Found {
+                members: vec![ade_platform::ProcessIdentity {
+                    pid: 42,
+                    started: "1".into(),
+                    boot: "fixture-boot".into(),
+                }],
+            },
+            UnitState::NoneFound,
+            UnitState::Unknown { reason: "deadline" },
+        ] {
+            assert_eq!(session_end_proof(Codex, &held, None), None);
+            assert_eq!(session_end_proof(OpenCode2, &held, Some(&empty)), None);
+            assert_eq!(session_end_proof(OpenCode2, &empty, Some(&held)), None);
+        }
     }
 }
 

@@ -211,7 +211,7 @@ fn recover_generations(
         } else {
             AfterExit::Stays
         };
-        let mut changes = vec![Change::EndGeneration(&generation, after)];
+        let mut changes = vec![Change::EndGeneration(&generation, after, None)];
         if let Some(terminal) = &terminal {
             changes.push(Change::PutTerminal(terminal));
         }
@@ -238,7 +238,7 @@ fn recover_generations(
         let mut changes = vec![Change::PutHandover(&failed)];
         if let Some((generation, terminal)) = &ended {
             let after = super::duty::after_exit(store, generation, &drains, false)?;
-            changes.push(Change::EndGeneration(generation, after));
+            changes.push(Change::EndGeneration(generation, after, None));
             if let Some(terminal) = terminal {
                 changes.push(Change::PutTerminal(terminal));
             }
