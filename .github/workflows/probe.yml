@@ -1,0 +1,671 @@
+name: ADE probe
+run-name: ADE-1264 compact phone terminal frames
+
+# Disposable hosted carrier for ADE-1264 (real/ ref only, never merged).
+# Builds both baseline e70954b85 and product 7a6593d44 web trees cleanly in one
+# hosted job, captures RU & EN 390x844 phone frames in WebKit, measures first-
+# look visible terminal rows with the warning folded without earlier scrolling,
+# and compares desktop 1440x900 and 800x600 renders pixel by pixel under
+# identical fixture and container settings.
+on:
+  push:
+    branches:
+      - "real/DXVSI/dev-ade-1264-*"
+      - "real/ade-1264-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1264-compact-terminal-frames-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASELINE_SHA: e70954b85f0827b92567244cfbd1fb230ee94f39
+  PRODUCT_SHA: 7a6593d4464762ed0909676f89885b8cd8389b33
+
+jobs:
+  preflight:
+    name: Static checks and carrier tree verification
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # First, before any step that can quote source (scripts/check-policy.mjs).
+      - name: Private-content check
+        timeout-minutes: 2
+        run: node scripts/check-public.mjs
+
+      - name: Verify carrier commit adds only the two approved disposable files
+        timeout-minutes: 2
+        run: |
+          parent="$(git rev-parse HEAD^)"
+          if [[ "$parent" != "$PRODUCT_SHA" ]]; then
+            echo "::error::Carrier parent is $parent, expected clean product $PRODUCT_SHA"
+            exit 1
+          fi
+          changed="$(git diff --name-only "$PRODUCT_SHA" HEAD | LC_ALL=C sort)"
+          expected=$'.github/workflows/probe.yml\nui/e2e-phone/compact-terminal-capture.spec.ts'
+          if [[ "$changed" != "$expected" ]]; then
+            echo "::error::Carrier diff must contain only the two approved files"
+            printf '%s\n' "$changed"
+            exit 1
+          fi
+
+      - name: Install pinned Bun
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Restore Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install locked dependencies
+        timeout-minutes: 3
+        run: bun install --frozen-lockfile
+
+      - name: Format, lint, types and policy checks
+        timeout-minutes: 3
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+          node scripts/check-policy.mjs
+
+  frames:
+    name: Capture phone frames and compare desktop pixels
+    needs: preflight
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      CAPTURE_PORT: "47120"
+    steps:
+      - name: Check out carrier head (product tree + two disposable files)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check out clean baseline tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: e70954b85f0827b92567244cfbd1fb230ee94f39
+          path: base
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Restore Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Build product and baseline web bundles and record manifests
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD^)" == "$PRODUCT_SHA" ]]
+          [[ "$(git -C base rev-parse HEAD)" == "$BASELINE_SHA" ]]
+          cmp -s package.json base/package.json
+          cmp -s bun.lock base/bun.lock
+          cmp -s ui/vite.config.ts base/ui/vite.config.ts
+
+          bun install --frozen-lockfile
+          bun run build
+          rm -rf .tmp/dist-product .tmp/dist-baseline
+          mkdir -p .tmp artifacts/ade-1264
+          cp -r ui/dist .tmp/dist-product
+
+          (
+            cd base
+            bun install --frozen-lockfile
+            bun run build
+          )
+          cp -r base/ui/dist .tmp/dist-baseline
+
+          node --input-type=module - <<'EOF'
+          import { createHash } from "node:crypto";
+          import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { join, relative } from "node:path";
+
+          function hashTree(root) {
+            const entries = [];
+            function walk(dir) {
+              for (const item of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+                a.name.localeCompare(b.name),
+              )) {
+                const full = join(dir, item.name);
+                if (item.isDirectory()) walk(full);
+                else if (item.isFile()) {
+                  const rel = relative(root, full).replaceAll("\\", "/");
+                  const digest = createHash("sha256")
+                    .update(readFileSync(full))
+                    .digest("hex");
+                  entries.push({ path: rel, sha256: digest });
+                }
+              }
+            }
+            walk(root);
+            const manifestSha256 = createHash("sha256")
+              .update(JSON.stringify(entries))
+              .digest("hex");
+            return { manifestSha256, fileCount: entries.length, entries };
+          }
+
+          const product = hashTree(".tmp/dist-product");
+          const baseline = hashTree(".tmp/dist-baseline");
+          const specSha256 = createHash("sha256")
+            .update(readFileSync("ui/e2e-phone/compact-terminal-capture.spec.ts"))
+            .digest("hex");
+          if (product.manifestSha256 === baseline.manifestSha256) {
+            throw new Error("Product and baseline dist manifests are identical");
+          }
+          writeFileSync(
+            "artifacts/ade-1264/build-manifests.json",
+            `${JSON.stringify(
+              {
+                productSha: process.env.PRODUCT_SHA,
+                baselineSha: process.env.BASELINE_SHA,
+                specSha256,
+                product,
+                baseline,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          EOF
+
+      - name: Pull pinned Playwright container image
+        timeout-minutes: 5
+        run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Capture product phone (390x844 RU/EN) and desktop (1440x900, 800x600) frames
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const manifests = JSON.parse(
+            readFileSync("artifacts/ade-1264/build-manifests.json", "utf8"),
+          );
+          const origin = `http://127.0.0.1:${process.env.CAPTURE_PORT}`;
+          writeFileSync(
+            ".tmp/phone-e2e.json",
+            `${JSON.stringify({ origin, suite: "compact-terminal-capture" }, null, 2)}\n`,
+          );
+          writeFileSync(
+            ".tmp/compact-capture.json",
+            `${JSON.stringify(
+              {
+                phase: "product",
+                outDir: "artifacts/ade-1264",
+                treeSha: manifests.productSha,
+                distManifestSha256: manifests.product.manifestSha256,
+                specSha256: manifests.specSha256,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          EOF
+
+          node --input-type=module - .tmp/dist-product "$CAPTURE_PORT" <<'EOF' &
+          import { createReadStream } from "node:fs";
+          import { stat } from "node:fs/promises";
+          import { createServer } from "node:http";
+          import { extname, resolve, sep } from "node:path";
+
+          const root = resolve(process.argv[2]);
+          const port = Number(process.argv[3]);
+          const mime = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".woff2": "font/woff2",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".json": "application/json",
+            ".txt": "text/plain; charset=utf-8",
+            ".wasm": "application/wasm",
+          };
+          const server = createServer(async (req, res) => {
+            try {
+              const pathname = decodeURIComponent(
+                new URL(req.url ?? "/", "http://127.0.0.1").pathname,
+              );
+              const file = resolve(
+                root,
+                `.${pathname}${pathname === "/" ? "index.html" : ""}`,
+              );
+              if (!file.startsWith(`${root}${sep}`) || !(await stat(file)).isFile()) {
+                res.writeHead(404).end();
+                return;
+              }
+              res.writeHead(200, {
+                "Content-Type": mime[extname(file)] ?? "application/octet-stream",
+                "Cache-Control": "no-store",
+              });
+              createReadStream(file).pipe(res);
+            } catch {
+              res.writeHead(404).end();
+            }
+          });
+          server.keepAliveTimeout = 0;
+          server.listen(port, "127.0.0.1");
+          EOF
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:${CAPTURE_PORT}/" >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS "http://127.0.0.1:${CAPTURE_PORT}/" >/dev/null
+
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.phone.config.ts \
+            ADE_PLAYWRIGHT_NETWORK=host \
+            bash scripts/browser-e2e.sh --project=webkit
+
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.phone.config.ts \
+            ADE_PLAYWRIGHT_NETWORK=host \
+            bash scripts/browser-e2e.sh --project=chromium --grep=@desktop
+
+      - name: Capture baseline desktop (1440x900, 800x600) frames under identical settings
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const manifests = JSON.parse(
+            readFileSync("artifacts/ade-1264/build-manifests.json", "utf8"),
+          );
+          const origin = `http://127.0.0.1:${process.env.CAPTURE_PORT}`;
+          writeFileSync(
+            ".tmp/phone-e2e.json",
+            `${JSON.stringify({ origin, suite: "compact-terminal-capture" }, null, 2)}\n`,
+          );
+          writeFileSync(
+            ".tmp/compact-capture.json",
+            `${JSON.stringify(
+              {
+                phase: "baseline",
+                outDir: "artifacts/ade-1264",
+                treeSha: manifests.baselineSha,
+                distManifestSha256: manifests.baseline.manifestSha256,
+                specSha256: manifests.specSha256,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          EOF
+
+          node --input-type=module - .tmp/dist-baseline "$CAPTURE_PORT" <<'EOF' &
+          import { createReadStream } from "node:fs";
+          import { stat } from "node:fs/promises";
+          import { createServer } from "node:http";
+          import { extname, resolve, sep } from "node:path";
+
+          const root = resolve(process.argv[2]);
+          const port = Number(process.argv[3]);
+          const mime = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".woff2": "font/woff2",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".json": "application/json",
+            ".txt": "text/plain; charset=utf-8",
+            ".wasm": "application/wasm",
+          };
+          const server = createServer(async (req, res) => {
+            try {
+              const pathname = decodeURIComponent(
+                new URL(req.url ?? "/", "http://127.0.0.1").pathname,
+              );
+              const file = resolve(
+                root,
+                `.${pathname}${pathname === "/" ? "index.html" : ""}`,
+              );
+              if (!file.startsWith(`${root}${sep}`) || !(await stat(file)).isFile()) {
+                res.writeHead(404).end();
+                return;
+              }
+              res.writeHead(200, {
+                "Content-Type": mime[extname(file)] ?? "application/octet-stream",
+                "Cache-Control": "no-store",
+              });
+              createReadStream(file).pipe(res);
+            } catch {
+              res.writeHead(404).end();
+            }
+          });
+          server.keepAliveTimeout = 0;
+          server.listen(port, "127.0.0.1");
+          EOF
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:${CAPTURE_PORT}/" >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS "http://127.0.0.1:${CAPTURE_PORT}/" >/dev/null
+
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.phone.config.ts \
+            ADE_PLAYWRIGHT_NETWORK=host \
+            bash scripts/browser-e2e.sh --project=webkit --grep=@desktop
+
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.phone.config.ts \
+            ADE_PLAYWRIGHT_NETWORK=host \
+            bash scripts/browser-e2e.sh --project=chromium --grep=@desktop
+
+      - name: Prove fixture parity and compare desktop renders pixel by pixel
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'EOF'
+          import assert from "node:assert/strict";
+          import { createHash } from "node:crypto";
+          import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { inflateSync } from "node:zlib";
+          import { readPng } from "./scripts/ci/png.mjs";
+
+          function paeth(a, b, c) {
+            const p = a + b - c;
+            const pa = Math.abs(p - a);
+            const pb = Math.abs(p - b);
+            const pc = Math.abs(p - c);
+            if (pa <= pb && pa <= pc) return a;
+            if (pb <= pc) return b;
+            return c;
+          }
+
+          function decodePngRgba(bytes) {
+            readPng(bytes);
+            let width = 0;
+            let height = 0;
+            let bitDepth = 0;
+            let colorType = 0;
+            const idat = [];
+            for (let at = 8; at < bytes.length; ) {
+              const len = bytes.readUInt32BE(at);
+              const type = bytes.toString("latin1", at + 4, at + 8);
+              const body = bytes.subarray(at + 8, at + 8 + len);
+              if (type === "IHDR") {
+                width = body.readUInt32BE(0);
+                height = body.readUInt32BE(4);
+                bitDepth = body[8];
+                colorType = body[9];
+              } else if (type === "IDAT") {
+                idat.push(body);
+              } else if (type === "IEND") {
+                break;
+              }
+              at += 12 + len;
+            }
+            assert.equal(bitDepth, 8, `Unsupported PNG bitDepth ${bitDepth}`);
+            assert.ok(
+              colorType === 2 || colorType === 6,
+              `Unsupported PNG colorType ${colorType}`,
+            );
+            const bpp = colorType === 6 ? 4 : 3;
+            const stride = width * bpp;
+            const inflated = inflateSync(Buffer.concat(idat));
+            const raw = Buffer.alloc(height * stride);
+            for (let y = 0; y < height; y++) {
+              const filter = inflated[y * (stride + 1)];
+              const src = y * (stride + 1) + 1;
+              const dst = y * stride;
+              for (let x = 0; x < stride; x++) {
+                const v = inflated[src + x];
+                const a = x >= bpp ? raw[dst + x - bpp] : 0;
+                const b = y > 0 ? raw[dst - stride + x] : 0;
+                const c = x >= bpp && y > 0 ? raw[dst - stride + x - bpp] : 0;
+                let out;
+                if (filter === 0) out = v;
+                else if (filter === 1) out = (v + a) & 0xff;
+                else if (filter === 2) out = (v + b) & 0xff;
+                else if (filter === 3) out = (v + ((a + b) >> 1)) & 0xff;
+                else if (filter === 4) out = (v + paeth(a, b, c)) & 0xff;
+                else throw new Error(`Unknown PNG filter ${filter}`);
+                raw[dst + x] = out;
+              }
+            }
+            const rgba = Buffer.alloc(width * height * 4);
+            for (let i = 0, j = 0; i < raw.length; i += bpp, j += 4) {
+              rgba[j] = raw[i];
+              rgba[j + 1] = raw[i + 1];
+              rgba[j + 2] = raw[i + 2];
+              rgba[j + 3] = bpp === 4 ? raw[i + 3] : 255;
+            }
+            return { width, height, rgba };
+          }
+
+          const outRoot = "artifacts/ade-1264";
+          const expectedPhoneScenes = [
+            "rest",
+            "attach-menu",
+            "warning-folded",
+            "warning-open",
+            "stopped-long-start",
+            "stopped-long-start-dialogue",
+            "detached",
+          ];
+          const phoneDir = join(outRoot, "phone", "webkit");
+          const phoneReport = JSON.parse(
+            readFileSync(join(phoneDir, "phone-measurements.json"), "utf8"),
+          );
+          for (const lang of ["ru", "en"]) {
+            for (const scene of expectedPhoneScenes) {
+              const key = `${lang}-${scene}`;
+              const entry = phoneReport.find((item) => item.scene === key);
+              assert.ok(entry, `Missing phone measurement entry ${key}`);
+              const pngBytes = readFileSync(join(phoneDir, entry.pngFile));
+              const dims = readPng(pngBytes);
+              assert.deepEqual(dims, { width: 390, height: 844 });
+              assert.equal(entry.horizontalOverflowPx, 0);
+              if (scene === "warning-folded") {
+                assert.equal(entry.scrollY, 0, `${key}: scrollY must be 0`);
+                assert.ok(
+                  entry.rows.gridFullyVisibleRows >= 8 &&
+                    entry.rows.domFullyVisibleRows >= 8,
+                  `${key}: expected >= 8 visible rows, got grid=${entry.rows.gridFullyVisibleRows}, dom=${entry.rows.domFullyVisibleRows}`,
+                );
+              }
+            }
+          }
+
+          const parityFields = [
+            "scene",
+            "engine",
+            "specSha256",
+            "origin",
+            "url",
+            "fixedNowIso",
+            "locale",
+            "language",
+            "colorScheme",
+            "viewport",
+            "deviceScaleFactor",
+            "userAgent",
+            "renderer",
+            "cols",
+            "rows",
+            "attachment",
+            "projectCompact",
+            "terminalCompact",
+            "fixtureSha256",
+          ];
+          const expectedDesktopScenes = [
+            "desktop-1440x900-ru-rest",
+            "desktop-1440x900-ru-warning",
+            "desktop-800x600-ru-rest",
+            "desktop-800x600-ru-warning",
+          ];
+          const comparisons = [];
+          let failures = 0;
+
+          for (const engine of ["webkit", "chromium"]) {
+            const baseDir = join(outRoot, "desktop", "baseline", engine);
+            const prodDir = join(outRoot, "desktop", "product", engine);
+            const baseList = JSON.parse(
+              readFileSync(join(baseDir, "desktop-parity.json"), "utf8"),
+            );
+            const prodList = JSON.parse(
+              readFileSync(join(prodDir, "desktop-parity.json"), "utf8"),
+            );
+            for (const scene of expectedDesktopScenes) {
+              const base = baseList.find((item) => item.scene === scene);
+              const prod = prodList.find((item) => item.scene === scene);
+              assert.ok(base, `Missing baseline record ${engine}/${scene}`);
+              assert.ok(prod, `Missing product record ${engine}/${scene}`);
+              assert.equal(base.treeSha, process.env.BASELINE_SHA);
+              assert.equal(prod.treeSha, process.env.PRODUCT_SHA);
+              assert.notEqual(
+                base.distManifestSha256,
+                prod.distManifestSha256,
+                `${engine}/${scene}: baseline and product dist manifests must differ`,
+              );
+              for (const field of parityFields) {
+                assert.deepEqual(
+                  prod[field],
+                  base[field],
+                  `Fixture parity mismatch on ${engine}/${scene}.${field}`,
+                );
+              }
+              const baseImg = decodePngRgba(
+                readFileSync(join(baseDir, base.pngFile)),
+              );
+              const prodImg = decodePngRgba(
+                readFileSync(join(prodDir, prod.pngFile)),
+              );
+              assert.equal(baseImg.width, prodImg.width);
+              assert.equal(baseImg.height, prodImg.height);
+              const totalPixels = baseImg.width * baseImg.height;
+              let differingPixels = 0;
+              let maxChannelDelta = 0;
+              for (let i = 0; i < baseImg.rgba.length; i += 4) {
+                const dr = Math.abs(baseImg.rgba[i] - prodImg.rgba[i]);
+                const dg = Math.abs(baseImg.rgba[i + 1] - prodImg.rgba[i + 1]);
+                const db = Math.abs(baseImg.rgba[i + 2] - prodImg.rgba[i + 2]);
+                const da = Math.abs(baseImg.rgba[i + 3] - prodImg.rgba[i + 3]);
+                const delta = Math.max(dr, dg, db, da);
+                if (delta > 0) {
+                  differingPixels++;
+                  if (delta > maxChannelDelta) maxChannelDelta = delta;
+                }
+              }
+              if (differingPixels > 0) failures++;
+              comparisons.push({
+                engine,
+                scene,
+                width: baseImg.width,
+                height: baseImg.height,
+                totalPixels,
+                differingPixels,
+                maxChannelDelta,
+                baselineRgbaSha256: createHash("sha256")
+                  .update(baseImg.rgba)
+                  .digest("hex"),
+                productRgbaSha256: createHash("sha256")
+                  .update(prodImg.rgba)
+                  .digest("hex"),
+                fixtureSha256: prod.fixtureSha256,
+              });
+            }
+          }
+
+          writeFileSync(
+            join(outRoot, "desktop-pixel-comparison.json"),
+            `${JSON.stringify(
+              {
+                baselineSha: process.env.BASELINE_SHA,
+                productSha: process.env.PRODUCT_SHA,
+                parityFieldsVerified: parityFields,
+                comparisons,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+
+          const lines = [
+            "### ADE-1264 Phone 390x844 (WebKit) first-look measurements",
+            "",
+            "| Scene | scrollY | xtermTop (px) | Grid rows visible | DOM rows visible | Min touch (px) | Overflow (px) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ...phoneReport.map(
+              (entry) =>
+                `| ${entry.scene} | ${entry.scrollY} | ${entry.rows ? entry.rows.xtermScreenTop : "-"} | ${entry.rows ? entry.rows.gridFullyVisibleRows : "-"} | ${entry.rows ? entry.rows.domFullyVisibleRows : "-"} | ${entry.minTouchTargetPx ?? "-"} | ${entry.horizontalOverflowPx} |`,
+            ),
+            "",
+            "### ADE-1264 Desktop pixel-by-pixel comparison (baseline vs product)",
+            "",
+            "| Engine | Scene | Size | Differing pixels | Max channel delta | Parity |",
+            "| --- | --- | --- | ---: | ---: | --- |",
+            ...comparisons.map(
+              (row) =>
+                `| ${row.engine} | ${row.scene} | ${row.width}x${row.height} | ${row.differingPixels} | ${row.maxChannelDelta} | verified |`,
+            ),
+            "",
+          ];
+          const text = `${lines.join("\n")}\n`;
+          console.log(text);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          }
+          if (failures > 0) {
+            throw new Error(
+              `Desktop pixel-by-pixel comparison failed on ${failures} scene(s)`,
+            );
+          }
+          EOF
+
+      - name: Upload ADE-1264 frames and comparison artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1264-compact-terminal-frames
+          path: artifacts/ade-1264/
+          retention-days: 7
+          if-no-files-found: error
