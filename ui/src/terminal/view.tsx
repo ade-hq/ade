@@ -46,6 +46,7 @@ import {
 } from "./keys";
 import { LinkActions } from "./LinkActions";
 import { terminalOutput, type TerminalOutputAction } from "./output";
+import { phoneReadyMarker, probePhoneTerminal } from "./phone-open-diagnostic";
 import { optionAsMeta, screenReaderMode } from "./preferences";
 import { QuestionKeys } from "./QuestionKeys";
 import { suppressTerminalReplies } from "./queries";
@@ -163,6 +164,7 @@ export function TerminalView(props: {
     terminal: Terminal;
     scheduleFit: () => void;
     repair: ReturnType<typeof terminalRepair>;
+    diagnostic: ReturnType<typeof probePhoneTerminal>;
   }>();
   const [repairRevision, setRepairRevision] = createSignal(0);
   let pendingRepair: RepairCheck | undefined;
@@ -293,6 +295,7 @@ export function TerminalView(props: {
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(host);
+    const diagnostic = probePhoneTerminal(terminal, host);
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
     const platform = detectPlatform(navigator);
@@ -636,12 +639,15 @@ export function TerminalView(props: {
       hasDrawn: hasOutput,
       hasOutputBytes: () => attachment?.hasOutputBytes ?? false,
       renderer,
+      diagnostic: (stage, check) => diagnostic.record(stage, check),
       snapshot(check) {
+        diagnostic.record("repair-snapshot", check);
         pendingRepair = check;
         setRepairRevision((revision) => revision + 1);
       },
     });
-    const output = terminal.onRender(() => {
+    const output = terminal.onRender(({ start, end }) => {
+      diagnostic.record("render", { start, end, ...diagnostic.readRows() });
       repair.rendered();
       if (hasOutput()) return;
       const buffer = terminal.buffer.active;
@@ -682,7 +688,7 @@ export function TerminalView(props: {
     document.fonts.addEventListener("loadingdone", onFontsLoaded);
     // Accounts can reveal the screen before the attachment writes its first output.
     props.onScreenReady?.(screen);
-    setMounted({ terminal, scheduleFit, repair });
+    setMounted({ terminal, scheduleFit, repair, diagnostic });
     return () => {
       disposed = true;
       document.fonts.removeEventListener("loadingdone", onFontsLoaded);
@@ -709,6 +715,7 @@ export function TerminalView(props: {
       clearActions();
       const current = attachment;
       attachment = undefined;
+      diagnostic.dispose();
       current?.dispose();
       for (const previous of retiring) previous.dispose();
       dropStyles?.();
@@ -808,14 +815,20 @@ export function TerminalView(props: {
         props.generation,
         repairRevision(),
       ] as const,
-    ([emulator, id]) => {
+    ([emulator, id, generation, revision], previousDependencies) => {
       if (!emulator) return;
       setActionsOpen(false);
       clearActions();
       programCopies++;
       setCopyNotice(undefined);
       setRefused(undefined);
-      const { terminal, scheduleFit, repair } = emulator;
+      const { terminal, scheduleFit, repair, diagnostic } = emulator;
+      const writeStream = diagnostic.replace({
+        mountChanged: previousDependencies?.[0] !== emulator,
+        terminalChanged: previousDependencies?.[1] !== id,
+        generationChanged: previousDependencies?.[2] !== generation,
+        repairChanged: previousDependencies?.[3] !== revision,
+      });
       let repairing = pendingRepair;
       pendingRepair = undefined;
       repair.cancel();
@@ -825,25 +838,39 @@ export function TerminalView(props: {
       let attachCols = terminal.cols;
       let restoreScroll: (() => void) | undefined;
       function resetDisplay() {
+        diagnostic.record("reset-start", {
+          writeStream,
+          ...diagnostic.readRows(),
+        });
         renderBefore = repair.renderCount();
         terminal.reset();
+        diagnostic.record("reset-end", {
+          writeStream,
+          ...diagnostic.readRows(),
+        });
         setHasOutput(false);
         clearActions();
       }
       const display = {
         reset(isCurrent?: () => boolean) {
           const wait = repairing && repair.waitForReset();
-          if (wait)
+          if (wait) {
+            diagnostic.record("reset-held", { writeStream });
             return wait.then(() => {
               if (next === attachment && isCurrent?.() !== false) {
                 restoreScroll = rememberRepairScroll(terminal);
                 resetDisplay();
               }
             });
+          }
           resetDisplay();
         },
-        resize: terminal.resize.bind(terminal),
+        resize(cols: number, rows: number) {
+          diagnostic.record("snapshot-size", { writeStream, cols, rows });
+          terminal.resize(cols, rows);
+        },
         resized(cols: number, rows: number, elapsedMs?: number) {
+          diagnostic.record("resized", { writeStream, cols, rows, elapsedMs });
           if (next !== attachment) {
             terminal.resize(cols, rows);
             return;
@@ -861,9 +888,23 @@ export function TerminalView(props: {
         },
         generationChanged: repair.cancel,
         write(bytes: Uint8Array, done: () => void, live: boolean) {
+          const marker = new TextDecoder()
+            .decode(bytes)
+            .includes(phoneReadyMarker);
+          diagnostic.record("write", {
+            writeStream,
+            live,
+            bytes: bytes.length,
+            marker,
+          });
           // One write at a time: the next one waits for this one's `done`.
           liveOutput = live && next === attachment && next.ownsSize;
           terminal.write(bytes, () => {
+            diagnostic.record("write-callback", {
+              writeStream,
+              marker,
+              ...diagnostic.readRows(),
+            });
             // A reset can paint before the new snapshot has been parsed.
             if (repairing && !live) renderBefore = repair.renderCount();
             liveOutput = false;
@@ -885,6 +926,7 @@ export function TerminalView(props: {
         display,
         (state, error) => {
           if (next !== attachment) return;
+          diagnostic.record("status", { writeStream, state });
           setCutOff(state === "error" && notConnected(error));
           setSilent(state === "error" && error instanceof CoreSilent);
           const previous = status();

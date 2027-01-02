@@ -1,0 +1,74 @@
+name: ADE-1263 phone LAN open (WebKit)
+
+on:
+  push:
+    branches: [real/ade-1263-phone-terminal]
+
+permissions:
+  contents: read
+
+jobs:
+  phone:
+    name: Phone LAN open, 40 WebKit rounds
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Verify the nightly parent
+        run: test "$(git rev-parse HEAD^)" = bc7544648c55aa365a98df6c0a0cb27f02967a6c
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check the diagnostic's types
+        run: bun run types
+      - name: Pull the nightly Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Build the phone and native fixtures
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run build
+          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$(git rev-parse HEAD)" \
+            cargo build --locked -p ade-core --features test-loopback --bin ade-core
+          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
+          version="$("$CARGO_TARGET_DIR/debug/ade-core" --version)"
+          build=${version#ade-core }
+          bash scripts/build-phone.sh "$build"
+          grep -qF 'ade-1263-terminal-sample' ".tmp/phone-site/ui/$build/app.js"
+          if [[ ! -S /run/user/$(id -u)/bus ]]; then
+            bash scripts/ci/hosted-setup.sh user-bus
+          fi
+      - name: Repeat the original open with the real core and fake client
+        run: |
+          target="$RUNNER_TEMP/ade-phone-target/debug"
+          version="$("$target/ade-core" --version)"
+          node ui/e2e-phone/run.mjs "$target/examples/phone-core" webkit "${version#ade-core }" "$target/ade-core" attachments
+      - name: Print all round results and sanitized blank-tree evidence
+        if: always()
+        run: node scripts/ci/ade-1263-phone-results.mjs
+      - name: Upload sanitized observations and terminal frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1263-phone-webkit-${{ github.run_attempt }}
+          path: |
+            artifacts/phone/ade-1263/**/*.json
+            artifacts/phone/ade-1263/**/*.jsonl
+            artifacts/phone/ade-1263/**/*.png
+          if-no-files-found: ignore
+          retention-days: 7

@@ -5,6 +5,7 @@ import {
   type APIRequestContext,
   type Page,
 } from "@playwright/test";
+import { observePhoneOpen } from "./phone-open-diagnostic";
 
 type Carrier = "lan" | "relay";
 type Scene = { link: string; code?: string };
@@ -86,6 +87,23 @@ async function open(page: Page, request: APIRequestContext, carrier: Carrier) {
       .getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
 }
+
+test("ADE-1263 phone LAN open", async ({ page, request }, info) => {
+  const measure = await observePhoneOpen(page, info);
+  try {
+    await open(page, request, "lan");
+  } catch (error) {
+    const blank =
+      error instanceof Error &&
+      error.message.includes(".xterm-accessibility-tree") &&
+      error.message.includes("ADE-1206 ready");
+    await measure(blank ? "blank-tree" : "other-failure").catch(
+      () => undefined,
+    );
+    throw error;
+  }
+  await measure("passed");
+});
 
 async function capture(request: APIRequestContext) {
   return (await (await fixtureAction(request, "capture")).json()) as Capture;

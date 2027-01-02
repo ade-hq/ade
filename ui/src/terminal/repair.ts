@@ -59,6 +59,7 @@ export function terminalRepair(
     hasDrawn(): boolean;
     hasOutputBytes(): boolean;
     renderer(): TerminalRenderer | undefined;
+    diagnostic?(stage: string, check: RepairCheck): void;
     snapshot(check: RepairCheck): void;
   },
 ) {
@@ -124,7 +125,9 @@ export function terminalRepair(
   }
 
   function look(check: RepairCheck) {
-    if (!connected()) return;
+    const ready = connected();
+    options.diagnostic?.(ready ? "repair-check" : "repair-hidden", check);
+    if (!ready) return;
     const beforeRedraw = renders;
     terminal.refresh(0, terminal.rows - 1);
     if (check.late) {
@@ -157,6 +160,7 @@ export function terminalRepair(
   }
 
   function schedule(check: RepairCheck) {
+    options.diagnostic?.("repair-scheduled", check);
     cancel();
     queueLook(REDRAW_MS, () => look(check));
   }
