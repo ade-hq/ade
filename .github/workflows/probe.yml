@@ -1,0 +1,204 @@
+name: ADE-1268 repaired session-end proof
+run-name: ADE-1268 repaired session-end proof ${{ github.sha }}
+
+on:
+  push:
+    branches: [real/ade-1268-positive-proof-repair-2]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile-linux:
+    name: Compile on Ubuntu
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_RUNNER: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - &check-carrier
+        name: Check runner and carrier
+        run: |
+          case "$EXPECTED_RUNNER:$(uname -s):$(uname -m)" in
+            macos-15:Darwin:arm64 | ubuntu-24.04:Linux:x86_64) ;;
+            *) echo 'Unexpected runner architecture'; exit 1 ;;
+          esac
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 68e63e6283f99f9bc8b3a5feaf44c4246c08738b
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/probe.yml' ':!crates/ade-core/tests/ade_cli.rs'
+      - &compile
+        name: Compile only the core and selected integration binary
+        timeout-minutes: 30
+        run: |
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --features test-loopback --tests
+          if ! cargo test --locked -p ade-core --features test-loopback --test ade_cli --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"; then
+            jq -r 'select(.message.level? == "error") | .message.rendered' "$RUNNER_TEMP/build.json"
+            exit 1
+          fi
+          cases=$(jq -er 'select(.target.name? == "ade_cli" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          test -x "$cases"
+          test -x target/debug/ade-core
+          mkdir "$RUNNER_TEMP/built-proof"
+          cp "$cases" "$RUNNER_TEMP/built-proof/cases"
+          cp target/debug/ade-core "$RUNNER_TEMP/built-proof/ade-core"
+          tar -C "$RUNNER_TEMP/built-proof" -czf "$RUNNER_TEMP/proof-bin.tar.gz" cases ade-core
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1268-linux
+          path: ${{ runner.temp }}/proof-bin.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  proof-linux:
+    name: Five established cases on Ubuntu
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_RUNNER: ubuntu-24.04
+      ADE_1268_CASE_SET: established
+    steps:
+      - *checkout
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &user-bus
+        name: Start the Linux user bus
+        timeout-minutes: 5
+        run: bash scripts/ci/hosted-setup.sh user-bus > "$RUNNER_TEMP/user-bus.log" 2>&1
+      - &download-linux
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1268-linux
+          path: ${{ runner.temp }}
+      - &run-cases
+        name: Run the named stand-in cases
+        id: cases
+        timeout-minutes: 12
+        run: |
+          case "$EXPECTED_RUNNER:$(uname -s):$(uname -m)" in
+            macos-15:Darwin:arm64 | ubuntu-24.04:Linux:x86_64) ;;
+            *) echo 'Unexpected runner architecture'; exit 1 ;;
+          esac
+          mkdir "$RUNNER_TEMP/proof-bin"
+          tar -C "$RUNNER_TEMP/proof-bin" -xzf "$RUNNER_TEMP/proof-bin.tar.gz"
+          binary="$RUNNER_TEMP/proof-bin/cases"
+          node_path=$(command -v node)
+          case_home=$(mktemp -d /tmp/ade1268-home.XXXXXX)
+          trap 'rm -rf "$case_home"' EXIT
+          runner=(env -i CI=true PATH=/usr/bin:/bin HOME="$case_home" TMPDIR=/tmp ADE_1268_NODE="$node_path")
+          if [[ $(uname -s) == Linux ]]; then
+            runtime="/run/user/$(id -u)"
+            export XDG_RUNTIME_DIR="$runtime"
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
+            runner=(systemd-run --user --scope --quiet --collect -p Delegate=yes --
+              "${runner[@]}" XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus")
+          fi
+          cd crates/ade-core
+          mkdir -p "$RUNNER_TEMP/proof-logs"
+          established=(claude_stop_resume codex_stop_resume
+            claude_stop_restart_resume codex_stop_restart_resume codex_move_to_second_account)
+          case "$ADE_1268_CASE_SET" in
+            established) cases=("${established[@]}") ;;
+            claude-move) cases=(claude_move_to_second_account) ;;
+            all) cases=("${established[@]}" claude_move_to_second_account) ;;
+            *) echo 'Unexpected proof case set'; exit 1 ;;
+          esac
+          printf 'Case set %s\n' "$ADE_1268_CASE_SET" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          for name in "${cases[@]}"; do
+            case_name="ade_1268::ade_1268_$name"
+            log="$RUNNER_TEMP/proof-logs/$name.log"
+            printf '\n### %s\n\n' "$name" >> "$GITHUB_STEP_SUMMARY"
+            if "${runner[@]}" "$binary" --ignored --exact --nocapture "$case_name" > "$log" 2>&1; then
+              result=passed
+            else
+              result=failed
+              status=1
+            fi
+            if ! grep -Fxq 'running 1 test' "$log"; then
+              result=case_not_executed
+              status=1
+            fi
+            printf '%s %s\n' "$name" "$result" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E '^ADE1268 |^thread .* panicked at |^test result:' "$log" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
+          exit "$status"
+      - &upload-logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-1268-repair-logs-${{ github.job }}
+          path: ${{ runner.temp }}/proof-logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  proof-claude-linux:
+    name: Claude move on Ubuntu
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EXPECTED_RUNNER: ubuntu-24.04
+      ADE_1268_CASE_SET: claude-move
+    steps:
+      - *checkout
+      - *setup-node
+      - *user-bus
+      - *download-linux
+      - *run-cases
+      - *upload-logs
+
+  proof-macos:
+    name: Native proof on macOS arm64
+    if: ${{ !cancelled() && github.repository == 'ade-hq/ade' && needs.proof-linux.result == 'success' }}
+    needs: [proof-linux, proof-claude-linux]
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      EXPECTED_RUNNER: macos-15
+      ADE_1268_CASE_SET: ${{ needs.proof-claude-linux.result == 'success' && 'all' || 'established' }}
+    steps:
+      - *checkout
+      - *check-carrier
+      - *compile
+      - name: Type-check the native detached-helper case
+        timeout-minutes: 5
+        run: cargo clippy --locked -p ade-platform --test macos_pty_process
+      - *setup-node
+      - *run-cases
+      - name: Confirm the native detached-helper control
+        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof-logs"
+          log="$RUNNER_TEMP/proof-logs/detached-helper.log"
+          result=0
+          cargo test --locked -p ade-platform --test macos_pty_process \
+            a_detached_helper_with_the_terminals_variables_is_found -- --exact --nocapture > "$log" 2>&1 || result=$?
+          cat "$log"
+          grep -Fxq 'running 1 test' "$log"
+          exit "$result"
+      - *upload-logs
