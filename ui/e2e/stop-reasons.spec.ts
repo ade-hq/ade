@@ -1321,8 +1321,8 @@ for (const language of ["ru", "en"] as const)
               await details.click();
             }
           } else {
-            const said = pattern(atLimits[n]!.words[language], true);
             if (width === 390) {
+              const said = pattern(atLimits[n]!.words[language], true);
               const warning = header.locator(".role-warning");
               await expect(warning).toBeVisible();
               await expect(warning).toHaveAttribute("data-tone", "danger");
@@ -1333,7 +1333,9 @@ for (const language of ["ru", "en"] as const)
               await warning.click();
               await expect(note).toBeVisible();
             }
-            await expect(note.locator(".stop-words")).toHaveText(said);
+            await expect(note.locator(".stop-words")).toHaveText(
+              pattern(atLimits[n]!.words[language], true),
+            );
             expect(await tonesSeen(note.locator(".stop-words"))).toEqual([
               "danger",
             ]);
