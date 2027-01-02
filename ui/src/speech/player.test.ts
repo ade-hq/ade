@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { fixtureWelcome } from "../ipc/fake/core";
 import { CoreHarness } from "../ipc/fake/harness";
@@ -78,6 +79,7 @@ it("resumes the same next sentence when the core has room again", async () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(speechPlayer.status()?.phase).toBe("playing");
     sources[0]!.onended?.();
+    flush();
     expect(speechPlayer.status()?.phase).toBe("preparing");
     expect(next()).toHaveLength(2);
 
@@ -97,6 +99,7 @@ it("resumes the same next sentence when the core has room again", async () => {
     expect(sources).toHaveLength(2);
     expect(speechPlayer.status()?.phase).toBe("playing");
     sources[1]!.onended?.();
+    flush();
     expect(speechPlayer.status()?.phase).toBe("done");
   } finally {
     client.close();
