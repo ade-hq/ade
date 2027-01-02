@@ -112,6 +112,8 @@ struct Told {
     asked: Cell<bool>,
     /// The receipt whose transaction admits this letter along with the new generation.
     launch_receipt: Cell<Option<Uuid>>,
+    /// This entry has approval given after the recorded stop.
+    approved_after_stop: bool,
 }
 
 pub(crate) async fn watch(service: Weak<Service>) {
@@ -532,13 +534,18 @@ impl Manager {
                 // nothing: the next pass reads the agent afresh, after a pause where this one
                 // had already asked.
                 if !is_changed(&error) || told.standing.get() {
+                    // Settlement leaves a person's stop in place. If an approved start fails
+                    // before admission, give the held entry the same pause as any queued retry.
+                    let pause_held = told.approved_after_stop
+                        && error.code == ErrorCode::Internal
+                        && !error.admitted;
                     let mut store = shared.lock().expect("store poisoned");
                     match settle(service, &mut store, &entry, error, &told) {
-                        Ok(true) => {
+                        Ok(waiting) if waiting || pause_held => {
                             let retry_state = Unanswered::stale(asked, retry(ASK_AGAIN_AFTER));
                             unanswered.insert(id, retry_state);
                         }
-                        Ok(false) => {}
+                        Ok(_) => {}
                         Err(_) => service.trace("dispatch_queue.settlement_failed"),
                     }
                 } else if told.asked.get() {
@@ -635,6 +642,7 @@ impl Manager {
         } else {
             None
         };
+        told.approved_after_stop = release.is_some();
         let source = |store: &Store, before_probe: bool, metered: Option<&str>| -> Result<_> {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
             if store
