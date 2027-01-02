@@ -1,5 +1,5 @@
 name: Windows loopback standing
-run-name: ADE-1276 forced start-bound move and brief delivery
+run-name: ADE-1276 forced move ownership answers and brief delivery
 
 on:
   push:
@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$BASE"
           git apply --whitespace=error - <<'PATCH'
           diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
-          index e5d933b4d..40469babb 100644
+          index e5d933b4d..50c5c0826 100644
           --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
           +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
           @@ -1786,2 +1786,4 @@ async fn a_task_goes_out_on_the_next_account_of_the_conversations_own_client() {
@@ -39,7 +39,18 @@ jobs:
           +    by_launch: Mutex<std::collections::BTreeMap<u32, Vec<u8>>>,
           +    answered: tokio::sync::Notify,
                /// The first question stands on the screen.
-          @@ -1875,2 +1877,9 @@ impl AsksWhose {
+          @@ -1822,2 +1824,10 @@ impl AsksWhose {
+                                   add_claude_organization(&mut status, home.as_deref());
+          +                        if double.shown.load(Ordering::SeqCst) {
+          +                            eprintln!(
+          +                                "fake_status login_present={} login_matches={} organization_present={}",
+          +                                status["email"].is_string(),
+          +                                status["email"].as_str() == Some(Self::LOGIN),
+          +                                status["orgId"].is_string()
+          +                            );
+          +                        }
+                                   ctx.write_out(status.to_string().as_bytes()).unwrap();
+          @@ -1875,2 +1885,9 @@ impl AsksWhose {
                                    Ok(Event::Input(bytes)) => {
           +                            double
           +                                .by_launch
@@ -49,11 +60,11 @@ jobs:
           +                                .or_default()
           +                                .extend_from_slice(&bytes);
                                        if resumed && elsewhere {
-          @@ -1894,2 +1903,3 @@ impl AsksWhose {
+          @@ -1894,2 +1911,3 @@ impl AsksWhose {
                                                double.copied.fetch_add(1, Ordering::SeqCst);
           +                                    double.answered.notify_one();
                                            }
-          @@ -1911,2 +1921,75 @@ impl AsksWhose {
+          @@ -1911,2 +1929,87 @@ impl AsksWhose {
 
           +impl QueuedTask {
           +    fn observe_brief(&self, phase: &str, asks: &AsksWhose, first: &Launch, later: &[Launch]) {
@@ -68,7 +79,16 @@ jobs:
           +            .iter()
           +            .find(|one| one.op_id == self.op.as_str().unwrap())
           +            .unwrap();
-          +        eprintln!("{phase} moves={states:?} queue={:?}", entry.state);
+          +        let project_yes = db
+          +            .allows_claude_copy(&scene.pair.project, &scene.pair.second.id)
+          +            .unwrap();
+          +        eprintln!(
+          +            "{phase} moves={states:?} queue={:?} project_yes={project_yes} asks.shown={} asks.copied={}",
+          +            entry.state,
+          +            asks.shown.load(Ordering::SeqCst),
+          +            asks.copied.load(Ordering::SeqCst)
+          +        );
+          +        tests_hook::observe_owner(&scene.core.service().pty, scene.id(), phase);
           +        let typed = asks.by_launch.lock().unwrap();
           +        for start in [&scene.role.launch, first].into_iter().chain(later) {
           +            let generation = generations
@@ -83,8 +103,11 @@ jobs:
           +            let written = typed.get(&start.pid).map_or(0, |bytes| {
           +                String::from_utf8_lossy(bytes).matches(BOUND_BRIEF).count()
           +            });
+          +            let enters = typed.get(&start.pid).map_or(0, |bytes| {
+          +                bytes.iter().filter(|byte| **byte == b'\r').count()
+          +            });
           +            eprintln!(
-          +                "{phase} generation={generation:?} argument_briefs={carried} input_briefs={written}"
+          +                "{phase} generation={generation:?} argument_briefs={carried} input_briefs={written} enters={enters}"
           +            );
           +        }
           +        drop(typed);
@@ -129,7 +152,7 @@ jobs:
           +}
           +
            /// ADE-1143: Claude Code asks whose the conversation is when the task takes the stopped worker to
-          @@ -1917,2 +2000,15 @@ impl AsksWhose {
+          @@ -1917,2 +2020,15 @@ impl AsksWhose {
            async fn the_clients_question_about_the_other_account_is_answered_once() {
           +    // Keep the assertion and its location, but never print arguments or client input.
           +    std::panic::set_hook(Box::new(|info| {
@@ -145,7 +168,7 @@ jobs:
           +        bound: BOUND,
           +    });
                let mut asks = None;
-          @@ -1924,3 +2020,29 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+          @@ -1924,3 +2040,29 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
                std::fs::write(signed_in, Uuid::now_v7().to_string()).unwrap();
           -    scene.pair.second.reading(&scene.core, 20, scene.reset);
           +    assert_eq!(reached.recv_timeout(BOUND).unwrap(), scene.id());
@@ -176,7 +199,7 @@ jobs:
           +        release.send(()).unwrap();
           +    }
                let launch = queued.starts().await;
-          @@ -1928,7 +2050,49 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+          @@ -1928,7 +2070,52 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
                assert_resume(&launch, &scene.pair.second, &scene.role.launch);
           -    assert!(
           -        launch.args.last().unwrap().contains(BOUND_BRIEF),
@@ -201,14 +224,17 @@ jobs:
           +        let mut later = Vec::new();
           +        queued.observe_brief("before_simulated_resume", &asks, &launch, &later);
           +        // The double sees both answers. Only then does the fixture report SessionStart.
-          +        let peer = tokio::time::timeout(BOUND, async {
-          +            asks.answered.notified().await;
-          +            arrives(&scene.core, &scene.role, &launch).await
-          +        })
-          +        .await;
+          +        let answered =
+          +            tokio::time::timeout(Duration::from_secs(45), asks.answered.notified()).await;
+          +        if answered.is_err() {
+          +            queued.observe_brief("answers_deadline", &asks, &launch, &later);
+          +            std::panic::resume_unwind(failure);
+          +        }
+          +        queued.observe_brief("before_arrives", &asks, &launch, &later);
+          +        let peer = tokio::time::timeout(BOUND, arrives(&scene.core, &scene.role, &launch)).await;
           +        if peer.is_ok() {
           +            later.extend(scene.core.launches.try_iter());
-          +            queued.observe_brief("after_simulated_resume", &asks, &launch, &later);
+          +            queued.observe_brief("after_arrives", &asks, &launch, &later);
           +            let _ = tokio::time::timeout(BOUND, async {
           +                let mut checks = tokio::time::interval(Duration::from_millis(20));
           +                loop {
@@ -231,6 +257,39 @@ jobs:
           +        std::panic::resume_unwind(failure);
           +    }
                let began = Instant::now();
+          diff --git a/crates/ade-core/src/pty/claude_ownership.rs b/crates/ade-core/src/pty/claude_ownership.rs
+          index 4f877da45..efe3e5d60 100644
+          --- a/crates/ade-core/src/pty/claude_ownership.rs
+          +++ b/crates/ade-core/src/pty/claude_ownership.rs
+          @@ -85,2 +85,28 @@ impl Ownership {
+
+          +    #[cfg(test)]
+          +    pub(super) fn probe_owner(&self, phase: &str, generation: u64) {
+          +        let owner_check = match &self.owner_check {
+          +            OwnerCheck::Ready => "Ready",
+          +            OwnerCheck::Checking => "Checking",
+          +            OwnerCheck::ScreenChanged => "ScreenChanged",
+          +            OwnerCheck::RetryAt(_) => "RetryAt",
+          +            OwnerCheck::Done => "Done",
+          +        };
+          +        let screen = match &self.screen {
+          +            None => "None",
+          +            Some(Dialog::Unknown) => "Unknown",
+          +            Some(Dialog::Choose { .. }) => "Choose",
+          +            Some(Dialog::Confirm { .. }) => "Confirm",
+          +        };
+          +        let key_eligible = self
+          +            .screen
+          +            .as_ref()
+          +            .is_some_and(|screen| self.copy_key(screen).is_some());
+          +        eprintln!(
+          +            "{phase} generation={generation} owner_check={owner_check} screen={screen} key_eligible={key_eligible} copy_pending={} waiting={}",
+          +            self.copy_login.is_some(),
+          +            self.waiting()
+          +        );
+          +    }
+          +
+               pub(super) fn begin_copy_check(&mut self, login: &str) -> bool {
           diff --git a/crates/ade-core/src/pty/lifecycle/gates.rs b/crates/ade-core/src/pty/lifecycle/gates.rs
           index 76e3b20ad..667b96c14 100644
           --- a/crates/ade-core/src/pty/lifecycle/gates.rs
@@ -246,11 +305,51 @@ jobs:
           +                        }
           +                    }
                                match self.move_at_boundary(
+          diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
+          index b5fde41fb..777eaf68e 100644
+          --- a/crates/ade-core/src/pty/lifecycle/moves.rs
+          +++ b/crates/ade-core/src/pty/lifecycle/moves.rs
+          @@ -4416,2 +4416,9 @@ fn answer_ownership(
+               let owner = service.claude_resume_owner(&target, cwd.as_path());
+          +    #[cfg(test)]
+          +    eprintln!(
+          +        "owner_lookup generation={} by_person={by_person} owner_present={} login_matches={}",
+          +        process.generation,
+          +        owner.is_some(),
+          +        owner.as_ref().is_some_and(|owner| screen.login() == Some(owner.login.as_str()))
+          +    );
+               if !process
+          @@ -4432,2 +4439,15 @@ fn answer_ownership(
+               let binding = store.claude_account(&row.id, row.generation).ok()??;
+          +    #[cfg(test)]
+          +    eprintln!(
+          +        "owner_recheck generation={} current_generation={} binding_matches={} path_matches={} folder_matches={} sign_in_matches={} project_yes={:?} cancelled={} stopping={}",
+          +        process.generation,
+          +        row.generation,
+          +        binding.account_id == id,
+          +        fresh.canonical == target.canonical,
+          +        fresh.file_id.same_object(&target.file_id),
+          +        fresh.account.sign_in == target.account.sign_in,
+          +        store.allows_claude_copy(project, id).ok(),
+          +        session.move_cancelled.load(std::sync::atomic::Ordering::Acquire),
+          +        service.pty.check_stopping().is_err()
+          +    );
+               if row.generation != process.generation
+          @@ -4456,2 +4476,4 @@ fn answer_ownership(
+               let key = ownership.copy_key(&screen)?;
+          +    #[cfg(test)]
+          +    ownership.probe_owner("before_key", process.generation);
+               let _written = process
+          @@ -4463,2 +4485,4 @@ fn answer_ownership(
+               ownership.sent_automatic_key(key);
+          +    #[cfg(test)]
+          +    ownership.probe_owner("after_key", process.generation);
+               Some(())
           diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
-          index a7a61a761..881d0d84b 100644
+          index a7a61a761..d7211cf8e 100644
           --- a/crates/ade-core/src/pty/mod.rs
           +++ b/crates/ade-core/src/pty/mod.rs
-          @@ -3567,2 +3567,10 @@ pub(crate) mod tests_hook {
+          @@ -3567,2 +3567,26 @@ pub(crate) mod tests_hook {
                static STEPS: Mutex<Vec<(&str, String, Arc<Gate>)>> = Mutex::new(Vec::new());
           +    pub(crate) struct MoveProbe {
           +        pub(crate) parked: std::sync::mpsc::Sender<String>,
@@ -259,6 +358,22 @@ jobs:
           +    }
           +
           +    pub(crate) static BEFORE_SUCCESSOR: Mutex<Option<MoveProbe>> = Mutex::new(None);
+          +
+          +    pub(crate) fn observe_owner(manager: &super::Manager, terminal: &str, phase: &str) {
+          +        let Some(process) = manager.get(terminal).and_then(|session| session.running()) else {
+          +            eprintln!("{phase} running=false");
+          +            return;
+          +        };
+          +        eprintln!(
+          +            "{phase} generation={} claude_resume={}",
+          +            process.generation, process.claude_resume
+          +        );
+          +        process
+          +            .ownership_dialog
+          +            .lock()
+          +            .unwrap()
+          +            .probe_owner(phase, process.generation);
+          +    }
           +
                static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
           PATCH
