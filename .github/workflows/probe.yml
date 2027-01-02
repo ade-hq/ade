@@ -1,0 +1,326 @@
+name: ADE probe
+run-name: ADE-1264 four updated phone frames
+
+# Disposable hosted carrier for the four updated ADE-1264 phone frames
+# (real/ ref only, never merged): two-tab fade at rest and stopped Dialogue
+# at scrollY 0, in RU and EN at 390x844 in WebKit.
+on:
+  push:
+    branches:
+      - "real/DXVSI/dev-ade-1264-*"
+      - "real/ade-1264-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-1264-four-phone-frames-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PRODUCT_SHA: 0ccdfe6269879db13b53ec43ad5458a9d5c21c84
+
+jobs:
+  preflight:
+    name: Static checks and carrier tree verification
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # First, before any step that can quote source (scripts/check-policy.mjs).
+      - name: Private-content check
+        timeout-minutes: 2
+        run: node scripts/check-public.mjs
+
+      - name: Verify carrier commit adds only the two approved disposable files
+        timeout-minutes: 2
+        run: |
+          parent="$(git rev-parse HEAD^)"
+          if [[ "$parent" != "$PRODUCT_SHA" ]]; then
+            echo "::error::Carrier parent is $parent, expected $PRODUCT_SHA"
+            exit 1
+          fi
+          changed="$(git diff --name-only "$PRODUCT_SHA" HEAD | LC_ALL=C sort)"
+          expected=$'.github/workflows/probe.yml\nui/e2e-phone/compact-terminal-capture.spec.ts'
+          if [[ "$changed" != "$expected" ]]; then
+            echo "::error::Carrier diff must contain only the two approved files"
+            printf '%s\n' "$changed"
+            exit 1
+          fi
+
+      - name: Install pinned Bun
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Restore Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install locked dependencies
+        timeout-minutes: 3
+        run: bun install --frozen-lockfile
+
+      - name: Format, lint, types and policy checks
+        timeout-minutes: 3
+        run: |
+          bun run format:check
+          bun run lint
+          bun run types
+          node scripts/check-policy.mjs
+
+  frames:
+    name: Capture four updated phone frames (RU and EN)
+    needs: preflight
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      CAPTURE_PORT: "47120"
+    steps:
+      - name: Check out carrier head (product tree + two disposable files)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Install pinned Bun
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+
+      - name: Restore Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Build web bundle and record manifest
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD^)" == "$PRODUCT_SHA" ]]
+
+          bun install --frozen-lockfile
+          bun run build
+          rm -rf .tmp/dist-product
+          mkdir -p .tmp artifacts/ade-1264
+          cp -r ui/dist .tmp/dist-product
+
+          node --input-type=module - <<'EOF'
+          import { createHash } from "node:crypto";
+          import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+          import { join, relative } from "node:path";
+
+          function hashTree(root) {
+            const entries = [];
+            function walk(dir) {
+              for (const item of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+                a.name.localeCompare(b.name),
+              )) {
+                const full = join(dir, item.name);
+                if (item.isDirectory()) walk(full);
+                else if (item.isFile()) {
+                  const rel = relative(root, full).replaceAll("\\", "/");
+                  const digest = createHash("sha256")
+                    .update(readFileSync(full))
+                    .digest("hex");
+                  entries.push({ path: rel, sha256: digest });
+                }
+              }
+            }
+            walk(root);
+            const manifestSha256 = createHash("sha256")
+              .update(JSON.stringify(entries))
+              .digest("hex");
+            return { manifestSha256, fileCount: entries.length, entries };
+          }
+
+          const product = hashTree(".tmp/dist-product");
+          const specSha256 = createHash("sha256")
+            .update(readFileSync("ui/e2e-phone/compact-terminal-capture.spec.ts"))
+            .digest("hex");
+          writeFileSync(
+            "artifacts/ade-1264/build-manifests.json",
+            `${JSON.stringify(
+              {
+                productSha: process.env.PRODUCT_SHA,
+                specSha256,
+                product,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          EOF
+
+      - name: Pull pinned Playwright container image
+        timeout-minutes: 5
+        run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Capture four updated phone frames in WebKit
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const manifests = JSON.parse(
+            readFileSync("artifacts/ade-1264/build-manifests.json", "utf8"),
+          );
+          const origin = `http://127.0.0.1:${process.env.CAPTURE_PORT}`;
+          writeFileSync(
+            ".tmp/phone-e2e.json",
+            `${JSON.stringify({ origin, suite: "compact-terminal-capture" }, null, 2)}\n`,
+          );
+          writeFileSync(
+            ".tmp/compact-capture.json",
+            `${JSON.stringify(
+              {
+                phase: "product",
+                outDir: "artifacts/ade-1264",
+                treeSha: manifests.productSha,
+                distManifestSha256: manifests.product.manifestSha256,
+                specSha256: manifests.specSha256,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          EOF
+
+          node --input-type=module - .tmp/dist-product "$CAPTURE_PORT" <<'EOF' &
+          import { createReadStream } from "node:fs";
+          import { stat } from "node:fs/promises";
+          import { createServer } from "node:http";
+          import { extname, resolve, sep } from "node:path";
+
+          const root = resolve(process.argv[2]);
+          const port = Number(process.argv[3]);
+          const mime = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".woff2": "font/woff2",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".json": "application/json",
+            ".txt": "text/plain; charset=utf-8",
+            ".wasm": "application/wasm",
+          };
+          const server = createServer(async (req, res) => {
+            try {
+              const pathname = decodeURIComponent(
+                new URL(req.url ?? "/", "http://127.0.0.1").pathname,
+              );
+              const file = resolve(
+                root,
+                `.${pathname}${pathname === "/" ? "index.html" : ""}`,
+              );
+              if (!file.startsWith(`${root}${sep}`) || !(await stat(file)).isFile()) {
+                res.writeHead(404).end();
+                return;
+              }
+              res.writeHead(200, {
+                "Content-Type": mime[extname(file)] ?? "application/octet-stream",
+                "Cache-Control": "no-store",
+              });
+              createReadStream(file).pipe(res);
+            } catch {
+              res.writeHead(404).end();
+            }
+          });
+          server.keepAliveTimeout = 0;
+          server.listen(port, "127.0.0.1");
+          EOF
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:${CAPTURE_PORT}/" >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS "http://127.0.0.1:${CAPTURE_PORT}/" >/dev/null
+
+          ADE_PLAYWRIGHT_CONFIG=ui/playwright.phone.config.ts \
+            ADE_PLAYWRIGHT_NETWORK=host \
+            bash scripts/browser-e2e.sh --project=webkit
+
+      - name: Verify exactly four phone frames and publish summary
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'EOF'
+          import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+
+          const dir = "artifacts/ade-1264/phone/webkit";
+          const pngs = readdirSync(dir)
+            .filter((name) => name.endsWith(".png"))
+            .sort();
+          const expected = [
+            "phone-390-en-rest.png",
+            "phone-390-en-stopped-long-start-dialogue.png",
+            "phone-390-ru-rest.png",
+            "phone-390-ru-stopped-long-start-dialogue.png",
+          ];
+          if (JSON.stringify(pngs) !== JSON.stringify(expected)) {
+            throw new Error(
+              `Expected exactly 4 PNGs ${JSON.stringify(expected)}, got ${JSON.stringify(pngs)}`,
+            );
+          }
+
+          const phoneReport = JSON.parse(
+            readFileSync(`${dir}/phone-measurements.json`, "utf8"),
+          );
+          const lines = [
+            "### ADE-1264 Four Updated Phone 390x844 Frames (WebKit)",
+            "",
+            "| Scene | scrollY | xtermTop (px) | Grid rows visible | DOM rows visible | Min touch (px) | Overflow (px) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ...phoneReport.map(
+              (entry) =>
+                `| ${entry.scene} | ${entry.scrollY} | ${entry.rows ? entry.rows.xtermScreenTop : "-"} | ${entry.rows ? entry.rows.gridFullyVisibleRows : "-"} | ${entry.rows ? entry.rows.domFullyVisibleRows : "-"} | ${entry.minTouchTargetPx ?? "-"} | ${entry.horizontalOverflowPx} |`,
+            ),
+            "",
+          ];
+          const text = `${lines.join("\n")}\n`;
+          console.log(text);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          }
+          EOF
+
+      - name: Upload ADE-1264 four updated phone frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1264-four-phone-frames
+          path: artifacts/ade-1264/
+          retention-days: 7
+          if-no-files-found: error
