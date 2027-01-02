@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -30,7 +30,9 @@ jobs:
       - name: Private-content check
         run: node scripts/check-public.mjs
       - name: Verify the nightly parent
-        run: test "$(git rev-parse HEAD^)" = bc7544648c55aa365a98df6c0a0cb27f02967a6c
+        run: |
+          test "$(git rev-parse HEAD^)" = b8187ab684b6f167300b45d0f8e6f40b8e99b59a
+          test "$(git rev-parse HEAD^^)" = bc7544648c55aa365a98df6c0a0cb27f02967a6c
       - name: Install pinned Bun
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Install locked dependencies
@@ -49,7 +51,11 @@ jobs:
           version="$("$CARGO_TARGET_DIR/debug/ade-core" --version)"
           build=${version#ade-core }
           bash scripts/build-phone.sh "$build"
-          grep -qF 'ade-1263-terminal-sample' ".tmp/phone-site/ui/$build/app.js"
+          phone_bundle=".tmp/phone-site/ui/$build"
+          if ! grep -rlF --include='*.js' 'ade-1263-terminal-sample' "$phone_bundle"; then
+            printf '::error::ADE-1263 diagnostic marker missing from JavaScript under %s\n' "$phone_bundle"
+            exit 1
+          fi
           if [[ ! -S /run/user/$(id -u)/bus ]]; then
             bash scripts/ci/hosted-setup.sh user-bus
           fi
