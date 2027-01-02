@@ -1,0 +1,338 @@
+name: Speech runtime archives
+run-name: ADE-1269 B4 sherpa-onnx v2.0.4 archive inspection
+
+on:
+  push:
+    branches: [real/ade-1269-runtime-archives]
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    env:
+      LC_ALL: C
+      UPSTREAM_COMMIT: 4d40f91e0ddedf4bc7937aee5a2ca5862785a745
+      RELEASE_TAG: v2.0.4
+      EVIDENCE: ${{ github.workspace }}/ade-1269-archive-evidence
+
+    steps:
+      - name: Record the inspection tools
+        id: tools
+        timeout-minutes: 4
+        run: |
+          mkdir -p "$EVIDENCE"
+          {
+            llvm_tools=(ar lipo nm objdump pdbutil readobj)
+            for tool in "${llvm_tools[@]}"; do
+              if ! command -v "llvm-$tool-18" >/dev/null; then
+                sudo apt-get -o Acquire::Retries=1 update
+                sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends llvm-18
+                break
+              fi
+            done
+            printf 'Carrier: %s\nImage: %s %s\n' "$GITHUB_SHA" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            date -u -Is
+            for tool in "${llvm_tools[@]}"; do
+              command -v "llvm-$tool-18"
+              "llvm-$tool-18" --version
+            done
+            command -v curl file tar readelf strings sha256sum python3 jq
+            readelf --version
+            python3 --version
+          } 2>&1 | tee "$EVIDENCE/tools.log"
+
+      - name: Collect the tagged release recipes and link inputs
+        timeout-minutes: 4
+        run: |
+          repo=k2-fsa/sherpa-onnx
+          api="https://api.github.com/repos/$repo"
+          raw="https://raw.githubusercontent.com/$repo/$UPSTREAM_COMMIT"
+          source_dir="$EVIDENCE/source"
+          fetch=(curl --fail --silent --show-error --location --proto '=https'
+                --proto-redir '=https' --connect-timeout 8 --max-time 15
+                --retry 1 --retry-max-time 20)
+          mkdir -p "$source_dir"
+          {
+            printf 'Release: %s\nTagged source: %s\n' "$RELEASE_TAG" "$raw"
+            "${fetch[@]}" "$api/git/ref/tags/$RELEASE_TAG" > "$source_dir/tag.json"
+            jq -e --arg sha "$UPSTREAM_COMMIT" '.object.type == "commit" and .object.sha == $sha' "$source_dir/tag.json"
+            "${fetch[@]}" "$api/releases/tags/$RELEASE_TAG" |
+              jq '{id, tag_name, html_url, assets: [.assets[] |
+                select(.name | test("(linux-x64-shared|linux-aarch64-shared-cpu|osx-universal2-shared|win-(x64|arm64)-shared-MD-Release)-lib\\.tar\\.bz2$")) |
+                {id, name, size, digest, browser_download_url}]}' > "$source_dir/release.json"
+            jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.assets | length == 5)' "$source_dir/release.json"
+            for job in 148190060173 148190059294 148190059503 148190061939 148190060737; do
+              "${fetch[@]}" "$api/actions/jobs/$job" |
+                jq -e --arg sha "$UPSTREAM_COMMIT" --arg tag "$RELEASE_TAG" '
+                  select(.head_sha == $sha and .head_branch == $tag and .conclusion == "success") |
+                  {id, run_id, head_sha, head_branch, name, conclusion, html_url,
+                    steps: [.steps[] | {name, conclusion}]}' > "$source_dir/job-$job.json"
+            done
+
+            for path in CHANGELOG.md LICENSE new-release.sh CMakeLists.txt \
+              .github/workflows/{linux,aarch64-linux-gnu-shared,macos,windows-x64,windows-arm64}.yaml \
+              sherpa-onnx/{,c-api/,csrc/}CMakeLists.txt \
+              sherpa-onnx/csrc/{offline-tts-impl,offline-tts-frontend,lexicon}.cc \
+              cmake/{kaldi-native-fbank,kaldi-native-io,kissfft,openfst,utf8proc,kaldifst,kaldi-decoder,kaldi-hmm-gmm,onnxruntime,simple-sentencepiece,portaudio,json,hclust-cpp}.cmake \
+              cmake/onnxruntime-{linux-x86_64,linux-aarch64,osx-universal,win-x64,win-arm64}.cmake; do
+              # Use visible directory names so upload-artifact includes the release recipes.
+              dest="$source_dir/${path#.}"
+              mkdir -p "$(dirname "$dest")"
+              "${fetch[@]}" --output "$dest" "$raw/$path"
+              printf 'Source '
+              sha256sum "$dest"
+            done
+            awk '/#4055|espeak|piper.phonemize/ { print NR ":" $0 }' "$source_dir/CHANGELOG.md" > "$source_dir/changelog-index.log"
+          } 2>&1 | tee "$EVIDENCE/source-collection.log"
+
+      - name: Inspect the five pinned archives
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/ade-1269.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          cat > "$scratch/inspect.sh" <<'INSPECT'
+          set -euo pipefail
+          name=$1
+          expected_bytes=$2
+          expected_sha=$3
+          platform=$4
+          work=$5
+          log="$EVIDENCE/$platform"
+          mkdir -p "$work/files" "$log"
+          archive="$work/$name"
+          url="https://github.com/k2-fsa/sherpa-onnx/releases/download/$RELEASE_TAG/$name"
+          printf 'URL %s\nExpected %s bytes, sha256 %s\n' "$url" "$expected_bytes" "$expected_sha"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 60 --retry 1 --retry-max-time 75 \
+            --max-filesize "$expected_bytes" --output "$archive" "$url"
+          actual_bytes=$(stat -c '%s' "$archive")
+          actual_digest=$(sha256sum "$archive")
+          actual_sha=${actual_digest%% *}
+          printf 'Received %s bytes, sha256 %s\n' "$actual_bytes" "$actual_sha"
+          [[ $actual_bytes == "$expected_bytes" ]]
+          [[ $actual_sha == "$expected_sha" ]]
+          printf 'Size and SHA-256 verified\n'
+          tar --list --verbose --bzip2 --file="$archive" > "$log/tar-inventory.log"
+
+          # Count and inspect regular files. tar-inventory.log also records all archive links.
+          python3 - "$archive" "$work/files" <<'EXTRACT'
+          import sys
+          import tarfile
+
+          with tarfile.open(sys.argv[1], mode="r:bz2") as archive:
+              archive.extractall(sys.argv[2], filter="data")
+          EXTRACT
+          cd "$work/files"
+          find . -type f -print0 | sort -z > "$work/regular-files"
+          find . -type l -print0 | sort -z > "$work/symlinks"
+          for output in files notices objects markers; do
+            touch "$log/$output.log"
+          done
+
+          failed=0
+          files=0
+          objects=0
+          notices=0
+          c_api=0
+          marker='e[-_ ]?speak|piper[-_/ ]phonemiz|GPL[-_ ]?3([.]0)?|GNU General Public License'
+          while IFS= read -r -d '' member; do
+            printf '%q -> %q\n' "$member" "$(readlink -- "$member")" >> "$log/files.log"
+            if [[ ! -e $member ]]; then
+              printf 'Unresolved archive link: %q\n' "$member"
+              failed=1
+            fi
+          done < "$work/symlinks"
+
+          record() {
+            local output=$1
+            shift
+            {
+              printf '\n+'
+              printf ' %q' "$@"
+              printf '\n'
+            } >> "$output"
+            if ! "$@" >> "$output" 2>&1; then
+              printf 'Inspection command failed for %q. See %s\n' "$member" "${output##*/}"
+              failed=1
+            fi
+          }
+
+          scan_strings() {
+            local object=$1 encoding=$2
+            printf '\n%s encoding %s\n' "$object" "$encoding" >> "$log/markers.log"
+            if ! strings -a -t x -e "$encoding" -- "$object" |
+              awk -v pattern="$marker" 'tolower($0) ~ tolower(pattern)' >> "$log/markers.log"; then
+              printf 'String scan failed for %q\n' "$member"
+              failed=1
+            fi
+          }
+
+          inspect_object() {
+            local object=$1 kind=$2
+            local out="$log/objects.log"
+            printf '\n===== %s (%s) =====\n' "$object" "$kind" >> "$out"
+            case "$kind" in
+              ELF*)
+                record "$out" readelf --wide --file-header --section-headers --dynamic --dyn-syms --syms --demangle "$object"
+                ;;
+              Mach-O*)
+                record "$out" llvm-objdump-18 --macho --private-headers --dylibs-used --rpaths "$object"
+                record "$out" llvm-objdump-18 --macho --exports-trie --bind --lazy-bind --weak-bind --chained-fixups --indirect-symbols "$object"
+                record "$out" llvm-nm-18 --demangle "$object"
+                ;;
+              PE32*|*COFF*)
+                # llvm-readobj's COFF import display includes the delay-import directory.
+                record "$out" llvm-readobj-18 --file-header --sections --coff-imports --coff-exports --symbols --coff-debug-directory --coff-directives "$object"
+                scan_strings "$object" l
+                ;;
+              *ar\ archive*|*archive\ random\ library*)
+                record "$out" llvm-ar-18 tv "$object"
+                record "$out" llvm-nm-18 --print-file-name --demangle "$object"
+                if [[ $platform == win-* ]]; then
+                  # COFF import records expose their DLL target. Regular object members
+                  # expose sections/symbols and linker directives such as /DEFAULTLIB.
+                  record "$out" llvm-readobj-18 --file-header --sections --symbols --coff-directives "$object"
+                  scan_strings "$object" l
+                fi
+                ;;
+              LLVM\ IR\ bitcode*)
+                record "$out" llvm-nm-18 --demangle "$object"
+                ;;
+              *Program\ Database*)
+                record "$out" llvm-pdbutil-18 dump --publics --globals --symbols "$object"
+                scan_strings "$object" l
+                ;;
+              *)
+                printf 'Unrecognized code or debug format for %q (%s)\n' "$member" "$kind"
+                failed=1
+                return
+                ;;
+            esac
+            scan_strings "$object" s
+          }
+
+          has_arch() {
+            llvm-readobj-18 --file-header "$member" | grep -Fx "Arch: $1" >> "$log/inspection-architecture.log"
+          }
+
+          while IFS= read -r -d '' member; do
+            files=$((files + 1))
+            kind=$(file --brief -- "$member")
+            printf '%q\t%s B\t%s\n' "$member" "$(stat -c '%s' "$member")" "$kind" >> "$log/files.log"
+            basename=${member##*/}
+            case "${basename,,}" in
+              *licen[cs]e*|*notice*|copying*|*copyright*|*third*party*|*attribution*|readme*|*sbom*|*.spdx*)
+                notices=$((notices + 1))
+                printf '\n===== %s (%s) =====\n' "$member" "$kind" >> "$log/notices.log"
+                if [[ $kind == *text* || $kind == *JSON* || $kind == empty ]]; then
+                  cat -- "$member" >> "$log/notices.log"
+                fi
+                ;;
+            esac
+            case "$kind:${basename,,}" in
+              ELF*|Mach-O*|PE32*|*COFF*:*|*ar\ archive*:*|*archive\ random\ library*:*|LLVM\ IR\ bitcode*|*Program\ Database*:*|*:*.so|*:*.so.*|*:*.dylib*|*:*.dll|*:*.exe|*:*.a|*:*.lib|*:*.o|*:*.obj|*:*.pdb)
+                objects=$((objects + 1))
+                ;;
+              *) continue ;;
+            esac
+
+            if [[ $kind == 'Mach-O universal binary'* ]]; then
+              if ! archs=$(llvm-lipo-18 -archs "$member") || [[ -z $archs ]]; then
+                printf 'Could not enumerate architectures for %q\n' "$member"
+                failed=1
+                continue
+              fi
+              printf '\nUniversal %s: %s\n' "$member" "$archs" >> "$log/objects.log"
+              for arch in $archs; do
+                slice="$work/slice.$arch"
+                printf '\n%s slice of %s\n' "$arch" "$member" >> "$log/markers.log"
+                if llvm-lipo-18 -thin "$arch" "$member" -output "$slice"; then
+                  inspect_object "$slice" "$(file --brief -- "$slice")"
+                else
+                  printf 'Could not extract %s slice of %q\n' "$arch" "$member"
+                  failed=1
+                fi
+                rm -f -- "$slice"
+              done
+            else
+              inspect_object "$member" "$kind"
+            fi
+
+            case "$platform:$basename" in
+              linux-x64:libsherpa-onnx-c-api.so*)
+                if [[ $kind == ELF* ]] && has_arch x86_64; then c_api=1; fi
+                ;;
+              linux-arm64:libsherpa-onnx-c-api.so*)
+                if [[ $kind == ELF* ]] && has_arch aarch64; then c_api=1; fi
+                ;;
+              macos:libsherpa-onnx-c-api*.dylib)
+                if [[ $kind == 'Mach-O universal binary'* ]] &&
+                  llvm-lipo-18 -verify_arch x86_64 arm64 "$member"; then
+                  c_api=1
+                fi
+                ;;
+              win-x64:sherpa-onnx-c-api.dll)
+                if [[ $kind == PE32+* ]] && has_arch x86_64; then c_api=1; fi
+                ;;
+              win-arm64:sherpa-onnx-c-api.dll)
+                if [[ $kind == PE32+* ]] && has_arch aarch64; then c_api=1; fi
+                ;;
+            esac
+          done < "$work/regular-files"
+
+          if [[ $c_api == 0 ]]; then
+            printf 'Missing C API library with the expected architecture\n'
+            failed=1
+          fi
+          printf 'Regular files: %s. Code/debug files: %s. Notice candidates: %s. Architecture-matched C API: %s.\n' \
+            "$files" "$objects" "$notices" "$c_api"
+          # Index paths and symbol/dependency hits. Complete outputs stay in the artifact.
+          awk -v pattern="$marker" 'tolower($0) ~ tolower(pattern) { print FILENAME ":" FNR ":" $0 }' \
+            "$log"/{tar-inventory,objects,notices}.log > "$log/evidence-index.log"
+          printf 'Candidate lines in paths/tables/notices: %s. See evidence-index.log and markers.log.\n' \
+            "$(wc -l < "$log/evidence-index.log")"
+          if ((failed)); then
+            printf 'INCOMPLETE inspection. Review diagnostics before classifying these bytes.\n'
+            exit 1
+          fi
+          printf 'Inspection collected. Review the evidence and tagged link inputs for a verdict.\n'
+          INSPECT
+
+          # Runtime pins from the reviewed pack.rs and third-party inventory.
+          status=0
+          while read -r platform name bytes sha; do
+            mkdir -p "$EVIDENCE/$platform"
+            printf '\n%s\n' "$name"
+            if timeout --kill-after=5s 120s bash "$scratch/inspect.sh" "$name" "$bytes" "$sha" "$platform" "$scratch/$platform" \
+                2>&1 | tee "$EVIDENCE/$platform/inspection.log"; then
+              printf '%s: evidence collected\n' "$platform"
+            else
+              printf '%s: INCOMPLETE (see inspection.log)\n' "$platform"
+              status=1
+            fi
+            rm -rf -- "${scratch:?}/$platform"
+          done <<'PINS'
+          linux-x64 sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2 10803890 aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242
+          linux-arm64 sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2 13572156 1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c
+          macos sherpa-onnx-v2.0.4-osx-universal2-shared-lib.tar.bz2 20618611 d8d86685fdc42ee5b335d7bf1192b17d07a40bb53171d4dd9422b121befabce5
+          win-x64 sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-lib.tar.bz2 8037686 02b6a651f12fbddab0264a5cacc91a99507e591e0407de3c3a136495797bb838
+          win-arm64 sherpa-onnx-v2.0.4-win-arm64-shared-MD-Release-lib.tar.bz2 7675513 3409100eb859c33ffb6922ccf274b312ba5b94621ffff09665776932a0dfb0a6
+          PINS
+          exit "$status"
+
+      - name: Upload inspection evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-runtime-archives-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE }}/
+          if-no-files-found: error
+          retention-days: 7
