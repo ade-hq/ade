@@ -10,11 +10,12 @@ use crate::wire::local_models::{Device, EngineBackend};
 pub(super) fn wire(devices: &[GpuDevice]) -> Vec<Device> {
     devices
         .iter()
+        .rev()
         .map(|device| Device {
             id: device.id.clone(),
             backends: device.backends.iter().copied().map(backend).collect(),
             name: device.name.clone(),
-            total_bytes: device.total_bytes.unwrap_or(0),
+            total_bytes: device.total_bytes.unwrap_or(1),
             available_bytes: device.available_bytes,
             unified: device.unified,
         })
