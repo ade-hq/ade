@@ -1695,19 +1695,19 @@ pub(super) fn at_limit(
     let trust_pending = needing_person(service, db, plan)?.into_iter().collect();
     let (kind, review) = active_route(db, role)?;
     let store = db.lock().expect("store poisoned");
-    let mut request = successor(&store, role, kind, from)?;
-    if plan.source == AccountPlanSource::Legacy
-        && let pick::Intent::Successor(successor) = &mut request.intent
-    {
-        successor.client = Some(client);
-    }
+    let request = successor(&store, role, kind, from)?;
     let asked = Asked::core(&store, role)?;
-    Ok(AtLimit {
+    let limit = AtLimit {
         trust_pending,
         review,
         request,
         asked,
         kind,
+    };
+    Ok(if plan.source == AccountPlanSource::Legacy {
+        limit.of_client(role, client)
+    } else {
+        limit
     })
 }
 
