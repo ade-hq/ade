@@ -438,6 +438,23 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn mail_waits_for_retry(
+        &self,
+        id: &str,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND (
+                (state = 'queued' AND to_role_id = ?2) OR
+                (state = 'delivered' AND kind <> 'notice'
+                 AND delivered_terminal_id = ?3 AND delivered_generation = ?4)))",
+            params![id, role, terminal, integer(generation)?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The agent ended a turn at `read` that began after these notices came: it has them now.
     /// Returns whether there were any.
     pub(crate) fn confirm_notices(

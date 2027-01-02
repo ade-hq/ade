@@ -825,6 +825,9 @@ impl EventWait {
         let held = self.tab().is_some_and(|(terminal, generation)| {
             let tab = (terminal.as_str(), generation);
             let pty = &self.service.pty;
+            if pty.linked_key_holds(store, tab) {
+                return true;
+            }
             // The word that a message has come belongs to the command that sent it. It begins a turn
             // only where that one is over.
             if self.confirms && pty.turn_runs(store, tab) {

@@ -616,6 +616,21 @@ impl Manager {
         )
     }
 
+    /// Stamps a held order with its account's payment terms as they stand now. No road holds a
+    /// start on a linked key yet, so a case makes one from an order held before the key was linked.
+    #[cfg(test)]
+    pub(crate) fn test_stamp_codex_task_payment(
+        &self,
+        service: &Service,
+        db: &mut Store,
+        op: Uuid,
+    ) {
+        let start = db.codex_task_start(&op.to_string()).unwrap().unwrap();
+        let terms = payment_terms(service, db, start.account_id.as_deref()).unwrap();
+        // The upsert of a held start leaves its terms as they were at the hold.
+        db.test_set_codex_task_terms(&start.op_id, terms);
+    }
+
     #[cfg(test)]
     pub(crate) fn test_retry_codex_task_start(&self, op: Uuid) {
         self.codex_task_orders
@@ -634,6 +649,12 @@ impl Manager {
         let Some(store) = service.store_handle() else {
             return false;
         };
+        // The one watcher parked here has read no order yet, so no look at one is in flight.
+        #[cfg(test)]
+        crate::pty::tests_hook::passes(
+            "before the held Codex starts are read",
+            &service.status_data().core.instance_id.to_string(),
+        );
         let starts = {
             let db = store.lock().expect("store poisoned");
             let Ok(starts) = db.codex_task_starts() else {

@@ -28,7 +28,7 @@ fn copy_store(check: impl FnOnce(&mut Store, &dyn Paths, &InstanceGuard)) {
     drop(db);
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
-    assert_eq!(store.status().unwrap().schema_version, Some(51));
+    assert_eq!(store.status().unwrap().schema_version, Some(53));
     assert!(!store.allows_claude_copy("p", "original").unwrap());
     allow_copies(&mut store);
     assert!(store.allows_claude_copy("p", "original").unwrap());

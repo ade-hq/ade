@@ -1899,3 +1899,203 @@ async fn a_reordered_codex_start_does_not_silence_the_next_order_on_the_same_hom
     assert_eq!(notices.len(), 1);
     assert_no_child_task(launches.try_iter());
 }
+
+// Road 6 of the linked key (ADE-924): a key linked to the account while its Codex start waits
+// changes who pays, so the order ends at its next pass under the changed payer and never reaches
+// the key. Spending switched off during the wait belongs to ADE-1111.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_codex_start_whose_account_became_a_linked_key_stops_with_the_changed_payer() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    capture_hook_notices(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let (task, args) = start_request(&mut owner, &project, &account).await;
+    let before = task_assignments(&mut owner, &task).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    wait("the held start's notice", || {
+        let notices = core.service().notifications.test_desktop_notices();
+        (!notices.is_empty()).then_some(())
+    })
+    .await;
+
+    key_without_limit::mark_key_without_limit(&core, &account);
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    let blocker = wait_blocker(&core, op, "codex_hook_payment_changed").await;
+    assert_eq!(blocker["retryable"], false, "{blocker}");
+    assert_eq!(blocker["details"]["account_id"], account.id, "{blocker}");
+    let starts = held_starts(&mut owner).await;
+    assert_eq!(starts.as_array().unwrap().len(), 1, "{starts}");
+    assert_eq!(starts[0]["start_id"], op.to_string(), "{starts}");
+    assert_eq!(starts[0]["state"], "reorder", "{starts}");
+    assert_eq!(starts[0]["blocker"], blocker, "{starts}");
+
+    // The order is over: a look that is due at once does not try it again.
+    let service = core.service();
+    let passes = service
+        .pty
+        .test_codex_task_attempt(op)
+        .map(|(passes, _)| passes);
+    assert!(passes.is_some(), "the held order was looked at");
+    service.pty.test_retry_codex_task_start(op);
+    assert_eq!(held_starts(&mut owner).await, starts);
+    assert_eq!(
+        service
+            .pty
+            .test_codex_task_attempt(op)
+            .map(|(passes, _)| passes),
+        passes,
+        "a refused order must not be tried again"
+    );
+    assert_eq!(
+        service.notifications.test_desktop_notices().len(),
+        1,
+        "the person is told of the held start once"
+    );
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+    linked_key_roads::assert_no_key_handed_out(&core);
+}
+
+/// Links a key to the account of a held order and stamps the order with the key's payment terms,
+/// in one hold of the store, so that no look at the order sees the one without the other. The
+/// watcher is parked before it reads the orders, so none that it read earlier is looked at after.
+fn link_key_under_the_held_start(core: &Core, account: &Account, op: Uuid) {
+    use crate::wire::{
+        account_keys::{AccountKey, AccountKeyState},
+        accounts::AccountKind,
+    };
+    use ade_platform::{Interaction, SecretKey, SecretValue};
+
+    struct OpenOnDrop(std::sync::Arc<crate::pty::tests_hook::Gate>);
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
+    let service = core.service();
+    let before_read = OpenOnDrop(crate::pty::tests_hook::park_at(
+        "before the held Codex starts are read",
+        &service.status_data().core.instance_id.to_string(),
+    ));
+    assert!(
+        before_read.0.parks_within(BOUND),
+        "the watcher did not come to its next read of the held orders"
+    );
+    let slot = Uuid::now_v7();
+    let name = SecretKey {
+        account: format!("account-key:{}:{slot}", account.id),
+    };
+    let stand_in = SecretValue::new(format!("stand-in-{}", Uuid::now_v7()).into_bytes()).unwrap();
+    (service.platform.secrets)
+        .set(&name, "Stand-in", &stand_in, Interaction::NotAllowed)
+        .unwrap();
+    let handle = service.store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let mut row = store.account(&account.id).unwrap().unwrap();
+    row.account.kind = AccountKind::ApiKey;
+    row.account.key = Some(AccountKey {
+        state: AccountKeyState::Stored,
+        added_at: row.account.created_at.clone(),
+        checked_at: row.account.created_at.clone(),
+        previous_key_use: None,
+        cleanup_pending: false,
+        cleanup_op_id: None,
+        slot: Some(slot),
+        replaced_at: None,
+        check_requested_at: None,
+        check_accepted_at: None,
+    });
+    store.change_accounts(&[Change::PutAccount(&row)]).unwrap();
+    (service.pty).test_stamp_codex_task_payment(&service, &mut store, op);
+}
+
+// The held Codex start of ADE-1111: the order waits on a linked key whose spending is on, and the
+// person switches the spending off before the hooks are trusted. At its release the order gets one
+// try, stops for good with `key_spending_off`, starts nothing and is never given the key.
+//
+// No road can hold a start on a linked key at this head: every such start is refused before it is
+// held. So the scene is made through the store: the start is held on the account before its key,
+// the key is linked under it and the order stamped with the key's payment terms, and only then do
+// the real operations switch spending on and off. The refusal itself does not yet tell spending on
+// from off. The real road, a start held on a key that could start, is owed by the card that wires
+// starts to the gateway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_codex_start_on_a_linked_key_stops_when_its_spending_is_switched_off() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex_with_current_hook(&core);
+    capture_hook_notices(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = account_with_room(&core, &mut owner).await;
+    let (task, args) = start_request(&mut owner, &project, &account).await;
+    let before = task_assignments(&mut owner, &task).await;
+    let op = Uuid::now_v7();
+    assert_hold(&owner.mutation("agent.start", args, op).await);
+    wait("the held start's notice", || {
+        let notices = core.service().notifications.test_desktop_notices();
+        (!notices.is_empty()).then_some(())
+    })
+    .await;
+
+    link_key_under_the_held_start(&core, &account, op);
+    spending::turn_spending_on(&mut owner, &account, 2000, 0).await;
+    // A look at the order while its spending is on leaves it waiting for the hooks.
+    let service = core.service();
+    let looked = |op| (service.pty.test_codex_task_attempt(op)).map(|(passes, _)| passes);
+    let seen = looked(op);
+    assert!(seen.is_some(), "the held order was looked at");
+    service.pty.test_retry_codex_task_start(op);
+    wait("a look at the order on the key", || {
+        (looked(op) > seen).then_some(())
+    })
+    .await;
+    let waiting = held_starts(&mut owner).await;
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{waiting}");
+    assert_ne!(waiting[0]["state"], "reorder", "{waiting}");
+
+    let off = owner
+        .mutation(
+            "account.spending_set",
+            json!({
+                "account_id": account.id, "expected_revision": 1, "on": false,
+                "limit": {"amount_minor":2000, "currency":"USD", "period":"month"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&off)["account"]["spending"]["on"], false, "{off}");
+    save_hook_approval(&account, CURRENT_HASH, true);
+
+    let blocker = wait_blocker(&core, op, "key_spending_off").await;
+    assert_eq!(blocker["code"], "account_unusable", "{blocker}");
+    assert_eq!(blocker["retryable"], false, "{blocker}");
+    assert_eq!(blocker["details"]["account_id"], account.id, "{blocker}");
+    let starts = held_starts(&mut owner).await;
+    assert_eq!(starts.as_array().unwrap().len(), 1, "{starts}");
+    assert_eq!(starts[0]["start_id"], op.to_string(), "{starts}");
+    assert_eq!(starts[0]["state"], "reorder", "{starts}");
+    assert_eq!(starts[0]["blocker"], blocker, "{starts}");
+
+    // The order is over: a look that is due at once does not try it again.
+    let passes = looked(op);
+    service.pty.test_retry_codex_task_start(op);
+    assert_eq!(held_starts(&mut owner).await, starts);
+    assert_eq!(
+        looked(op),
+        passes,
+        "a refused order must not be tried again"
+    );
+    assert_eq!(
+        service.notifications.test_desktop_notices().len(),
+        1,
+        "the person is told of the held start once"
+    );
+    assert_eq!(task_assignments(&mut owner, &task).await, before);
+    assert_no_child_task(launches.try_iter());
+    linked_key_roads::assert_no_key_handed_out(&core);
+}

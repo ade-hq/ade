@@ -160,6 +160,30 @@ test("dispatch shows the general refusal for an unfamiliar idle reason", () => {
   );
 });
 
+test("a refused queued dispatch tells the person that agents cannot start on the key yet", () => {
+  const previous = language();
+  const refusal: Wire["error"] = {
+    ...denied,
+    code: "account_unusable",
+    details: { reason: "key_spending_off" },
+  };
+  try {
+    setLanguage("en");
+    flush();
+    expect(dispatchError(refusal)).toBe(
+      "adehq cannot start agents on this key yet. Choose another account.",
+    );
+    setLanguage("ru");
+    flush();
+    expect(dispatchError(refusal)).toBe(
+      "adehq пока не запускает агентов на этом ключе. Выберите другой аккаунт.",
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});
+
 async function setup(
   dispatch: "immediate" | "queued" | "denied" | "lost" = "immediate",
   welcome = fixtureWelcome,

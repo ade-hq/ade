@@ -16,8 +16,17 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::gate::{Gates, StartLimitCheck},
-    agents::{checkout::main_checkout, refused::Refused},
+    accounts::{
+        CLAUDE_OVERRIDES, billing_route,
+        gate::{Gates, StartLimitCheck},
+    },
+    agents::{
+        checkout::main_checkout,
+        policy_files::{
+            claude_preferences, claude_registry_policy, policy_file_may_exist, policy_user,
+        },
+        refused::Refused,
+    },
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
@@ -441,15 +450,7 @@ impl LaunchPlan {
             env.remove(OsStr::new("CLAUDE_CONFIG_DIR"));
         }
         if account.kind == AccountKind::Subscription {
-            for name in [
-                "ANTHROPIC_AUTH_TOKEN",
-                "ANTHROPIC_API_KEY",
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "ANTHROPIC_PROFILE",
-                "CLAUDE_CODE_USE_BEDROCK",
-                "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY",
-            ] {
+            for name in CLAUDE_OVERRIDES {
                 env.remove(OsStr::new(name));
             }
         }
@@ -551,6 +552,13 @@ impl LaunchPlan {
                 vendor_prompt_at_stop: None,
                 vendor_quota_confirmed_at: None,
                 vendor_quota_turn: None,
+                uses_owned_key: false,
+                owned_key_slot: None,
+                owned_key_handed_at: None,
+                last_codex_key_check: None,
+                key_sign_in_refusal: None,
+                owned_key_succeeded: false,
+                key_sign_in_mail_turn: None,
                 failback_plan: None,
                 removed_from_plan: false,
                 stopped_by_person: false,
@@ -696,6 +704,39 @@ impl LaunchPlan {
         }
         Ok(())
     }
+
+    pub(crate) fn install_account_key_helper(&mut self, forwarder: &Path) -> io::Result<()> {
+        let settings = self
+            .settings
+            .as_mut()
+            .ok_or_else(|| io::Error::other("no Claude settings"))?;
+        let executable = ade_platform::quote_hook_argument(utf8(forwarder)?);
+        settings["apiKeyHelper"] = json!(format!("{executable} --ade-cli account-key"));
+        for (name, value) in billing_route::claude_owned_key_pin() {
+            settings["env"][name] = json!(value);
+        }
+        let deny = &mut settings["permissions"]["deny"];
+        if deny.is_null() {
+            *deny = json!([]);
+        }
+        deny.as_array_mut()
+            .ok_or_else(|| io::Error::other("invalid Claude permissions"))?
+            .push(json!("Bash(*account-key*)"));
+        billing_route::owned_key_environment(AccountClient::ClaudeCode, &mut self.spec.env);
+        let refresh = billing_route::OWNED_KEY_REFRESH_MS.to_string();
+        self.spec
+            .env
+            .set(billing_route::CLAUDE_KEY_REFRESH_ENV, refresh.as_str());
+        settings["env"][billing_route::CLAUDE_KEY_REFRESH_ENV] = json!(refresh);
+        self.recorded["env_names"] = json!(
+            self.spec
+                .env
+                .names()
+                .map(OsStr::to_string_lossy)
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 }
 
 pub(crate) fn random_uuid() -> io::Result<String> {
@@ -779,11 +820,15 @@ pub(crate) const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
 /// linked worktree too (2.1.211). `None` where `cwd` is that checkout.
 pub(crate) fn local_settings_root(cwd: &Path, env: &Environment) -> Option<PathBuf> {
     // Not on Windows, and not for a repository that is the home directory itself.
-    main_checkout(cwd).filter(|root| {
-        root != cwd
-            && host_os() != HostOs::Windows
-            && env.get(OsStr::new("HOME")).map(Path::new) != Some(root)
-    })
+    if host_os() == HostOs::Windows {
+        return None;
+    }
+    linked_main_checkout(cwd, env)
+}
+
+pub(crate) fn linked_main_checkout(cwd: &Path, env: &Environment) -> Option<PathBuf> {
+    main_checkout(cwd)
+        .filter(|root| root != cwd && env.get(OsStr::new("HOME")).map(Path::new) != Some(root))
 }
 
 /// The settings files the person can write, the strongest first, and whether each lies in the
@@ -835,21 +880,10 @@ pub(crate) struct Layer {
 /// be read, or a policy that ADE does not read stands above them.
 pub(crate) fn settings_layers(home: &Path, cwd: &Path, env: &Environment) -> Option<Vec<Layer>> {
     // What the company's server sent last, and the policies the system keeps outside files.
-    let mut elsewhere = vec![home.join("remote-settings.json")];
-    if host_os() == HostOs::Macos {
-        let profiles = Path::new("/Library/Managed Preferences");
-        let user = env.get(OsStr::new("USER")).map(|user| profiles.join(user));
-        elsewhere.extend(
-            [Some(profiles.into()), user]
-                .into_iter()
-                .flatten()
-                .map(|dir: PathBuf| dir.join("com.anthropic.claudecode.plist")),
-        );
-    }
-    if ade_platform::policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
-        || !elsewhere
-            .iter()
-            .all(|path| matches!(path.try_exists(), Ok(false)))
+    if claude_registry_policy().is_some()
+        || std::iter::once(home.join("remote-settings.json"))
+            .chain(claude_preferences(host_os(), policy_user(env)))
+            .any(|path| policy_file_may_exist(&path))
     {
         return None;
     }

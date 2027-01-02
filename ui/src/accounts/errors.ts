@@ -1,4 +1,5 @@
 // The accounts screen's own lines for the core's refusals (accounts.md 6.4).
+import { isTauri } from "@tauri-apps/api/core";
 import type { ErrorTexts } from "../core/errors";
 import { CoreError } from "../ipc/client";
 import type { Common_AccountClient } from "../ipc/wire.generated";
@@ -7,6 +8,36 @@ import { strings } from "../strings";
 
 const text = strings.accounts;
 
+export function keyErrorText(
+  reason: unknown,
+  action: "check" | "save" | "remove",
+  vendor: string,
+): string {
+  const key = text.keys;
+  switch (reason) {
+    case "rejected":
+      return action === "save"
+        ? key.rejected(vendor)
+        : key.checkRejected(vendor);
+    case "no_permission":
+      return key.noPermission;
+    case "vendor_silent":
+      return action === "save" ? key.silent(vendor) : key.checkSilent(vendor);
+    case "store_locked":
+      return { check: key.notRead, save: key.notSaved, remove: key.notDeleted }[
+        action
+      ];
+    case "store_unavailable": {
+      const linux = isTauri() && /^linux/i.test(navigator.platform);
+      return `${key.unavailable[action]} ${key.checkStore(linux)}`;
+    }
+    case "insecure_channel":
+      return key.useDesktop;
+    default:
+      return strings.core.errors.key_unusable!;
+  }
+}
+
 export function accountErrorText(
   code: Parameters<ErrorTexts>[0],
   details: Parameters<ErrorTexts>[1],
@@ -14,6 +45,28 @@ export function accountErrorText(
 ): ReturnType<ErrorTexts> {
   if (details.reason === "project_threshold_settings")
     return text.limitPolicy.conflict;
+  if (code === "account_unusable" && details.reason === "key_in_use") {
+    const holder = details.holder;
+    const others =
+      typeof details.other_holders === "number" ? details.other_holders : 0;
+    if (
+      holder &&
+      typeof holder === "object" &&
+      "name" in holder &&
+      typeof holder.name === "string" &&
+      "kind" in holder
+    ) {
+      if (holder.kind === "terminal")
+        return text.keys.inUseTerminal(holder.name, others);
+      if (
+        holder.kind === "role" &&
+        "project" in holder &&
+        typeof holder.project === "string"
+      )
+        return text.keys.inUseRole(holder.name, holder.project, others);
+    }
+    return text.keys.inUse;
+  }
   if (code === "invalid_argument" && details.reason === "not_measured")
     return text.unmeasured.notSet;
   if (code === "invalid_argument" && details.reason === "home_fixed")

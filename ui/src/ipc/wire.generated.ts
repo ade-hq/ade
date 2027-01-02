@@ -1068,6 +1068,59 @@ export type Wire = {
       result: Common_account_create_result;
       idempotent: true;
     };
+    "account.key_add": {
+      args: {
+        client: "claude_code" | "codex";
+        key: Accounts_key_input;
+        label?: string;
+      };
+      result: Accounts_key_added;
+      idempotent: true;
+    };
+    "account.key_replace": {
+      args: {
+        account_id: Common_Uuid7;
+        key: Accounts_key_input;
+      };
+      result: Accounts_key_added;
+      idempotent: true;
+    };
+    "account.key_check": {
+      args: Common_account_remove_args;
+      result: {
+        key: Common_AccountKey;
+        payer: "key";
+        models: Accounts_key_models;
+        models_error?: "unsupported";
+      };
+      idempotent: false;
+    };
+    "account.key_remove": {
+      args: Common_account_remove_args;
+      result: Common_account_create_result;
+      idempotent: true;
+    };
+    "account.key_cleanup": {
+      args: {
+        op_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
+    "account.spending_set": {
+      args: {
+        account_id: Common_Uuid7;
+        expected_revision: number;
+        on: boolean;
+        limit: Common_AccountSpendCap & {
+          currency?: "USD";
+        };
+        task_limit_minor?: number | null;
+        confirm_spend?: boolean;
+      };
+      result: Common_account_create_result;
+      idempotent: true;
+    };
     "account.update": {
       args: Common_account_update_args;
       result: Common_account_update_result;
@@ -2169,6 +2222,14 @@ export type Common_Terminal = {
   };
   waits?: Common_Waits;
   next_check_at?: Common_Timestamp;
+  key_route_refusal?: {
+    path: Common_DisplayPath;
+    vendor: "Anthropic" | "OpenAI";
+    host?: string;
+  };
+  key_sign_in_refusal?: {
+    account_id: Common_Uuid7;
+  };
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };
@@ -3177,6 +3238,10 @@ export type Common_account_list_args = {
 
 export type Common_account_list_result = {
   accounts: Common_Account[];
+  pending_key_adds?: {
+    op_id: Common_Uuid7;
+    vendor?: "anthropic" | "openai";
+  }[];
 };
 
 export type Common_account_register_args = {
@@ -3207,6 +3272,42 @@ export type Common_account_create_result = {
   account: Common_Account;
 };
 
+export type Accounts_key_input = string;
+
+export type Accounts_key_added = {
+  account: Common_Account;
+  payer: "key";
+  models: Accounts_key_models;
+  models_error?: "unsupported";
+};
+
+export type Common_account_remove_args = {
+  account_id: Common_Uuid7;
+};
+
+export type Common_AccountKey = {
+  state: "stored" | "missing" | "locked" | "rejected";
+  added_at: Common_Timestamp;
+  checked_at: Common_Timestamp;
+  cleanup_pending?: true;
+  cleanup_op_id?: Common_Uuid7;
+  previous_key_use?: {
+    until: Common_Timestamp;
+    terminals: {
+      terminal_id: Common_Uuid7;
+      generation: number;
+    }[];
+  };
+};
+
+export type Accounts_key_models = Common_AccountModelOption[];
+
+export type Common_AccountSpendCap = {
+  amount_minor: number;
+  currency: string;
+  period: "day" | "week" | "month";
+};
+
 export type Common_account_update_args = {
   account_id: Common_Uuid7;
   label?: string;
@@ -3230,10 +3331,6 @@ export type Common_account_set_default_args = {
 export type Common_account_set_default_result = {
   account: Common_Account;
   previous_default_id: Common_Uuid7 | null;
-};
-
-export type Common_account_remove_args = {
-  account_id: Common_Uuid7;
 };
 
 export type Common_account_remove_result = {
@@ -4721,6 +4818,9 @@ export type Common_Account = {
   client: Common_AccountClient;
   label: string;
   kind: Common_AccountKind;
+  key?: Common_AccountKey;
+  payer_ref?: string;
+  spending?: Common_AccountSpending;
   limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
   extra_charges?: Common_ExtraCharges;
@@ -4854,7 +4954,8 @@ export type Common_Waits = {
     | "limit_reset"
     | "unread"
     | "try_failed"
-    | "payer_changed";
+    | "payer_changed"
+    | "key_sign_in";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
   paid_elsewhere?: Common_PaidElsewhere;
@@ -5881,6 +5982,14 @@ export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
 
+export type Common_AccountModelOption = {
+  id: Common_AdapterModel;
+  display_name?: string;
+  resolved_id?: Common_AdapterModel;
+  output_micros_per_mtok: number | null;
+  efforts: Common_AdapterEffort[] | null;
+};
+
 export type Common_CodexTopUp = "off" | "on" | "dont_know";
 
 export type Common_GeneratorHandover = {
@@ -5910,14 +6019,6 @@ export type Common_AccountInstall = {
   version: string | null;
   started_at: Common_Timestamp;
   finished_at: Common_Timestamp | null;
-};
-
-export type Common_AccountModelOption = {
-  id: Common_AdapterModel;
-  display_name?: string;
-  resolved_id?: Common_AdapterModel;
-  output_micros_per_mtok: number | null;
-  efforts: Common_AdapterEffort[] | null;
 };
 
 export type Common_AccountModelCatalog = {
@@ -7240,6 +7341,7 @@ export type Common_DetailsByCode = unknown &
   unknown &
   unknown &
   unknown &
+  unknown &
   unknown;
 
 export type Common_AdapterReportSource =
@@ -7579,6 +7681,17 @@ export type Events_load_attribution = {
   adehq?: Events_process_load;
   other: Events_process_load;
   ram_attribution?: Events_machine_ram_attribution;
+};
+
+export type Common_AccountSpending = {
+  revision: number;
+  on: boolean;
+  restored: boolean;
+  replaced: boolean;
+  limit: Common_AccountSpendCap | null;
+  task_limit_minor: number | null;
+  spent?: number;
+  held?: number;
 };
 
 export type Common_ExtraCharges = {
@@ -8273,12 +8386,6 @@ export type Common_CodexResetGrants = {
   earliest_reported_expires_at?: Common_Timestamp;
 };
 
-export type Common_AccountSpendCap = {
-  amount_minor: number;
-  currency: string;
-  period: "day" | "week" | "month";
-};
-
 export type Common_AccountProjectionReason =
   | "client_running"
   | "foreign_write"
@@ -8913,6 +9020,12 @@ export type Common_TaskSameMaker = {
       | "vendor_limit_reached"
       | "vendor_limit_unknown"
       | "account_held"
+      | "key_missing"
+      | "key_locked"
+      | "key_rejected"
+      | "key_spending_off"
+      | "key_removing"
+      | "key_route"
       | "limit_reached"
       | "needs_approval";
     until: Common_Timestamp | null;
@@ -9046,7 +9159,7 @@ export type Common_ErrorV1 = Common_Error & {
   Common_TaskDetailsByCode &
   unknown;
 
-export type Common_TaskMailKept = "key" | "unknown" | "asking";
+export type Common_TaskMailKept = "key" | "unknown" | "asking" | "key_sign_in";
 
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
@@ -9705,6 +9818,7 @@ export type Common_TaskGeneration = {
 export type Common_AccountErrorCode =
   | "no_account"
   | "account_unusable"
+  | "key_unusable"
   | "home_not_a_directory"
   | "home_taken"
   | "client_not_installed"

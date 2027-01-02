@@ -73,7 +73,7 @@ pub(super) fn apply_environment(env: &mut Environment, row: &AccountRecord) {
             env.set(variable, row.canonical.as_path().as_os_str());
         }
     }
-    if row.account.kind == AccountKind::Subscription {
+    if row.account.kind == AccountKind::Subscription || row.account.key.is_some() {
         let overrides = match row.account.client {
             AccountClient::ClaudeCode => CLAUDE_OVERRIDES,
             AccountClient::Codex => CODEX_OVERRIDES,
@@ -167,6 +167,10 @@ impl Service {
         bindings: &[AccountBinding],
         principal: &Principal,
     ) -> Result<()> {
+        for binding in bindings {
+            self.refresh_account_key(store, &binding.account_id)
+                .map_err(store_error)?;
+        }
         let rows = {
             let store = store.lock().expect("store poisoned");
             bindings
@@ -441,6 +445,7 @@ impl Service {
         if row.account.client != binding.client {
             return Err(invalid("/args/accounts", "client_mismatch"));
         }
+        self.require_start_key(&row)?;
         if detection::program(&self.platform, binding.client, env).is_none() {
             return Err(unusable(&binding.account_id, "client_not_installed"));
         }

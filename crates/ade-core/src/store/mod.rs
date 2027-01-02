@@ -42,6 +42,7 @@ pub(crate) mod reset_attempts;
 mod restoration;
 pub(crate) mod search;
 mod slow;
+pub(crate) mod spending;
 mod sprints;
 mod strictness;
 pub mod tasks;
@@ -472,6 +473,12 @@ pub enum Change<'a> {
         list: &'a str,
     },
     PutAccount(&'a AccountRecord),
+    PutAccountSpending {
+        account_id: &'a str,
+        terms: &'a crate::wire::accounts::AccountSpending,
+        key_slot: Option<Uuid>,
+        consent: Option<(&'a str, Millis)>,
+    },
     ClearAccountPreferences(&'a str),
     PutProject(&'a ProjectRecord),
     SnapshotAccountPlan(&'a str),

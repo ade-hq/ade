@@ -267,6 +267,14 @@ impl Agent {
             let tab = (self.terminal.as_str(), self.project_id.as_str());
             return service.notifications.payer_changed(service, who, tab);
         }
+        if wait.reason == WaitReason::KeySignIn {
+            return service.notifications.key_sign_in(
+                service,
+                &self.terminal,
+                self.generation,
+                &wait.id,
+            );
+        }
         service
             .notifications
             .wait_began(service, wait, who, &self.terminal);
@@ -291,7 +299,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait, wait_looked, shown, silent) = {
+        let (adapter, wait, key_wait, wait_looked, shown, silent) = {
             let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -309,6 +317,11 @@ impl Agent {
             let Ok(reading) = waits::read_with_mail(&store, &tab, at, Some(&adapter)) else {
                 return;
             };
+            let key_wait = reading
+                .as_ref()
+                .is_none_or(|reading| reading.wait.reason != WaitReason::KeySignIn)
+                .then(|| crate::pty::key_sign_in::wait(&store, &adapter))
+                .flatten();
             let looked =
                 service
                     .pty
@@ -356,6 +369,7 @@ impl Agent {
             (
                 adapter,
                 reading.map(|reading| reading.wait),
+                key_wait,
                 looked,
                 shown,
                 silent,
@@ -380,6 +394,9 @@ impl Agent {
             && !(self.dialogue
                 && matches!(wait.reason, WaitReason::Permission | WaitReason::Question))
         {
+            self.tell(service, &wait);
+        }
+        if let Some(wait) = key_wait {
             self.tell(service, &wait);
         }
         if self.client == AccountClient::OpenCode2 {

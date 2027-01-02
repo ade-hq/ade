@@ -4,7 +4,10 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::common::{Error, Timestamp, Uuid7};
+use super::{
+    account_keys::AccountKey,
+    common::{Error, Timestamp, Uuid7},
+};
 
 /// A page that asks for it is sent the stop kind `start_bound`.
 pub const START_BOUND_FEATURE: &str = "start_bound";
@@ -129,6 +132,12 @@ pub(crate) const OPS: &[&str] = &[
     "account.list",
     "account.register",
     "account.create",
+    "account.key_add",
+    "account.key_check",
+    "account.key_replace",
+    "account.key_remove",
+    "account.key_cleanup",
+    "account.spending_set",
     "account.update",
     "account.generator.get",
     "account.generator.preview",
@@ -344,6 +353,12 @@ pub struct Account {
     pub client: AccountClient,
     pub label: String,
     pub kind: AccountKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<AccountKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payer_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spending: Option<AccountSpending>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_ceiling_percent: Option<u8>,
     pub overage: AccountOverage,
@@ -471,7 +486,8 @@ wire_enum!(AccountPlanUnavailable {
 
 /// Who pays, by the last answer of the account's client (accounts.md 1.4). An answer counts until
 /// the client gives another one, however old it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Payer {
     /// The plan. Also a client that has no such report, whose account keeps the kind that the person
     /// gave it, and an account in which nobody is signed in: its refusal is about the sign-in.
@@ -528,6 +544,9 @@ impl PaidElsewhere {
 
 impl Account {
     pub fn payer(&self) -> Payer {
+        if self.key.is_some() {
+            return Payer::Key;
+        }
         let plan = match self.client {
             AccountClient::ClaudeCode => "claude.ai",
             AccountClient::Codex => "chatgpt",
@@ -776,6 +795,33 @@ pub struct AccountSpendCap {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSpending {
+    pub revision: u64,
+    pub on: bool,
+    pub restored: bool,
+    pub replaced: bool,
+    pub limit: Option<AccountSpendCap>,
+    pub task_limit_minor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountSpendingSetArgs {
+    pub account_id: Uuid7,
+    pub expected_revision: u64,
+    pub on: bool,
+    pub limit: AccountSpendCap,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_limit_minor: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_spend: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProjectEntry {
     pub account_id: Uuid7,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -987,6 +1033,8 @@ pub struct ListArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListResult {
     pub accounts: Vec<Account>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_key_adds: Vec<super::account_keys::PendingKeyAdd>,
 }
 
 macro_rules! args {

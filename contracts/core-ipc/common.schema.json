@@ -401,7 +401,7 @@
             "properties": {
               "details": {
                 "required": ["op"],
-                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+                "properties": { "op": { "type": "string", "maxLength": 1000 }, "reason": { "const": "key_replay_changed" } }
               }
             }
           }
@@ -412,7 +412,7 @@
           },
           "then": {
             "properties": {
-              "details": { "properties": {} }
+              "details": { "properties": { "reason": { "const": "store_locked" } } }
             }
           }
         },
@@ -1392,14 +1392,57 @@
                       "vendor_limit_reached",
                       "vendor_limit_unknown",
                       "restore_limit",
-                      "account_held"
+                      "account_held",
+                      "key_missing",
+                      "key_locked",
+                      "key_rejected",
+                      "key_sign_in",
+                      "key_spending_off",
+                      "key_spending_restored",
+                      "key_spending_replaced",
+                      "key_route",
+                      "key_removing",
+                      "key_in_use"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
+                  "path": { "$ref": "#/$defs/DisplayPath" },
+                  "host": { "description": "key_route: the hostname of the alternate service, when readable.", "type": "string", "minLength": 1 },
+                  "vendor": { "description": "key_route: the linked key's vendor.", "enum": ["Anthropic", "OpenAI"] },
+                  "holder": {
+                    "oneOf": [
+                      { "type": "null" },
+                      { "type": "object", "required": ["kind", "name", "project"], "additionalProperties": false, "properties": { "kind": { "const": "role" }, "name": { "type": "string" }, "project": { "type": "string" } } },
+                      { "type": "object", "required": ["kind", "name"], "additionalProperties": false, "properties": { "kind": { "const": "terminal" }, "name": { "type": "string" } } }
+                    ]
+                  },
+                  "other_holders": { "type": "integer", "minimum": 0 },
                   "resets_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "code": { "const": "key_unusable" } } },
+          "then": {
+            "properties": {
+              "details": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "enum": [
+                      "rejected",
+                      "no_permission",
+                      "vendor_silent",
+                      "store_locked",
+                      "store_unavailable",
+                      "insecure_channel"
+                    ]
+                  }
                 }
               }
             }
@@ -2326,6 +2369,23 @@
         "next_check_at": {
           "$ref": "#/$defs/Timestamp",
           "description": "With restore_next_check_at, the next automatic look for this restore generation."
+        },
+        "key_route_refusal": {
+          "description": "Settings that caused this generation's linked key to be withheld. Kept with an ordinary exit in the current core. Omitted after a successful hand-out or when a successor generation replaces it.",
+          "type": "object",
+          "required": ["path", "vendor"],
+          "properties": {
+            "path": { "$ref": "#/$defs/DisplayPath" },
+            "vendor": { "enum": ["Anthropic", "OpenAI"] },
+            "host": { "type": "string", "minLength": 1 }
+          }
+        },
+        "key_sign_in_refusal": {
+          "description": "The program could not sign in with its linked API key during this generation. Only the account ID is public.",
+          "type": "object",
+          "required": ["account_id"],
+          "properties": { "account_id": { "$ref": "#/$defs/Uuid7" } },
+          "additionalProperties": false
         },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
@@ -4150,6 +4210,41 @@
       "description": "Whether a subscription can spend money past its plan (accounts.md 1.4). none: the owner marked it as having no paid overage; only the owner sets none, never ADE. possible: it can (Claude usage credits, ChatGPT credits or automatic reload, Antigravity useG1Credits); set by the owner or by ADE on evidence. unknown: the default for a new account, counted as metered.",
       "enum": ["none", "possible", "unknown"]
     },
+    "AccountKey": {
+      "description": "The state of a key ADE holds for this account. Its value lives in the system secret store.",
+      "type": "object",
+      "required": ["state", "added_at", "checked_at"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["stored", "missing", "locked", "rejected"] },
+        "added_at": { "$ref": "#/$defs/Timestamp" },
+        "checked_at": { "$ref": "#/$defs/Timestamp" },
+        "cleanup_pending": { "const": true },
+        "cleanup_op_id": { "$ref": "#/$defs/Uuid7" },
+        "previous_key_use": {
+          "description": "After a replacement, the generations that had launched with this account's key and the end of their refresh window.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["until", "terminals"],
+          "properties": {
+            "until": { "$ref": "#/$defs/Timestamp" },
+            "terminals": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["terminal_id", "generation"],
+                "properties": {
+                  "terminal_id": { "$ref": "#/$defs/Uuid7" },
+                  "generation": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Account": {
       "description": "One sign-in of one client with its own home folder (accounts.md 1.3). The core's account registry is the only source for the window, the terminal tabs and the phone. ADE never reads the credentials inside the home.",
       "type": "object",
@@ -4159,6 +4254,9 @@
         "client": { "$ref": "#/$defs/AccountClient" },
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
         "kind": { "$ref": "#/$defs/AccountKind" },
+        "key": { "$ref": "#/$defs/AccountKey" },
+        "payer_ref": {"description": "The final four characters of the organization identifier reported by the vendor.", "type": "string", "pattern": "^[A-Za-z0-9]{4}$"},
+        "spending": { "$ref": "#/$defs/AccountSpending" },
         "limit_ceiling_percent": { "description": "Subscription usage ceiling. Omitted for no ceiling or for another account kind (accounts.md 3.4).", "type": "integer", "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
         "extra_charges": { "$ref": "#/$defs/ExtraCharges" },
@@ -4453,6 +4551,21 @@
         "amount_minor": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
         "period": { "enum": ["day", "week", "month"] }
+      }
+    },
+    "AccountSpending": {
+      "description": "An account's saved spending terms (accounts.md 4.6). Amounts are in US cents.",
+      "type": "object",
+      "required": ["revision", "on", "restored", "replaced", "limit", "task_limit_minor"],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "on": { "type": "boolean" },
+        "restored": { "type": "boolean" },
+        "replaced": { "type": "boolean" },
+        "limit": { "oneOf": [{ "$ref": "#/$defs/AccountSpendCap" }, { "type": "null" }] },
+        "task_limit_minor": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+        "spent": { "type": "integer", "minimum": 0 },
+        "held": { "type": "integer", "minimum": 0 }
       }
     },
     "AccountProjectEntry": {
@@ -4817,12 +4930,12 @@
       }
     },
     "Waits": {
-      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits. The reasons try_failed and unread require their respective features try_failed_wait and unread_wait. The reason payer_changed comes only with the feature payer_changed_wait: another payer than the plan came during the work, and paid_elsewhere names it.",
+      "description": "agents feature: what this role tab waits for the person with (docs/contracts/waiting.md). Absent when nothing waits. The reasons try_failed and unread require their respective features try_failed_wait and unread_wait. The reason payer_changed comes only with the feature payer_changed_wait: another payer than the plan came during the work, and paid_elsewhere names it. The reason key_sign_in requires key_sign_in_wait and names a running role whose linked API key was refused.",
       "type": "object",
       "required": ["id", "reason", "since"],
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset", "unread", "try_failed", "payer_changed"] },
+        "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset", "unread", "try_failed", "payer_changed", "key_sign_in"] },
         "since": { "$ref": "#/$defs/Timestamp" },
         "obstacle": { "$ref": "#/$defs/RestartObstacle" },
         "paid_elsewhere": { "$ref": "#/$defs/PaidElsewhere" },
@@ -4891,7 +5004,7 @@
     "AccountErrorCode": {
       "description": "Error codes the accounts feature adds (accounts.md 6.4). A core sends them only on a connection that negotiated the accounts feature (core-ipc 2.7, 2.9).",
       "enum": [
-        "no_account", "account_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
+        "no_account", "account_unusable", "key_unusable", "home_not_a_directory", "home_taken", "client_not_installed", "single_account_client", "move_in_progress",
         "no_move_target", "metered_target", "move_not_supported", "pace_reset_unknown", "projection_needs_confirm", "projection_failed"
       ]
     },
@@ -4974,7 +5087,21 @@
     "account_list_result": {
       "type": "object",
       "required": ["accounts"],
-      "properties": { "accounts": { "type": "array", "items": { "$ref": "#/$defs/Account" } } }
+      "properties": {
+        "accounts": { "type": "array", "items": { "$ref": "#/$defs/Account" } },
+        "pending_key_adds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op_id"],
+            "properties": {
+              "op_id": { "$ref": "#/$defs/Uuid7" },
+              "vendor": { "enum": ["anthropic", "openai"] }
+            }
+          }
+        }
+      }
     },
     "account_register_args": {
       "description": "Register an existing home in place (op_id). ADE moves and copies nothing.",
@@ -6581,7 +6708,7 @@
       "nudge": { "oneOf": [{ "type": "object", "required": ["at", "result"], "properties": { "at": { "$ref": "#/$defs/Timestamp" }, "result": { "enum": ["confirmed", "unconfirmed", "no_source", "pending"] } } }, { "type": "null" }] },
       "failed": { "enum": ["role_removed", "not_acknowledged", null] },
       "kept": { "$ref": "#/$defs/TaskMailKept" } } },
-    "TaskMailKept": { "description": "Why a queued letter waits for its agent though nothing else holds it (accounts.md 1.7): key, the work may be billed to an API key; unknown, it is not known who pays. It comes once the plan pays again or a person lets the agent go on. asking: the client was asked who pays 3 seconds ago or earlier and has not answered; the letter goes or gets its reason after that. Absent otherwise, also before those 3 seconds are over.", "enum": ["key", "unknown", "asking"] },
+    "TaskMailKept": { "description": "Why a queued letter waits for its agent though nothing else holds it (accounts.md 1.7): key, the work may be billed to an API key; unknown, it is not known who pays. It comes once the plan pays again or a person lets the agent go on. asking: the client was asked who pays 3 seconds ago or earlier and has not answered; the letter goes or gets its reason after that. key_sign_in: the linked API key needs repair under accounts.md 1.9. Absent otherwise, also before those 3 seconds are over.", "enum": ["key", "unknown", "asking", "key_sign_in"] },
     "TaskMail": { "type": "object", "required": ["id", "project_id", "task_id", "origin", "from", "to", "kind", "notice", "text", "reply_to", "sent_at", "delivery"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "oneOf": [{ "$ref": "#/$defs/Uuid7" }, { "type": "null" }] },
       "origin": { "description": "core-ipc 7: the installation the message was written on, kept when another forwards it.", "type": "object", "required": ["installation_id"], "properties": { "installation_id": { "$ref": "#/$defs/Uuid7" } } },
@@ -6619,7 +6746,7 @@
       "report": { "$ref": "#/$defs/TaskReportRef" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskSameMaker": { "description": "The recorded exception that lets a reviewer of an author's maker count (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "reviewer_vendors", "author_vendors", "pool", "why", "by", "at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reviewer_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "author_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
-      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "home_changed", "own_home", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "account_held", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
+      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "home_changed", "own_home", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "account_held", "key_missing", "key_locked", "key_rejected", "key_spending_off", "key_removing", "key_route", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
       "why": { "$ref": "#/$defs/TaskText" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskCiReceipt": { "description": "One check run on one exact commit, as GitHub reports it (tasks.md 5.3).", "type": "object", "required": ["id", "project_id", "head", "check", "check_id", "app", "status", "conclusion", "run", "runner", "accepted", "refused", "superseded_by", "read_at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" },

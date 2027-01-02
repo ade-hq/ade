@@ -61,6 +61,9 @@ export function followAnswer(way: {
         const letter = now === older ? undefined : now;
         const kept = letter ? letter.delivery.kept : first.kept;
         if (!kept) return text.saved;
+        // Held for the key's own sign-in: the words of the queue, as on the letter.
+        if (kept === "key_sign_in")
+          return text.and(strings.team.task.delivery.queued.waiting);
         const held =
           tab?.letters_held ?? (kept === first.kept ? first.held : undefined);
         // The letter can change before the tab does, which alone says what helps.

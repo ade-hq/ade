@@ -3,6 +3,7 @@
 #[cfg(all(feature = "test-loopback", not(debug_assertions)))]
 compile_error!("test-loopback cannot be enabled in a release build");
 
+pub(crate) mod account_key;
 pub(crate) mod control;
 pub(crate) mod dispatch;
 pub(crate) use dispatch::recover_policy;
@@ -472,6 +473,7 @@ impl Features {
                 read_waiting_mail: has(crate::wire::terminals::READ_WAITING_MAIL_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
                 payer_changed: has(crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE),
+                key_sign_in: has(crate::wire::terminals::KEY_SIGN_IN_WAIT_FEATURE),
                 limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
                 refused_starts: has(crate::wire::agents::REFUSED_STARTS_FEATURE),
             },
@@ -711,6 +713,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
         payer_changed: requested.late_waits.payer_changed && agents && owner,
+        key_sign_in: requested.late_waits.key_sign_in && agents && accounts && owner,
         limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
         refused_starts: requested.late_waits.refused_starts
             && agents
@@ -815,6 +818,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(
                 (late_waits.payer_changed)
                     .then(|| crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .key_sign_in
+                    .then(|| crate::wire::terminals::KEY_SIGN_IN_WAIT_FEATURE.to_owned()),
             )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .chain(
@@ -1061,7 +1069,13 @@ pub(crate) async fn connection(
     remaining_hello_time: Duration,
 ) {
     let hello = match timeout(remaining_hello_time, carrier.receive(HELLO_BYTES)).await {
-        Ok(Receive::Text(text)) => parse(&text).and_then(|frame| service.decoder.hello(frame)),
+        Ok(Receive::Text(text)) => match parse(&text) {
+            Ok(frame) if frame["t"] == account_key::REQUEST => {
+                account_key::serve(service, &mut carrier, auth, frame).await;
+                return;
+            }
+            frame => frame.and_then(|frame| service.decoder.hello(frame)),
+        },
         Ok(Receive::Fault(fault)) => Err(fault),
         Ok(Receive::End) => return,
         Err(_) => Err(Fault::BadFrame("before_welcome")),

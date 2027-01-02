@@ -51,7 +51,7 @@ use crate::{
     },
 };
 
-pub(crate) use recovery::{check_trees, survivor_evidence};
+pub(crate) use recovery::{check_trees, interrupted, survivor_evidence};
 pub(crate) use views::{project as project_view, snapshot, terminal as terminal_view};
 
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
@@ -1075,6 +1075,39 @@ pub fn run_with_install_origin(platform: Platform, origin: String) -> Result<(),
                 .accounts
                 .installs
                 .origin
+                .set(origin)
+                .expect("new service");
+        },
+    )
+}
+
+/// Same core and key operations, with a loopback vendor and LAN address for hosted tests.
+#[cfg(feature = "test-loopback")]
+pub fn run_with_account_key_vendor(
+    platform: Platform,
+    origin: url::Url,
+    cleanup_delays: Option<[std::time::Duration; 4]>,
+) -> Result<(), StartError> {
+    assert_eq!(origin.scheme(), "http");
+    assert_eq!(origin.host_str(), Some("127.0.0.1"));
+    assert!(origin.username().is_empty() && origin.password().is_none());
+    run_service(
+        platform,
+        Options::default(),
+        ipc::default_limits(),
+        Some(vec![Ipv4Addr::LOCALHOST]),
+        move |service| {
+            if let Some(delays) = cleanup_delays {
+                service
+                    .accounts
+                    .key_cleanup_delays
+                    .set(delays)
+                    .expect("new service");
+            }
+            service
+                .accounts
+                .model_catalogs
+                .key_vendor
                 .set(origin)
                 .expect("new service");
         },

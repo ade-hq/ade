@@ -806,6 +806,7 @@ impl Selection {
                 .account(id)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", id))?;
+            service.require_start_key(&account)?;
             service.require_account_home(&account)?;
             if self.moving()
                 && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)

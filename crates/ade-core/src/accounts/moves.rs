@@ -467,7 +467,7 @@ impl Service {
     ) -> Option<PaidElsewhere> {
         let env = &mut env.clone();
         match self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn) {
-            Err(NoPlan::Named(named)) => Some(named),
+            Err(NoPlan::Named(named, _)) => Some(named),
             _ => None,
         }
     }
@@ -714,6 +714,7 @@ impl Service {
         if id == request.source {
             return Err(invalid("/args/to_account_id", "same_account"));
         }
+        self.require_start_key(&row)?;
         self.check_account_home(&row)
             .map_err(|_| skipped(id, MoveSkipReason::Home))?;
         if let Some(source) = &source {
@@ -1473,7 +1474,7 @@ impl Service {
     pub(crate) fn pays_now(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> PaysNow {
         let whose = Whose::AgentsOwn;
         let shown = self.route_shown(row, cwd, &mut env.clone(), CodexBilling::New, whose);
-        if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_))) {
+        if row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(..))) {
             return PaysNow::Named;
         }
         if shown.is_err()
@@ -1587,7 +1588,7 @@ impl Service {
             CodexBilling::New,
             Whose::AgentsOwn,
         );
-        if matches!(shown, Err(NoPlan::Named(_))) {
+        if matches!(shown, Err(NoPlan::Named(..))) {
             return Ok(());
         }
         let start = Start::Unpressed {

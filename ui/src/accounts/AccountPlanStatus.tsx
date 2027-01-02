@@ -35,6 +35,7 @@ import { strings } from "../strings";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { windowLabel } from "./limit-left";
 import { modelLine, switchLine } from "./switch-line";
+import { accountSettingsId } from "./settings-link";
 import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
@@ -57,10 +58,6 @@ export function planReadRefusal(
   });
   const words = describeError(error, true).text;
   return words === strings.core.unexpected ? said.readRefused : words;
-}
-
-export function accountSettingsId(accountId: string) {
-  return `account-${accountId}`;
 }
 
 export function roleTitle(title: string) {

@@ -1,3 +1,4 @@
+import { isPromptWait } from "../core/waits-for-decision";
 // The one interface the interface reads projects and worktrees through.
 // Field names follow the project and worktree records of docs/contracts/core-ipc.md
 // (ADE-9b, under review): only the fields the shell shows, no schema import.
@@ -156,12 +157,22 @@ export function leadingAgentTerminal(terminals: readonly Common_Terminal[]) {
   return activeRole ?? ordered.find(runsByHand) ?? roles[0];
 }
 
+/** The oldest wait, unless an open prompt takes precedence over a key refusal. */
+export function firstOwnerWait<T>(
+  waiting: readonly T[],
+  reason: (item: T) => string | undefined,
+): T | undefined {
+  const first = waiting[0];
+  if (first === undefined || reason(first) !== "key_sign_in") return first;
+  return waiting.find((item) => isPromptWait(reason(item))) ?? first;
+}
+
 /** The tab that has waited for the owner the longest, whatever its role. */
 export function longestWaiting(terminals: readonly Common_Terminal[]) {
-  const waiting = terminals.filter((terminal) => terminal.waits);
-  return waiting.sort((a, b) =>
-    a.waits!.since.localeCompare(b.waits!.since),
-  )[0];
+  const waiting = terminals
+    .filter((terminal) => terminal.waits)
+    .sort((a, b) => a.waits!.since.localeCompare(b.waits!.since));
+  return firstOwnerWait(waiting, (terminal) => terminal.waits?.reason);
 }
 
 /** A session started by hand in a terminal, outside every role. */

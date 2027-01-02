@@ -271,6 +271,31 @@ async fn a_refused_terminal_start_leaves_no_copy_on_the_target() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_past_conversation_cannot_start_a_tab_on_an_owned_key_without_a_limit() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
+    let original = fs::read(&file).unwrap();
+    super::key_without_limit::mark_key_without_limit(&core, &pair.first);
+    let refused = owner
+        .mutation(
+            "terminal.create",
+            json!({
+                "cwd": {"kind": "project", "project_id": pair.project}, "resume_past": source
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "key_spending_off",
+        "{refused}"
+    );
+    assert_eq!(fs::read(file).unwrap(), original);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stale_selection_cannot_resume_the_older_claude_copy() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;

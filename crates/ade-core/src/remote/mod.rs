@@ -226,6 +226,18 @@ pub(crate) fn terminal_address(terminal: &str, project_id: &str) -> String {
     address(&terminal_query(terminal, project_id))
 }
 
+fn account_key_query(account: &str) -> [(&str, &str); 3] {
+    [
+        ("section", "settings"),
+        ("settings", "accounts"),
+        ("account_key", account),
+    ]
+}
+
+pub(crate) fn account_key_address(account: &str) -> String {
+    address(&account_key_query(account))
+}
+
 impl Remote {
     /// Reads nothing yet: the key is read when the endpoint first starts.
     pub(crate) fn open(state_dir: &Path) -> Self {
@@ -318,6 +330,10 @@ impl Remote {
 
     pub(crate) fn wait_link(&self, row: &str, wait: &str) -> Option<String> {
         self.link_to(&waiting_query(row, Some(wait)))
+    }
+
+    pub(crate) fn account_key_link(&self, account: &str) -> Option<String> {
+        self.link_to(&account_key_query(account))
     }
 
     fn link_to(&self, query: &[(&str, &str)]) -> Option<String> {

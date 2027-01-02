@@ -15,11 +15,8 @@ import { needsSignIn } from "../usage/refresh";
 import { windowName } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { ChosenAccount } from "./account-choice";
-import {
-  accountPlanReason,
-  accountSettingsId,
-  planReason,
-} from "./AccountPlanStatus";
+import { accountPlanReason, planReason } from "./AccountPlanStatus";
+import { accountSettingsId } from "./settings-link";
 import { reportedKind } from "./clients";
 import {
   askedAccounts,
