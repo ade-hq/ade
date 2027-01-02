@@ -558,6 +558,318 @@ async fn a_queued_dispatch_is_marked_and_its_admission_clears_the_field() {
     );
 }
 
+/// The first attempt actually read its assignment. Only the second attempt can leave a copy.
+async fn stopped_after_reading(
+    core: &Core,
+    owner: &mut Client,
+    planner: &mut Planner,
+) -> ReturnedWork {
+    let mut worker = Hired::start(core, owner, planner, "worker", "worker").await;
+    let task = given(planner, &worker.role, "Check the count").await;
+    let inbox = worker
+        .client
+        .req("mail.inbox", json!({"task_id":task}))
+        .await;
+    assert_eq!(ok(&inbox)["messages"][0]["notice"]["event"], "dispatched");
+    mutate(
+        &mut worker.client,
+        "task.return",
+        json!({"task_id":task,"result":"ready","summary":"Ready","report":"First count"}),
+    )
+    .await;
+    worker.stops(owner).await;
+    ReturnedWork {
+        task,
+        worker: worker.role,
+        launch: worker.launch,
+        hook: worker.hook,
+    }
+}
+
+async fn second_dispatch(
+    reader: &mut Client,
+    project: &str,
+    work: &ReturnedWork,
+    assignment: &Value,
+) -> Value {
+    let list = reader
+        .req(
+            "mail.list",
+            json!({
+                "project_id":project, "task_id":work.task,
+                "holder":{"kind":"role","role_id":work.worker["role"]["id"]},
+            }),
+        )
+        .await;
+    let mut copies = ok(&list)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|letter| {
+            letter["notice"]["event"] == "dispatched"
+                && letter["notice"]["assignment_id"] == *assignment
+        });
+    let copy = copies.next().expect("the dispatch record is visible");
+    assert!(copies.next().is_none(), "{list}");
+    assert!(copy["text"].as_str().unwrap().contains(AGAIN));
+    copy.clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopped_claude_gets_one_brief_and_stop_counts_only_the_other_letter() {
+    use crate::agents::{open_wait, stop_context_args};
+    use crate::wire::agents::{AdapterReportSource, ReportArgs, STOP_CONTEXT_OP};
+
+    let core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = stopped_after_reading(&core, &mut owner, &mut planner).await;
+    let note = mutate(&mut planner.lead_client, "mail.send", json!({
+        "project_id":planner.project, "task_id":work.task,
+        "to":{"kind":"role","role_id":work.worker["role"]["id"]}, "text":"Check the appendix too.",
+    })).await;
+    assert_eq!(note["message"]["delivery"]["state"], "queued");
+    let (resumed, launch) = given_again(&core, &mut owner, &mut planner, &work).await;
+    assert_resume(&work.launch, &launch, AGAIN);
+    let prompt = launch.args.last().unwrap();
+    assert_eq!(prompt.matches(AGAIN).count(), 1);
+    assert!(core.launches.try_recv().is_err());
+    let task = detail(&mut owner, &work.task).await;
+    let assignment = &last_assignment(&task, "work")["id"];
+    let record = second_dispatch(
+        &mut planner.lead_client,
+        &planner.project,
+        &work,
+        assignment,
+    )
+    .await;
+    let shared = core.service().store_handle().unwrap();
+    let unread = || {
+        shared
+            .lock()
+            .unwrap()
+            .role_queued_mail(work.worker["role"]["id"].as_str().unwrap())
+            .unwrap()
+    };
+    let before = unread();
+
+    fs::remove_file(transcript(&work.launch)).unwrap();
+    let mut peer = verified_claude(&core, &resumed["terminal"], &launch, true).await;
+    hook(
+        &mut peer,
+        &resumed,
+        &launch.session,
+        "UserPromptSubmit",
+        json!({"prompt":prompt}),
+    )
+    .await;
+    let proof = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":resumed["terminal"]["id"],"generation":2}],
+                "until":["brief_running"],"wait_ms":4000,
+            }),
+        )
+        .await;
+    assert_eq!(
+        ok(&proof)["met"][0]["condition"],
+        "brief_running",
+        "{proof}"
+    );
+    let (mut forwarder, welcome) = core
+        .hello(launch.pid, Some(json!({"scheme":"peer"})), &["agents"])
+        .await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+    let payload =
+        json!({"hook_event_name":"Stop","session_id":launch.session,"background_tasks":[]});
+    let stop = ReportArgs {
+        terminal_id: resumed["terminal"]["id"].as_str().unwrap().into(),
+        generation: 2,
+        source: AdapterReportSource::ClaudeHook,
+        event: Some("Stop".into()),
+        payload_bytes: payload.to_string().len() as u64,
+        payload: crate::ipc::object(payload),
+        truncated: false,
+        host: None,
+    };
+    let args = stop_context_args(&stop).unwrap();
+    let answer = forwarder.req(STOP_CONTEXT_OP, json!(args)).await;
+    let wakes = open_wait::wakes(crate::wire::agents::AccountClient::ClaudeCode).unwrap();
+    let after = unread();
+    let taken = second_dispatch(
+        &mut planner.lead_client,
+        &planner.project,
+        &work,
+        assignment,
+    )
+    .await;
+    let features = [FEATURES, &["unread_wait"]].concat();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    let shown = tab(&mut window, &resumed).await;
+    assert_eq!(record["id"], taken["id"]);
+    assert_eq!(
+        ok(&answer)["text"],
+        open_wait::request(1, &wakes),
+        "Stop must count only the unrelated letter"
+    );
+    assert_eq!(
+        prompt.matches(&open_wait::read_mail(1)).count(),
+        1,
+        "the brief must name the other unread letter"
+    );
+    for letters in [before, after] {
+        assert_eq!(letters.len(), 1);
+        assert_eq!(letters[0].id, note["message"]["id"].as_str().unwrap());
+    }
+    assert_eq!(shown["unread_mail_count"], 1, "{shown}");
+    assert_eq!(taken["delivery"]["state"], "acked");
+    let (mut reader, _) = core.capability(&launch).await;
+    let inbox = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    assert_eq!(ok(&inbox)["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(ok(&inbox)["messages"][0]["id"], note["message"]["id"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopped_claude_without_first_turn_proof_can_read_the_brief_once_after_exit() {
+    let core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = stopped_after_reading(&core, &mut owner, &mut planner).await;
+    let (resumed, launch) = given_again(&core, &mut owner, &mut planner, &work).await;
+    assert_resume(&work.launch, &launch, AGAIN);
+    fs::remove_file(transcript(&work.launch)).unwrap();
+    let _peer = verified_claude(&core, &resumed["terminal"], &launch, true).await;
+    let task = detail(&mut owner, &work.task).await;
+    let assignment = &last_assignment(&task, "work")["id"];
+    let record = second_dispatch(&mut planner.pm_client, &planner.project, &work, assignment).await;
+    let shared = core.service().store_handle().unwrap();
+    let unread = || {
+        shared
+            .lock()
+            .unwrap()
+            .has_unread_dispatch(work.worker["role"]["id"].as_str().unwrap())
+            .unwrap()
+    };
+    let while_starting = unread();
+    let starting = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":resumed["terminal"]["id"],"generation":2}],
+                "until":["brief_running"],"wait_ms":0,
+            }),
+        )
+        .await;
+    assert_eq!(ok(&starting)["met"], json!([]), "{starting}");
+    // SessionStart alone does not prove that Claude took the prompt.
+    let stopped = owner_stop(&mut owner, &resumed).await;
+    assert_eq!(stopped["state"], "exited");
+    assert!(
+        unread(),
+        "the unconfirmed brief must be available after exit"
+    );
+    let returned =
+        second_dispatch(&mut planner.pm_client, &planner.project, &work, assignment).await;
+    assert_eq!(returned["id"], record["id"]);
+    assert_eq!(returned["delivery"]["state"], "queued");
+    mutate(
+        &mut owner,
+        "agent.relaunch",
+        json!({
+            "role_id":work.worker["role"]["id"], "expect_generation":2, "session":"resume",
+            "account_id":planner.account, "expect_account_id":planner.account,
+        }),
+    )
+    .await;
+    let next = core.launches.recv_timeout(BOUND).unwrap();
+    assert_resume(&launch, &next, "ade mail inbox");
+    let (mut reader, _) = core.capability(&next).await;
+    let inbox = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    let letters = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(letters.len(), 1, "{inbox}");
+    assert_eq!(letters[0]["id"], record["id"]);
+    assert_eq!(letters[0]["text"], record["text"]);
+    let again = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    assert_eq!(ok(&again)["messages"], json!([]));
+    assert!(
+        !while_starting,
+        "the launch must own the brief until proof or exit"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_queued_start_closes_the_dispatch_with_its_assignment() {
+    let core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = stopped_after_reading(&core, &mut owner, &mut planner).await;
+    let id = Uuid::now_v7();
+    work.queue(&mut planner.lead_client, id, AGAIN).await;
+    let approval = pending_dispatch(
+        &mut owner,
+        &planner.project,
+        &work.task,
+        &planner.lead["role"]["id"],
+    )
+    .await;
+    core.machine
+        .set_faults(|faults| faults.spawn_delay = Some(Duration::from_secs(6)));
+    assert_eq!(
+        decide_dispatch(&mut owner, &approval, "approve").await["state"],
+        "approved"
+    );
+    let shared = core.service().store_handle().unwrap();
+    let terminal = work.worker["terminal"]["id"].as_str().unwrap();
+    until("failed spawn", || {
+        shared
+            .lock()
+            .unwrap()
+            .generation(terminal, 2)
+            .unwrap()
+            .is_some_and(|generation| {
+                generation.end_reason == Some(crate::store::EndReason::SpawnFailed)
+            })
+    })
+    .await;
+    let task = settled(&mut owner, &work.task, id, "admitted").await;
+    let assignment = last_assignment(&task, "work");
+    assert_eq!(queue_entry(&task, id)["assignment_id"], assignment["id"]);
+    assert_eq!(assignment["end"]["reason"], "start_failed");
+    assert_eq!(
+        task["holder"]["holder"]["role_id"],
+        planner.lead["role"]["id"]
+    );
+    let list = planner
+        .lead_client
+        .req(
+            "mail.list",
+            json!({
+                "project_id":planner.project,"task_id":work.task,
+                "holder":{"kind":"role","role_id":planner.lead["role"]["id"]},
+            }),
+        )
+        .await;
+    assert!(
+        ok(&list)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|letter| {
+                letter["notice"]["event"] == "withdrawn"
+                    && letter["notice"]["result"] == "start_failed"
+                    && letter["notice"]["assignment_id"] == assignment["id"]
+            }),
+        "{list}"
+    );
+    let queued = shared
+        .lock()
+        .unwrap()
+        .role_queued_mail(work.worker["role"]["id"].as_str().unwrap())
+        .unwrap();
+    assert!(queued.is_empty(), "a failed start left an orphaned letter");
+}
+
 /// What this subscriber has been told about the role's tab since it last looked.
 async fn told(page: &mut Client, role: &Value) -> Vec<Value> {
     // The reply follows every event that was published before the request.
