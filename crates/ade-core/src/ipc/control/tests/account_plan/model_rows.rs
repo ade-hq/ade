@@ -66,6 +66,28 @@ async fn a_policy_that_is_seen_leaves_no_name_and_says_whose_the_models_are() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_organization_policy_hides_a_configured_default_model() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (account, mut picker) = account_of(&core).await;
+    fs::write(account.home.join("settings.json"), r#"{"model":"haiku"}"#).unwrap();
+    let unmanaged = options(&mut picker, &account).await;
+    assert_eq!(unmanaged["default_model"], "haiku", "{unmanaged}");
+
+    let remote_settings = account.home.join("remote-settings.json");
+    fs::write(&remote_settings, "{}").unwrap();
+    assert_organization(&options(&mut picker, &account).await);
+
+    if on_windows() {
+        fs::remove_file(remote_settings).unwrap();
+        let unmanaged = options(&mut picker, &account).await;
+        assert_eq!(unmanaged["default_model"], "haiku", "{unmanaged}");
+        core.machine
+            .set_faults(|faults| faults.claude_registry_policy_seen = true);
+        assert_organization(&options(&mut picker, &account).await);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_machine_files_under_program_files_are_a_policy_on_windows_alone() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let (account, mut picker) = account_of(&core).await;
