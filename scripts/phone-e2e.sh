@@ -68,4 +68,6 @@ for project in "${projects[@]}"; do
   phone_group 2 "$core" windows
   # ADE-1206: pictures and files over LAN and the relay, with a real core.
   phone_group 1 "$core" attachments
+  # ADE-1269: paired playback on isolated cores with the voice missing and installed.
+  phone_group 2 "$core" speech
 done

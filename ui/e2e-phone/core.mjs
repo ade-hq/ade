@@ -16,6 +16,7 @@ import { resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setInterval, setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { seedSpeechPack, writeSpeechLauncher } from "./speech-fixture.mjs";
 
 const NAME = "Relay projects fixture";
 const CLAUDE_ACCOUNT = "Claude рабочий";
@@ -320,6 +321,7 @@ export async function startRealCore(
     control = false,
     ownerPages = false,
     attachments = false,
+    speech,
   } = {},
 ) {
   const work = await mkdtemp(resolve(".tmp/phone-core-"));
@@ -333,7 +335,9 @@ export async function startRealCore(
   const portFile = resolve(root, "port.json");
   const notificationFile = resolve(root, "port.notification.json");
   const claude = resolve(work, "claude");
-  const instance = `phone${process.pid}`;
+  const instance = speech
+    ? `phone${randomBytes(4).toString("hex")}`
+    : `phone${process.pid}`;
   let core;
   let exited;
   const sizeWatchers = new Map();
@@ -364,7 +368,10 @@ export async function startRealCore(
       await mkdir(dir, { recursive: true, mode: 0o700 });
     }
     if (accounts) await writeClientHomes(home);
-    if (attachments) {
+    if (speech) {
+      await writeSpeechLauncher(home, input);
+      if (speech === "installed") await seedSpeechPack(root);
+    } else if (attachments) {
       const codex = fileURLToPath(new URL("fake-codex.mjs", import.meta.url));
       await writeFile(
         resolve(home, "bin/codex"),
@@ -551,7 +558,7 @@ process.stdin.resume();
         throw new Error("Test core did not register with the local relay");
       },
     );
-    if (attachments) {
+    if (attachments || speech) {
       await withOwner(
         owner,
         origin,
@@ -860,6 +867,46 @@ process.stdin.resume();
         }
         return (await request("remote.pairing_offer", {})).link;
       });
+    async function speechScene() {
+      return withOwner(
+        owner,
+        origin,
+        async (request) => {
+          const { rows } = await request("speech.state", {});
+          if (rows.length !== 2 || rows.some((row) => row.status !== speech))
+            throw new Error(`Expected two speech rows in state ${speech}`);
+          const tab = await agentTab(request);
+          const deadline = Date.now() + 20_000;
+          let page;
+          while (Date.now() < deadline) {
+            page = await request("dialogue.read", { terminal_id: tab.id });
+            if (page.speech_replies?.length === 1) {
+              const { link } = await request("remote.pairing_offer", {});
+              return {
+                offer: link,
+                origin,
+                project: projectId,
+                terminal: tab.id,
+                revoke: origin + "/_phone-e2e/revoke",
+              };
+            }
+            await wait(100);
+          }
+          const { terminals } = await request("terminal.list", {});
+          const binding = terminals.find(({ id }) => id === tab.id)?.agent
+            ?.session;
+          throw new Error(
+            JSON.stringify({
+              state: page?.state ?? null,
+              reason: page?.reason ?? null,
+              verification: binding?.verification ?? null,
+              speech_references: page?.speech_replies?.length ?? 0,
+            }),
+          );
+        },
+        ["accounts", "agents", "speech"],
+      );
+    }
     async function attachmentScene(carrier) {
       const link = await newOffer(true);
       await rm(folder, { recursive: true, force: true });
@@ -1233,6 +1280,7 @@ process.stdin.resume();
       notify,
       revoke,
       newOffer,
+      speechScene,
       attachmentScene,
       attachmentCapture,
       startSizeWatch,

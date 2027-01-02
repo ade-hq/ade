@@ -22,6 +22,7 @@ const suites = [
   "return",
   "windows",
   "attachments",
+  "speech",
 ];
 if (
   !fixtureBinary ||
@@ -30,11 +31,12 @@ if (
   (suite !== undefined && (!suites.includes(suite) || !coreBinary))
 )
   throw new Error(
-    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return|windows|attachments]]",
+    "Usage: run.mjs <native fixture binary> <chromium|webkit> <build> [core binary [accounts|single-agent|size-owner|control|owner-pages|return|windows|attachments|speech]]",
   );
 
 const site = resolve(".tmp/phone-site");
 const input = ".tmp/phone-e2e.json";
+const speechInput = ".tmp/speech-phone-e2e.json";
 const secret = randomBytes(24).toString("base64url");
 const contentTypes = {
   ".html": "text/html",
@@ -45,6 +47,7 @@ const contentTypes = {
 };
 
 let core;
+let speechMissingCore;
 /** ADE-676: the phone's way to the relay, where a test cuts it. */
 let link;
 const server = createServer(async (request, response) => {
@@ -289,7 +292,24 @@ try {
     suite === "attachments"
   )
     link = await startLink(relay);
-  if (coreBinary) {
+  if (suite === "speech") {
+    const options = { accounts: true, control: true };
+    core = await startRealCore(coreBinary, origin, relay, {
+      ...options,
+      speech: "installed",
+    });
+    speechMissingCore = await startRealCore(coreBinary, origin, relay, {
+      ...options,
+      speech: "missing",
+    });
+    if (core.build !== build || speechMissingCore.build !== build)
+      throw new Error("Speech phone build does not match the host core");
+    const installed = await core.speechScene();
+    const missing = await speechMissingCore.speechScene();
+    await writeFile(speechInput, JSON.stringify({ installed, missing }), {
+      mode: 0o600,
+    });
+  } else if (coreBinary) {
     core = await startRealCore(coreBinary, origin, relay, {
       accounts:
         suite === "accounts" ||
@@ -342,6 +362,10 @@ try {
   server.close();
   server.closeAllConnections();
   link?.close();
-  await core?.close();
-  await rm(input, { force: true });
+  await Promise.all([
+    core?.close(),
+    speechMissingCore?.close(),
+    rm(input, { force: true }),
+    suite === "speech" && rm(speechInput, { force: true }),
+  ]);
 }
