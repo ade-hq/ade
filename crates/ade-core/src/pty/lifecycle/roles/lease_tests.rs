@@ -93,3 +93,107 @@ fn the_first_opencode_generation_holds_its_session_until_its_end_is_proved() {
         );
     }
 }
+
+#[test]
+fn a_session_end_proof_releases_only_its_ended_generation() {
+    use crate::store::{AfterExit, SessionEndProof};
+    use crate::wire::worktrees::Holder;
+
+    let root = tempfile::tempdir().unwrap();
+    let service = super::super::session_end_tests::fixture(root.path());
+    let shared = service.store_handle().unwrap();
+    let db = Connection::open(service.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    let mut store = shared.lock().unwrap();
+    let role = store.role("r").unwrap().unwrap();
+    let row = terminal(&store, "t").unwrap();
+    let binding = AdapterSession {
+        client: AccountClient::Codex,
+        id: Some("conversation".into()),
+        bound_by: None,
+        verification: AdapterVerification::Verified,
+        resumable: true,
+        bound_at: None,
+    };
+    let held = |store: &Store| {
+        let error = check_lease(store, &role, &row, &binding, false).unwrap_err();
+        assert_eq!(error.details["reason"], "lease_held");
+    };
+    held(&store);
+
+    // An active holder still holds even if its row carries a proof value.
+    let proof = SessionEndProof::Tab;
+    db.execute(
+        "UPDATE generations SET session_end_proof = ?1 WHERE terminal_id = 't' AND n = 1",
+        [serde_json::to_string(&proof).unwrap()],
+    )
+    .unwrap();
+    held(&store);
+    db.execute(
+        "UPDATE generations SET session_end_proof = NULL WHERE terminal_id = 't' AND n = 1",
+        [],
+    )
+    .unwrap();
+
+    let mut ended = store.generation("t", 1).unwrap().unwrap();
+    ended.state = GenerationState::Ended;
+    ended.ended_at = Some(2);
+    for reason in [EndReason::Closed, EndReason::CoreCrash] {
+        ended.end_reason = Some(reason);
+        store
+            .apply(&[Change::EndGeneration(&ended, AfterExit::Stays, None)])
+            .unwrap();
+        held(&store);
+    }
+    db.execute(
+        "UPDATE generations SET session_end_proof = ?1 WHERE terminal_id = 't' AND n = 1",
+        [r#""future_proof""#],
+    )
+    .unwrap();
+    held(&store);
+
+    // The Stop receipt can use its exact pending proof before committing the end.
+    assert!(
+        store
+            .claude_lease_after_end("conversation", "r", AccountClient::Codex, Some(("t", 1)))
+            .unwrap()
+            .is_none()
+    );
+    ended.end_reason = Some(EndReason::Closed);
+    store
+        .apply(&[Change::EndGeneration(&ended, AfterExit::Stays, Some(proof))])
+        .unwrap();
+    check_lease(&store, &role, &row, &binding, false).unwrap();
+    assert_eq!(
+        store.generation("t", 1).unwrap().unwrap().survivors,
+        Survivors::Possible
+    );
+    drop(store);
+    let holders = service.with_git_context(&shared, |context| {
+        crate::git::project_holders(context, "p").unwrap()
+    });
+    assert_eq!(
+        holders["w"],
+        [Holder::PossibleSurvivors {
+            terminal_id: "t".into(),
+            generation: 1,
+        }]
+    );
+
+    // A committed successor reservation owns the lease before its process starts.
+    db.execute(
+        "INSERT INTO generations (terminal_id,n,state,boot,unit_kind,cwd_canonical,
+           core_instance,started_at,launch)
+         SELECT terminal_id,2,'spawning',boot,unit_kind,cwd_canonical,core_instance,3,launch
+         FROM generations WHERE terminal_id = 't' AND n = 1",
+        [],
+    )
+    .unwrap();
+    let store = shared.lock().unwrap();
+    held(&store);
+    let successor = store
+        .claude_lease_after_end("conversation", "r", AccountClient::Codex, Some(("t", 1)))
+        .unwrap()
+        .unwrap();
+    assert!(successor.active);
+    assert_eq!(successor.generation, 2);
+}

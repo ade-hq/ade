@@ -348,6 +348,24 @@ pub enum UnitKind {
     Unknown,
 }
 
+/// Positive end evidence for the writers of a managed conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEndProof {
+    Tab,
+    TabAndPrivateServer,
+}
+
+impl SessionEndProof {
+    pub(crate) fn for_client(client: crate::wire::accounts::AccountClient) -> Self {
+        if client == crate::wire::accounts::AccountClient::OpenCode2 {
+            Self::TabAndPrivateServer
+        } else {
+            Self::Tab
+        }
+    }
+}
+
 /// Generation and survivor evidence, including generations of closed
 /// terminals (§4.5.10, §4.6, §6.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,7 +513,7 @@ pub enum Change<'a> {
     SetTerminalAccounts(&'a str, &'a [crate::wire::accounts::AccountBinding]),
     PutGeneration(&'a GenerationRecord),
     /// The same row as its process ends, with what recovery makes of that end.
-    EndGeneration(&'a GenerationRecord, AfterExit),
+    EndGeneration(&'a GenerationRecord, AfterExit, Option<SessionEndProof>),
     RecordGateContinuation(&'a str, u64),
     SettleLiveGateContinuation(&'a str, u64),
     SetPersonStop(&'a str, &'a person_stop::PersonStop),

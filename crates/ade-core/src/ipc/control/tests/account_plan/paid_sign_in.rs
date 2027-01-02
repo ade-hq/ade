@@ -488,6 +488,7 @@ async fn migration_53_keeps_the_per_start_payment_question_without_a_limit() {
                      DROP TABLE spending_charges;
                      DROP TABLE spending_holds;
                      DROP TABLE account_spending;
+                     ALTER TABLE generations DROP COLUMN session_end_proof;
                      PRAGMA user_version = 52;
                      COMMIT;",
                 )
@@ -496,14 +497,16 @@ async fn migration_53_keeps_the_per_start_payment_question_without_a_limit() {
         case.core.restart();
         case.codex = codex_that_says(&case.core, case.answer.clone());
         case.owner = case.core.owner().await;
-        let backup: (i64, i64) = case
-            .core
-            .db()
-            .query_row("SELECT from_version, to_version FROM backups", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+        let db = case.core.db();
+        let backups = db
+            .prepare("SELECT from_version, to_version FROM backups ORDER BY from_version")
+            .unwrap()
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(backup, (52, 53));
+        assert_eq!(backups, [(52, 53), (53, 54)]);
+        drop(db);
         assert_said(&case.core, &case.own, row);
 
         let mut lead = case.lead().await;

@@ -1537,7 +1537,8 @@ fn database_before_spending(root: &Path, version: i64) -> PathBuf {
             .execute_batch(
                 "DROP TABLE spending_charges;
                  DROP TABLE spending_holds;
-                 DROP TABLE account_spending;",
+                 DROP TABLE account_spending;
+                 ALTER TABLE generations DROP COLUMN session_end_proof;",
             )
             .unwrap();
         if version < 52 {
@@ -1567,7 +1568,7 @@ fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 53);
+    assert_eq!(version, 54);
     let bindings: i64 = connection
         .query_row(
             "SELECT count(*) FROM accounts WHERE key_binding IS NOT NULL",
@@ -1624,18 +1625,18 @@ fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
 
 #[test]
 fn migration_52_allows_key_add_after_a_version_51_store_and_keeps_its_copy() {
-    migrated_key_database(51, &[(51, 52), (52, 53)]);
+    migrated_key_database(51, &[(51, 52), (52, 53), (53, 54)]);
 }
 
 #[test]
 fn migration_53_allows_key_add_after_a_version_52_store() {
-    migrated_key_database(52, &[(52, 53)]);
+    migrated_key_database(52, &[(52, 53), (53, 54)]);
 }
 
 #[test]
 fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
-    check_key_storage_after_upgrade(51, &[51, 52]);
-    check_key_storage_after_upgrade(52, &[52]);
+    check_key_storage_after_upgrade(51, &[51, 52, 53]);
+    check_key_storage_after_upgrade(52, &[52, 53]);
 }
 
 fn check_key_storage_after_upgrade(from: i64, backup_versions: &[i64]) {

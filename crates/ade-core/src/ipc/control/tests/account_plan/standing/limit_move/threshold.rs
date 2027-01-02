@@ -64,6 +64,7 @@ async fn inherited_limits_and_explicit_wait_survive_upgrade() {
              DROP TABLE IF EXISTS project_threshold_stops;
              DROP TABLE IF EXISTS project_limit_policy;
              DROP TABLE IF EXISTS default_limit_policy;
+             ALTER TABLE generations DROP COLUMN session_end_proof;
              PRAGMA user_version = 46;",
         )
         .unwrap();

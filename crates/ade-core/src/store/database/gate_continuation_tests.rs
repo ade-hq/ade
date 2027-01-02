@@ -128,10 +128,18 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
 
     let guard = platform.lifetime.acquire_instance().unwrap();
     let upgraded = Store::open(paths, &guard).unwrap();
-    assert_table_rows(&upgraded.connection, 53, &prior);
+    assert_table_rows(&upgraded.connection, 54, &prior);
     let backups = assert_migration_backups(
         &upgraded,
-        &[(47, 48), (48, 49), (49, 50), (50, 51), (51, 52), (52, 53)],
+        &[
+            (47, 48),
+            (48, 49),
+            (49, 50),
+            (50, 51),
+            (51, 52),
+            (52, 53),
+            (53, 54),
+        ],
     );
     assert!(matches!(
         verify_backup(&backups[0], Some(47)).unwrap(),
@@ -166,7 +174,10 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
     };
     let key = ("t-move".to_owned(), 1);
     assert_eq!(
-        upgraded.import_interrupted_gate_moves(5).unwrap().as_slice(),
+        upgraded
+            .import_interrupted_gate_moves(5)
+            .unwrap()
+            .as_slice(),
         std::slice::from_ref(&key)
     );
     assert_eq!(rows(), 0);
@@ -183,5 +194,5 @@ fn upgrade_preserves_gate_stops_and_interrupted_moves() {
     );
     assert!(upgraded.pending_gate_continuations().unwrap().is_empty());
     assert!(!upgraded.gate_continuation_claimed("t-move", 1).unwrap());
-    assert_table_rows(&upgraded.connection, 53, &prior);
+    assert_table_rows(&upgraded.connection, 54, &prior);
 }

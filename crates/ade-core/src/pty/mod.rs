@@ -2027,6 +2027,17 @@ impl Manager {
         row: TerminalRecord,
         generations: &[GenerationRecord],
     ) -> std::result::Result<Terminal, StoreError> {
+        self.view_with_session_end(service, store, row, generations, None)
+    }
+
+    fn view_with_session_end(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+        generations: &[GenerationRecord],
+        session_end: Option<crate::store::SessionEndProof>,
+    ) -> std::result::Result<Terminal, StoreError> {
         let mut terminal = terminal_view(row, generations)?;
         let mut adapter = store.claude_generation(&terminal.id, terminal.generation)?;
         let bindings = store.terminal_accounts(&terminal.id)?;
@@ -2287,9 +2298,17 @@ impl Manager {
                     since: crate::supervisor::timestamp(since),
                 });
             let binding = &mut adapter.binding;
+            let proved_end = (session_end
+                == Some(crate::store::SessionEndProof::for_client(binding.client)))
+            .then_some((terminal.id.as_str(), terminal.generation));
             if let Some(id) = &binding.session.id
                 && binding.session.verification == AdapterVerification::Verified
-                && let Some(lease) = store.claude_lease(id, &binding.role_id, binding.client)?
+                && let Some(lease) = store.claude_lease_after_end(
+                    id,
+                    &binding.role_id,
+                    binding.client,
+                    proved_end,
+                )?
                 && (!lease.active
                     || lease.terminal != terminal.id
                     || lease.generation != terminal.generation

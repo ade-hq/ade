@@ -10,7 +10,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    EndReason, GenerationRecord, Millis, Store, StoreError, TerminalRecord,
+    EndReason, GenerationRecord, Millis, SessionEndProof, Store, StoreError, TerminalRecord,
     entities::{from_json, from_text, read_many, sqlite_integer, unsigned},
     spending::{self, Line, ResponseCharge, reader::PaidReader},
 };
@@ -919,15 +919,39 @@ impl Store {
         role: &str,
         client: AccountClient,
     ) -> Result<Option<SessionLease>, StoreError> {
+        self.claude_lease_after_end(id, role, client, None)
+    }
+
+    /// The Stop receipt is built before the transaction writes the proved end.
+    pub(crate) fn claude_lease_after_end(
+        &self,
+        id: &str,
+        role: &str,
+        client: AccountClient,
+        proved_end: Option<(&str, u64)>,
+    ) -> Result<Option<SessionLease>, StoreError> {
+        let (ended_terminal, ended_generation) = match proved_end {
+            Some((terminal, generation)) => (Some(terminal), Some(sqlite_integer(generation)?)),
+            None => (None, None),
+        };
         let holder = self.connection.query_row(
             "SELECT t.role_id, t.id, g.n, g.ended_at IS NULL
              FROM generations g JOIN terminals t ON t.id = g.terminal_id
              WHERE json_extract(g.launch, '$.client') = ?3
-               AND (g.ended_at IS NULL OR g.survivors = 'possible')
+               AND (g.ended_at IS NULL OR (g.survivors = 'possible'
+                    AND (g.state != 'ended' OR g.session_end_proof IS NOT ?4)))
+               AND (?5 IS NULL OR t.id != ?5 OR g.n != ?6)
                AND (json_extract(g.launch, '$.session_id') = ?1
                     OR EXISTS (SELECT 1 FROM json_each(g.launch, '$.adapter.leased_sessions') WHERE value = ?1))
              ORDER BY t.role_id = ?2, g.n LIMIT 1",
-            params![id, role, super::entities::enum_text(client)?],
+            params![
+                id,
+                role,
+                super::entities::enum_text(client)?,
+                serde_json::to_string(&SessionEndProof::for_client(client))?,
+                ended_terminal,
+                ended_generation,
+            ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?)),
         ).optional()?;
         holder
@@ -940,6 +964,25 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    pub(crate) fn has_session_end_proof(
+        &self,
+        terminal: &str,
+        generation: u64,
+        client: AccountClient,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM generations
+             WHERE terminal_id = ?1 AND n = ?2 AND state = 'ended' AND ended_at IS NOT NULL
+               AND session_end_proof = ?3)",
+            params![
+                terminal,
+                sqlite_integer(generation)?,
+                serde_json::to_string(&SessionEndProof::for_client(client))?,
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     /// The plain terminal that was started on this saved session and may still run it, other than
