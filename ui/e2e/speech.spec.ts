@@ -395,6 +395,7 @@ function bridge(setup: Scene) {
   Object.assign(window, {
     AudioContext: AudioFixture,
     speechFixture: media,
+    isTauri: true,
     __TAURI_INTERNALS__: {
       transformCallback(callback: (message: unknown) => void) {
         const id = callbacks.size + 1;
