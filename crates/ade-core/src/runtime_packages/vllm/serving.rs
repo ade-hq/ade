@@ -308,7 +308,6 @@ impl VllmServing {
             let _ = self.restore_profile(saved.as_ref());
             if let Some(previous) = previous {
                 // A separate launch, which reads the values anew (local-engines.md 11.4).
-                let kept = (self.kept_free)();
                 let _ = self.launch(&previous, StartPackage::Active, kept).await;
             }
         }
@@ -504,7 +503,6 @@ impl VllmServing {
         if result.is_err() {
             // The active build keeps serving; the caller gets the first failure. Its start is a
             // separate launch, which reads the values anew (local-engines.md 11.4).
-            let kept = (self.kept_free)();
             let _ = self.launch(settings, StartPackage::Active, kept).await;
         }
         result

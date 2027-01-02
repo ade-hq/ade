@@ -257,6 +257,8 @@ pub(in crate::ipc) fn coarse(
             crate::supervisor::settings::NEW_ROLES_PERMISSION,
             DOCUMENT_LANGUAGE,
             PROJECT_DOCUMENT_LANGUAGE,
+            crate::settings::GPU_KEPT_FREE_WITH_SCREEN,
+            crate::settings::GPU_KEPT_FREE_WITHOUT_SCREEN,
         ];
         // A paired phone has exact setting IDs in place of a generic `settings.*` grant.
         let open_to_phone = match request {

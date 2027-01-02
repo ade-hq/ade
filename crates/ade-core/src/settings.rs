@@ -59,7 +59,7 @@ pub(crate) fn gpu_kept_free(paths: &dyn Paths) -> KeptFree {
 /// that the registry accepts is saved: the default holds. Blocking: it reads the preferences file.
 /// Errors: `Unreadable` when the file exists and cannot be read.
 pub(crate) fn kept_free_gib(paths: &dyn Paths, id: &str) -> Result<Option<u64>, Unreadable> {
-    kept_free_preferences(paths).map(|preferences| saved_kept_free_gib(&preferences, id))
+    kept_free_preferences(paths).map(|preferences| preferences.get(id).and_then(Value::as_u64))
 }
 
 fn kept_free_preferences(paths: &dyn Paths) -> Result<Map<String, Value>, Unreadable> {

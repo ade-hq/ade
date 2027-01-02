@@ -498,7 +498,7 @@ fn invalid_value(setting: &Definition) -> Error<ErrorCode> {
 /// and launches take the defaults.
 fn preferences_unreadable() -> Error<ErrorCode> {
     error(
-        ErrorCode::Unavailable,
+        ErrorCode::Internal,
         "The saved settings cannot be read",
         true,
         json!({"dependency": "preferences"}),
