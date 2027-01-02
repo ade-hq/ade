@@ -54,358 +54,6 @@ function copy(original, scratch, source) {
   requireProof(diff.status === 1, "Expected a diff for " + original);
 }
 
-// These edits live only in the runner's scratch build. Emit booleans, MIME
-// types and state labels, never a file name, path or clipboard contents.
-function instrumentView(source) {
-  source = instrumentLifecycle(source);
-  const from =
-    '      if (!props.agentRuns || clipboard?.getData("text/plain")) return;';
-  const to = "      // Older WebKitGTK hides pictures.";
-  const original = source.slice(point(source, from), point(source, to));
-  const report = `      const agentRuns = Boolean(props.agentRuns);
-      const text = agentRuns && Boolean(clipboard?.getData("text/plain"));
-      const trace = { agentRuns, platform, text, fromKey };
-      if (!agentRuns || text) {
-        document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-          detail: { stage: "onPaste", ...trace, earlyReturn: true },
-        }));
-        return;
-      }
-`;
-  const after = `      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-        detail: { stage: "onPaste", ...trace, files: files.length,
-          types: files.map((file) => file.type), attached: Boolean(attached) },
-      }));
-`;
-  source = replace(
-    source,
-    from,
-    to,
-    report + original.slice(from.length + 1) + after,
-  );
-  return substitute(
-    source,
-    `            () =>
-              current() &&
-              stream === attachment &&
-              status() === "attached" &&
-              !ended(),`,
-    `            () => {
-              const panelCurrent = current();
-              const sameStream = panelCurrent && stream === attachment;
-              const attached = sameStream && status() === "attached";
-              const live = attached && !ended();
-              document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-                detail: { stage: "viewCurrent", panelCurrent, sameStream, attached, live },
-              }));
-              return live;
-            },`,
-  );
-}
-
-// The driver starts listening after the tab opens. Keep the earlier lifecycle
-// decisions in memory until its existing snapshot, with local ordinals only.
-function instrumentLifecycle(source) {
-  const entry = "export function TerminalView(props: {";
-  source = substitute(
-    source,
-    entry,
-    `const lifecycle: object[] = [];
-let viewCount = 0;
-document.addEventListener("ade-paste-snapshot", () => {
-  document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-    detail: { stage: "lifecycle", events: lifecycle },
-  }));
-});
-
-` + entry,
-  );
-  const start = "  let attachment: TerminalAttachment | undefined;";
-  source = substitute(
-    source,
-    start,
-    start +
-      `
-  const view = ++viewCount;
-  let revision = 0;
-  let last: { emulator: ReturnType<typeof mounted>; id: string; generation: number | undefined; repair: number } | undefined;
-  const record = (event: string, flags: object = {}) =>
-    lifecycle.push({ view, revision, event, ...flags });
-  record("view");
-`,
-  );
-  source = substitute(
-    source,
-    "    setMounted({ terminal, scheduleFit, repair });",
-    `    record("mount");
-    setMounted({ terminal, scheduleFit, repair });`,
-  );
-  source = substitute(
-    source,
-    "      attachment = undefined;",
-    `      record("dispose");
-      attachment = undefined;`,
-  );
-  source = substitute(
-    source,
-    "        pendingRepair = check;",
-    `        record("repair", { late: check.late, missedRedraw: Boolean(check.missedRedraw) });
-        pendingRepair = check;`,
-  );
-  source = substitute(
-    source,
-    `    ([emulator, id]) => {
-      if (!emulator) return;`,
-    `    ([emulator, id, generation, repairNumber]) => {
-      if (!emulator) return;
-      ++revision;
-      record("replace", {
-        initial: !last, replacing: Boolean(attachment),
-        mountChanged: Boolean(last && last.emulator !== emulator),
-        terminalChanged: Boolean(last && last.id !== id),
-        generationChanged: Boolean(last && last.generation !== generation),
-        repairChanged: Boolean(last && last.repair !== repairNumber),
-      });
-      last = { emulator, id, generation, repair: repairNumber };`,
-  );
-  source = substitute(
-    source,
-    "          setStatus(state);",
-    `          record("status", { previous, state });
-          setStatus(state);`,
-  );
-  source = substitute(
-    source,
-    `    (ready) => {
-      const stream = attachment;
-      if (!ready || !stream) return;`,
-    `    (ready) => {
-      const stream = attachment;
-      record("registration", { ready, stream: Boolean(stream) });
-      if (!ready || !stream) return;
-      const captured = revision;`,
-  );
-  source = substitute(
-    source,
-    `        (uploadId, index, generation, pathOnly, automatic, current, writing) =>
-          stream.insertFile(`,
-    `        (uploadId, index, generation, pathOnly, automatic, current, writing) => {
-          record("call", { captured, sameStream: stream === attachment,
-            attached: status() === "attached", ended: ended() });
-          return stream.insertFile(`,
-  );
-  return substitute(
-    source,
-    `            writing,
-          ),
-      );
-      if (release) onCleanup(release);`,
-    `            writing,
-          );
-        },
-      );
-      if (release) onCleanup(() => {
-        record("release", { captured });
-        release();
-      });`,
-  );
-}
-
-function instrumentInsert(source) {
-  const start = "  function canInsert(current: Selection, state: RowState)";
-  const end = "  const pathOnly =";
-  source = replace(
-    source,
-    start,
-    end,
-    `  function canInsert(current: Selection, state: RowState, stage?: string) {
-    const present = !state.removed;
-    const published = present && state.published;
-    const insert = published && props.insert;
-    const same = insert && sameTarget(current.target, target());
-    const permittedClient = same && permitted() === published.client;
-    if (stage) document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-      detail: { stage, present, published: Boolean(published), insert: Boolean(insert),
-        sameTarget: Boolean(same), permittedClient: Boolean(permittedClient) },
-    }));
-    return permittedClient;
-  }
-
-`,
-  );
-  source = replace(
-    source,
-    "    if (\n      !send ||\n      !published ||",
-    "    panel.update({ inserting: true });",
-    `    const inSelection = Boolean(current?.rows.includes(item));
-    const idle = !inserting;
-    const transferAllowed = automatic || !transferring;
-    const allowed = Boolean(send && published && current && inSelection &&
-      idle && transferAllowed && canInsert(current, state, "canInsert"));
-    document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-      detail: { stage: "insert", automatic, send: Boolean(send), published: Boolean(published),
-        inSelection, idle, transferAllowed, allowed },
-    }));
-    if (!allowed || !send || !published || !current) return;
-`,
-  );
-  source = substitute(
-    source,
-    `        () =>
-          Boolean(
-            canInsert(current, item.current()) &&
-            (!automatic || current.autoInsert),
-          ),`,
-    `        () => {
-          const allowed = Boolean(canInsert(current, item.current(), "canInsertCurrent"));
-          const autoInsert = !automatic || current.autoInsert;
-          document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-            detail: { stage: "panelCurrent", allowed, autoInsert },
-          }));
-          return allowed && autoInsert;
-        },`,
-  );
-  return substitute(
-    source,
-    "      if (inserted) {",
-    `      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-        detail: { stage: "sendResult", inserted },
-      }));
-      if (inserted) {`,
-  );
-}
-
-function instrumentStream(source) {
-  source = replace(
-    source,
-    "    const target = this.writable();\n    return this.writer.afterInput",
-    "      writing();",
-    `    const target = this.writable("beforeInput");
-    return this.writer.afterInput(async () => {
-      const stillCurrent = current();
-      const after = this.writable("afterInput");
-      const sameWritable = target === after;
-      const generationMatches = target?.generation === generation;
-      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-        detail: { stage: "insertFile", current: stillCurrent, target: Boolean(target),
-          after: Boolean(after), sameWritable, generationMatches },
-      }));
-      if (!stillCurrent || !target || !sameWritable || !generationMatches) return false;
-`,
-  );
-  source = substitute(
-    source,
-    "  private writable() {",
-    '  private writable(stage?: "beforeInput" | "afterInput") {',
-  );
-  source = substitute(
-    source,
-    "    return active &&\n      !active.ended &&",
-    "    const writable = active &&\n      !active.ended &&",
-  );
-  return substitute(
-    source,
-    "      ? active\n      : undefined;\n  }\n}",
-    `      ? active
-      : undefined;
-    if (stage) {
-      const server = active?.server;
-      const starting = server?.state === "starting";
-      const running = server?.state === "running";
-      const generationMatches = Boolean(active && active.generation === active.server.generation);
-      const newerGeneration = Boolean(active && active.generation > active.server.generation);
-      const started = Boolean(active?.started);
-      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-        detail: { stage, active: Boolean(active), ended: Boolean(active?.ended),
-          seqKnown: seq !== undefined, seq: seq ?? null, seqHead: server?.seq_head ?? null,
-          caughtUp: Boolean(active && seq !== undefined && seq >= active.server.seq_head),
-          control: server?.mode === "control", starting, running, started,
-          generationMatches, newerGeneration,
-          stateAllowed: starting ? started && generationMatches : running || newerGeneration,
-          writable: Boolean(writable) },
-      }));
-    }
-    return writable;
-  }
-}`,
-  );
-}
-
-function instrumentPanel(source) {
-  source = instrumentInsert(source);
-  const start = "    if (!current || !client || !props.insert) return false;";
-  const end = "    choosing = undefined;\n    setMenu(false);";
-  const trace = `    const ready = { target: Boolean(current), client: Boolean(client), insert: Boolean(props.insert) };
-    const report = (canChoose: boolean | null, result: boolean) => {
-      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-        detail: { stage: "pastePictures", ...ready, canChoose, result },
-      }));
-      return result;
-    };
-    if (!current || !client || !props.insert) return report(null, false);
-    if (!canChoose(panel.current(), (item) => item.current())) return report(false, true);
-`;
-  source = replace(source, start, end, trace);
-  const success =
-    "    return true;\n  }\n\n  function selected(input: HTMLInputElement)";
-  point(source, success);
-  source = source.replace(
-    success,
-    success.replace("return true;", "return report(true, true);"),
-  );
-  const marker = "  const stopPaste = props.onPasteReady?.(pastePictures);";
-  const at = point(source, marker);
-  const snapshot = `  const snapshot = () => {
-    const state = panel.current();
-    document.dispatchEvent(new CustomEvent("ade-paste-trace", {
-      detail: {
-        stage: "panel",
-        transferring: state.transferring,
-        inserting: state.inserting,
-        notice: notice() ?? null,
-        feedback: state.feedback?.notice ?? null,
-        autoInsert: state.selection?.autoInsert ?? null,
-        uploaded: Boolean(state.selection?.upload),
-        rows: state.selection?.rows.map((item) => {
-          const row = item.current();
-          return { notice: row.notice ?? null, progress: row.progress,
-            prepared: Boolean(row.file), preview: Boolean(row.preview),
-            published: Boolean(row.published), writing: row.writing, removed: row.removed };
-        }) ?? [],
-      },
-    }));
-  };
-  document.addEventListener("ade-paste-snapshot", snapshot);
-  onCleanup(() => document.removeEventListener("ade-paste-snapshot", snapshot));
-
-`;
-  return source.slice(0, at) + snapshot + source.slice(at);
-}
-
-function prepare(scratch) {
-  for (const [file, instrument] of [
-    ["ui/src/terminal/view.tsx", instrumentView],
-    ["ui/src/terminal/OwnerAttachments.tsx", instrumentPanel],
-    ["ui/src/terminal/attachment.ts", instrumentStream],
-  ]) {
-    const destination = join(scratch, file);
-    const source = read(file);
-    requireProof(
-      read(destination) === source,
-      "Scratch input differs from checkout",
-    );
-    writeFileSync(destination, instrument(source));
-    const diff = spawnSync(
-      "git",
-      ["diff", "--no-index", "--", file, destination],
-      {
-        stdio: "inherit",
-      },
-    );
-    requireProof(diff.status === 1, "Expected a scratch diagnostic diff");
-  }
-}
-
 function page(source) {
   // Keep the real F9 clipboard write and xdotool pressKey. Never synthesize a paste.
   const scene = String.raw`    await check("ADE-1206 clipboard picture in the attached Claude tab", async () => {
@@ -424,9 +72,7 @@ function page(source) {
       await call("e2e_note", { name: "paste-pixels", text: JSON.stringify([...pixels]) });
 
       const pastes = [];
-      const trace = [];
       let dispatched;
-      document.addEventListener("ade-paste-trace", (event) => trace.push(event.detail));
       window.addEventListener("paste", (event) => {
         dispatched = event;
         const data = event.clipboardData;
@@ -467,12 +113,10 @@ function page(source) {
       if (pastes.length !== 1 || seen.length !== first + 1)
         throw new Error("Expected one key and one paste");
       } finally {
-        document.dispatchEvent(new Event("ade-paste-snapshot"));
         await log("ADE-1206 diagnostic " + JSON.stringify({
           defaultPrevented: dispatched?.defaultPrevented ?? null,
           fileCount: pastes[0]?.files.length ?? 0,
           itemCount: pastes[0]?.items.length ?? 0,
-          trace,
         }));
         try {
           const record = await call("e2e_wait", { name: "keys-role", timeoutMs: 2000 });
@@ -529,6 +173,18 @@ READY
 
 function harness(source, pagePath) {
   // Each shell also creates a fresh core, home, project and Xvfb session.
+  // A late WebKit cache write can race removal. Keep the EXIT status of the
+  // key scenario and verifier even if the scratch directory stays nonempty.
+  source = substitute(
+    source,
+    '  rm -rf -- "$work"',
+    `  local attempt
+  for attempt in 1 2 3; do
+    if rm -rf -- "$work"; then break; fi
+    echo "ADE-1206 $ADE_PROOF_ROUND cleanup failed attempt=$attempt directory=$work" >&2
+    if ((attempt < 3)); then sleep 0.1; fi
+  done`,
+  );
   const output = 'out="$repo/artifacts/desktop-e2e"';
   point(source, output);
   source = source.replace(
@@ -656,10 +312,18 @@ function run() {
     );
     requireProof(passed === 20, "The Fedora picture paste scenario failed");
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      rmSync(scratch, {
+        recursive: true,
+        force: true,
+        maxRetries: 2,
+        retryDelay: 100,
+      });
+    } catch (error) {
+      console.error("ADE-1206 driver cleanup failed", scratch, error);
+    }
   }
 }
 
-if (process.argv[2] === "prepare") prepare(process.argv[3]);
-else if (process.argv[2] === "verify") verify(process.argv[3], process.argv[4]);
+if (process.argv[2] === "verify") verify(process.argv[3], process.argv[4]);
 else run();

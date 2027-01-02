@@ -118,6 +118,8 @@ type Selection = {
   rows: Row[];
   phone: boolean;
   autoInsert: boolean;
+  /** The accepting view can finish this upload while its paperclip is hidden. */
+  insert?: AttachmentInsert;
   upload?: Upload;
   /** The window's drop these rows came from, while a file of it may still be read. */
   drop?: string;
@@ -233,8 +235,18 @@ export function OwnerAttachments(props: {
     };
   };
 
+  const hasRows = (
+    selection: Selection | undefined,
+    readRow: (item: Row) => RowState,
+  ) => selection?.rows.some((item) => !readRow(item).removed);
+
   const notice = () => {
     const message = panel.view().feedback;
+    if (
+      message?.notice === "otherTab" &&
+      !hasRows(panel.view().selection, (item) => item.view())
+    )
+      return;
     return message && sameTarget(message.target, target())
       ? message.notice
       : undefined;
@@ -275,7 +287,7 @@ export function OwnerAttachments(props: {
       props.insert &&
       target() &&
       !busy(state) &&
-      !state.selection?.rows.some((item) => !readRow(item).removed),
+      !hasRows(state.selection, readRow),
     );
 
   const cancel = (upload: Upload, index?: number) =>
@@ -424,8 +436,18 @@ export function OwnerAttachments(props: {
     const current = target();
     const client = permitted();
     if (!current || !client || !props.insert) return false;
-    // A busy panel owns the paste too. Its existing rows explain the refusal.
-    if (!canChoose(panel.current(), (item) => item.current())) return true;
+    const state = panel.current();
+    if (!canChoose(state, (item) => item.current())) {
+      // The rows explain the refusal only in the tab that holds them.
+      const selection = state.selection;
+      if (
+        selection?.target.project === current.project &&
+        selection.target.terminal !== current.terminal &&
+        hasRows(selection, (item) => item.current())
+      )
+        panel.update({ feedback: { target: current, notice: "otherTab" } });
+      return true;
+    }
     choosing = undefined;
     setMenu(false);
     panel.update({ feedback: undefined });
@@ -510,6 +532,7 @@ export function OwnerAttachments(props: {
       rows,
       phone: chosen.phone,
       autoInsert: chosen.stayed && chosen.client === props.client,
+      insert: props.insert,
       ...(drop === undefined ? {} : { drop }),
     };
     checkBinding(current, target(), props.terminal, props.client, permitted());
@@ -607,6 +630,7 @@ export function OwnerAttachments(props: {
     )
       return;
     current.autoInsert = true;
+    current.insert = props.insert;
     panel.update({ transferring: true });
     try {
       await prepare(current);
@@ -747,11 +771,11 @@ export function OwnerAttachments(props: {
     return true;
   }
 
-  function canInsert(current: Selection, state: RowState) {
+  function canInsert(current: Selection, state: RowState, send = props.insert) {
     return (
       !state.removed &&
       state.published &&
-      props.insert &&
+      send &&
       sameTarget(current.target, target()) &&
       permitted() === state.published.client
     );
@@ -761,19 +785,34 @@ export function OwnerAttachments(props: {
     notice === "imageUnsupported" || notice === "imageFormat";
 
   async function insert(item: Row, automatic: boolean) {
-    const send = props.insert;
     const state = item.current();
     const { published } = state;
     const { selection: current, inserting, transferring } = panel.current();
+    const send = automatic ? current?.insert : props.insert;
+    function refused() {
+      if (
+        !automatic ||
+        !current?.autoInsert ||
+        current !== panel.current().selection ||
+        !current.rows.includes(item) ||
+        !sameTarget(current.target, target())
+      )
+        return;
+      const row = item.current();
+      if (!row.removed && row.published && !row.notice)
+        item.update({ notice: "refused" });
+    }
     if (
       !send ||
       !published ||
       !current?.rows.includes(item) ||
       inserting ||
       (!automatic && transferring) ||
-      !canInsert(current, state)
-    )
+      !canInsert(current, state, send)
+    ) {
+      refused();
       return;
+    }
     panel.update({ inserting: true });
     try {
       const inserted = await send(
@@ -784,7 +823,7 @@ export function OwnerAttachments(props: {
         automatic,
         () =>
           Boolean(
-            canInsert(current, item.current()) &&
+            canInsert(current, item.current(), send) &&
             (!automatic || current.autoInsert),
           ),
         () => item.update({ writing: true }),
@@ -794,7 +833,7 @@ export function OwnerAttachments(props: {
         panel.update({
           feedback: { target: current.target, notice: "inserted" },
         });
-      }
+      } else refused();
     } catch (error) {
       const detail = error instanceof CoreError ? reason(error) : "uncertain";
       const partial =

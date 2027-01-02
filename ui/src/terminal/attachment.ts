@@ -520,21 +520,31 @@ export class TerminalAttachment {
     current: () => boolean,
     writing: () => void,
   ): Promise<boolean> {
+    const pending = this.pendingInput;
     const target = this.writable();
+    const revision = this.revision;
     return this.writer.afterInput(async () => {
+      // A repair may still be applying its snapshot. Wait for this attachment
+      // only, in the same queue as typed input.
+      const ready = pending && (await pending.promise);
+      const active = this.writable();
       if (
         !current() ||
-        !target ||
-        target !== this.writable() ||
-        target.generation !== generation
+        !active ||
+        this.revision !== revision ||
+        active.generation !== generation ||
+        (pending
+          ? ready?.stream !== active.server.stream ||
+            ready.generation !== generation
+          : target !== active)
       )
         return false;
       writing();
-      const result = await target.client.request("attachment.put", {
+      const result = await active.client.request("attachment.put", {
         action: "insert",
         upload_id: uploadId,
         index,
-        stream: target.server.stream,
+        stream: active.server.stream,
         expect_generation: generation,
         ...(pathOnly ? { path_only: true } : {}),
         ...(automatic ? {} : { explicit: true }),

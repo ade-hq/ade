@@ -10,6 +10,7 @@ import type {
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import {
   epoch,
+  leadRole,
   roles,
   teamId,
   teamProject,
@@ -39,6 +40,15 @@ type DropProbe = {
   drop(x: number, y: number, files: Dropped[], hold?: boolean): void;
   releaseClaim(): void;
   restart(): void;
+  stream: number;
+  detached: number[];
+  holdResize(): void;
+  resizePending: boolean;
+  releaseResize(): void;
+  holdFinish(): void;
+  releaseFinish(): void;
+  releaseSnapshot(): void;
+  loseSnapshot(): void;
   requests: Put[];
   moves: Common_task_update_args[];
   keys: string[];
@@ -49,6 +59,7 @@ type Setup = FixtureBuild & {
   phone: boolean;
   project: typeof teamProject;
   terminal: (typeof terminals)[number];
+  second?: (typeof terminals)[number];
   roles: typeof roles;
   tasks: Common_TaskDetail[];
   epoch: string;
@@ -60,6 +71,11 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let stream = 0;
+  let holdResize = false;
+  let resize: { id: number; size: Args<"terminal.resize"> } | undefined;
+  let holdFinish = false;
+  let finish: (() => void) | undefined;
+  let snapshot: (() => void) | undefined;
   let ev = 1;
   let seq = 0;
   let taskSubs = 0;
@@ -67,6 +83,7 @@ function bridge(setup: Setup) {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   let terminal = setup.terminal;
+  const listed = () => (setup.second ? [terminal, setup.second] : [terminal]);
   const screen = enc.encode("\x1b[?2004hCodex fixture\r\n");
   const requests: Put[] = [];
   const moves: Common_task_update_args[] = [];
@@ -161,12 +178,17 @@ function bridge(setup: Setup) {
       case "finish": {
         const file = files[args.index];
         if (!file) return refuse(id, "attachment_expired");
-        return reply(id, {
-          ...file,
-          file_id: fileId,
-          media_type: "image/png",
-          path: `/projects/payments/.adehq/attachments/attachment-${fileId}.png`,
-        });
+        const publishFile = () =>
+          reply(id, {
+            ...file,
+            file_id: fileId,
+            media_type: "image/png",
+            path: `/projects/payments/.adehq/attachments/attachment-${fileId}.png`,
+          });
+        if (!holdFinish) return publishFile();
+        holdFinish = false;
+        finish = publishFile;
+        return;
       }
       case "insert":
         return reply(id, { written: 98 });
@@ -214,6 +236,55 @@ function bridge(setup: Setup) {
     restart() {
       terminal = { ...terminal, generation: terminal.generation + 1 };
       publish("terminal.updated", { terminal });
+    },
+    get stream() {
+      return stream;
+    },
+    detached: [],
+    holdResize() {
+      holdResize = true;
+    },
+    get resizePending() {
+      return resize !== undefined;
+    },
+    holdFinish() {
+      holdFinish = true;
+    },
+    releaseFinish() {
+      if (!finish) throw new Error("Expected a pending upload");
+      finish();
+      finish = undefined;
+    },
+    releaseSnapshot() {
+      if (!snapshot) throw new Error("Expected a pending replacement snapshot");
+      snapshot();
+      snapshot = undefined;
+    },
+    loseSnapshot() {
+      if (!snapshot) throw new Error("Expected a pending replacement snapshot");
+      snapshot = undefined;
+      send({
+        t: "evt",
+        name: "stream.ended",
+        stream,
+        data: { reason: "revoked", final_seq: 0 },
+      });
+    },
+    releaseResize() {
+      if (!resize) throw new Error("Expected a terminal resize");
+      const {
+        id,
+        size: { cols, rows },
+      } = resize;
+      resize = undefined;
+      terminal = { ...terminal, size: { cols, rows } };
+      send({
+        t: "evt",
+        name: "stream.resized",
+        stream,
+        data: { seq: screen.length, cols, rows },
+      });
+      reply(id, { size: terminal.size });
     },
     requests,
     moves,
@@ -344,7 +415,7 @@ function bridge(setup: Setup) {
                 core: status,
                 projects: [setup.project],
                 roles: setup.roles,
-                terminals: [terminal],
+                terminals: listed(),
                 operations: [],
                 worktrees: [],
                 accounts: [],
@@ -354,7 +425,7 @@ function bridge(setup: Setup) {
           case "events.unsubscribe":
             return reply(id, {});
           case "terminal.list":
-            return reply(id, { terminals: [terminal] });
+            return reply(id, { terminals: listed() });
           case "role.list":
             return reply(id, { roles: setup.roles });
           case "worktree.list":
@@ -375,39 +446,48 @@ function bridge(setup: Setup) {
           case "task.update":
             return moved(id, frame.args as Common_task_update_args);
           case "terminal.attach": {
+            const attached = listed().find(
+              (tab) => tab.id === frame.args.terminal_id,
+            );
+            if (!attached) return refuse(id, "not_found");
             ++stream;
             reply(id, {
               stream,
               mode: "control",
               mode_used: "snapshot",
-              generation: terminal.generation,
-              state: terminal.state,
-              size: terminal.size,
+              generation: attached.generation,
+              state: attached.state,
+              size: attached.size,
               output_epoch: setup.epoch,
               seq_head: screen.length,
             });
-            send({
-              t: "evt",
-              stream,
-              name: "stream.snapshot",
-              data: {
-                snap: 1,
-                seq: screen.length,
-                generation: terminal.generation,
-                ...terminal.size,
-                encoding: "vt-replay-1",
-                bytes: screen.length,
-              },
-            });
-            const message = new Uint8Array(17 + screen.length);
-            message[0] = 1;
-            const header = new DataView(message.buffer, 1);
-            header.setUint8(0, 2);
-            header.setUint8(1, 1);
-            header.setUint32(4, stream);
-            header.setBigUint64(8, BigInt(screen.length));
-            message.set(screen, 17);
-            channel?.({ index: index++, message });
+            const snapshotStream = stream;
+            const deliver = () => {
+              send({
+                t: "evt",
+                stream: snapshotStream,
+                name: "stream.snapshot",
+                data: {
+                  snap: 1,
+                  seq: screen.length,
+                  generation: attached.generation,
+                  ...attached.size,
+                  encoding: "vt-replay-1",
+                  bytes: screen.length,
+                },
+              });
+              const message = new Uint8Array(17 + screen.length);
+              message[0] = 1;
+              const header = new DataView(message.buffer, 1);
+              header.setUint8(0, 2);
+              header.setUint8(1, 1);
+              header.setUint32(4, snapshotStream);
+              header.setBigUint64(8, BigInt(screen.length));
+              message.set(screen, 17);
+              channel?.({ index: index++, message });
+            };
+            if (finish) snapshot = deliver;
+            else deliver();
             return null;
           }
           case "terminal.input": {
@@ -416,8 +496,14 @@ function bridge(setup: Setup) {
             return reply(id, { written: typed.length });
           }
           case "terminal.resize":
+            if (holdResize) {
+              holdResize = false;
+              resize = { id, size: frame.args as Args<"terminal.resize"> };
+              return null;
+            }
             return reply(id, { size: terminal.size });
           case "terminal.detach":
+            probe.detached.push(Number(frame.args.stream));
             return reply(id, {});
           case "attachment.put":
             attachment(id, frame.args as unknown as Put);
@@ -440,6 +526,8 @@ const copy = {
       "Attachment added to the input line. Send your message to the agent",
     retry: "Try again",
     cancel: "Remove attachment",
+    otherTab:
+      "Another agent's tab still has an attachment. Insert or remove it there, then try again.",
   },
   ru: {
     prompt: "Отпустите, чтобы прикрепить",
@@ -449,6 +537,8 @@ const copy = {
     inserted: "Вложение добавлено в строку ввода. Отправьте сообщение агенту",
     retry: "Повторить",
     cancel: "Убрать вложение",
+    otherTab:
+      "Во вкладке другого агента осталось вложение. Вставьте или уберите его там, потом повторите.",
   },
 } as const;
 type Language = keyof typeof copy;
@@ -456,6 +546,7 @@ type Language = keyof typeof copy;
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAAEklEQVR4nGN4LuMvfzTCyPMqABMiA98JNQ7jAAAAAElFTkSuQmCC";
 const photo: Dropped = { name: "photo.png", data: png };
+const secondId = "01a254bc-f780-7002-8002-5eed00000005";
 const notes: Dropped = { name: "notes.txt", data: btoa("notes for the agent") };
 const at = "2026-12-15T10:00:00.000Z";
 
@@ -513,14 +604,17 @@ function task(
 async function open(
   page: Page,
   language: Language,
-  mode: "codex" | "shell" | "phone" | "claude_code" = "codex",
+  mode: "codex" | "shell" | "phone" | "claude_code" | "two-tabs" = "codex",
 ) {
   const base = terminals[0]!;
   const shell = mode === "shell";
   const phone = mode === "phone";
+  const twoTabs = mode === "two-tabs";
   const client = mode === "claude_code" ? "claude_code" : "codex";
   await page.setViewportSize(
-    phone ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    phone || twoTabs
+      ? { width: 390, height: 844 }
+      : { width: 1440, height: 900 },
   );
   await page.addInitScript(
     (locale) => localStorage.setItem("ade.ui.language.v1", locale),
@@ -550,11 +644,23 @@ async function open(
             session: { ...base.agent!.session, client },
           },
     },
+    second: twoTabs
+      ? {
+          ...base,
+          id: secondId,
+          title: "Лид",
+          title_user: "Лид",
+          position: 1,
+          agent: { ...base.agent!, role_id: leadRole, state: "waiting_input" },
+        }
+      : undefined,
     roles: shell
       ? roles.filter((role) => role.terminal_id !== base.id)
-      : roles.map((role) =>
-          role.terminal_id === base.id ? { ...role, client } : role,
-        ),
+      : roles.map((role) => {
+          if (twoTabs && role.id === leadRole)
+            return { ...role, terminal_id: secondId, state: "waiting_input" };
+          return role.terminal_id === base.id ? { ...role, client } : role;
+        }),
   });
   await page.goto(`/?project=${teamProject.id}&tab=terminals`);
   await expect(
@@ -974,6 +1080,318 @@ async function expectPicture(page: Page, language: Language) {
 }
 
 test(
+  "a repaired terminal inserts a paperclip picture and a pasted picture on the replacement stream",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    // A late size makes the view request a fresh snapshot without restarting
+    // the agent. Drive the repair clock as in the terminal repair cases.
+    await page.clock.install();
+    await open(page, "en");
+    const screen = page.locator(".project-terminals .terminal-screen");
+    await screen.scrollIntoViewIfNeeded();
+    await expect(screen.getByText("Codex fixture")).toBeVisible();
+    const state = () =>
+      page.evaluate(() => {
+        const { stream, detached, resizePending } = (
+          window as unknown as WindowProbe
+        ).dropProbe;
+        return { stream, detached, resizePending };
+      });
+    const first = (await state()).stream;
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.holdResize(),
+    );
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await expect.poll(async () => (await state()).resizePending).toBe(true);
+    await page.clock.fastForward(2500);
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.releaseResize(),
+    );
+    await page.clock.fastForward(600);
+    await expect.poll(state).toEqual({
+      stream: first + 1,
+      detached: [first],
+      resizePending: false,
+    });
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(screen.getByText("Codex fixture")).toBeVisible();
+
+    const button = page.locator(".terminal-attach-file");
+    await expect(button).toBeEnabled();
+    const picker = page.waitForEvent("filechooser");
+    await button.click();
+    await (
+      await picker
+    ).setFiles({
+      name: "picked.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+    const inserted = page
+      .locator(".owner-attachments")
+      .getByText(copy.en.inserted, { exact: true });
+    await expect
+      .soft(inserted, "paperclip insertion after repair")
+      .toBeVisible();
+    // A failed first insertion leaves the panel occupied. Clear it so the
+    // same run can also show whether the keyboard reaches the new stream.
+    if (await rows(page).count())
+      await rows(page)
+        .getByRole("button", { name: copy.en.cancel, exact: true })
+        .click();
+    await expect(button).toBeEnabled();
+    await pastePicture(page);
+    await expect.soft(inserted, "picture paste after repair").toBeVisible();
+    const all = await requests(page);
+    expect(all.map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+      "insert",
+      "begin",
+      "part",
+      "finish",
+      "insert",
+    ]);
+    for (const [index, name] of ["picked.png", "photo.png"].entries()) {
+      const [begin, part, finish, insert] = all.slice(index * 4, index * 4 + 4);
+      expect(begin).toMatchObject({
+        terminal_id: terminals[0]!.id,
+        expect_generation: terminals[0]!.generation,
+        files: [{ name, size: atob(png).length }],
+      });
+      expect(part).toMatchObject({ data: png });
+      expect(insert).toMatchObject({
+        stream: first + 1,
+        expect_generation: terminals[0]!.generation,
+        index: 0,
+      });
+      expect(insert).not.toHaveProperty("explicit");
+      if (finish?.action !== "finish")
+        throw new Error("Missing upload receipt");
+      expect(insert).toMatchObject({ upload_id: finish.upload_id });
+    }
+    expect(await typed(page)).toEqual([]);
+    await expect(
+      page.locator(".project-terminals .xterm-helper-textarea"),
+    ).toBeFocused();
+  },
+);
+
+async function uploadDuringRepair(
+  page: Page,
+  source: "paperclip" | "paste",
+  layout: "desktop" | "narrow" | "two-tabs" = "desktop",
+) {
+  await page.clock.install();
+  const narrow = layout !== "desktop";
+  await open(
+    page,
+    narrow ? "ru" : "en",
+    layout === "two-tabs" ? "two-tabs" : "codex",
+  );
+  if (layout === "two-tabs") {
+    const tab = page.locator(
+      `.terminal-tabs [data-terminal="${terminals[0]!.id}"]`,
+    );
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+  }
+  if (narrow) await page.setViewportSize({ width: 390, height: 844 });
+  const screen = page.locator(".project-terminals .terminal-screen");
+  await screen.scrollIntoViewIfNeeded();
+  await expect(screen.getByText("Codex fixture")).toBeVisible();
+  const state = () =>
+    page.evaluate(() => {
+      const { stream, detached, resizePending } = (
+        window as unknown as WindowProbe
+      ).dropProbe;
+      return { stream, detached, resizePending };
+    });
+  const { stream: first, detached } = await state();
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.holdFinish(),
+  );
+  const button = page.locator(".terminal-attach-file");
+  await expect(button).toBeEnabled();
+  if (source === "paperclip") {
+    const picker = page.waitForEvent("filechooser");
+    await button.click();
+    const chooser = await picker;
+    await chooser.setFiles({
+      name: "picked.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+  } else {
+    await pastePicture(page);
+  }
+  await sent(page, "finish", 1);
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.holdResize(),
+  );
+  await page.setViewportSize(
+    narrow ? { width: 400, height: 844 } : { width: 1360, height: 900 },
+  );
+  await expect.poll(async () => (await state()).resizePending).toBe(true);
+  await page.clock.fastForward(2500);
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.releaseResize(),
+  );
+  await page.clock.fastForward(600);
+  await expect.poll(state).toEqual({
+    stream: first + 1,
+    detached: [...detached, first],
+    resizePending: false,
+  });
+  await expect(screen).toHaveAttribute("data-attachment", "attaching");
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.releaseFinish(),
+  );
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).locator("progress")).toHaveCount(0);
+  await expect(screen).toHaveAttribute("data-attachment", "attaching");
+  expect((await requests(page)).map(({ action }) => action)).toEqual([
+    "begin",
+    "part",
+    "finish",
+  ]);
+  expect(await typed(page)).toEqual([]);
+  return first + 1;
+}
+
+async function expectOneInsertion(
+  page: Page,
+  stream: number,
+  explicit: boolean,
+) {
+  const all = await requests(page);
+  expect(all.map(({ action }) => action)).toEqual([
+    "begin",
+    "part",
+    "finish",
+    "insert",
+  ]);
+  const [begin, part, finish, insert] = all;
+  expect(begin).toMatchObject({
+    terminal_id: terminals[0]!.id,
+    expect_generation: terminals[0]!.generation,
+  });
+  expect(part).toMatchObject({ data: png });
+  if (finish?.action !== "finish") throw new Error("Missing upload receipt");
+  expect(insert).toMatchObject({
+    upload_id: finish.upload_id,
+    stream,
+    expect_generation: terminals[0]!.generation,
+    index: 0,
+  });
+  if (explicit) expect(insert).toHaveProperty("explicit", true);
+  else expect(insert).not.toHaveProperty("explicit");
+  expect(await typed(page)).toEqual([]);
+  await expect(rows(page)).toHaveCount(0);
+}
+
+for (const source of ["paperclip", "paste"] as const) {
+  test(
+    `a ${source} picture published during repair waits for the replacement snapshot`,
+    { annotation: pasteEngines },
+    async ({ page }) => {
+      const stream = await uploadDuringRepair(page, source);
+      await page.evaluate(() =>
+        (window as unknown as WindowProbe).dropProbe.releaseSnapshot(),
+      );
+      await expect(
+        page.locator(".project-terminals .terminal-screen"),
+      ).toHaveAttribute("data-attachment", "attached");
+      await expect(
+        page
+          .locator(".owner-attachments")
+          .getByText(copy.en.inserted, { exact: true }),
+      ).toBeVisible();
+      await expectOneInsertion(page, stream, false);
+    },
+  );
+}
+
+test(
+  "losing the replacement during paste leaves a refusal and only the button inserts",
+  { annotation: pasteEngines },
+  async ({ page }, info) => {
+    const stream = await uploadDuringRepair(page, "paste", "narrow");
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.loseSnapshot(),
+    );
+    const screen = page.locator(".project-terminals .terminal-screen");
+    await expect(screen).toHaveAttribute("data-attachment", "ended");
+    await page.locator(".terminal-attach").click();
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect((await requests(page)).map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+    ]);
+    expect(await typed(page)).toEqual([]);
+    const row = rows(page);
+    await expect(
+      row.getByText("Сейчас в этот терминал нельзя вставить вложение", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const button = row.getByRole("button", {
+      name: "Вставить в строку",
+      exact: true,
+    });
+    await expect(button).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath("ru-paste-repair-refusal-390.png"),
+      animations: "disabled",
+    });
+    await button.click();
+    await expect(
+      page
+        .locator(".owner-attachments")
+        .getByText(copy.ru.inserted, { exact: true }),
+    ).toBeVisible();
+    await expectOneInsertion(page, stream + 1, true);
+  },
+);
+
+test(
+  "leaving the tab during the held snapshot inserts nothing and tells the other tab nothing",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    const stream = await uploadDuringRepair(page, "paste", "two-tabs");
+    const tab = page.locator(`.terminal-tabs [data-terminal="${secondId}"]`);
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.locator(".project-terminals .terminal-screen"),
+    ).toHaveAttribute("data-attachment", "attached");
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.releaseSnapshot(),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as WindowProbe).dropProbe.detached,
+        ),
+      )
+      .toContain(stream);
+    expect((await requests(page)).map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+    ]);
+    expect(await typed(page)).toEqual([]);
+    await expect(rows(page)).toHaveCount(0);
+    await expect(page.locator(".owner-attachment-notice")).toHaveCount(0);
+    await expect(page.locator(".terminal-attach-file")).toBeDisabled();
+  },
+);
+
+test(
   "a picture pasted with Ctrl+V in the agent's terminal is attached without Enter",
   { annotation: pasteEngines },
   async ({ page }, info) => {
@@ -1025,6 +1443,88 @@ test(
     expect(await requests(page)).toEqual([]);
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("gone.txt");
+  },
+);
+
+test(
+  "a picture pasted in another tab explains the refusal and attaches after the old row is removed",
+  {
+    annotation: [
+      pasteEngines,
+      {
+        type: "why-languages",
+        description: "The refusal has its own wording in both languages",
+      },
+    ],
+  },
+  async ({ page, context }, info) => {
+    for (const language of ["ru", "en"] as const) {
+      const current = language === "ru" ? page : await context.newPage();
+      await open(current, language, "two-tabs");
+      const words = copy[language];
+      const notice = current
+        .locator(".owner-attachments")
+        .getByText(words.otherTab, { exact: true });
+      const selectTab = async (id: string) => {
+        const tab = current.locator(`.terminal-tabs [data-terminal="${id}"]`);
+        await tab.click();
+        await expect(tab).toHaveAttribute("aria-selected", "true");
+        await expect(
+          current.locator(".project-terminals .terminal-screen"),
+        ).toHaveAttribute("data-attachment", "attached");
+      };
+      const firstId = terminals[0]!.id;
+      await selectTab(firstId);
+      const screen = ".project-terminals .terminal-screen";
+      await current
+        .locator(screen)
+        .evaluate((element) =>
+          element.scrollIntoView({ block: "center", inline: "nearest" }),
+        );
+      const point = await middle(current, screen);
+      await over(current, point);
+      try {
+        await expect(prompt(current)).toBeVisible();
+      } catch (error) {
+        const size = await current.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }));
+        console.log("ADE-1206 missing drop prompt", { point, size });
+        throw error;
+      }
+      await drop(current, point, [{ name: "gone.txt", refused: "unreadable" }]);
+      await expect(rows(current)).toContainText(words.unreadable);
+
+      await selectTab(secondId);
+      await expect(rows(current)).toHaveCount(0);
+      await expect(current.locator(".terminal-attach-file")).toBeDisabled();
+      await pastePicture(current);
+      await expect(notice).toBeVisible();
+      expect(await requests(current)).toEqual([]);
+      expect(await typed(current)).toEqual([]);
+      if (language === "ru") {
+        await current.evaluate(() => document.fonts.ready);
+        await shot(current, {
+          path: info.outputPath("ru-paste-other-tab-390.png"),
+          animations: "disabled",
+        });
+      }
+
+      await selectTab(firstId);
+      await expect(notice).toHaveCount(0);
+      await expect(rows(current)).toContainText("gone.txt");
+      await rows(current).getByRole("button", { name: words.cancel }).click();
+      await expect(rows(current)).toHaveCount(0);
+      await selectTab(secondId);
+      await expect(current.locator(".terminal-attach-file")).toBeEnabled();
+      await expect(notice).toHaveCount(0);
+      await pastePicture(current);
+      await expectPicture(current, language);
+      expect((await requests(current))[0]).toMatchObject({
+        terminal_id: secondId,
+      });
+    }
   },
 );
 
