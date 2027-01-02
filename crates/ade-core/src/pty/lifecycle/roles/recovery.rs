@@ -515,7 +515,7 @@ pub(in crate::pty::lifecycle) fn previous_session_home(
     };
     let held = store
         .held_claude_session_before(&row.id, row.generation, &target.account.id, &home, id)
-        .map_err(store_failure)?;
+        .map_err(crate::store::dispatch_journal::at!())?;
     Ok(held.then_some(home))
 }
 
@@ -533,11 +533,12 @@ pub(in crate::pty::lifecycle) fn same_organization_target(
         let db = store.lock().expect("store poisoned");
         if db
             .allows_claude_copy(project, account)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
         {
             None
         } else {
-            db.account(account).map_err(store_failure)?
+            db.account(account)
+                .map_err(crate::store::dispatch_journal::at!())?
         }
     };
     Ok(target.filter(|target| {
@@ -560,7 +561,7 @@ pub(in crate::pty::lifecycle) fn copy_allowed(
 ) -> Result<bool> {
     Ok(db
         .allows_claude_copy(project, &target.account.id)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         || same_organization
             .is_some_and(|proved| super::super::moves::same_copy_account(service, target, proved)))
 }

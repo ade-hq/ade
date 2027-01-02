@@ -289,7 +289,7 @@ pub(super) fn check_unowned(store: &Store, binding: &AdapterSession) -> Result<(
     let id = binding.id.as_deref().ok_or_else(internal)?;
     if store
         .role_session_ids(binding.client)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .contains(id)
     {
         return Err(not_resumable("lease_held"));

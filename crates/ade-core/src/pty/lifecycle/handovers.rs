@@ -206,7 +206,7 @@ fn prune(service: &Service, store: &mut Store, role: &str) {
 pub(super) fn refuse(store: &Store, role: &str) -> Result<()> {
     if store
         .unfinished_handover(role)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .is_some()
     {
         return Err(handover_conflict());
@@ -270,10 +270,16 @@ pub(super) fn capture(
     terminal: &TerminalRecord,
     adapter: &crate::claude::Generation,
 ) -> Result<Option<HandoverRecord>> {
-    let Some(role) = store.role_id(&terminal.id).map_err(store_failure)? else {
+    let Some(role) = store
+        .role_id(&terminal.id)
+        .map_err(crate::store::dispatch_journal::at!())?
+    else {
         return Ok(None);
     };
-    let Some(mut row) = store.unfinished_handover(&role).map_err(store_failure)? else {
+    let Some(mut row) = store
+        .unfinished_handover(&role)
+        .map_err(crate::store::dispatch_journal::at!())?
+    else {
         return Ok(None);
     };
     if row.from_generation != terminal.generation {

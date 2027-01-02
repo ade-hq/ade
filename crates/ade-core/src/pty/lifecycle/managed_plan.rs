@@ -118,7 +118,9 @@ fn passing_end(blockers: &[pick::Blocker]) -> Option<String> {
 }
 
 pub(in crate::pty) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
-    let saved = store.project_account_plan(project).map_err(store_failure)?;
+    let saved = store
+        .project_account_plan(project)
+        .map_err(crate::store::dispatch_journal::at!())?;
     Ok(
         (saved.mode == crate::store::account_plan::AccountPlanMode::Managed).then_some(
             EffectiveAccountPlan {
@@ -134,7 +136,7 @@ pub(in crate::pty) fn read(store: &Store, project: &str) -> Result<Option<Effect
 pub(super) fn read_for_move(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
     let plan = store
         .effective_account_plan(project)
-        .map_err(store_failure)?;
+        .map_err(crate::store::dispatch_journal::at!())?;
     Ok((!plan.plan.allowed.is_empty() || !plan.plan.overflow.is_empty()).then_some(plan))
 }
 
@@ -931,8 +933,9 @@ impl Criteria {
         let at = now();
         Ok(Inputs {
             at,
-            holds: Hold::in_force(store, at).map_err(store_failure)?,
-            capacity_blocks: CapacityBlock::in_force(store, at).map_err(store_failure)?,
+            holds: Hold::in_force(store, at).map_err(crate::store::dispatch_journal::at!())?,
+            capacity_blocks: CapacityBlock::in_force(store, at)
+                .map_err(crate::store::dispatch_journal::at!())?,
             ..self.inputs.clone()
         })
     }
@@ -1227,20 +1230,23 @@ impl Criteria {
             inputs.billing_verified.insert(id.to_owned());
         }
         let (at, fresh_ms) = (inputs.at, inputs.fresh_ms);
-        let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
+        let mut snapshot =
+            Snapshot::read(store, inputs).map_err(crate::store::dispatch_journal::at!())?;
         if let Some(proven) = &self.proven
             && let Some(account) = snapshot
                 .accounts
                 .iter_mut()
                 .find(|row| row.id == proven.account)
-            && let Some(mut row) = store.account(&proven.account).map_err(store_failure)?
+            && let Some(mut row) = store
+                .account(&proven.account)
+                .map_err(crate::store::dispatch_journal::at!())?
             && row.account.limits.as_ref().map(|reading| &reading.read_at)
                 == proven.read_at.as_ref()
         {
             row.account.limits.clone_from(&proven.reading);
             let project = Some(self.request.project_id.as_str());
             account.gates = gate::checks(store, &row, project, at, fresh_ms)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .into_iter()
                 .map(|check| AccountPlanGate {
                     kind: check.kind,
@@ -1387,8 +1393,8 @@ impl Pick {
         if policy.revision() != &self.policy {
             return Err(changed());
         }
-        if let Some(hold) =
-            Hold::on(store, &self.selected.account_id, now()).map_err(store_failure)?
+        if let Some(hold) = Hold::on(store, &self.selected.account_id, now())
+            .map_err(crate::store::dispatch_journal::at!())?
         {
             return Err(held_after_choice(&hold));
         }
@@ -1406,7 +1412,7 @@ impl Pick {
         match decision.outcome {
             pick::Outcome::Selected(selection) if selection == self.selected => store
                 .account(&selection.account_id)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(changed),
             _ if overloaded.is_some() => Err(overloaded_after_choice(overloaded)),
             pick::Outcome::Selected(_) => Err(changed()),
@@ -1606,8 +1612,14 @@ pub(super) fn active_route(
     let default_kind = kind(role);
     let mut work_kind = None;
     let mut review = None;
-    for task_id in store.task_open_for_role(&role.id).map_err(store_failure)? {
-        for assignment in store.task_assignments(&task_id).map_err(store_failure)? {
+    for task_id in store
+        .task_open_for_role(&role.id)
+        .map_err(crate::store::dispatch_journal::at!())?
+    {
+        for assignment in store
+            .task_assignments(&task_id)
+            .map_err(crate::store::dispatch_journal::at!())?
+        {
             if assignment.state != TaskAssignmentState::Open || assignment.holder != reviewer {
                 continue;
             }
@@ -1619,7 +1631,7 @@ pub(super) fn active_route(
                     .task(&crate::wire::tasks::TaskRef::Id {
                         task_id: task_id.clone(),
                     })
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .map(|task| task_kind(task.summary.kind));
             }
             if assignment.purpose != TaskPurpose::Review {
@@ -1743,7 +1755,11 @@ pub(super) fn needing_person(
     {
         let store = db.lock().expect("store poisoned");
         for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
-            accounts.extend(store.account(id).map_err(store_failure)?);
+            accounts.extend(
+                store
+                    .account(id)
+                    .map_err(crate::store::dispatch_journal::at!())?,
+            );
         }
     }
     accounts.retain(|row| service.codex_needs_person(row));
@@ -2685,10 +2701,11 @@ fn choose_with(
         if asker == Asker::Person
             && let pick::Outcome::Selected(selected) = &decision.outcome
             && !unanswered.contains(&selected.account_id)
-            && let Some(row) = (store.account(&selected.account_id)).map_err(store_failure)?
+            && let Some(row) = (store.account(&selected.account_id))
+                .map_err(crate::store::dispatch_journal::at!())?
             && let Some(stop) =
                 gate::unanswered_stop(service, &store, &row, inputs.at, scan.limit_offers)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
         {
             let askable = gate::can_ask_limits(&row);
             let id = row.account.id;
@@ -2763,7 +2780,7 @@ fn choose_with(
                         recovery_account = Some(
                             store
                                 .account(&selected.account_id)
-                                .map_err(store_failure)?
+                                .map_err(crate::store::dispatch_journal::at!())?
                                 .ok_or_else(changed)?,
                         );
                     }
@@ -3165,7 +3182,9 @@ fn prepare(
         let mut accounts = Vec::new();
         for (id, _) in crate::accounts::gate::managed::entries(&plan.plan) {
             if !scan.excluded.contains(id)
-                && let Some(account) = store.account(id).map_err(store_failure)?
+                && let Some(account) = store
+                    .account(id)
+                    .map_err(crate::store::dispatch_journal::at!())?
                 && (request.chosen_client()).is_none_or(|chosen| chosen == account.account.client)
             {
                 accounts.push(account);
@@ -3207,7 +3226,7 @@ fn prepare(
                 .lock()
                 .expect("store poisoned")
                 .account(&row.account.id)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
             else {
                 continue;
             };

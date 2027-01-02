@@ -361,17 +361,22 @@ impl Manager {
             || process.writer.handover_held()
             || service.mail.waits.open_for_role(role)
             || adapter.turn.has_wake_up()
-            || store.role_waits_for_answer(role).map_err(store_failure)?
+            || store
+                .role_waits_for_answer(role)
+                .map_err(crate::store::dispatch_journal::at!())?
             || process.work_since(service, adapter, &session.id).is_some()
         {
             return Ok(DispatchStanding::Blocked);
         }
         let first_turn = first_turn_idle(process, adapter);
         if first_turn.is_some()
-            && (store.running_move(role).map_err(store_failure)?.is_some()
+            && (store
+                .running_move(role)
+                .map_err(crate::store::dispatch_journal::at!())?
+                .is_some()
                 || store
                     .unfinished_handover(role)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .is_some())
         {
             return Ok(DispatchStanding::Blocked);
@@ -484,7 +489,7 @@ impl Manager {
         }
         let Some(adapter) = store
             .claude_generation(&row.id, row.generation)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
         else {
             return Ok(DispatchReadiness::Mail);
         };
@@ -523,12 +528,14 @@ impl Manager {
             .gate_pending
             .load(std::sync::atomic::Ordering::Acquire);
         if let Some(idle) = first_turn {
-            if let Some(moved) = store.moved_here(&row.id, &adapter).map_err(store_failure)?
+            if let Some(moved) = store
+                .moved_here(&row.id, &adapter)
+                .map_err(crate::store::dispatch_journal::at!())?
                 && let Some(plan) =
                     crate::pty::lifecycle::managed_plan::read(store, &role.project_id)?
                 && store
                     .outside_plan(&plan.plan, &role.id, &moved.to_account_id)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
             {
                 return Ok(DispatchReadiness::Removing(idle));
             }

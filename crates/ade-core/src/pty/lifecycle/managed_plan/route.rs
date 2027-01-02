@@ -337,7 +337,7 @@ impl ConfirmedPayer {
         shown(Some(&self.account.account.id), Some(id))?;
         let row = store
             .account(id)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .ok_or_else(changed)?;
         self.recheck_account(service, store, &row, gates)
     }
@@ -658,7 +658,9 @@ pub(in crate::pty::lifecycle) fn ask_payer(
     }
     let (row, planned) = {
         let store = db.lock().expect("store poisoned");
-        let row = store.account(account).map_err(store_failure)?;
+        let row = store
+            .account(account)
+            .map_err(crate::store::dispatch_journal::at!())?;
         (row, read(&store, project)?.is_some())
     };
     let row = row.ok_or_else(changed)?;

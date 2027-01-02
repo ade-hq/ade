@@ -15,7 +15,7 @@ use crate::{
 use super::super::managed_plan::route::PayerAsked;
 use super::{
     AccountBinding, AdapterRole, AdapterSession, ErrorCode, Result, Service, State, Store,
-    TerminalRecord, error, internal, json, not_found, store_failure,
+    TerminalRecord, error, internal, json, not_found,
 };
 
 pub(in crate::pty::lifecycle) fn resume_source(
@@ -125,7 +125,9 @@ impl LaunchApproval {
         store: &Store,
         role: &AdapterRole,
     ) -> Result<crate::wire::agents::SandboxPreference> {
-        let saved = store.role_record(&role.id, false).map_err(store_failure)?;
+        let saved = store
+            .role_record(&role.id, false)
+            .map_err(crate::store::dispatch_journal::at!())?;
         crate::ipc::control::grants::sandbox_preference(
             store,
             &self.principal,
@@ -157,7 +159,7 @@ impl LaunchApproval {
             .as_ref()
             .map(|id| store.worktree(id))
             .transpose()
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .flatten()
         {
             subject.worktree_path = Some(worktree.path);
@@ -185,7 +187,7 @@ impl LaunchApproval {
             };
             let task = store
                 .task(&reference)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(|| not_found("task", task_id))?;
             let maker = vendor(role.client, role.model.as_deref());
             if let Some(asked) = strictness::same_maker(store, &task, &[maker], why)? {
@@ -207,11 +209,11 @@ impl LaunchApproval {
             let unnamed = self.unnamed
                 && store
                     .role_choice(&role.id)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .is_none_or(|(client, chosen)| client != role.client || chosen != id);
             let account = store
                 .account(&id)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(|| not_found("account", &id))?;
             subject.account_label = Some(account.account.label.clone());
             subject.terms.account_id = Some(id);

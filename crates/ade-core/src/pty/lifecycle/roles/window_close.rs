@@ -680,7 +680,7 @@ pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
     use crate::accounts::gate;
     let Some(reset) = store
         .restore_limit(&row.id, row.generation)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
     else {
         return Ok(None);
     };
@@ -691,9 +691,11 @@ pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
     }
     let account = match store
         .claude_account(&row.id, row.generation)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
     {
-        Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
+        Some(binding) => store
+            .account(&binding.account_id)
+            .map_err(crate::store::dispatch_journal::at!())?,
         None => None,
     };
     if end.is_none()
@@ -712,7 +714,7 @@ pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
     if let Some(account) = &account
         && gates.offers_full_confirmation()
         && gate::can_offer_full_confirmation(service, store, account, row.project_id.as_deref(), at)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
     {
         // The live account check may allow the press or supply the terms for this restore refusal.
         return Ok(Some(held));
