@@ -8,7 +8,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
-import { accountNamed } from "../core/comes-back";
+import { accountNamed, knownAccountName } from "../core/comes-back";
 import { heldLine } from "../core/letters-held";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
@@ -171,7 +171,7 @@ export function waitReason(
 /** What stands under the title of a tab's row in a list. */
 export function rowReason(terminal: Common_Terminal, wait: Common_Waits) {
   if (silentPayerWait(terminal, wait)) {
-    const name = accountNamed(accountOf(terminal));
+    const name = knownAccountName(accountOf(terminal));
     if (name) {
       const program =
         strings.accounts.clients[terminal.agent?.client ?? "claude_code"];
