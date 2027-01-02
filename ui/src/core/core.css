@@ -1166,7 +1166,8 @@
 }
 
 /* The agent's state as one chip, its colour by the state the core reports. */
-.role-tab-state {
+.role-tab-state,
+.role-details-state {
   --chip: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -1181,6 +1182,7 @@
 }
 
 .role-tab-state[data-recovery-reset],
+.role-details-state[data-recovery-reset],
 .terminal-head[data-compact]
   .role-summary
   > .role-tab-state[data-recovery-reset] {
@@ -1188,7 +1190,8 @@
   white-space: normal;
 }
 
-.role-tab-state::before {
+.role-tab-state::before,
+.role-details-state::before {
   content: "";
   flex: none;
   inline-size: 0.5rem;
@@ -1197,18 +1200,20 @@
   background: currentColor;
 }
 
-:is(.role-tab-state, .role-details-state-dot)[data-state="running"] {
+.role-tab-state[data-state="running"],
+.role-details-state[data-state="running"],
+.role-details-state-dot[data-state="running"] {
   --chip: var(--ok);
 }
 
-:is(.role-tab-state, .role-details-state-dot):is(
+:is(.role-tab-state, .role-details-state, .role-details-state-dot):is(
   [data-state="waiting_input"],
   [data-state="waiting_approval"]
 ) {
   --chip: var(--accent-text);
 }
 
-.role-tab-state:is(
+:is(.role-tab-state, .role-details-state):is(
   [data-state="at_limit"],
   [data-state="waiting_key"],
   [data-state="waiting_decision"]
@@ -1217,26 +1222,35 @@
 }
 
 /* ADE-750: adehq starts a stopped agent again, or has given up. */
-.role-tab-state[data-comes-back] {
+.role-tab-state[data-comes-back],
+.role-details-state[data-comes-back] {
   white-space: normal;
 }
 
-.role-tab-state[data-comes-back="starting"] {
+.role-tab-state[data-comes-back="starting"],
+.role-details-state[data-comes-back="starting"] {
   --chip: var(--text-muted);
 }
 
-.role-tab-state:is([data-comes-back="waiting"], [data-comes-back="held"]) {
+:is(.role-tab-state, .role-details-state):is(
+  [data-comes-back="waiting"],
+  [data-comes-back="held"]
+) {
   --chip: var(--warn);
 }
 
-.role-tab-state[data-comes-back="failed"] {
+.role-tab-state[data-comes-back="failed"],
+.role-details-state[data-comes-back="failed"] {
   --chip: var(--danger);
 }
 
 /* ADE-266 B2: the Dialogue's notice in short holds the role back. ADE-742: a
    resumed session that did not go on waits for a message. */
 .role-tab-state[data-resumed],
-:is(.role-tab-state, .role-details-state-dot)[data-blocked] {
+.role-details-state[data-resumed],
+.role-tab-state[data-blocked],
+.role-details-state[data-blocked],
+.role-details-state-dot[data-blocked] {
   --chip: var(--warn);
 }
 
@@ -2324,6 +2338,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   }
 
   .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    --role-wrapped-switch-row: 2;
+    --role-state-row: 3;
     --role-compact-lead-size: min(
       calc(var(--touch-target) + var(--role-tools-size) + var(--space-1)),
       calc(100cqi - 4 * var(--touch-target) - 4 * var(--space-1))

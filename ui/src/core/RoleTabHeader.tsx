@@ -4580,39 +4580,44 @@ function createRoleTab(props: RoleTabHeaderProps) {
   };
   const compactSummary = () =>
     launchWarning() ? summary() : (chipVerdict() ?? summary());
-  const stateChip = (compact: boolean) => (
-    <span
-      class="role-tab-state"
-      data-state={
-        waitsForKey(props.terminal)
-          ? "waiting_key"
-          : hasOpenDecision(props.terminal) &&
-              props.terminal.key_sign_in_refusal
-            ? "waiting_approval"
-            : waitsForDecision(props.terminal)
-              ? "waiting_decision"
-              : agent().state
-      }
-      data-comes-back={back()?.kind}
-      data-recovery-reset={namesReset() ? "" : undefined}
-      data-blocked={blocked() ? "" : undefined}
-      data-resumed={
-        props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
-      }
-      data-launch={compact ? launchWarning()?.state : undefined}
-      title={
-        compact
-          ? summary()
-          : chipVerdict()
-            ? badge()
-            : hooks().place === "tooltip"
-              ? text.hookStatus.reported(hooks().reportedAt ?? null)
-              : undefined
-      }
-    >
-      {compact ? compactSummary() : (chipVerdict() ?? badge())}
-    </span>
-  );
+  const stateChip = (compact: boolean) => {
+    const foldedCopy = () =>
+      !compact && props.compact === true && !showStateDot();
+    return (
+      <span
+        class={foldedCopy() ? "role-details-state" : "role-tab-state"}
+        aria-hidden={foldedCopy() ? "true" : undefined}
+        data-state={
+          waitsForKey(props.terminal)
+            ? "waiting_key"
+            : hasOpenDecision(props.terminal) &&
+                props.terminal.key_sign_in_refusal
+              ? "waiting_approval"
+              : waitsForDecision(props.terminal)
+                ? "waiting_decision"
+                : agent().state
+        }
+        data-comes-back={back()?.kind}
+        data-recovery-reset={namesReset() ? "" : undefined}
+        data-blocked={blocked() ? "" : undefined}
+        data-resumed={
+          props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
+        }
+        data-launch={compact ? launchWarning()?.state : undefined}
+        title={
+          compact
+            ? summary()
+            : chipVerdict()
+              ? badge()
+              : hooks().place === "tooltip"
+                ? text.hookStatus.reported(hooks().reportedAt ?? null)
+                : undefined
+        }
+      >
+        {compact ? compactSummary() : (chipVerdict() ?? badge())}
+      </span>
+    );
+  };
   const details = () => (
     <div class="role-tab-who">
       <div class="role-tab-title">
@@ -5179,18 +5184,23 @@ function createRoleTab(props: RoleTabHeaderProps) {
       </Show>
       <Show when={firstWarning()}>
         {(line) => (
-          <button
-            type="button"
-            class="quiet role-warning"
-            data-tone={line().tone}
-            title={line().words}
-            onClick={openDetails}
-          >
-            <span>{line().words}</span>
-            <Show when={warnings().length > 1}>
-              <bdi>+{warnings().length - 1}</bdi>
-            </Show>
-          </button>
+          <>
+            <span class="visually-hidden" role="status">
+              {line().words}
+            </span>
+            <button
+              type="button"
+              class="quiet role-warning"
+              data-tone={line().tone}
+              title={line().words}
+              onClick={openDetails}
+            >
+              <span>{line().words}</span>
+              <Show when={warnings().length > 1}>
+                <bdi>+{warnings().length - 1}</bdi>
+              </Show>
+            </button>
+          </>
         )}
       </Show>
       <Show when={folded()}>
