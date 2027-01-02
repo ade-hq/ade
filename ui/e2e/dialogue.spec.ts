@@ -3201,3 +3201,30 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();
 });
+
+test("ADE-1264 stopped Dialogue opens at scrollY 0 with log focused on a phone @webkit", async ({
+  page,
+}) => {
+  await open(page, { width: 390, height: 844, lines: conversation(4) });
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await page
+    .getByRole("region", { name: "Агент", exact: true })
+    .getByRole("button", { name: "Диалог", exact: true })
+    .click();
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  const log = dialogue.getByRole("log");
+  await expect(dialogue).toBeVisible();
+  await expect(log).toBeFocused();
+  // Wait a frame so any browser scroll caused by focusing the log settles.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  const activeTab = page.locator(
+    '.terminal-head .terminal-tab[aria-selected="true"]',
+  );
+  await expect(activeTab).toBeInViewport({ ratio: 1 });
+});
