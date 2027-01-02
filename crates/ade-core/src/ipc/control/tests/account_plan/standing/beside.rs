@@ -332,7 +332,7 @@ async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     // Keep the periodic gate check from asking again beside the pressed resume.
@@ -443,7 +443,7 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     use super::extra_usage::extra_usage_for;
@@ -542,6 +542,10 @@ async fn charge_read_beside_live_numbers(vendor_age: i64, live_age: i64, expecte
 async fn a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges() {
     if has_a_probe() {
         charge_read_beside_live_numbers(2 * MINUTE, 3 * MINUTE, "unknown").await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
@@ -549,12 +553,16 @@ async fn a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges
 async fn a_fresh_charge_answer_beside_a_newer_live_reading_keeps_the_live_numbers() {
     if has_a_probe() {
         charge_read_beside_live_numbers(5_000, 1_000, "none").await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_visible_read_asks_claude_only_beside_a_confirmed_idle_agent() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for working in [false, true] {

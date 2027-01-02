@@ -42,7 +42,7 @@ async fn starts_nothing(core: &Core, mut look: impl FnMut(), refused: impl Fn() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_after_the_reset_passes_no_stop_of_another_agent_on_old_room() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -68,7 +68,7 @@ async fn a_restart_after_the_reset_passes_no_stop_of_another_agent_on_old_room()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_return_to_the_preferred_account_passes_no_stop_on_old_room() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -117,7 +117,7 @@ async fn a_return_to_the_preferred_account_passes_no_stop_on_old_room() {
 /// room before another agent stopped there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_takes_no_other_account_on_room_from_before_a_stop() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -182,7 +182,7 @@ async fn a_recovery_takes_no_other_account_on_room_from_before_a_stop() {
 /// The agent itself has not stopped at the limit. Another one has, on the same account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_on_its_own_account_sees_the_stop_of_another_agent() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -205,7 +205,7 @@ async fn a_recovery_on_its_own_account_sees_the_stop_of_another_agent() {
 /// If the first account cannot show room, recovery can resume on the second account's own proof.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_moves_once_after_an_unreadable_answer_on_its_own_account() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }

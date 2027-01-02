@@ -242,7 +242,7 @@ async fn stopping_one_of_two_undated_workers_leaves_the_other_in_the_handoff() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -283,7 +283,7 @@ async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }

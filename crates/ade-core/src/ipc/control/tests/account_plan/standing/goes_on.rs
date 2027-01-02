@@ -688,7 +688,7 @@ async fn a_dated_stop_keeps_its_wait_when_restart_sees_room_asked_before_the_sto
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_passed_reset_needs_a_new_limits_answer_when_room_predates_the_stop() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -699,7 +699,7 @@ async fn a_passed_reset_needs_a_new_limits_answer_when_room_predates_the_stop() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn room_read_after_a_dated_reset_does_not_need_another_limits_answer() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -1136,7 +1136,7 @@ async fn a_crash_after_a_successful_turn_does_not_inherit_the_old_limit_date() {
 /// key serves nobody, and neither does none: the numbers of a moment ago start no one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_that_named_a_key_brings_no_agent_back_where_a_key_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for method in ["api_key", "silent"] {

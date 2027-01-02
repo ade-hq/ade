@@ -141,7 +141,7 @@ fn waiting_role(core: &Core, started: &Value) -> crate::store::Episode {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
@@ -231,7 +231,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_charge_wait_notice_names_its_only_agent_and_opens_that_tab() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     assert_charge_wait_notice(
@@ -245,7 +245,7 @@ async fn a_charge_wait_notice_names_its_only_agent_and_opens_that_tab() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_charge_wait_notice_counts_three_agents_and_opens_the_first() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     assert_charge_wait_notice(
@@ -306,7 +306,7 @@ async fn assert_charge_wait_notice(keys: &[&str], language: &str, title: &str, t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switching_off_the_waiting_recovery_prevents_its_charge_notice() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _, mut owner, pair) = claude_wait_scene().await;
@@ -349,7 +349,7 @@ async fn switching_off_the_waiting_recovery_prevents_its_charge_notice() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for remove in [false, true] {

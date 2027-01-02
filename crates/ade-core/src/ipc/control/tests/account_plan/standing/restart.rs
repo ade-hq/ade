@@ -413,7 +413,7 @@ async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone(
 /// night. Their word was for their own start, and nobody is there for this one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_named_by_a_person_that_can_charge_extra_is_not_restarted_without_them() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1069,7 +1069,7 @@ async fn stands_on_a_key(core: &Core, owner: &mut Client, pair: &Pair, role: &Ro
 /// settings. The reset lets nobody go on there: the next turn would cost money.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_no_agent_on_where_a_key_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     // An agent of its own for each: none stands on what was found for the one before.
@@ -1116,7 +1116,7 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays() {
 /// agent that is on it already, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_an_agent_on_where_a_token_is_stored() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) =
@@ -1472,7 +1472,7 @@ async fn held_after_its_reset(core: &Core, owner: &mut Client, pair: &Pair, rese
 /// room. Meanwhile the person has signed the account in with a key outside adehq.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for told in [Told::Key, Told::ProjectKey, Told::Nothing] {
@@ -1508,7 +1508,7 @@ async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
 /// too right before the restart (docs/contracts/accounts.md 4.1).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_on_a_plan_whose_numbers_a_session_told_asks_who_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for (method, obstacle) in [
@@ -1541,7 +1541,7 @@ async fn a_reset_on_a_plan_whose_numbers_a_session_told_asks_who_pays() {
 /// (docs/contracts/accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for in_settings in [true, false] {
@@ -1572,7 +1572,7 @@ async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
 /// (docs/contracts/accounts.md 1.5, rule 3), and a key that is named after it starts nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_asks_for_the_limits_first_and_not_only_where_a_key_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for method in ["claude.ai", "api_key"] {
@@ -1634,7 +1634,7 @@ async fn a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_k
 /// Room in the account's own answer, and a key pays: nothing starts, and the tab says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn room_sends_no_agent_on_where_a_key_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1777,7 +1777,7 @@ async fn refused_after_room(core: &Core, owner: &mut Client, pair: &Pair) -> Rol
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn room_is_gone_on_for_once_until_a_turn_ends_well() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1792,7 +1792,7 @@ async fn room_is_gone_on_for_once_until_a_turn_ends_well() {
 /// limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_used_up_window_and_later_room_give_one_go_more() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1809,7 +1809,7 @@ async fn a_used_up_window_and_later_room_give_one_go_more() {
 /// the core asks by itself, and the room it reads there gives the one go more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reset_of_a_window_used_up_after_a_refused_go_is_asked_about() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let often = looks_often("reading_min_interval_ms = 1\n");
@@ -1828,7 +1828,7 @@ async fn the_reset_of_a_window_used_up_after_a_refused_go_is_asked_about() {
 /// asked for again, and room in a later answer ends the limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_that_proves_nothing_is_asked_for_again() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let often = looks_often("reading_min_interval_ms = 1\n");
@@ -1851,7 +1851,7 @@ async fn an_answer_that_proves_nothing_is_asked_for_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_keeps_the_go_for_room_back_is_named() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;

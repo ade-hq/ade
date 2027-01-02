@@ -462,7 +462,7 @@ fn require_probe() -> bool {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }

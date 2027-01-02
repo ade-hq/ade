@@ -59,7 +59,7 @@ fn quota_read_routes() -> &'static [bool] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -564,7 +564,7 @@ async fn confirmed_start_at_full(still_full: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_discarded_answer_throttles_the_next_question_without_changing_the_reading() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = recovering();
@@ -1085,7 +1085,7 @@ async fn a_native_vendor_stop_keeps_its_time_after_the_generation_ends() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_started_before_a_vendor_stop_cannot_release_it() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -1164,7 +1164,7 @@ async fn a_question_started_before_a_vendor_stop_cannot_release_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_neighbours_repeat_cannot_discard_a_question_asked_after_the_stop() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;

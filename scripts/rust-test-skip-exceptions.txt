@@ -2,7 +2,7 @@
 
 # Both paths check the same episode through different fixtures.
 [crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/after_a_try.rs]
-reset_passes_and_a_try_fails	! never_asked ( )
+reset_passes_and_a_try_fails	! never_asked ( ) & & ! self . pair . first . home . join ( "remote-settings.json" ) . exists ( )
 
 # Deferred with own_stops.
 [crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset/asked.rs]

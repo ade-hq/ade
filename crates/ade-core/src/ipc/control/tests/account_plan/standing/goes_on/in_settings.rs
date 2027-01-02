@@ -6,7 +6,7 @@ use payer_files::{Names, assert_value_stays_in, is_only_brought_back, only_broug
 /// another payer into the settings. The line that sends it on is not written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_came_back_gets_no_line_where_the_settings_name_another_payer_by_then() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for names in Names::KINDS {
@@ -59,7 +59,7 @@ async fn an_agent_that_came_back_gets_no_line_where_the_settings_name_another_pa
 /// recovery is no person, so the agent is still one that was only brought back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_that_was_only_brought_back_stays_so_over_a_restart_of_adehq() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for marked in [true, false] {
