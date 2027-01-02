@@ -247,7 +247,8 @@ Task ADE-24, part B, 2026-12-25. This section binds 24-B; the code follows it af
 - A row with a `refusal` still shows its install state, so a build that an earlier core installed stays visible.
 - `no_adapter` goes: Strata and vLLM have their adapters, so core sends it for no row of section 3. The code stays in the schema for an engine added later (R2).
 - No row becomes `verified` in this part. `gpu_memory` keeps the readings.
-- `devices` is the platform's device list of 2.2 (26-B), in the order the platform reports it. Core reads it together with `gpu_memory` and the cards, when it connects and on `refresh`; a snapshot reads none, so a card added or removed shows after the next `refresh`. Where the platform reads no card, the list is empty and the page says so.
+- `devices` is the platform's device list of 2.2 (26-B), in the order the platform reports it. Core reads it together with `gpu_memory` and the cards, when it connects and on `refresh`; a snapshot reads none, so a card added or removed shows after the next `refresh`.
+- Until core has read the list once, the snapshot has no `devices`, and the page shows no device block, since it cannot tell yet. After the first reading the snapshot always carries `devices`, and `devices: []` means the platform read no card: the page says «Видеокарты не найдены» / "No GPUs found". An older core omits it as well.
 
 ### 11.2 The `engine` action
 
