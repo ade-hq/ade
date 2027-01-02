@@ -5598,6 +5598,7 @@ export const en = {
         notifications: "Notifications",
         access: "Access",
         folder: "Projects folder",
+        local_models: "Local models",
         developer: "Developer",
       },
       sectionText: {
@@ -5607,6 +5608,7 @@ export const en = {
         notifications: "Where agents' questions arrive",
         access: "A browser on your home network and your phone",
         folder: "Where projects and their worktrees live",
+        local_models: "Free card memory at the start of a model",
         developer: "Demo data, long names, terminal",
       },
       needsCore:
@@ -6210,6 +6212,14 @@ export const en = {
       intro: "Programs that run models on this computer.",
       devices: "GPUs",
       noDevices: "No GPUs found",
+      /** The memory kept free at the start, beside the cards (local-engines.md 11.6). */
+      keptFree: (withScreen: string, withoutScreen: string) =>
+        `Kept free at the start: ${withScreen} on a card with a screen, ${withoutScreen} on a card without one.`,
+      keptFreeChange: "Change",
+      keptFreeOnComputer: "You can change it on the computer, in Settings.",
+      /** A value of Settings, Local models, for a reader who cannot change it. */
+      keptFreeValue: (value: string) => `${value}. Change it on the computer.`,
+      keptFreeSave: "Save",
       device: (name: string, memory: string) => `${name} · ${memory}`,
       cards: (count: number, name: string) => `${count} × ${name}`,
       unified: "Memory shared with the system",
