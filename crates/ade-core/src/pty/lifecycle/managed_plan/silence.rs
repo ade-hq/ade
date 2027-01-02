@@ -370,7 +370,7 @@ pub(in crate::pty::lifecycle) fn end(
         ..MoveLetter::default()
     };
     store
-        .finish_gate_wait((&row.id, generation), |store| {
+        .finish_gate_wait(|store| {
             store.clear_move_block(&row.id, at)?;
             store.record_move_block_with_letter(&block, &role.id, at, &letter)
         })

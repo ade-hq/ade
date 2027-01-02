@@ -298,6 +298,7 @@ async fn recovery_records_the_move_when_its_key_is_missing() {
             .delete(&key, Interaction::NotAllowed)
             .unwrap()
     );
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
 
     drop((peer, owner));
     core.restart();
@@ -320,5 +321,67 @@ async fn recovery_records_the_move_when_its_key_is_missing() {
             .iter()
             .any(|entry| entry["kind"] == "attempt" && entry["account_id"] == pair.second.id)
     );
+    assert_no_launch(&core);
+}
+
+/// The same scene without the person's consent to copy the conversation to the other account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_from_a_missing_key_waits_for_the_consent_to_copy_the_conversation() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        true,
+    );
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    let key = mark_key_without_limit(&core, &pair.first);
+    assert!(
+        core.service()
+            .platform
+            .secrets
+            .delete(&key, Interaction::NotAllowed)
+            .unwrap()
+    );
+
+    drop((peer, owner));
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    let recovery = loop {
+        let response = owner
+            .req("role.list", json!({"project_id": pair.project}))
+            .await;
+        let role = &ok(&response)["roles"][0];
+        assert_no_launch(&core);
+        if role["recovery"]["waiting"] == "claude_copy_approval" {
+            break role["recovery"].clone();
+        }
+        assert!(
+            Instant::now() < until,
+            "recovery did not say that it waits for the consent: {role}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(recovery["state"], "waiting", "{recovery}");
+    assert_eq!(recovery["waiting_account_id"], pair.second.id, "{recovery}");
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
     assert_no_launch(&core);
 }

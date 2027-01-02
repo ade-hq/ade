@@ -2,6 +2,9 @@
 #[test]
 fn worktree_sandbox_refuses_on_other_platforms() {
     if ade_platform::host_os() == ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "this refusal case needs a host without the Linux worktree sandbox",
+        );
         return;
     }
     let root = tempfile::tempdir().unwrap();
@@ -375,6 +378,9 @@ mod linux {
     #[test]
     fn commit_reaches_host_ref_and_runs_global_hook_with_owner_identity() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -390,6 +396,9 @@ mod linux {
     #[test]
     fn sibling_checkout_index_loose_refs_and_shared_config_are_read_only() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -415,6 +424,9 @@ mod linux {
     #[test]
     fn new_loose_ref_can_shadow_a_packed_sibling_in_the_same_directory() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -441,6 +453,9 @@ mod linux {
     #[test]
     fn existing_packed_sibling_reflog_blocks_git_update_but_not_a_new_loose_file() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -467,6 +482,9 @@ mod linux {
     #[test]
     fn fetch_updates_tracking_and_fetch_head_rebase_and_push_update_both_refs() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -503,6 +521,9 @@ mod linux {
     #[test]
     fn private_home_and_tmp_refresh_between_generations() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -526,6 +547,9 @@ mod linux {
     #[test]
     fn atomic_metadata_replacement_merges_both_trust_entries_and_retains_conflicts() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -734,6 +758,9 @@ mod linux {
     #[test]
     fn claude_forwarder_and_scoped_cli() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         qualify(
@@ -745,6 +772,9 @@ mod linux {
     #[test]
     fn codex_shared_session_links_and_sqlite_keep_parent_read_only() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         qualify(
@@ -759,6 +789,9 @@ mod linux {
     #[test]
     fn qwen_runtime_and_client_home_are_both_writable() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         qualify(
@@ -770,6 +803,9 @@ mod linux {
     #[test]
     fn proxy_uses_runtime_bus_without_an_explicit_address() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         // Give a separate process a disposable session bus at the conventional
@@ -820,6 +856,9 @@ mod linux {
     #[test]
     fn antigravity_uses_filtered_secret_service() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         if std::env::var_os("ADE_FIXTURE_PRIVATE_BUS").is_none() {
@@ -852,6 +891,9 @@ mod linux {
     #[test]
     fn client_network_reaches_a_host_http_endpoint() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -882,6 +924,9 @@ mod linux {
     #[test]
     fn redirected_git_directory_and_detached_checkout_are_refused() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::new();
@@ -911,6 +956,9 @@ mod linux {
     #[test]
     fn claude_default_home_starts_behind_a_linked_home() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::build(Layout::Linked);
@@ -931,6 +979,9 @@ mod linux {
     #[test]
     fn codex_home_starts_behind_a_linked_home() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::build(Layout::Linked);
@@ -944,6 +995,9 @@ mod linux {
     #[test]
     fn linked_home_still_refuses_redirected_paths() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         const MOVED: Option<&str> = Some("A sandbox path was moved or redirected");

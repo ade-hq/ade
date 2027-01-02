@@ -36,6 +36,30 @@ const unknown = { reason: "vendor_limit_unknown" };
 const reached = { reason: "vendor_limit_reached" };
 const resets_at = "2030-01-02T03:04:00Z";
 
+test("a dispatch held after removal follows the project's move setting in both languages", () => {
+  const dispatch = {
+    state: "queued" as const,
+    error: refusal({ reason: "outside_plan" }),
+  };
+  inLanguage("ru");
+  expect(waitingLetter(dispatch, true)).toBe(
+    "Назначение ждёт свободного аккаунта из плана. adehq сам запустит агента, когда появится место.",
+  );
+  expect(waitingLetter(dispatch, false)).toBe(
+    "Назначение ждёт запуска агента или возвращения аккаунта в план.",
+  );
+  inLanguage("en");
+  expect(waitingLetter(dispatch, true)).toBe(
+    "Dispatch is waiting for an account in the plan with room. adehq will start the agent when there is room.",
+  );
+  expect(waitingLetter(dispatch, false)).toBe(
+    "Dispatch is waiting for someone to start the agent or return the account to the plan.",
+  );
+  expect(
+    waitingLetter({ ...dispatch, reason: "author_running" }, true),
+  ).toBeUndefined();
+});
+
 test("the letter says in Russian what it waits for and who ends it", () => {
   inLanguage("ru");
   expect(waits(unknown)).toBe(
@@ -175,4 +199,24 @@ test("a letter at the start bound or the project's threshold says so in English"
   expect(waits({ ...near, unaskable: true })).toBe(
     strings.waiting.letter.unaskable("Work"),
   );
+});
+
+test("a queued internal failure says adehq will try again in both languages", () => {
+  const dispatch = {
+    state: "queued" as const,
+    reason: "approval_pending" as const,
+    error: { ...refusal({ internal_failures: 1 }), code: "internal" as const },
+  };
+  inLanguage("ru");
+  expect(waitingLetter(dispatch)).toBe(
+    "Агента не удалось запустить из-за внутренней ошибки adehq. Попробуем ещё раз.",
+  );
+  inLanguage("en");
+  expect(waitingLetter(dispatch)).toBe(
+    "An internal error in adehq kept the agent from starting. We will try again.",
+  );
+  expect(waitingLetter({ ...dispatch, state: "refused" })).toBeUndefined();
+  expect(
+    waitingLetter({ ...dispatch, reason: "stopped_by_person" }),
+  ).toBeUndefined();
 });

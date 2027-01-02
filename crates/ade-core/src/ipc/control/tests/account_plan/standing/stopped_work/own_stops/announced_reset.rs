@@ -1654,7 +1654,7 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
 async fn an_askable_spare_does_not_inherit_the_left_accounts_announced_reset() {
     use crate::ipc::control::tests::account_plan::extra_usage::recorded_claude_reply;
 
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, pair, _worker, reset) =
@@ -2113,7 +2113,7 @@ fn tells(core: &Core, what: &str) {
 /// agent goes on there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut all, mut expected) = (Vec::new(), Vec::new());
@@ -2161,7 +2161,7 @@ async fn a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays() {
 /// own account keeps the day from running in which nothing is known. The next look asks again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_other_account_is_asked_again_and_never_ends_the_recovery() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;

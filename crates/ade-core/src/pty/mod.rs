@@ -537,16 +537,85 @@ impl Running {
             .map(|turn| turn.at)
     }
 
-    fn launch_evidence(&self, report: &ReportArgs, at: i64) {
-        if self
-            .launch
-            .lock()
-            .expect("PTY launch poisoned")
-            .as_mut()
-            .is_some_and(|launch| launch.observe(report, at))
-        {
+    fn launch_evidence(
+        &self,
+        service: &Service,
+        store: &mut Store,
+        report: &ReportArgs,
+        at: i64,
+    ) -> std::result::Result<(), StoreError> {
+        let managed = self.managed.lock().expect("managed transport poisoned");
+        let evidence = match managed.as_ref() {
+            Some(runtime) if report.event.as_deref() == Some("StopFailure") => {
+                runtime.initial_turn_failed()
+            }
+            Some(runtime) => runtime.initial_delivery(),
+            None => None,
+        };
+        let terminal = managed.is_none();
+        drop(managed);
+        let mut state = self.launch.lock().expect("PTY launch poisoned");
+        let Some(launch) = state.as_mut() else {
+            return Ok(());
+        };
+        let evidence = if terminal {
+            launch.dispatch_evidence(report)
+        } else {
+            evidence
+        };
+        let changed = if let Some(taken) = evidence {
+            launch.settle_dispatch(store, &report.terminal_id, taken, at)?
+        } else {
+            false
+        };
+        if launch.observe(report, at) {
             self.adapter_dirty.store(true, Ordering::Release);
         }
+        drop(state);
+        // Publishing mail reads the tab's launch again.
+        if changed {
+            crate::tasks::mail::flush(service, store);
+        }
+        Ok(())
+    }
+
+    fn settle_dispatch(
+        &self,
+        service: &Service,
+        store: &mut Store,
+        terminal: &str,
+        taken: bool,
+        at: i64,
+    ) -> std::result::Result<(), StoreError> {
+        let mut state = self.launch.lock().expect("PTY launch poisoned");
+        let Some(launch) = state.as_mut() else {
+            return Ok(());
+        };
+        let changed = launch.settle_dispatch(store, terminal, taken, at)?;
+        drop(state);
+        if changed {
+            crate::tasks::mail::flush(service, store);
+        }
+        Ok(())
+    }
+
+    /// The dispatch decision and OpenCode's acceptance time for the launch display.
+    fn first_message_delivery(&self) -> (Option<bool>, Option<i64>) {
+        if let Some(runtime) = self
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+        {
+            return (runtime.initial_delivery(), None);
+        }
+        let accepted = self
+            .opencode
+            .lock()
+            .expect("OpenCode monitor poisoned")
+            .as_ref()
+            .and_then(crate::agents::opencode::monitor::Monitor::took_first);
+        (accepted.map(|_| true), accepted)
     }
 }
 
@@ -1032,7 +1101,7 @@ impl Manager {
                 {
                     process.end_turn(at, binding);
                     if adapter.profile.current() {
-                        process.launch_evidence(report, at);
+                        process.launch_evidence(service, &mut store, report, at)?;
                         if binding.verification == AdapterVerification::Verified {
                             process.return_stop_report(report, adapter);
                         }
@@ -1542,6 +1611,21 @@ impl Manager {
         #[cfg(test)]
         tests_hook::passes("between the writes of a report", &report.terminal_id);
         if state != before {
+            let copy_proved = copied
+                && !state.ownership_delivery_unconfirmed()
+                && matches!(
+                    process
+                        .ownership_dialog
+                        .lock()
+                        .expect("ownership dialog poisoned")
+                        .delivery,
+                    claude_ownership::Delivery::Exact(_)
+                );
+            if copy_proved {
+                // A refused settlement must leave the previous binding available
+                // for the report retry. The exact transcript already proves delivery.
+                process.settle_dispatch(service, store, &report.terminal_id, true, at)?;
+            }
             store.save_claude(&report.terminal_id, &state)?;
             if before.key_sign_in_refusal.as_ref().map(|reason| reason.at)
                 != state.key_sign_in_refusal.as_ref().map(|reason| reason.at)
@@ -1553,8 +1637,7 @@ impl Manager {
                     .ownership_dialog
                     .lock()
                     .expect("ownership dialog poisoned");
-                if matches!(ownership.delivery, claude_ownership::Delivery::Exact(_))
-                    && !state.ownership_delivery_unconfirmed()
+                if copy_proved
                     && let Some(launch) =
                         process.launch.lock().expect("PTY launch poisoned").as_mut()
                 {
@@ -1605,10 +1688,21 @@ impl Manager {
         {
             *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
         }
+        // A cut-off Stop ends the turn but carries no proof of the brief.
+        if fresh
+            && !accepted
+            && verified
+            && state.profile.current()
+            && report.truncated
+            && report.event.as_deref() == Some("Stop")
+            && state.turn.reported_end() == Some(at)
+        {
+            process.launch_evidence(service, store, report, at)?;
+        }
         Ok(if accepted && verified && state.profile.current() {
             if fresh {
                 if !state.ownership_delivery_unconfirmed() && !process.ownership_waits() {
-                    process.launch_evidence(report, at);
+                    process.launch_evidence(service, store, report, at)?;
                 }
                 process.return_stop_report(report, &state);
             }
@@ -2880,9 +2974,11 @@ impl Manager {
         store: &Store,
         row: TerminalRecord,
     ) -> Result<Terminal> {
-        let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+        let generations = store
+            .generations(Some(&row.id))
+            .map_err(crate::store::dispatch_journal::at!())?;
         self.view(service, store, row, &generations)
-            .map_err(store_failure)
+            .map_err(crate::store::dispatch_journal::at!())
     }
 
     fn stopped_limit_view(
@@ -3272,7 +3368,7 @@ fn message_limit_question(
 fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {
     store
         .terminal(id)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .ok_or_else(|| not_found("terminal", id))
 }
 
@@ -3369,8 +3465,9 @@ fn invalid(pointer: &str) -> Failure {
     )
 }
 
-fn store_failure(_: StoreError) -> Failure {
-    internal()
+#[track_caller]
+fn store_failure(error: StoreError) -> Failure {
+    crate::store::dispatch_journal::internal(error)
 }
 
 pub(crate) fn wire_failure(failure: Failure) -> Error {
@@ -3388,10 +3485,7 @@ pub(crate) fn wire_failure(failure: Failure) -> Error {
 /// request or against a change of the world.
 #[cfg(test)]
 pub(crate) mod tests_hook {
-    use std::{
-        collections::BTreeMap,
-        sync::{Arc, Condvar, Mutex},
-    };
+    use std::sync::{Arc, Condvar, Mutex};
 
     use ade_platform::ProcessTree;
     use serde_json::Value;
@@ -3454,18 +3548,6 @@ pub(crate) mod tests_hook {
     static STEPS: Mutex<Vec<(&str, String, Arc<Gate>)>> = Mutex::new(Vec::new());
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
     static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
-    pub(crate) static SPENDING_BOOKING: Mutex<BTreeMap<String, Arc<Gate>>> =
-        Mutex::new(BTreeMap::new());
-
-    /// Holds one start, after its estimate finds room and before its booking starts.
-    pub(crate) fn park_spending_start_of(project: &str) -> Arc<Gate> {
-        let gate = Arc::new(Gate::default());
-        SPENDING_BOOKING
-            .lock()
-            .expect("spending gate poisoned")
-            .insert(project.to_owned(), gate.clone());
-        gate
-    }
 
     /// Gives the next spawned tab in this project a server before its start is recorded.
     pub(crate) fn give_server_before_record(project: &str, server: Lease) {

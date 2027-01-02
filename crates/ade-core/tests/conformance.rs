@@ -367,6 +367,7 @@ fn response(example: &Example) -> Value {
             round_trip::<Success<account_keys::KeyChecked>>(example)
         }
         "accounts.schema.json#/$defs/create_response"
+        | "accounts.schema.json#/$defs/spending_set_response"
         | "accounts.schema.json#/$defs/key_remove_response" => {
             round_trip::<Success<accounts::AccountResult>>(example)
         }

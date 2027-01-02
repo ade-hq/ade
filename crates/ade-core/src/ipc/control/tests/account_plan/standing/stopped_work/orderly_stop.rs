@@ -534,8 +534,17 @@ async fn way_back_ends_with_the_core(
     if approve_copy_to_first {
         approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.first]);
     }
-    let work = team.lead.gives(&started).await;
     let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
+    let mut listening = wait_for_dispatch(&team.core, &started, &away).await;
+    let work = team.lead.gives(&started).await;
+    read_dispatch(
+        &team.core,
+        &started,
+        &mut listening,
+        &work.task,
+        "Count the rows",
+    )
+    .await;
     let reset = reset_comes(&team.core, reset);
     reset_window(&team.core, &team.pair.first, reset).await;
     observe_clear(&team.core, &team.pair).await;
@@ -629,45 +638,145 @@ async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_not
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dispatch_assigns_work_before_the_moved_agent_reports_idle() {
-    dispatch_after_move(false, /* approve_copy_to_second */ true).await;
+async fn dispatch_starts_the_moved_agent_before_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Owner).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dispatch_starts_the_moved_agent_after_it_reports_idle() {
-    dispatch_after_move(true, /* approve_copy_to_second */ true).await;
+    dispatch_after_move(DispatchAfterMove::Rested).await;
 }
 
-async fn dispatch_after_move(rested: bool, approve_copy_to_second: bool) {
-    let mut team = Team::of("").await;
-    if approve_copy_to_second {
-        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
-    }
-    let (worker, launch, mut peer) =
-        move_at_gate(&team.core, &mut team.owner, &team.pair, far_reset()).await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leads_dispatch_starts_the_moved_agent_before_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Lead).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_wait_takes_the_dispatch_to_the_silently_moved_agent() {
+    dispatch_after_move(DispatchAfterMove::OpenWait).await;
+}
+
+enum DispatchAfterMove {
+    Owner,
+    Rested,
+    Lead,
+    OpenWait,
+}
+
+async fn wait_for_dispatch(core: &Core, worker: &Value, launch: &Launch) -> Client {
+    wait_for_dispatch_at(core, worker, launch, 2).await
+}
+
+async fn wait_for_dispatch_at(
+    core: &Core,
+    worker: &Value,
+    launch: &Launch,
+    generation: u64,
+) -> Client {
+    let (mut listening, _) = core.capability(launch).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
+    listening
+        .send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
+        .await;
+    let role = worker["role"]["id"].as_str().unwrap();
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let service = core.service();
+    wait("the moved worker's mail wait", || {
+        service
+            .mail
+            .waits
+            .takes_mail_now(role, terminal, generation)
+            .then_some(())
+    })
+    .await;
+    listening
+}
+
+async fn read_dispatch(
+    core: &Core,
+    worker: &Value,
+    listening: &mut Client,
+    task: &str,
+    title: &str,
+) {
+    read_dispatch_at(core, worker, listening, task, title, 2).await;
+}
+
+async fn read_dispatch_at(
+    core: &Core,
+    worker: &Value,
+    listening: &mut Client,
+    task: &str,
+    title: &str,
+    generation: u64,
+) {
+    let answer = listening.read().await;
+    let letters = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(letters.len(), 1, "{answer}");
+    assert_eq!(letters[0]["task_id"], task, "{answer}");
+    assert_eq!(letters[0]["notice"]["event"], "dispatched", "{answer}");
+    assert!(
+        letters[0]["text"].as_str().unwrap().contains(title),
+        "{answer}"
+    );
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let service = core.service();
+    wait("the end of the mail wait", || {
+        service
+            .mail
+            .waits
+            .calls(terminal, generation)
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+}
+
+async fn dispatch_after_move(scene: DispatchAfterMove) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, lead) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (worker, launch, mut peer) = move_at_gate(&core, &mut owner, &pair, far_reset()).await;
     let terminal = json!({"id": worker["terminal"]["id"], "generation": 2});
-    let state = adapter(&team.core, &terminal).expect("the moved adapter");
+    let state = adapter(&core, &terminal).expect("the moved adapter");
     assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
     assert_eq!(state["prompt_passed"], false, "{:?}", launch.args);
-    if rested {
-        idle(&team.core, &mut peer, &terminal, &launch).await;
+    if matches!(scene, DispatchAfterMove::Rested) {
+        idle(&core, &mut peer, &terminal, &launch).await;
     }
-
+    let mut listening = if matches!(scene, DispatchAfterMove::OpenWait) {
+        Some(wait_for_dispatch(&core, &worker, &launch).await)
+    } else {
+        None
+    };
+    let mut dispatcher = if matches!(scene, DispatchAfterMove::Lead) {
+        core.capability(&lead).await.0
+    } else {
+        owner
+    };
     let title = "Count the rows after the account move";
-    let task = team
-        .owner
+    let task = dispatcher
         .mutation(
             "task.create",
-            json!({"project_id": team.pair.project, "kind": "research", "title": title}),
+            json!({"project_id": pair.project, "kind": "research", "title": title}),
             Uuid::now_v7(),
         )
         .await;
-    let response = team
-        .owner
+    let task_id = ok(&task)["task"]["id"].as_str().unwrap();
+    let response = dispatcher
         .mutation(
             "task.dispatch",
             json!({
-                "task_id": ok(&task)["task"]["id"],
+                "task_id": task_id,
                 "to": {"kind": "role", "role_id": worker["role"]["id"]},
                 "purpose": "work",
             }),
@@ -675,20 +784,646 @@ async fn dispatch_after_move(rested: bool, approve_copy_to_second: bool) {
         )
         .await;
     let receipt = ok(&response);
-    if rested {
-        assert!(receipt["queued_dispatch"].is_object(), "{receipt}");
-        let started = last_launch(&team.core);
-        assert_eq!(started.session, launch.session);
-        assert!(
-            started.args.iter().any(|arg| arg.contains(title)),
-            "{:?}",
-            started.args
-        );
-    } else {
-        assert!(
-            receipt["assignment_id"].is_string(),
-            "dispatch before the moved client reports idle must assign immediately: {receipt}"
-        );
-        assert_no_launch(&team.core);
+    if let Some(wait) = &mut listening {
+        assert!(receipt["assignment_id"].is_string(), "{receipt}");
+        assert!(receipt["queued_dispatch"].is_null(), "{receipt}");
+        assert!(receipt["unread_dispatch"].is_null(), "{receipt}");
+        read_dispatch(&core, &worker, wait, task_id, title).await;
+        assert_no_launch(&core);
+        assert!(terminal_generation(&core, &terminal, 2).is_some());
+        return;
     }
+    assert!(receipt["queued_dispatch"].is_object(), "{receipt}");
+    let started = last_launch(&core);
+    assert_eq!(started.session, launch.session);
+    assert!(
+        started.args.iter().any(|arg| arg.contains(title)),
+        "{:?}",
+        started.args
+    );
+    wait("the brief's generation", || {
+        terminal_generation(&core, &terminal, 3)
+    })
+    .await;
+    let assignments =
+        "SELECT count(*) FROM task_assignments WHERE task_id = ?1 AND purpose = 'work'";
+    let given: i64 = core
+        .db()
+        .query_row(assignments, [task_id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(given, 1);
+    let role = worker["role"]["id"].as_str().unwrap();
+    let notices = "SELECT count(*) FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+                   AND json_extract(notice, '$.event') = 'dispatched'";
+    let letters: i64 = core
+        .db()
+        .query_row(notices, [task_id, role], |row| row.get(0))
+        .unwrap();
+    assert_eq!(letters, 0, "a dispatch letter accompanied the brief");
+    assert_no_launch(&core);
+}
+
+/// ADE-1250. The core makes the first move and the fixture reports only SessionStart on
+/// the second account. Keep periodic checks out of the interval between the plan edit
+/// and dispatch, then run the real gate for this tab.
+struct Removal {
+    core: Core,
+    owner: Client,
+    pair: Pair,
+    worker: Value,
+    terminal: Value,
+    launch: Launch,
+    peer: Client,
+}
+
+struct RemovalCheck(Arc<Gate>);
+
+impl Drop for RemovalCheck {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+impl Removal {
+    async fn moved(with_lead: bool) -> (Self, Option<(Value, Client)>) {
+        let core = looks_often("recovery_retry_ms = 100\n");
+        Self::moved_in(core, with_lead).await
+    }
+
+    async fn moved_in(core: Core, with_lead: bool) -> (Self, Option<(Value, Client)>) {
+        let service = core.service();
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        // The lead starts before the first account fills. Only the worker loses its account.
+        let lead = if with_lead {
+            let (seat, launch) = core
+                .launch(&mut owner, &pair.project, &pair.first.id, "lead", "lead")
+                .await;
+            Some((seat["role"]["id"].clone(), core.capability(&launch).await.0))
+        } else {
+            None
+        };
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
+        pack_git(&core, true);
+        let (worker, launch, peer) = move_at_gate(&core, &mut owner, &pair, far_reset()).await;
+        let terminal = json!({"id":worker["terminal"]["id"], "generation":2});
+        let scene = Self {
+            core,
+            owner,
+            pair,
+            worker,
+            terminal,
+            launch,
+            peer,
+        };
+        scene.assert_silent();
+        (scene, lead)
+    }
+
+    fn id(&self) -> &str {
+        self.terminal["id"].as_str().unwrap()
+    }
+
+    fn assert_silent(&self) {
+        let state = adapter(&self.core, &self.terminal).unwrap();
+        assert_eq!(state["binding"]["state"], "waiting_input", "{state}");
+        assert_eq!(
+            state["binding"]["session"]["verification"], "verified",
+            "{state}"
+        );
+        assert_eq!(state["prompt_passed"], false, "{state}");
+        assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
+        let db = store(&self.core);
+        assert!(
+            !self
+                .core
+                .service()
+                .pty
+                .claude_account_idle(&db.lock().unwrap(), &self.pair.second.id)
+                .unwrap()
+        );
+        assert_no_launch(&self.core);
+    }
+
+    fn remove(&self, moves: bool) {
+        plan(
+            &self.core,
+            &self.pair.project,
+            &[(&self.pair.first, None)],
+            &[],
+            moves,
+        );
+    }
+
+    /// A third account has no earlier departure or reset holding it back.
+    async fn other(&mut self, used: u8) -> Account {
+        let other = Account::register(
+            &self.core,
+            &mut self.owner,
+            "other",
+            AccountClient::ClaudeCode,
+            false,
+        )
+        .await;
+        other.reading(&self.core, used, far_reset());
+        plan(&self.core, &self.pair.project, &[(&other, None)], &[], true);
+        approve_claude_copy(&self.core, &self.pair.project, &[&other]);
+        other
+    }
+
+    fn check(&self) {
+        let service = self.core.service();
+        service
+            .pty
+            .test_enforce_gate_scope(&service, GateScope::Terminal(self.id().into()));
+    }
+
+    fn pending(&self) {
+        self.check();
+        assert!(terminal_generation(&self.core, &self.terminal, 2).is_some());
+        assert!(crate::pty::tests_hook::gate_pending(
+            &self.core.service().pty,
+            self.id(),
+            2
+        ));
+        assert!(self.core.machine.identity_of(self.launch.pid).is_some());
+        let state = adapter(&self.core, &self.terminal).unwrap();
+        assert!(state["binding"]["gate_stop"].is_null(), "{state}");
+        assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
+        assert_eq!(move_states(&self.core, &self.terminal), ["done"]);
+        assert_no_launch(&self.core);
+    }
+
+    fn stopped(&self) {
+        self.check();
+        self.assert_stopped();
+    }
+
+    fn assert_stopped(&self) {
+        assert!(
+            ended_at(&self.core, &self.terminal).is_some(),
+            "removal must stop the silent generation: {}",
+            adapter(&self.core, &self.terminal).unwrap()
+        );
+        let state = adapter(&self.core, &self.terminal).unwrap();
+        assert_eq!(state["removed_from_plan"], true, "{state}");
+        assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
+        assert!(state["binding"]["gate_stop"].is_null(), "{state}");
+    }
+
+    async fn dispatch(&mut self, lead: Option<&mut Client>) -> Value {
+        let dispatcher = lead.unwrap_or(&mut self.owner);
+        let created = dispatcher
+            .mutation(
+                "task.create",
+                json!({
+                    "project_id":self.pair.project,"kind":"research","title":"Count the rows"
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let task = &ok(&created)["task"]["id"];
+        let op = Uuid::now_v7();
+        let response = dispatcher
+            .mutation(
+                "task.dispatch",
+                json!({
+                    "task_id":task,"purpose":"work","note":REMOVAL_BRIEF,
+                    "to":{"kind":"role","role_id":self.worker["role"]["id"]}
+                }),
+                op,
+            )
+            .await;
+        let receipt = ok(&response);
+        let queued = &receipt["queued_dispatch"];
+        assert!(
+            queued.is_object(),
+            "removal must queue the request: {receipt}"
+        );
+        assert_eq!(queued["op_id"], op.to_string(), "{receipt}");
+        assert_eq!(queued["state"], "queued", "{receipt}");
+        assert_eq!(queued["reason"], "author_running", "{receipt}");
+        assert!(receipt["assignment_id"].is_null(), "{receipt}");
+        assert!(receipt["unread_dispatch"].is_null(), "{receipt}");
+        self.no_letter(task);
+        queued.clone()
+    }
+
+    fn no_letter(&self, task: &Value) {
+        let letters: i64 = self
+            .core
+            .db()
+            .query_row(
+                "SELECT count(*) FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+             AND json_extract(notice, '$.event') = 'dispatched'",
+                params![task.as_str(), self.worker["role"]["id"].as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            letters, 0,
+            "a dispatch letter accompanied the queued request"
+        );
+    }
+
+    async fn entry(&mut self, queued: &Value, state: &str) {
+        self.assignment(queued, state).await;
+        self.no_letter(&queued["task_id"]);
+    }
+
+    async fn assignment(&mut self, queued: &Value, state: &str) {
+        let task = &queued["task_id"];
+        let detail = self
+            .owner
+            .req("task.get", json!({"task":{"task_id":task}}))
+            .await;
+        let record = &ok(&detail)["task"];
+        let entry = &record["queued_dispatches"][0];
+        assert_eq!(entry["op_id"], queued["op_id"], "{detail}");
+        assert_eq!(entry["dispatcher"], queued["dispatcher"], "{detail}");
+        assert_eq!(entry["state"], state, "{detail}");
+        let work: Vec<_> = record["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| one["purpose"] == "work")
+            .collect();
+        if state == "queued" {
+            assert!(work.is_empty(), "{detail}");
+            assert!(entry["assignment_id"].is_null(), "{detail}");
+        } else {
+            assert_eq!(work.len(), 1, "{detail}");
+            assert_eq!(work[0]["id"], entry["assignment_id"], "{detail}");
+        }
+    }
+
+    /// Count every stop notice for this task, including one addressed to the wrong role.
+    fn notices(&self, queued: &Value) -> Vec<(String, Value)> {
+        let db = self.core.db();
+        let mut rows = db
+            .prepare(
+                "SELECT to_role_id, notice FROM messages WHERE task_id = ?1
+             AND json_extract(notice, '$.event') = 'worker_stopped'",
+            )
+            .unwrap();
+        rows.query_map([queued["task_id"].as_str()], |row| {
+            let notice: String = row.get(1)?;
+            Ok((row.get(0)?, serde_json::from_str(&notice).unwrap()))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    async fn held(&mut self, queued: &Value) {
+        // The queue looks twice a second. Check the same operation across several passes.
+        for _ in 0..3 {
+            self.check();
+            self.entry(queued, "queued").await;
+            assert_no_launch(&self.core);
+            tokio::time::sleep(Duration::from_millis(550)).await;
+        }
+        self.entry(queued, "queued").await;
+        assert_no_launch(&self.core);
+    }
+
+    fn move_until_check(
+        &self,
+        target: &Account,
+    ) -> (RemovalCheck, tokio::task::JoinHandle<()>, Launch) {
+        let service = self.core.service();
+        let check = RemovalCheck(service.pty.park_check_of(self.id()));
+        let scope = GateScope::Terminal(self.id().into());
+        let moving = tokio::task::spawn_blocking(move || {
+            service.pty.test_enforce_gate_scope(&service, scope)
+        });
+        assert!(
+            check.0.parks_within(BOUND),
+            "the removal move did not reach verification"
+        );
+        let launch = last_launch(&self.core);
+        assert_resume(&launch, target, &self.launch);
+        assert_eq!(brief_count(&launch), 0);
+        (check, moving, launch)
+    }
+
+    async fn delivered(&mut self, queued: &Value, target: &Account, first: u64) {
+        let mut briefs = 0;
+        let mut peers = Vec::new();
+        // A move can resume in silence first. Its successor must verify before the queue
+        // can use it. A stopped worker can instead start directly with the brief.
+        for generation in first..=4 {
+            let launch = last_launch(&self.core);
+            assert_resume(&launch, target, &self.launch);
+            let terminal = json!({"id":self.id(),"generation":generation});
+            let peer = verified_claude(&self.core, &terminal, &launch, true).await;
+            peers.push(peer);
+            briefs += brief_count(&launch);
+            if briefs > 0 {
+                break;
+            }
+        }
+        assert_eq!(briefs, 1);
+        self.entry(queued, "admitted").await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        self.entry(queued, "admitted").await;
+        assert_no_launch(&self.core);
+    }
+}
+
+const REMOVAL_BRIEF: &str = "Count the rows after removal from the plan";
+
+fn brief_count(launch: &Launch) -> usize {
+    launch
+        .args
+        .iter()
+        .map(|arg| arg.matches(REMOVAL_BRIEF).count())
+        .sum()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_silent_resume_moves_the_queued_task_once() {
+    let (mut scene, _) = Removal::moved(false).await;
+    let other = scene.other(20).await;
+    let queued = scene.dispatch(None).await;
+    assert_eq!(queued["dispatcher"]["kind"], "owner", "{queued}");
+    let (check, moving, launch) = scene.move_until_check(&other);
+    let terminal = json!({"id":scene.id(),"generation":3});
+    let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    scene.entry(&queued, "queued").await;
+    drop(check);
+    moving.await.unwrap();
+    scene.assert_stopped();
+    scene.delivered(&queued, &other, 4).await;
+    assert_eq!(move_states(&scene.core, &scene.terminal), ["done", "done"]);
+    assert!(scene.notices(&queued).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_verified_agent_waiting_after_removal_gets_the_queued_brief_once() {
+    let (mut scene, _) = Removal::moved(false).await;
+    let other = scene.other(20).await;
+    let queued = scene.dispatch(None).await;
+
+    // Keep the move open until the successor has verified and is listening for mail.
+    let (check, moving, launch) = scene.move_until_check(&other);
+    let terminal = json!({"id":scene.id(),"generation":3});
+    let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    let mut listening = wait_for_dispatch_at(&scene.core, &scene.worker, &launch, 3).await;
+    scene.entry(&queued, "queued").await;
+    drop(check);
+    moving.await.unwrap();
+
+    let task = queued["task_id"].as_str().unwrap();
+    read_dispatch_at(
+        &scene.core,
+        &scene.worker,
+        &mut listening,
+        task,
+        REMOVAL_BRIEF,
+        3,
+    )
+    .await;
+    scene.assignment(&queued, "admitted").await;
+    assert_eq!(move_states(&scene.core, &scene.terminal), ["done", "done"]);
+    assert!(scene.notices(&queued).is_empty());
+    assert!(terminal_generation(&scene.core, &terminal, 3).is_some());
+    let letters: i64 = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+         AND json_extract(notice, '$.event') = 'dispatched'",
+            params![task, scene.worker["role"]["id"].as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(letters, 1);
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_move_that_never_verifies_leaves_one_brief_for_the_stopped_agent() {
+    let core = looks_often("recovery_retry_ms = 100\nmove_confirm_ms = 5000\n");
+    let (mut scene, _) = Removal::moved_in(core, false).await;
+    let other = scene.other(20).await;
+    let queued = scene.dispatch(None).await;
+    // The gate waits for the silent successor to time out before the queue can start it.
+    scene.stopped();
+    let silent = last_launch(&scene.core);
+    assert_resume(&silent, &other, &scene.launch);
+    assert_eq!(brief_count(&silent), 0);
+    let third = json!({"id":scene.id(),"generation":3});
+    assert!(ended_at(&scene.core, &third).is_some());
+    let state = adapter(&scene.core, &third).unwrap();
+    assert!(state["confirmation"]["Ended"].is_object(), "{state}");
+    assert_eq!(
+        move_states(&scene.core, &scene.terminal),
+        ["done", "failed"]
+    );
+
+    let launch = last_launch(&scene.core);
+    assert_resume(&launch, &other, &scene.launch);
+    assert_eq!(brief_count(&launch), 1);
+    let fourth = json!({"id":scene.id(),"generation":4});
+    let _peer = verified_claude(&scene.core, &fourth, &launch, true).await;
+    scene.assignment(&queued, "admitted").await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    scene.assignment(&queued, "admitted").await;
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_silent_resume_stops_once_and_keeps_the_leads_task_queued() {
+    lead_dispatch_during_removal(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_silent_resume_keeps_the_leads_task_queued_when_moves_are_disabled() {
+    lead_dispatch_during_removal(false).await;
+}
+
+async fn lead_dispatch_during_removal(moves: bool) {
+    let (mut scene, lead) = Removal::moved(true).await;
+    let (lead_id, mut lead) = lead.unwrap();
+    if !moves {
+        scene.pair.first.reading(&scene.core, 20, far_reset());
+    }
+    scene.remove(moves);
+    let queued = scene.dispatch(Some(&mut lead)).await;
+    assert_eq!(queued["dispatcher"]["role_id"], lead_id, "{queued}");
+    scene.stopped();
+    scene.held(&queued).await;
+    let notices = scene.notices(&queued);
+    assert_eq!(notices.len(), 1, "moves={moves}: {notices:?}");
+    let (to, notice) = &notices[0];
+    assert_eq!(to, lead_id.as_str().unwrap());
+    assert_eq!(notice["queued_dispatch_id"], queued["op_id"], "{notice}");
+    assert_eq!(notice["result"], "account_removed", "{notice}");
+    assert!(notice["assignment_id"].is_null(), "{notice}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_silent_resume_stops_without_a_dispatch() {
+    let (scene, _) = Removal::moved(false).await;
+    scene.remove(true);
+    scene.stopped();
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dispatch_queued_during_removal_goes_out_once_when_the_plan_has_room() {
+    let (mut scene, _) = Removal::moved(false).await;
+    let other = scene.other(100).await;
+    let queued = scene.dispatch(None).await;
+    assert_eq!(queued["dispatcher"]["kind"], "owner", "{queued}");
+    scene.stopped();
+    scene.held(&queued).await;
+    other.reading(&scene.core, 20, far_reset());
+    scene.delivered(&queued, &other, 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removal_waits_for_a_draft_on_the_silent_resume() {
+    let (scene, _) = Removal::moved(false).await;
+    scene.core.service().pty.test_type(scene.id(), b"draft");
+    scene.remove(true);
+    scene.pending();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removal_waits_for_the_silent_resumes_open_mail_wait() {
+    let (scene, _) = Removal::moved(false).await;
+    let _wait = wait_for_dispatch(&scene.core, &scene.worker, &scene.launch).await;
+    scene.remove(true);
+    scene.pending();
+    assert!(scene.core.service().mail.waits.takes_mail_now(
+        scene.worker["role"]["id"].as_str().unwrap(),
+        scene.id(),
+        2
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removal_waits_for_the_resumed_agents_turn() {
+    let (mut scene, _) = Removal::moved(false).await;
+    let turn = json!({"hook_event_name":"UserPromptSubmit","session_id":scene.launch.session,
+        "prompt":"Count the rows"});
+    hook(&mut scene.peer, &scene.terminal, "UserPromptSubmit", turn).await;
+    wait("the first turn", || {
+        (adapter(&scene.core, &scene.terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+    scene.remove(true);
+    scene.pending();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_alone_waits_for_idle_after_the_silent_move() {
+    let (scene, _) = Removal::moved(false).await;
+    let changed = scene
+        .core
+        .db()
+        .execute(
+            "UPDATE accounts SET limit_ceiling_percent = 10 WHERE id = ?1",
+            [&scene.pair.second.id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    scene.pending();
+    scene.assert_silent();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removal_waits_for_idle_after_a_persons_bare_resume() {
+    let core = looks_often("");
+    let service = core.service();
+    service.pty.test_park_periodic_gate_checks();
+    service.pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (worker, first) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.second.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let mut peer = verified_claude(&core, &worker["terminal"], &first, false).await;
+    idle(&core, &mut peer, &worker["terminal"], &first).await;
+    let response = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":worker["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"resume","account_id":pair.second.id,"expect_account_id":pair.second.id
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let terminal = ok(&response)["terminal"].clone();
+    let launch = last_launch(&core);
+    assert_resume(&launch, &pair.second, &first);
+    let peer = verified_claude(&core, &terminal, &launch, true).await;
+    let scene = Removal {
+        core,
+        owner,
+        pair,
+        worker,
+        terminal,
+        launch,
+        peer,
+    };
+    scene.assert_silent();
+    assert!(move_states(&scene.core, &scene.terminal).is_empty());
+    scene.remove(true);
+    scene.check();
+    assert!(crate::pty::tests_hook::gate_pending(
+        &service.pty,
+        scene.id(),
+        2
+    ));
+    assert!(terminal_generation(&scene.core, &scene.terminal, 2).is_some());
+    assert_no_launch(&scene.core);
+    drop(service);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removal_rechecks_input_before_reserving_the_stop() {
+    let (scene, _) = Removal::moved(false).await;
+    scene.remove(true);
+    let gate = crate::pty::tests_hook::park_at("before gate input fence", scene.id());
+    let service = scene.core.service();
+    let scope = GateScope::Terminal(scene.id().into());
+    let check =
+        tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope));
+    let parked = gate.parks_within(BOUND);
+    if parked {
+        scene
+            .core
+            .service()
+            .pty
+            .test_type(scene.id(), b"keep this\r");
+    }
+    gate.open();
+    check.await.unwrap();
+    assert!(parked, "the gate never reached the input fence");
+    let typed = scene
+        .core
+        .service()
+        .pty
+        .typed(scene.id(), 2)
+        .expect("the worker survived");
+    assert!(typed.entered.is_some(), "the key was lost");
+    assert!(crate::pty::tests_hook::gate_pending(
+        &scene.core.service().pty,
+        scene.id(),
+        2
+    ));
+    assert!(terminal_generation(&scene.core, &scene.terminal, 2).is_some());
+    assert_no_launch(&scene.core);
 }

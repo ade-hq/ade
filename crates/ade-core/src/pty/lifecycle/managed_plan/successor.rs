@@ -25,7 +25,7 @@ impl Pairs {
         let level = match role.effort.as_deref().and_then(Effort::level) {
             None => store
                 .claude_generation(&row.id, row.generation)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .and_then(|adapter| adapter.binding.effort.as_deref().and_then(Effort::level)),
             named => named,
         };
@@ -93,7 +93,7 @@ fn before(store: &Store, role: &AdapterRole, row: &TerminalRecord) -> Result<Opt
     for generation in (1..=row.generation).rev() {
         let made = store
             .pick_decision_of(&row.id, generation)
-            .map_err(store_failure)?;
+            .map_err(crate::store::dispatch_journal::at!())?;
         if let Some(made) = made
             && let DecisionResult::Selected { selection } = &made.result
             && selection.tuple.client == role.client
@@ -104,7 +104,7 @@ fn before(store: &Store, role: &AdapterRole, row: &TerminalRecord) -> Result<Opt
         }
         let began = store
             .claude_generation(&row.id, generation)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .is_some_and(|adapter| adapter.binding.session_mode == AdapterSessionMode::New);
         if began {
             break;
@@ -121,6 +121,21 @@ fn by_table(role: &AdapterRole, kind: Kind, client: Option<AccountClient>) -> Re
     }
 }
 
+/// The same request among the accounts of one client. A role without a pair of its own asks the
+/// kind's table within that client.
+pub(in crate::pty::lifecycle) fn within_client(
+    mut request: Request,
+    role: &AdapterRole,
+    kind: Kind,
+    client: AccountClient,
+) -> Request {
+    match &mut request.intent {
+        Intent::Successor(successor) => successor.client = Some(client),
+        intent => *intent = by_table(role, kind, Some(client)).intent,
+    }
+    request
+}
+
 /// The client that a person chose for the role, whatever client it runs on now (pick.md, "The
 /// client a person chose").
 pub(in crate::pty::lifecycle) fn chosen_client(
@@ -128,7 +143,9 @@ pub(in crate::pty::lifecycle) fn chosen_client(
     role: &AdapterRole,
 ) -> Result<Option<AccountClient>> {
     match &role.terminal_id {
-        Some(terminal) => store.chosen_client(terminal).map_err(store_failure),
+        Some(terminal) => store
+            .chosen_client(terminal)
+            .map_err(crate::store::dispatch_journal::at!()),
         None => Ok(None),
     }
 }

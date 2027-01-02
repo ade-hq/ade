@@ -1,6 +1,12 @@
-import { expect, test } from "vitest";
-import type { Local_models_engine as EngineRow } from "../ipc/wire.generated";
+import { flush } from "solid-js";
+import { afterEach, expect, test } from "vitest";
+import type {
+  Local_models_device as Device,
+  Local_models_engine as EngineRow,
+} from "../ipc/wire.generated";
+import { language, setLanguage } from "../strings";
 import {
+  deviceText,
   engineOffer,
   placementsDiffer,
   servingRows,
@@ -156,4 +162,47 @@ test("requested and effective placements differ only when their devices or ranks
     placementsDiffer({ requested: two, effective: null, refusal: null }),
   ).toBe(false);
   expect(placementsDiffer(undefined)).toBe(false);
+});
+
+/** Solid applies a language write at its next flush. */
+function useEnglish() {
+  setLanguage("en");
+  flush();
+}
+
+const before = language();
+afterEach(() => {
+  setLanguage(before);
+  flush();
+});
+
+function device(overrides: Partial<Device>): Device {
+  return {
+    id: "pci:0000:03:00.0",
+    backends: ["hip"],
+    name: "AMD Radeon RX 7900 XTX",
+    total_bytes: 24 * 1024 ** 3,
+    available_bytes: 20 * 1024 ** 3,
+    unified: false,
+    ...overrides,
+  };
+}
+
+test("a card with a total reading shows its name and its memory", () => {
+  useEnglish();
+  expect(deviceText([device({})])).toBe("AMD Radeon RX 7900 XTX · 24\u00a0GB");
+});
+
+test("a card without a total reading shows its name alone", () => {
+  useEnglish();
+  expect(deviceText([device({ total_bytes: 0, available_bytes: null })])).toBe(
+    "AMD Radeon RX 7900 XTX",
+  );
+});
+
+test("identical cards are counted once with their shared memory", () => {
+  useEnglish();
+  expect(deviceText([device({}), device({ id: "pci:0000:04:00.0" })])).toBe(
+    "2 × AMD Radeon RX 7900 XTX · 24\u00a0GB",
+  );
 });

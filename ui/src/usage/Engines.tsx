@@ -19,6 +19,8 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import {
+  countedName,
+  deviceText,
   engineOffer,
   firstInstall,
   installRunning,
@@ -109,11 +111,6 @@ function grouped<T>(items: readonly T[], key: (item: T) => string) {
     else groups.set(key(item), [item]);
   }
   return [...groups.values()];
-}
-
-/** Identical cards are counted: «2 × AMD Radeon RX 7900 XTX» (ADE-24). */
-function countedName(name: string, count: number) {
-  return count > 1 ? text.cards(count, name) : name;
 }
 
 function placementText(placement: Placement, devices: readonly Device[]) {
@@ -597,12 +594,7 @@ export function Engines(props: {
                 >
                   {(group) => (
                     <li data-device={group.map(({ id }) => id).join(" ")}>
-                      <span>
-                        {text.device(
-                          countedName(group[0].name, group.length),
-                          formatVramSize(group[0].total_bytes, language()),
-                        )}
-                      </span>
+                      <span>{deviceText(group)}</span>
                       <Show when={group[0].unified}>
                         <span class="muted">{text.unified}</span>
                       </Show>

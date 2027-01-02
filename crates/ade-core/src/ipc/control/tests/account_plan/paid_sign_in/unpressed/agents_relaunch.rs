@@ -158,6 +158,9 @@ async fn a_start_of_an_agent_at_a_used_up_limit_leaves_the_worker_as_it_is() {
 async fn a_start_of_an_agent_at_an_unknown_limit_leaves_the_worker_as_it_is() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Nobody can ask the account there, and such an unknown limit holds no start of an agent.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for asks in ASKS {
@@ -171,6 +174,9 @@ async fn a_start_of_an_agent_at_an_unknown_limit_leaves_the_worker_as_it_is() {
 async fn a_promotion_that_learns_of_the_used_up_limit_leaves_the_worker_as_it_is() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Nobody asks for the limits there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     a_refused_start_leaves_the_worker_as_it_is(Asks::Promotion, Limit::UsedUpSince).await;
@@ -181,6 +187,9 @@ async fn a_promotion_that_learns_of_the_used_up_limit_leaves_the_worker_as_it_is
 async fn a_relaunch_that_learns_of_the_used_up_limit_leaves_the_worker_as_it_is() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Nobody asks for the limits there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     a_refused_start_leaves_the_worker_as_it_is(Asks::Relaunch, Limit::UsedUpSince).await;
@@ -198,6 +207,9 @@ async fn without_a_plan_a_used_up_limit_holds_a_start_of_an_agent_too() {
 async fn without_a_plan_a_relaunch_that_learns_of_the_used_up_limit_leaves_the_worker_too() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Nobody asks for the limits there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for asks in ASKS {

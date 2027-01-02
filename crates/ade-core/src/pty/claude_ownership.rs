@@ -31,7 +31,10 @@ pub(super) struct Ownership {
     checking_copy: bool,
     owner_check: OwnerCheck,
     pub(super) delivery: Delivery,
-    pub(super) recovery: bool,
+    /// adehq took the conversation to this account with nobody's press: a recovery, or a start
+    /// of the queue on another account of the plan. The account is the one of the generation,
+    /// and the project's yes to the copy is required.
+    pub(super) unattended: bool,
     pub(super) owner_selected_account: bool,
 }
 
@@ -44,10 +47,10 @@ pub(super) enum Delivery {
 }
 
 impl Ownership {
-    pub(super) fn for_launch(prompt: Option<String>, recovery: bool) -> Self {
+    pub(super) fn for_launch(prompt: Option<String>, unattended: bool) -> Self {
         Self {
             delivery: prompt.map_or(Delivery::None, Delivery::Exact),
-            recovery,
+            unattended,
             ..Self::default()
         }
     }

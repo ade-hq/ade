@@ -391,6 +391,10 @@ async fn the_plan_is_over(hears: Hears) {
 async fn a_letter_waits_once_the_limits_say_that_nobody_is_signed_in() {
     if has_a_probe() {
         the_plan_is_over(Hears::Limits).await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 

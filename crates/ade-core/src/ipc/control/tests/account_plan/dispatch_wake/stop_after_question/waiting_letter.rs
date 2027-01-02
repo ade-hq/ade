@@ -589,6 +589,9 @@ async fn a_limit_held_letter_waits_through_a_manual_rollback_and_goes_in_once() 
     use super::super::super::standing::with_pair;
 
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(

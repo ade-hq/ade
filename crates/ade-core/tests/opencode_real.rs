@@ -1672,6 +1672,9 @@ fn add(left: Tokens, right: Tokens) -> Tokens {
 fn the_core_takes_every_request_of_these_cases_and_shows_a_tabs_screen() {
     // The others run on Linux only.
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "ADE-786: the real OpenCode preflight fixture is qualified only on Linux",
+        );
         return;
     }
     let scratch = tempfile::tempdir().unwrap();

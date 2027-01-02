@@ -156,13 +156,18 @@ impl Asked {
 
     /// By the core itself.
     pub fn core(store: &Store, role: &AdapterRole) -> Result<Self> {
-        let mut tasks = store.task_open_for_role(&role.id).map_err(store_failure)?;
+        let mut tasks = store
+            .task_open_for_role(&role.id)
+            .map_err(crate::store::dispatch_journal::at!())?;
         Ok(Self {
             op: None,
             actor: TaskActor::Core,
             unattended: true,
             role: role.id.clone(),
-            registered: store.role(&role.id).map_err(store_failure)?.is_some(),
+            registered: store
+                .role(&role.id)
+                .map_err(crate::store::dispatch_journal::at!())?
+                .is_some(),
             worktree: role.worktree_id.clone(),
             // With several it is not known which of them this is for.
             task: tasks.pop().filter(|_| tasks.is_empty()),

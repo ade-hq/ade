@@ -194,6 +194,101 @@ for (const scene of [
       .click();
     await verify("replace");
   });
+
+  test(`both key forms open in view and inside their card at 390 in ${scene.language}`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(
+      (language) => localStorage.setItem("ade.ui.language.v1", language),
+      scene.language,
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [
+        {
+          ...fixture,
+          label,
+          key: {
+            state: "stored",
+            added_at: fixture.created_at,
+            checked_at: fixture.updated_at,
+          },
+        },
+      ],
+    });
+    await page.goto("/?section=settings&settings=accounts");
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const client = page.locator('[data-client="codex"]');
+    const field = page
+      .getByLabel(scene.key, { exact: true })
+      .and(page.locator('input[type="password"]'));
+    const form = page.locator("form").filter({ has: field });
+    const cancel = form.getByRole("button", {
+      name: scene.cancel,
+      exact: true,
+    });
+    // Nothing here scrolls after the press: the form has to come by itself.
+    const verify = async (action: "add" | "replace") => {
+      await expect(cancel).toBeInViewport({ ratio: 1 });
+      await shot(page, {
+        path: testInfo.outputPath(
+          `key-form-opened-${action}.${scene.language}.390.png`,
+        ),
+        animations: "disabled",
+      });
+      await expect(
+        form.getByText(scene.notice, { exact: true }),
+      ).toBeInViewport({ ratio: 1 });
+      await expect(field).toBeInViewport({ ratio: 1 });
+      await expect(form.locator('button[type="submit"]')).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(field).not.toBeFocused();
+      const past = await form.evaluate(
+        (element, card) => {
+          const innerEnd = (box: Element) => {
+            const style = getComputedStyle(box);
+            return (
+              box.getBoundingClientRect().right -
+              Number.parseFloat(style.borderRightWidth) -
+              Number.parseFloat(style.paddingRight)
+            );
+          };
+          const input = element.querySelector('input[type="password"]')!;
+          return {
+            card:
+              element.getBoundingClientRect().right -
+              innerEnd(element.closest(card)!),
+            form: input.getBoundingClientRect().right - innerEnd(element),
+          };
+        },
+        action === "add" ? ".accounts-client" : ".account",
+      );
+      // Half a pixel is the rounding of a fractional layout.
+      expect(past.card, "the form ends inside its card").toBeLessThan(0.5);
+      expect(past.form, "the field ends inside its form").toBeLessThan(0.5);
+      await cancel.click();
+      await expect(field).toHaveCount(0);
+    };
+
+    await client
+      .getByRole("button", { name: scene.addMenu, exact: true })
+      .click();
+    await client.getByRole("button", { name: scene.add, exact: true }).click();
+    await verify("add");
+
+    await client
+      .getByRole("button", { name: scene.details, exact: true })
+      .click();
+    await client
+      .getByRole("button", { name: scene.replace, exact: true })
+      .click();
+    await verify("replace");
+  });
 }
 
 test("replacement warns only while a previous key generation is running", async ({

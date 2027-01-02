@@ -837,7 +837,7 @@ impl Manager {
         store: &SharedStore,
         (role, generation): (&str, u64),
     ) {
-        let look = || -> Result<Option<(String, String)>> {
+        let look = || -> Result<Option<(_, String)>> {
             let (plan, role, row, source) = {
                 let db = store.lock().expect("store poisoned");
                 let role = live_role(&db, role)?;
@@ -858,6 +858,15 @@ impl Manager {
                 };
                 (plan, role, row, source)
             };
+            // The gate can stop only an agent that runs. For one that has ended the plan is
+            // not asked: the queue's own start looks for another account itself.
+            let Some(process) = self
+                .get(&row.id)
+                .and_then(|session| session.running())
+                .filter(|process| process.generation == generation)
+            else {
+                return Ok(None);
+            };
             let from = source.account_id.as_str();
             managed_plan::at_limit(service, store, &plan, &role, source.client, from)?.look(
                 service,
@@ -866,17 +875,10 @@ impl Manager {
                 row.cwd_canonical.as_path(),
                 from,
             )?;
-            Ok(Some((row.id, source.account_id)))
+            Ok(Some((process, source.account_id)))
         };
         match look() {
-            Ok(Some((tab, account))) => {
-                let Some(process) = self
-                    .get(&tab)
-                    .and_then(|session| session.running())
-                    .filter(|process| process.generation == generation)
-                else {
-                    return;
-                };
+            Ok(Some((process, account))) => {
                 process
                     .start_bound_move
                     .store(true, std::sync::atomic::Ordering::Release);
@@ -4337,7 +4339,7 @@ pub(super) fn answer_waiting_ownership(
             .ownership_dialog
             .lock()
             .expect("ownership dialog poisoned");
-        if ownership.recovery {
+        if ownership.unattended {
             let binding = store
                 .claude_account(&session.id, process.generation)
                 .ok()??;

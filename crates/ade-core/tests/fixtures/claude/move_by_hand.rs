@@ -176,6 +176,9 @@ fn moving_with(
     before_resolve: Option<Arc<ResolveHook>>,
 ) -> Option<(Fixture, Arc<Claude>)> {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the Claude move fixture is Linux-only, and Windows does not have the Claude probe (ADE-473)",
+        );
         return None;
     }
     let fixture = Fixture::with_resolve_hook(

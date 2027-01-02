@@ -1341,6 +1341,9 @@ fn orchard_hosted_linux() -> bool {
 
     // Replacing a live skill directory requires the platform's atomic exchange.
     if env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the native Rulesync and atomic exchange fixture needs Linux",
+        );
         return false;
     }
     let actions = env::var_os("GITHUB_ACTIONS");
@@ -1351,6 +1354,9 @@ fn orchard_hosted_linux() -> bool {
         || env::var_os("GITHUB_RUN_ID").is_some()
         || (ci && (runner.is_some() || env::var_os("RUNNER_OS").is_some())))
     {
+        ade_platform::fixture_fs::left_out(
+            "the native Rulesync fixture needs a GitHub-hosted runner",
+        );
         return false;
     }
     assert!(

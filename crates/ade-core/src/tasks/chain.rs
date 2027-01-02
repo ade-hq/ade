@@ -39,7 +39,7 @@ pub(crate) fn assignments(
 ) -> Result<Vec<TaskAssignment>, TaskFault> {
     let mut list = store
         .task_assignments(&task.summary.id)
-        .map_err(|_| internal())?;
+        .map_err(crate::store::dispatch_journal::at!())?;
     list.extend(
         task.succession
             .iter()
@@ -58,7 +58,7 @@ pub(crate) fn planner_in_chain(
     if let Some(holder) = caller_holder(caller)
         && !store
             .task_has_planning_assignment(&task.summary.id, &holder)
-            .map_err(|_| internal())?
+            .map_err(crate::store::dispatch_journal::at!())?
         && !may_succeed(store, caller, &task.summary.id)?
     {
         return Err(not_holder(task));
@@ -69,7 +69,9 @@ pub(crate) fn planner_in_chain(
 /// A PM may act as the holder of a task on which nobody is left to act (tasks.md 2.2).
 pub(crate) fn may_succeed(store: &Store, caller: &Caller, task: &str) -> Result<bool, TaskFault> {
     Ok(caller.seat() == Some(ControlSet::Pm)
-        && store.task_has_no_planner(task).map_err(|_| internal())?)
+        && store
+            .task_has_no_planner(task)
+            .map_err(crate::store::dispatch_journal::at!())?)
 }
 
 /// Gives such a PM the task's `plan` assignment, ahead of what it does with the open task. On any
@@ -182,7 +184,7 @@ pub(crate) fn role_receiver(
 ) -> Result<AdapterRole, TaskFault> {
     store
         .role(id)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .filter(|role| role.project_id == project)
         .ok_or_else(|| missing(caller, op, "role", id))
 }
@@ -211,7 +213,7 @@ pub(crate) fn holder_seat(
             }
             store
                 .task_session_seat(project, session, at)
-                .map_err(|_| internal())?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(|| missing(caller, op, "session", session))
         }
     }
@@ -227,6 +229,27 @@ pub(crate) fn fits(purpose: TaskPurpose, seat: ControlSet, holder: &TaskHolder) 
         TaskPurpose::Lead => seat == ControlSet::Lead,
         TaskPurpose::Work | TaskPurpose::Review => matches!(holder, TaskHolder::Role { .. }),
     }
+}
+
+/// Which round of its purpose an assignment given now would be: one more than those handed in.
+pub(crate) fn attempt(list: &[TaskAssignment], purpose: TaskDispatchPurpose) -> u64 {
+    let purpose = match purpose {
+        TaskDispatchPurpose::Lead => TaskPurpose::Lead,
+        TaskDispatchPurpose::Work => TaskPurpose::Work,
+        TaskDispatchPurpose::Review => TaskPurpose::Review,
+    };
+    list.iter()
+        .filter(|assignment| {
+            assignment.purpose == purpose
+                && assignment.end.as_ref().is_some_and(|end| {
+                    matches!(
+                        end.reason,
+                        TaskAssignmentEndReason::Returned | TaskAssignmentEndReason::Reviewed
+                    )
+                })
+        })
+        .count() as u64
+        + 1
 }
 
 pub(crate) struct Dispatch<'a> {
@@ -322,7 +345,9 @@ pub(crate) fn dispatch(
         let TaskHolder::Role { role_id } = &old.holder else {
             return Err(internal());
         };
-        let role = store.role(role_id).map_err(|_| internal())?;
+        let role = store
+            .role(role_id)
+            .map_err(crate::store::dispatch_journal::at!())?;
         let terminal_id = role
             .as_ref()
             .and_then(|role| role.terminal_id.as_deref())
@@ -332,11 +357,13 @@ pub(crate) fn dispatch(
                     .map(|generation| generation.terminal_id.as_str())
             });
         let generation = if let Some(terminal_id) = terminal_id {
-            let terminal = store.terminal(terminal_id).map_err(|_| internal())?;
+            let terminal = store
+                .terminal(terminal_id)
+                .map_err(crate::store::dispatch_journal::at!())?;
             match terminal {
                 Some(terminal) => store
                     .generation(terminal_id, terminal.generation)
-                    .map_err(|_| internal())?,
+                    .map_err(crate::store::dispatch_journal::at!())?,
                 None => None,
             }
         } else {
@@ -355,7 +382,9 @@ pub(crate) fn dispatch(
     }
     if let TaskHolder::Role { role_id } = &to
         && matches!(purpose, TaskPurpose::Work | TaskPurpose::Review)
-        && let Some(task_id) = store.task_busy_role(role_id).map_err(|_| internal())?
+        && let Some(task_id) = store
+            .task_busy_role(role_id)
+            .map_err(crate::store::dispatch_journal::at!())?
     {
         return Err(error(
             TaskErrorCode::RoleBusy.into(),
@@ -379,7 +408,9 @@ pub(crate) fn dispatch(
     }
     let terminal = match (launch, role.and_then(|role| role.terminal_id.as_deref())) {
         (Some(terminal), _) => Some(terminal.clone()),
-        (None, Some(id)) => store.terminal(id).map_err(|_| internal())?,
+        (None, Some(id)) => store
+            .terminal(id)
+            .map_err(crate::store::dispatch_journal::at!())?,
         (None, None) => None,
     };
     if role.is_some()
@@ -400,7 +431,9 @@ pub(crate) fn dispatch(
                 return Err(conflict("other_worktree"));
             }
         } else if let Some(worktree_id) = worktree_id
-            && let Some(tree) = store.worktree(worktree_id).map_err(|_| internal())?
+            && let Some(tree) = store
+                .worktree(worktree_id)
+                .map_err(crate::store::dispatch_journal::at!())?
             && tree.location != Location::Main
         {
             task.summary.worktree_id = Some(tree.id);
@@ -409,19 +442,7 @@ pub(crate) fn dispatch(
     }
     let by = record::actor(caller)?;
     let id = Uuid::now_v7().to_string();
-    let attempt = list
-        .iter()
-        .filter(|assignment| {
-            assignment.purpose == purpose
-                && assignment.end.as_ref().is_some_and(|end| {
-                    matches!(
-                        end.reason,
-                        TaskAssignmentEndReason::Returned | TaskAssignmentEndReason::Reviewed
-                    )
-                })
-        })
-        .count() as u64
-        + 1;
+    let attempt = attempt(&list, args.purpose);
     let mut assignment = TaskAssignment {
         id: id.clone(),
         task_id: task.summary.id.clone(),
@@ -445,11 +466,11 @@ pub(crate) fn dispatch(
     };
     let judged = strictness::in_force(store, task)?;
     let told = strictness::in_brief(store, task, &judged, purpose, checks);
-    let told = told.map_err(|_| internal())?;
+    let told = told.map_err(crate::store::dispatch_journal::at!())?;
     let InForce { step, policy, .. } = judged;
     let project = store
         .project(&task.summary.project_id)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .ok_or_else(internal)?;
     let title = role.map_or_else(
         || match &to {
@@ -463,7 +484,7 @@ pub(crate) fn dispatch(
     {
         store
             .role(role_id)
-            .map_err(|_| internal())?
+            .map_err(crate::store::dispatch_journal::at!())?
             .map(|role| role.shown_title().to_owned())
     } else {
         None

@@ -39,7 +39,7 @@ impl Checkout {
         };
         let Some(tree) = store
             .worktree(id)
-            .map_err(|_| internal())?
+            .map_err(crate::store::dispatch_journal::at!())?
             .filter(|tree| tree.project_id == task.summary.project_id)
         else {
             return Ok(None);
@@ -50,7 +50,7 @@ impl Checkout {
                 .task(&TaskRef::Id {
                     task_id: id.clone(),
                 })
-                .map_err(|_| internal())?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .filter(|record| record.summary.state == TaskState::Open)
                 .and_then(|record| record.summary.head),
             None => None,
@@ -252,7 +252,7 @@ pub(crate) fn report_subject(
     if let Some(id) = &task.summary.report_id {
         let (_, report) = store
             .task_report(id)
-            .map_err(|_| internal())?
+            .map_err(crate::store::dispatch_journal::at!())?
             .ok_or_else(internal)?;
         Ok(Some(TaskSubject::Report {
             report_id: id.clone(),

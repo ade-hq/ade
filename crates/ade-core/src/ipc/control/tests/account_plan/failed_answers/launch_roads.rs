@@ -911,15 +911,26 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
     assert_eq!(reason, Some("This account is unavailable for the move."));
     let features = [FEATURES, &["limit_goes_on"]].concat();
     let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
-    let reply = window
-        .req("terminal.list", json!({"project_id":team.project}))
-        .await;
-    let tab = ok(&reply)["terminals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|tab| tab["id"] == terminal["id"])
-        .unwrap();
+    // The dispatcher can hear of the refusal while the move still owns the stop.
+    let tab = tokio::time::timeout(BOUND, async {
+        loop {
+            let reply = window
+                .req("terminal.list", json!({"project_id": team.project}))
+                .await;
+            let tab = ok(&reply)["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["id"] == terminal["id"])
+                .unwrap();
+            if tab.get("limit_goes_on").is_some() {
+                return tab.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the tab answers after the refused move");
     assert_eq!(tab["limit_goes_on"], false, "{tab}");
     assert!(tab["account_move_blocked"].is_null(), "{tab}");
     assert!(team.vendor.launches.try_recv().is_err());

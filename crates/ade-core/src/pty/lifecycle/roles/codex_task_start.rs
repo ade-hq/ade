@@ -625,13 +625,10 @@ impl Manager {
         db: &mut Store,
         op: Uuid,
     ) {
-        let mut start = db.codex_task_start(&op.to_string()).unwrap().unwrap();
-        start.terms = payment_terms(service, db, start.account_id.as_deref()).unwrap();
-        db.apply(&[Change::PutCodexTaskStart {
-            start: &start,
-            first_prompt: None,
-        }])
-        .unwrap();
+        let start = db.codex_task_start(&op.to_string()).unwrap().unwrap();
+        let terms = payment_terms(service, db, start.account_id.as_deref()).unwrap();
+        // The upsert of a held start leaves its terms as they were at the hold.
+        db.test_set_codex_task_terms(&start.op_id, terms);
     }
 
     #[cfg(test)]
@@ -652,6 +649,12 @@ impl Manager {
         let Some(store) = service.store_handle() else {
             return false;
         };
+        // The one watcher parked here has read no order yet, so no look at one is in flight.
+        #[cfg(test)]
+        crate::pty::tests_hook::passes(
+            "before the held Codex starts are read",
+            &service.status_data().core.instance_id.to_string(),
+        );
         let starts = {
             let db = store.lock().expect("store poisoned");
             let Ok(starts) = db.codex_task_starts() else {

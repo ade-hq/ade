@@ -52,11 +52,11 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    APP_OUTLIVES_WINDOW, DOCK_BADGE, DesktopLink, EDITOR_SUPPORTED, EditorOption, FilePlace,
-    HeaderDoubleClick, OWN_WINDOW_FRAME, Opening, SchemeUnread, SystemScheme, TRAFFIC_LIGHTS,
-    WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification, editor_options, editor_takes_line,
-    interface_locale, on_full_screen, on_quit_request, open_editor, open_file, place_qwen_window,
-    system_language, system_scheme, webview_profile,
+    APP_OUTLIVES_WINDOW, DOCK_BADGE, DROP_POINT_PHYSICAL, DesktopLink, EDITOR_SUPPORTED,
+    EditorOption, FilePlace, HeaderDoubleClick, OWN_WINDOW_FRAME, Opening, SchemeUnread,
+    SystemScheme, TRAFFIC_LIGHTS, WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification,
+    editor_options, editor_takes_line, interface_locale, on_full_screen, on_quit_request,
+    open_editor, open_file, place_qwen_window, system_language, system_scheme, webview_profile,
 };
 #[cfg(feature = "window")]
 pub use desktop::{name_windows, on_toolkit_end, system_message};
@@ -208,6 +208,11 @@ pub fn policy_value_exists(key: &str, value: &str) -> bool {
         let _ = (key, value);
         false
     }
+}
+
+/// Whether Windows holds managed settings for Claude Code in the registry.
+pub fn claude_registry_policy_seen() -> bool {
+    policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
 }
 
 /// Exchanges two entries of one directory in one step (`renameat2` with `RENAME_EXCHANGE` on

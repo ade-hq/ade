@@ -16,6 +16,9 @@ fn project(owner: &mut Owner, root: &Root) -> String {
 
 pub(super) fn in_delegated_scope(test: &str) -> bool {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the CLI fixture delegates a cgroup to the test child through Linux systemd",
+        );
         return false;
     }
     const IN_SCOPE: &str = "ADE_CLI_WAIT_TEST_SCOPE";
@@ -161,6 +164,7 @@ fn terminal_wait_reports_an_ended_generation_before_the_requested_condition() {
 #[test]
 fn terminal_wait_reports_a_generation_that_ends_during_the_wait() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         return;
     }
     let root = Root::new();
@@ -265,6 +269,7 @@ fn terminal_wait_reports_a_generation_that_ends_during_the_wait() {
 #[test]
 fn terminal_wait_cli_limit_reset_output() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         return;
     }
     let [past, future, unknown] = std::array::from_fn(|_| Uuid::now_v7().to_string());
@@ -296,6 +301,7 @@ fn terminal_wait_cli_limit_reset_output() {
 #[test]
 fn terminal_wait_cli_an_ended_agent_has_no_limit_reset_advice() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         return;
     }
     let terminal = Uuid::now_v7().to_string();

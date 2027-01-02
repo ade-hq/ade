@@ -251,6 +251,9 @@ async fn listed(owner: &mut Client, account: &Account) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_off_in_a_fresh_personal_reading_confirms_no_extra_charges() {
     if !claude_usage_is_supported() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = core();
@@ -266,6 +269,9 @@ async fn claude_off_in_a_fresh_personal_reading_confirms_no_extra_charges() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_machine_answer_cannot_confirm_claude_has_no_extra_charges() {
     if !claude_usage_is_supported() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in [
@@ -287,6 +293,9 @@ async fn no_machine_answer_cannot_confirm_claude_has_no_extra_charges() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_claude_off_does_not_lift_a_persons_possible() {
     if !claude_usage_is_supported() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = core();
@@ -301,6 +310,9 @@ async fn a_fresh_claude_off_does_not_lift_a_persons_possible() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_on_overrules_a_persons_no_and_silence_does_not_restore_it() {
     if !claude_usage_is_supported() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = core();

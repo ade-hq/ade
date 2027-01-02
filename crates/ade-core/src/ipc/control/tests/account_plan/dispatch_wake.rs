@@ -1896,6 +1896,9 @@ async fn set_claude_key_account(team: &mut Team, account: &Account) {
 async fn claude_without_a_quota_reader_offers_a_personal_resume_with_mail() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         eprintln!("Claude's quota probe is already unavailable on Windows");
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for (state, method) in [("signed_in", Some("oauth_token")), ("unknown", None)] {
@@ -2866,6 +2869,377 @@ async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
         "the closed task's unanswered question must not block dispatch: {response}"
     );
     launched(&launches, &first.session, "the next task did not launch");
+}
+
+/// A queued brief on a resumed thread. The old thread id is known before
+/// the new process has reported its binding or begun a turn.
+struct CodexDispatch {
+    team: Team,
+    core: Core,
+    account: Account,
+    role: Value,
+    launch: Launch,
+    task: Value,
+    notice: String,
+}
+
+impl CodexDispatch {
+    async fn start() -> Self {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut team = Team::start(&core).await;
+        let account = Account::create_codex(&mut team.owner, "codex-lead").await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        let started = team.owner.mutation("agent.start", json!({
+            "project_id":team.project, "role":{"key":"codex-lead","title":"Codex lead"},
+            "client":"codex", "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
+            "cwd":{"kind":"project"}, "control":{"set":"lead"}, "prompt":"Fixture brief"
+        }), Uuid::now_v7()).await;
+        let lead = ok(&started);
+        let first = launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&account, &first);
+        prove_codex(&core, &lead["terminal"], &first, false).await;
+        wait("a resumable thread", || {
+            (adapter(&core, &lead["terminal"])?["binding"]["session"]["resumable"] == true)
+                .then_some(())
+        })
+        .await;
+        let mut args = stop(lead);
+        args["stop_now"] = json!(true);
+        let stopped = team
+            .owner
+            .mutation("agent.stop", args, Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+        let created = team
+            .owner
+            .mutation(
+                "task.create",
+                json!({
+                    "project_id":team.project, "title":"Check the report", "kind":"routine"
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let task = ok(&created)["task"]["id"].clone();
+        let sent = dispatch(
+            &mut team.owner,
+            json!({
+                "task_id":task, "purpose":"lead", "note":BRIEF,
+                "to":{"kind":"role","role_id":lead["role"]["id"]}
+            }),
+        )
+        .await;
+        assert_eq!(ok(&sent)["queued_dispatch"]["purpose"], "lead");
+        let queued = &ok(&sent)["queued_dispatch"];
+        assert_eq!(queued["reason"], "stopped_by_person");
+        let stopped: bool = core
+            .db()
+            .query_row(
+                "SELECT idle_input IS NULL FROM task_dispatch_queue WHERE op_id = ?1",
+                [queued["op_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(stopped);
+        let resumed = team
+            .owner
+            .mutation(
+                "agent.relaunch",
+                json!({
+                    "role_id":lead["role"]["id"], "expect_generation":1, "session":"resume",
+                    "account_id":account.id, "expect_account_id":account.id
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let role = ok(&resumed).clone();
+        assert_eq!(role["terminal"]["generation"], 2);
+        let launch = launched(&launches, &first.session, "the lead resumes with the brief");
+        wait("the queued launch", || {
+            terminal_generation(&core, &role["terminal"], 2)
+        })
+        .await;
+        let detail = task_detail(&mut team.owner, &task).await;
+        let entry = &detail["queued_dispatches"][0];
+        assert_eq!(entry["state"], "admitted");
+        let notice = core
+            .db()
+            .query_row(
+                "SELECT id FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+             AND json_extract(notice, '$.event') = 'dispatched'
+             AND json_extract(notice, '$.assignment_id') = ?3",
+                params![
+                    task.as_str(),
+                    role["role"]["id"].as_str(),
+                    entry["assignment_id"].as_str()
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let queued = Self {
+            team,
+            core,
+            account,
+            role,
+            launch,
+            task,
+            notice,
+        };
+        queued.reserved();
+        queued
+    }
+
+    fn reserved(&self) {
+        use crate::wire::tasks::TaskMailDeliveryState;
+        let shared = self.core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let letter = store.mail(&self.notice).unwrap().unwrap();
+        assert_eq!(letter.delivery.state, TaskMailDeliveryState::Delivered);
+        assert_eq!(letter.delivery.deliveries, 0);
+        assert!(store.mail_delivery(&self.notice).unwrap().is_none());
+        let held: bool = self.core.db().query_row(
+            "SELECT delivered_terminal_id = ?2 AND delivered_generation = ?3 AND to_role_id = ?4
+             FROM messages WHERE id = ?1",
+            params![
+                self.notice,
+                self.role["terminal"]["id"].as_str(),
+                self.role["terminal"]["generation"].as_i64(),
+                self.role["role"]["id"].as_str()
+            ],
+            |row| row.get(0),
+        ).unwrap();
+        assert!(held, "the original launch still owns the notice");
+        assert!(
+            store
+                .role_queued_mail(self.role["role"]["id"].as_str().unwrap())
+                .unwrap()
+                .iter()
+                .all(|row| row.id != self.notice)
+        );
+    }
+
+    async fn bind(&self) {
+        prove_codex(&self.core, &self.role["terminal"], &self.launch, true).await;
+    }
+
+    async fn prove_turn(&self) {
+        use crate::wire::tasks::TaskMailDeliveryState;
+        self.bind().await;
+        self.reserved();
+        let bound = now();
+        wait("a later rollout timestamp", || {
+            (now() > bound).then_some(())
+        })
+        .await;
+        codex_turn(
+            &self.core,
+            &self.account,
+            &self.role,
+            &self.launch,
+            "task_started",
+        )
+        .await;
+        let shared = self.core.service().store_handle().unwrap();
+        wait("the rollout takes the brief", || {
+            let row = shared.lock().unwrap().mail(&self.notice).unwrap().unwrap();
+            (row.delivery.state == TaskMailDeliveryState::Acked).then_some(())
+        })
+        .await;
+        self.acked_once();
+    }
+
+    fn acked_once(&self) {
+        use crate::wire::tasks::{TaskMailDeliveryState, TaskMailbox};
+        let shared = self.core.service().store_handle().unwrap();
+        let letter = shared.lock().unwrap().mail(&self.notice).unwrap().unwrap();
+        assert_eq!(letter.delivery.state, TaskMailDeliveryState::Acked);
+        assert_eq!(letter.delivery.deliveries, 1);
+        assert_eq!(
+            letter.to,
+            TaskMailbox::Role {
+                role_id: self.role["role"]["id"].as_str().unwrap().to_owned()
+            }
+        );
+    }
+
+    async fn complete(&mut self) {
+        let result = codex_notify(
+            &mut self.team.owner,
+            &self.role["terminal"],
+            &self.launch.session,
+        )
+        .await;
+        assert_eq!(result["met"][0]["condition"], "turn_ended", "{result}");
+    }
+
+    async fn end(&mut self) {
+        let result = self
+            .team
+            .owner
+            .mutation("agent.stop", stop(&self.role), Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&result)["terminal"]["state"], "exited");
+    }
+
+    async fn returns_unconfirmed(&mut self) {
+        use crate::wire::tasks::TaskMailDeliveryState;
+        self.complete().await;
+        self.reserved();
+        self.end().await;
+        let shared = self.core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let letter = store.mail(&self.notice).unwrap().unwrap();
+        assert_eq!(letter.delivery.state, TaskMailDeliveryState::Queued);
+        assert_eq!(letter.delivery.deliveries, 0);
+        let queued = store
+            .role_queued_mail(self.role["role"]["id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(queued.iter().filter(|row| row.id == self.notice).count(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_completion_cannot_take_a_brief_with_a_pending_binding() {
+    let mut queued = CodexDispatch::start().await;
+    let binding = adapter(&queued.core, &queued.role["terminal"]).unwrap();
+    assert_eq!(binding["binding"]["session"]["verification"], "pending");
+    assert_eq!(binding["binding"]["session"]["id"], queued.launch.session);
+    queued.returns_unconfirmed().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_completion_without_a_turn_after_binding_cannot_take_the_brief() {
+    let mut queued = CodexDispatch::start().await;
+    queued.bind().await;
+    queued.returns_unconfirmed().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_begun_after_binding_takes_the_brief_once() {
+    let mut queued = CodexDispatch::start().await;
+    queued.prove_turn().await;
+    queued.complete().await;
+    queued.end().await;
+    queued.acked_once();
+}
+
+impl CodexDispatch {
+    async fn reassign(&mut self) -> Value {
+        let result = self
+            .team
+            .owner
+            .mutation(
+                "task.reassign",
+                json!({
+                    "project_id":self.team.project, "task_ids":[self.task],
+                    "from":{"kind":"role","role_id":self.role["role"]["id"]},
+                    "to":{"kind":"role","role_id":self.team.lead["role"]["id"]}
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        assert_eq!(ok(&result)["tasks"][0]["id"], self.task);
+        ok(&result)["messages"].clone()
+    }
+
+    fn new_holders_mail(&self) -> Vec<crate::wire::tasks::TaskMail> {
+        let shared = self.core.service().store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        store
+            .role_queued_mail(self.team.lead["role"]["id"].as_str().unwrap())
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.task_id.as_deref() == self.task.as_str())
+            .collect()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reassign_counts_and_moves_only_the_ordinary_letter_beside_a_queued_brief() {
+    for with_note in [false, true] {
+        let mut queued = CodexDispatch::start().await;
+        let note = if with_note {
+            let sent = queued
+                .team
+                .owner
+                .mutation(
+                    "mail.send",
+                    json!({
+                        "project_id":queued.team.project, "task_id":queued.task,
+                        "to":{"kind":"role","role_id":queued.role["role"]["id"]},
+                        "text":"Also check the appendix."
+                    }),
+                    Uuid::now_v7(),
+                )
+                .await;
+            assert_eq!(ok(&sent)["message"]["delivery"]["state"], "queued");
+            Some(ok(&sent)["message"]["id"].as_str().unwrap().to_owned())
+        } else {
+            None
+        };
+        let count = queued.reassign().await;
+        assert_eq!(count, u64::from(with_note));
+        queued.reserved();
+        let moved = queued.new_holders_mail();
+        assert!(moved.iter().all(|row| row.id != queued.notice));
+        if let Some(id) = note {
+            assert_eq!(moved.iter().filter(|row| row.id == id).count(), 1);
+            let shared = queued.core.service().store_handle().unwrap();
+            let old = shared
+                .lock()
+                .unwrap()
+                .role_queued_mail(queued.role["role"]["id"].as_str().unwrap())
+                .unwrap();
+            assert!(old.iter().all(|row| row.id != id));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proof_after_reassign_acks_only_the_original_launch_notice() {
+    use crate::wire::tasks::TaskNoticeEvent;
+    let mut queued = CodexDispatch::start().await;
+    let count = queued.reassign().await;
+    let mail = queued.new_holders_mail();
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(
+        mail[0].notice.as_ref().unwrap().event,
+        TaskNoticeEvent::Reassigned
+    );
+    queued.prove_turn().await;
+    queued.end().await;
+    queued.acked_once();
+    assert_eq!(queued.new_holders_mail().len(), 1);
+    assert_eq!(count, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unproved_launch_releases_the_brief_once_to_the_new_holder_after_reassign() {
+    use crate::wire::tasks::TaskMailDeliveryState;
+    let mut queued = CodexDispatch::start().await;
+    let count = queued.reassign().await;
+    let shared = queued.core.service().store_handle().unwrap();
+    let before = shared
+        .lock()
+        .unwrap()
+        .mail(&queued.notice)
+        .unwrap()
+        .unwrap();
+    queued.end().await;
+    let mail = queued.new_holders_mail();
+    let copies: Vec<_> = mail.iter().filter(|row| row.id == queued.notice).collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].delivery.state, TaskMailDeliveryState::Queued);
+    assert_eq!(copies[0].delivery.deliveries, 0);
+    let old = shared
+        .lock()
+        .unwrap()
+        .role_queued_mail(queued.role["role"]["id"].as_str().unwrap())
+        .unwrap();
+    assert!(old.iter().all(|row| row.id != queued.notice));
+    assert_eq!(before.delivery.state, TaskMailDeliveryState::Delivered);
+    assert_eq!(count, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

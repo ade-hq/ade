@@ -62,7 +62,7 @@ pub(super) fn launch_mode(
 pub(super) fn inherited_mode(store: &Store, terminal: &str, generation: u64) -> Result<bool> {
     Ok(store
         .claude_generation(terminal, generation)
-        .map_err(super::store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .is_some_and(|old| old.binding.notes.contains(&AdapterNote::ManagedDialogue)))
 }
 

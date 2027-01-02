@@ -16,6 +16,7 @@ import { Portal, type JSX } from "@solidjs/web";
 import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
+import { useControlActions } from "./ApprovalRows";
 import { settingText } from "./settings-registry";
 import { useConsentRoute } from "../actions/consent-route";
 import { ReadWaitingMailButton, type MailProgress } from "./ReadWaitingMail";
@@ -642,6 +643,12 @@ function createRoleTab(props: RoleTabHeaderProps) {
       : undefined;
   // control.md section 10: the set, the starter, a keep and the launch.
   const control = useRoleControl(() => props.terminal.agent?.role_id);
+  const controlActions = useControlActions();
+  const controlPending = () =>
+    props.stoppedNotesMount &&
+    props.terminal.agent?.role_id &&
+    !control() &&
+    controlActions()?.rolesReady() === false;
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
   const namesReset = () => {
@@ -4680,7 +4687,10 @@ function createRoleTab(props: RoleTabHeaderProps) {
           </div>
         )}
       </Show>
-      <div class="role-tab-metadata">
+      <div
+        class="role-tab-metadata"
+        data-control-pending={controlPending() ? "" : undefined}
+      >
         <dl class="role-tab-facts" data-stopped={stopped() ? "" : undefined}>
           <Show
             when={!props.compact || !limitNote() || props.stoppedNotesMount}

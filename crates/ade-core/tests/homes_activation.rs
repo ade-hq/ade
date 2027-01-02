@@ -404,6 +404,9 @@ fn linux() -> bool {
 #[test]
 fn a_created_claude_code_home_gets_exactly_its_rows_and_no_user_path() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -451,6 +454,9 @@ fn a_created_claude_code_home_gets_exactly_its_rows_and_no_user_path() {
 #[test]
 fn a_created_codex_home_gets_its_rows_hooks_and_catalogue_keys() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -523,6 +529,9 @@ fn a_created_codex_home_gets_its_rows_hooks_and_catalogue_keys() {
 #[test]
 fn a_running_client_makes_the_projection_wait_and_it_runs_after_the_exit() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -566,6 +575,9 @@ fn a_running_client_makes_the_projection_wait_and_it_runs_after_the_exit() {
 #[test]
 fn an_edit_between_the_check_and_a_rename_stops_survives_and_the_renamed_go_back() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -599,6 +611,9 @@ fn an_edit_between_the_check_and_a_rename_stops_survives_and_the_renamed_go_back
 #[test]
 fn after_a_crash_and_a_later_owner_edit_recovery_pauses_instead_of_restoring() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -635,6 +650,9 @@ fn after_a_crash_and_a_later_owner_edit_recovery_pauses_instead_of_restoring() {
 #[test]
 fn a_resolution_is_refused_when_the_paused_content_changed_after_review() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -659,6 +677,9 @@ fn a_resolution_is_refused_when_the_paused_content_changed_after_review() {
 #[test]
 fn a_paused_edit_that_stayed_as_reviewed_resolves_with_either_choice() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -702,6 +723,9 @@ fn a_paused_edit_that_stayed_as_reviewed_resolves_with_either_choice() {
 #[test]
 fn a_rollback_writes_the_earlier_revision_and_keeps_its_manifest() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -775,6 +799,9 @@ impl Seam for FailAfterRename {
 #[test]
 fn a_crash_after_the_commit_never_reverts_the_committed_projection() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -803,6 +830,9 @@ fn a_crash_after_the_commit_never_reverts_the_committed_projection() {
 #[test]
 fn a_failed_sync_after_a_rename_puts_that_target_back() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -826,6 +856,9 @@ fn a_failed_sync_after_a_rename_puts_that_target_back() {
 #[test]
 fn a_home_swapped_for_a_link_before_a_rename_is_never_written_through() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -855,6 +888,9 @@ fn a_home_swapped_for_a_link_before_a_rename_is_never_written_through() {
 #[test]
 fn a_launch_during_generation_makes_the_projection_wait_and_writes_nothing() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -877,6 +913,9 @@ fn a_launch_during_generation_makes_the_projection_wait_and_writes_nothing() {
 #[test]
 fn ade_trust_keys_survive_a_later_projection_and_read_as_no_drift() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -932,6 +971,9 @@ fn ade_trust_keys_survive_a_later_projection_and_read_as_no_drift() {
 #[test]
 fn a_pause_at_the_first_projection_resolves_without_an_active_manifest() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -955,6 +997,9 @@ fn a_pause_at_the_first_projection_resolves_without_an_active_manifest() {
 #[test]
 fn a_pause_whose_edit_was_undone_resolves_from_the_current_content() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -977,6 +1022,9 @@ fn a_pause_whose_edit_was_undone_resolves_from_the_current_content() {
 #[test]
 fn taking_changes_refuses_content_changed_after_review() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1007,6 +1055,9 @@ fn taking_changes_refuses_content_changed_after_review() {
 #[test]
 fn memory_adds_ade_memory_and_a_rollback_uses_the_recorded_inputs() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1061,6 +1112,9 @@ fn third() -> Change {
 #[test]
 fn a_failed_sync_after_a_new_folder_lands_puts_it_back() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1083,6 +1137,9 @@ fn a_failed_sync_after_a_new_folder_lands_puts_it_back() {
 #[test]
 fn a_first_projection_committed_before_a_stop_reads_as_that_projection() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1105,6 +1162,9 @@ fn a_first_projection_committed_before_a_stop_reads_as_that_projection() {
 #[test]
 fn a_stop_during_the_first_projection_and_an_edit_can_be_restored() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1139,6 +1199,9 @@ fn a_stop_during_the_first_projection_and_an_edit_can_be_restored() {
 #[test]
 fn a_rollback_to_a_revision_that_read_no_owner_tree_is_refused_once_one_is_set() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1183,6 +1246,9 @@ impl RulesyncFinder for NoFinder {
 #[test]
 fn a_view_reads_the_state_while_a_launch_holds_the_account_lock() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();
@@ -1249,6 +1315,9 @@ impl RulesyncFinder for Locked {
 #[test]
 fn a_persons_own_copy_writes_rules_and_skills_only_and_goes_back_without_the_folder() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git test setup is qualified only on Linux",
+        );
         return;
     }
     for client in approved::CLIENTS {

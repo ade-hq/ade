@@ -461,6 +461,9 @@ fn not_run() -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -478,6 +481,9 @@ async fn a_word_that_nothing_is_charged_outlives_both_silences_of_the_question()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_word_too_old_at_the_decision_brings_nobody_back() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -490,6 +496,9 @@ async fn a_word_too_old_at_the_decision_brings_nobody_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -508,6 +517,9 @@ async fn a_word_for_another_sign_in_or_version_brings_nobody_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -524,6 +536,9 @@ async fn a_contradicted_word_or_an_unreadable_answer_brings_nobody_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the_question() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -540,6 +555,9 @@ async fn a_person_who_says_that_it_may_cost_money_is_heard_before_and_during_the
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -557,6 +575,9 @@ async fn a_persons_no_does_not_stand_in_for_a_word_that_no_longer_counts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for reply in SILENT {
@@ -570,6 +591,9 @@ async fn without_a_word_of_the_vendor_a_persons_no_counts_as_before() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_charge() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     opens(Reply::SaysOff, Change::Nothing).await.is_back();
@@ -588,6 +612,9 @@ async fn a_new_word_without_new_limits_passes_neither_the_person_nor_an_earlier_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_word_without_new_limits_is_held_to_the_same() {
     if not_run() {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     opens(Reply::SaysOff, Change::NoWord).await.is_back();

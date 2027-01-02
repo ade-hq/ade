@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
 // unit tests of the ade-core library and everything else.
-//   node scripts/ci/rust-tests.mjs library|library-control|library-control-account-plan|library-standing|library-standing-stopped-work|rest
+//   node scripts/ci/rust-tests.mjs library|library-control|library-control-rest|library-control-open-wait
+//   node scripts/ci/rust-tests.mjs library-control-account-plan|library-standing|library-standing-stopped-work|rest
 //   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-open-wait|loopback-account-plan|loopback-standing|loopback-rest
 // The Windows comparison collects a separate log and exit code for each workspace command.
 //   node scripts/ci/rust-tests.mjs windows-core-library|windows-core-accounts|windows-workspace-targets|windows-workspace-libraries|windows-workspace-docs
@@ -11,11 +12,18 @@
 //   node scripts/ci/rust-tests.mjs macos-loopback-targets
 //   node scripts/ci/rust-tests.mjs macos-lists <folder of lists>
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { macOSParts } from "./native-jobs.mjs";
+import { linesOf, outcomesOf, programsOf } from "./windows-report.mjs";
 
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
@@ -29,6 +37,20 @@ const controlAccountPlanPaths = [
   "failed_answers",
   "mail_wake",
   "paid_sign_in",
+].map((module) => `${accountPlan}${module}::`);
+const loopbackOpenWaitPaths = [
+  "adopted_codex_recovery",
+  "answer_letters",
+  "choice",
+  "codex_task_hook_wait",
+  "introduction",
+  "kept_reserve",
+  "open_wait",
+  "room_wakes",
+  "shared_codex_home",
+  "standing::limit_move",
+  "viewed_tab",
+  "window_close",
 ].map((module) => `${accountPlan}${module}::`);
 const windowsLibrary = {
   others: "windows-core-library",
@@ -45,6 +67,14 @@ const libraryParts = [
     others: "library",
     chosen: "library-control",
     paths: ["ipc::control"],
+    // Keep the combined selector for callers outside the Linux matrix.
+    controlSplit: {
+      rest: "library-control-rest",
+      openWait: "library-control-open-wait",
+      paths: loopbackOpenWaitPaths.filter(
+        (path) => !path.startsWith(standingPaths[0]),
+      ),
+    },
     second: {
       name: "library-control-account-plan",
       paths: controlAccountPlanPaths,
@@ -67,20 +97,7 @@ const libraryParts = [
     },
     third: {
       name: "loopback-open-wait",
-      paths: [
-        "adopted_codex_recovery",
-        "answer_letters",
-        "choice",
-        "codex_task_hook_wait",
-        "introduction",
-        "kept_reserve",
-        "open_wait",
-        "room_wakes",
-        "shared_codex_home",
-        "standing::limit_move",
-        "viewed_tab",
-        "window_close",
-      ].map((module) => `${accountPlan}${module}::`),
+      paths: loopbackOpenWaitPaths,
     },
     standing: "loopback-standing",
     standingPaths,
@@ -115,21 +132,27 @@ const standingFilter = (parts) => [
   ...(parts.standingSplit ? skipped([parts.standingSplit.path]) : []),
 ];
 const splitLibrary = (parts, args, core) => {
-  const { others, chosen, standing, standingSplit, paths } = parts;
+  const { others, chosen, controlSplit, standing, standingSplit, paths } =
+    parts;
   const library = [...args, "--lib", "--"];
+  const control = [
+    ...library,
+    ...paths,
+    ...skipped([...parts.standingPaths, ...sharePaths(parts)]),
+  ];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
   return {
     [others]: [
       [...library, ...skipped(paths)],
       ...(own.length ? [[...args, ...own]] : []),
     ],
-    [chosen]: [
-      [
-        ...library,
-        ...paths,
-        ...skipped([...parts.standingPaths, ...sharePaths(parts)]),
-      ],
-    ],
+    [chosen]: [control],
+    ...(controlSplit
+      ? {
+          [controlSplit.rest]: [[...control, ...skipped(controlSplit.paths)]],
+          [controlSplit.openWait]: [[...library, ...controlSplit.paths]],
+        }
+      : {}),
     ...Object.fromEntries(
       shares(parts).map((share) => [
         share.name,
@@ -146,6 +169,7 @@ const splitLibrary = (parts, args, core) => {
 const libraryPartNames = ({
   others,
   chosen,
+  controlSplit,
   second,
   third,
   standing,
@@ -153,7 +177,7 @@ const libraryPartNames = ({
 }) =>
   [
     others,
-    chosen,
+    ...(controlSplit ? [controlSplit.rest, controlSplit.openWait] : [chosen]),
     second?.name,
     third?.name,
     standing,
@@ -361,8 +385,69 @@ function cargo(args) {
 const cargoTest = (args) => cargo(["test", "--locked", ...args]);
 
 // One red command does not hide the others.
-const runAll = (commands, run = cargoTest) =>
-  commands.map(run).some((status) => status !== 0) ? 1 : 0;
+async function runAll(commands, part, prefix = ["test", "--locked"]) {
+  let failed = false;
+  let incomplete = false;
+  let ran = 0;
+  let didNothing = 0;
+  const reasons = [];
+  const skipProblems = [];
+  for (const args of commands) {
+    const all = [...prefix, ...args];
+    console.log(`cargo ${all.join(" ")}`);
+    // Keep the Cargo program headers, libtest results and raw skip records in
+    // their original order, including when they arrive in the same write.
+    const child = spawn(
+      "bash",
+      ["-c", 'exec cargo "$@" 2>&1', "cargo", ...all],
+      {
+        stdio: ["inherit", "pipe", "inherit"],
+      },
+    );
+    const output = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      output.push(chunk);
+      process.stdout.write(chunk);
+    });
+    let code;
+    try {
+      [code] = await once(child, "close");
+    } catch (error) {
+      console.error(error.message);
+    }
+    failed ||= code !== 0;
+    const programs = programsOf(linesOf(output.join("")));
+    incomplete ||=
+      code !== 0 && (!programs.length || !args.includes("--no-fail-fast"));
+    for (const program of programs) {
+      const result = outcomesOf(program);
+      if (program.some((line) => /^running \d+ tests?$/.test(line)))
+        incomplete ||= !result.complete;
+      ran += result.ran;
+      didNothing += result.left.size;
+      if (result.skipProblem)
+        skipProblems.push(`${program[0].trim()}: ${result.skipProblem}`);
+      for (const [name, reason] of result.left)
+        reasons.push(`${program[0].trim()}: ${name}: ${reason}`);
+    }
+  }
+  const summary = [
+    `### Rust tests (${part})`,
+    "",
+    skipProblems.length
+      ? "Ran and did nothing counts are unknown."
+      : `${ran} ran, ${didNothing} did nothing here${incomplete ? " (count incomplete)" : ""}.`,
+    ...(skipProblems.length
+      ? ["", ...skipProblems.map((problem) => `- ${problem}`)]
+      : []),
+    ...(reasons.length ? ["", "~~~text", ...reasons, "~~~"] : []),
+  ].join("\n");
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+  return failed ? 1 : 0;
+}
 
 // The library tests of a build that each of `filters` leaves, every one under the name of its
 // library, from the binaries that are about to run.
@@ -410,7 +495,7 @@ function listMacOSTests(tests, part, file) {
   requireEachTestOnce(whole, parts);
   const run = parts[part];
   console.log(
-    `${whole.length} library tests in this build: ${run.length} run in ${part}`,
+    `${whole.length} library tests in this build: ${run.length} selected for ${part}`,
   );
   writeFileSync(file, JSON.stringify({ whole, run }));
 }
@@ -425,10 +510,13 @@ function runMacOSTests(tests, part, file) {
   ]);
   if (compiled !== 0) return compiled;
   listMacOSTests(tests, part, file);
-  return runAll([
-    [...build, "--lib", "--no-fail-fast", "--", ...filter],
-    ...rest.map((args) => [...args, "--no-fail-fast"]),
-  ]);
+  return runAll(
+    [
+      [...build, "--lib", "--no-fail-fast", "--", ...filter],
+      ...rest.map((args) => [...args, "--no-fail-fast"]),
+    ],
+    `macos-${part}`,
+  );
 }
 
 // A test unique to one build can be missed if its filter runs on the other build.
@@ -488,7 +576,7 @@ function main([part, ...rest]) {
   if (part === "macos-lists" && rest.length === 1) {
     const lists = readMacOSLists(rest[0]);
     console.log(
-      `${requireEveryMacOSTest(lists)} library tests run in the macOS jobs, none is left out`,
+      `${requireEveryMacOSTest(lists)} library tests selected across the macOS jobs`,
     );
     return 0;
   }
@@ -503,7 +591,11 @@ function main([part, ...rest]) {
   if (macOSPart && rest.length === 1)
     return runMacOSTests(macOSTests(metadata), macOSPart, rest[0]);
   if (part === "macos-loopback-targets" && !rest.length)
-    return runAll(macOSLoopbackTargetCommands(metadata), cargo);
+    return runAll(
+      macOSLoopbackTargetCommands(metadata),
+      "macos-loopback-targets",
+      [],
+    );
   const parts = rustTestCommands(metadata);
   if (rest.length || !Object.hasOwn(parts, part ?? "")) {
     const macOS = macOSParts.map((name) => `macos-${name}`).join("|");
@@ -518,8 +610,8 @@ function main([part, ...rest]) {
     );
     return 64;
   }
-  const split = [...libraryParts, windowsLibrary].find((parts) =>
-    libraryPartNames(parts).includes(part),
+  const split = [...libraryParts, windowsLibrary].find(
+    (parts) => parts.chosen === part || libraryPartNames(parts).includes(part),
   );
   if (split) {
     const [library, beside] = parts[part];
@@ -534,8 +626,8 @@ function main([part, ...rest]) {
     if (compiled !== 0) return compiled;
     requireWholeLibrary(parts, split);
   }
-  return runAll(parts[part]);
+  return runAll(parts[part], part);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));

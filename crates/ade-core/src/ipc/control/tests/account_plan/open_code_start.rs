@@ -22,6 +22,7 @@ async fn watched(owner: &mut Client, terminal: &Value, until: &str, wait_ms: u64
 async fn a_first_message_that_opencode_took_confirms_the_start() {
     let client = AccountClient::OpenCode2;
     if !client.definition().launch_available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

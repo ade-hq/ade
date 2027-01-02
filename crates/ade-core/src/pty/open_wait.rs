@@ -392,10 +392,13 @@ impl Manager {
     }
 
     fn about_to_stop(&self, service: &Service, session: &Session, process: &Running) -> bool {
+        self.other_stop_pending(service, session) || process.gate_pending.load(Ordering::Acquire)
+    }
+
+    pub(super) fn other_stop_pending(&self, service: &Service, session: &Session) -> bool {
         self.check_stopping().is_err()
             || service.window_close_pending()
             || session.pending_stops.load(Ordering::Acquire) != 0
-            || process.gate_pending.load(Ordering::Acquire)
     }
 
     fn keeps_wait(&self, store: &Store, adapter: &Generation, terminal: &str) -> bool {

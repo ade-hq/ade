@@ -185,7 +185,20 @@ async fn worker_wait(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
-    let (core, vendor, mut owner, pair) = handoff_scene().await;
+    let (core, _vendor, mut owner, pair) = handoff_scene().await;
+    // A periodic gate check can finish its own quota read after the role exits.
+    let origin = format!("{} road=pty/standing/without_reset.rs:", pair.first.id);
+    let asked_by_undated_look = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                event.stage == Stage::Core("test.usage_origin") && event.tag.starts_with(&origin)
+            })
+            .count()
+    };
     let worker = limited_worker(&core, &mut owner, &pair, "worker").await;
     let since = stops_for_account(&core, &pair.first)[0];
     look(&core, since + HALF_HOUR).await;
@@ -193,7 +206,7 @@ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
         worker_wait(&mut owner, &pair, &worker).await["reason"],
         "limit"
     );
-    let before = vendor.asked_of(&pair.first);
+    let before = asked_by_undated_look();
     let service = core.service();
     assert_eq!(service.notifications.test_shown().len(), 1);
 
@@ -204,7 +217,11 @@ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
     );
     assert!(stops_for_account(&core, &pair.first).is_empty());
     look(&core, since + 2 * HALF_HOUR).await;
-    assert_eq!(vendor.asked_of(&pair.first), before);
+    assert_eq!(
+        asked_by_undated_look(),
+        before,
+        "the post-Stop undated look must send zero quota requests"
+    );
     assert_eq!(service.notifications.test_shown().len(), 1);
 }
 
@@ -242,7 +259,7 @@ async fn stopping_one_of_two_undated_workers_leaves_the_other_in_the_handoff() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -283,7 +300,7 @@ async fn resuming_a_stopped_worker_at_an_undated_limit_starts_a_new_handoff() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_resumed_beside_a_waiting_one_is_told_that_adehq_keeps_checking() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }

@@ -253,6 +253,9 @@ impl Claude {
 /// Windows, where the core never asks.
 fn account(plan: Option<&'static str>) -> Option<(Fixture, Arc<Claude>, String)> {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return None;
     }
     let mut fx = Fixture::start("", true);
@@ -849,6 +852,9 @@ fn an_orderly_stop_waits_for_a_client_that_is_held() {
 fn ade_971_core_reports_readiness_before_the_held_client_ends() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // The Claude limits question exercised here is enabled on Unix.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let (mut fx, claude, id) = account(Some("max")).expect("the Claude fixture is available");

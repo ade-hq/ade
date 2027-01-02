@@ -30,6 +30,7 @@ import { createReplaceDraft } from "./start-draft";
 import {
   OwnerAttachments,
   type AttachmentInsert,
+  type AttachmentPaste,
 } from "../terminal/OwnerAttachments";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
@@ -193,8 +194,18 @@ function revealStoppedCard(card: HTMLElement) {
     scroller.clientHeight -
     (parseFloat(style.scrollPaddingBlockStart) || 0) -
     (parseFloat(style.scrollPaddingBlockEnd) || 0);
-  const room = parseFloat(getComputedStyle(card).scrollMarginBlockEnd);
   const start = card.querySelector(".role-tab-action > button");
+  const output = card.querySelector(":scope > button");
+  // A late font can wrap Show output below Start and Continue in Dialogue.
+  // Only reserve a row while those buttons still share the first one.
+  const pendingWrap =
+    document.fonts.status === "loading" &&
+    card.querySelector(".dialogue-mode-buttons > button") &&
+    start &&
+    output &&
+    output.getBoundingClientRect().top < start.getBoundingClientRect().bottom;
+  card.toggleAttribute("data-pending-wrap", Boolean(pendingWrap));
+  const room = parseFloat(getComputedStyle(card).scrollMarginBlockEnd);
   const target =
     card.getBoundingClientRect().height + room <= space ? card : start;
   revealQuietly(target, {
@@ -202,6 +213,7 @@ function revealStoppedCard(card: HTMLElement) {
     inline: "nearest",
     behavior: "instant",
   });
+  card.removeAttribute("data-pending-wrap");
 }
 
 function StoppedCard(props: {
@@ -633,6 +645,8 @@ export function createProjectTerminals(
    * What was read last stays, so `client` alone does not say it.
    */
   const elsewhere = () => takesOver(core.connection()) !== null;
+  /** False on a reconnect too, while `client` still holds the closed connection. */
+  const connected = () => core.connection().state === "live";
   const busy = () => !client() || elsewhere() || action.running();
   /** A question to the person means that the core has answered, its charge check included. */
   const awaitsCore = () => busy() && !awaitingFullLimit();
@@ -1607,6 +1621,7 @@ export function createProjectTerminals(
     busy,
     awaitsCore,
     elsewhere,
+    connected,
     client,
     terminal,
     terminals,
@@ -1926,6 +1941,7 @@ export function ProjectTerminals(props: {
   };
   const [attachmentInput, setAttachmentInput] =
     createSignal<AttachmentInsert>();
+  let pastePictures: AttachmentPaste | undefined;
   const view = createMemo(
     () => {
       const current = terminal();
@@ -3264,6 +3280,7 @@ export function ProjectTerminals(props: {
               project={props.controls.projectId()}
               terminal={terminal()}
               client={client()}
+              connected={props.controls.connected()}
               active={Boolean(
                 props.open &&
                 terminalShown() &&
@@ -3271,7 +3288,14 @@ export function ProjectTerminals(props: {
                 !props.sandbox,
               )}
               insert={attachmentInput()}
+              onPasteReady={(paste) => {
+                pastePictures = paste;
+                return () => {
+                  if (pastePictures === paste) pastePictures = undefined;
+                };
+              }}
               buttonHost={attachHost()}
+              dropRegion={() => screenRegion}
             />
             <Show when={waiting && codexSetup().length > 0 && terminal()}>
               {(tab) => (
@@ -3404,6 +3428,9 @@ export function ProjectTerminals(props: {
                       initiallyDetached={
                         detachedTerminals.get(current().id) ===
                         (isRole() ? current().generation : 0)
+                      }
+                      onPastePictures={(files) =>
+                        pastePictures?.(files) ?? false
                       }
                       onAttachmentInput={(insert) => {
                         setAttachmentInput(() => insert);

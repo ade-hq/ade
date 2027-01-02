@@ -76,7 +76,7 @@ async fn a_codex_credit_read_changes_the_stopped_tabs_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_usage_read_changes_the_stopped_tabs_answer_even_when_its_numbers_are_superseded()
 {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for superseded in [false, true] {
@@ -143,7 +143,7 @@ async fn a_claude_usage_read_changes_the_stopped_tabs_answer_even_when_its_numbe
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     // Drive the initial recovery look explicitly. This test clears the charge answer to
@@ -208,7 +208,7 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_fixture(

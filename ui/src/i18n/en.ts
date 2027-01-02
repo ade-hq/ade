@@ -2188,6 +2188,8 @@ export const en = {
       connectionLost: "Connection lost",
       restarted: "The agent was restarted. Attach the file again",
       tooMany: "No more than 8 files at a time",
+      otherTab:
+        "Another agent's tab still has an attachment. Insert or remove it there, then try again.",
       photoLarge: "The photo exceeds 10 MB",
       fileLarge: "The file exceeds 32 MB",
       totalLarge: "The files exceed 64 MB in total",
@@ -2208,6 +2210,9 @@ export const en = {
       refused: "This terminal cannot accept the attachment right now",
       storage: "Cannot save attachments in this checkout",
       inProgress: "Finish or cancel the current selection first",
+      dropToAttach: "Drop to attach",
+      folder: "A folder cannot be attached",
+      unreadable: "Could not read the file",
     },
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
@@ -3371,6 +3376,12 @@ export const en = {
     },
     /** A dispatch that waits for room on its agent's account. */
     letter: {
+      internal:
+        "An internal error in adehq kept the agent from starting. We will try again.",
+      planMoves:
+        "Dispatch is waiting for an account in the plan with room. adehq will start the agent when there is room.",
+      planWaits:
+        "Dispatch is waiting for someone to start the agent or return the account to the plan.",
       unknown: (account: string) =>
         `The letter is waiting: the account “${account}” may be at its limit. adehq keeps checking and delivers it once there is room.`,
       unaskable: (account: string) =>
@@ -5401,7 +5412,10 @@ export const en = {
           url
             ? `Clone ${url} into ${path}`
             : `Clone the repository into ${path}`,
-        commit: (who: string) => `Make an empty first commit as ${who}`,
+        commit: (who?: string) =>
+          who
+            ? `Make an empty first commit as ${who}`
+            : "Make an empty first commit",
         register: "Add the project to the list",
         registerFolder: (path: string) =>
           `Add the folder ${path} to the list without changing it`,
@@ -5413,6 +5427,14 @@ export const en = {
       done: "done",
       problems: "What stops it",
       problem: {
+        gitConfigChecking: "Checking…",
+        gitConfigRetry: "Check again",
+        gitConfig: (file: string | null, line?: number) => {
+          if (!file)
+            return "Could not read your Git settings. Fix the file and try again.";
+          const where = line === undefined ? file : `${file}, line ${line}`;
+          return `Git cannot read your settings: ${where}. Fix the file and try again.`;
+        },
         cloneUrl:
           "Use an HTTPS or SSH URL without a password, query, or fragment. Only SSH URLs can include a username.",
         key: (reason: string) => `The folder name does not fit: ${reason}`,

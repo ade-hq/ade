@@ -3,7 +3,7 @@ use crate::ipc::control::tests::account_plan::reading_questions::check_saved_que
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_claude_answer_keeps_the_time_of_its_question() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = Core::start_fixture(

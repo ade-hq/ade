@@ -217,6 +217,9 @@ mod tests {
     #[test]
     fn linked_codex_storage_resolves_through_an_aliased_user_home() {
         if host_os() != HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test requires Linux worktree sandbox storage policies",
+            );
             return;
         }
         let (_scratch, platform, home, default, spec) = aliased_owner();
@@ -237,6 +240,9 @@ mod tests {
     #[test]
     fn linked_codex_storage_redirects_sqlite_through_an_aliased_user_home() {
         if host_os() != HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test requires Linux worktree sandbox storage policies",
+            );
             return;
         }
         let (_scratch, platform, home, default, mut spec) = aliased_owner();
@@ -263,6 +269,9 @@ mod tests {
     #[test]
     fn linked_codex_storage_refuses_redirected_default_home_or_folder() {
         if host_os() != HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test requires Linux worktree sandbox storage policies",
+            );
             return;
         }
         for redirected_home in [true, false] {

@@ -6,6 +6,7 @@ import {
   createEffect,
   createSignal,
   onCleanup,
+  onSettled,
 } from "solid-js";
 import { dropRepeatedEnter } from "../actions/keys";
 import { createAction } from "../core/parts";
@@ -189,6 +190,7 @@ export function AddKey(props: {
   const [settled, setSettled] = createSignal<"saved" | "changed">();
   const submission = createKeySubmission();
   const previousCheck = props.checkedAt;
+  let form: HTMLFormElement | undefined;
   let input: HTMLInputElement | undefined;
   let closed = false;
 
@@ -203,6 +205,11 @@ export function AddKey(props: {
     clearInput();
     input = undefined;
   });
+
+  // It can open below a phone's edge. The field gets no focus: the keyboard would cover the form.
+  onSettled(() =>
+    form?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+  );
 
   const insecure = () =>
     props.core.terminalClient()?.welcome.principal.via === "phone-session";
@@ -395,6 +402,7 @@ export function AddKey(props: {
       </Match>
       <Match when={true}>
         <form
+          ref={(element) => (form = element)}
           class="core-form accounts-form"
           autocomplete="off"
           onKeyDown={dropRepeatedEnter}

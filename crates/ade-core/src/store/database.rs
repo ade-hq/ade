@@ -1300,6 +1300,16 @@ mod tests {
     }
 
     fn assert_migration_backups(store: &Store, expected: &[(u64, u64)]) -> Vec<PathBuf> {
+        assert_migration_backups_with_gone(store, expected, &[])
+    }
+
+    /// `gone`: the versions whose copies the keeping rule has removed (core-ipc.md 6.4). Their
+    /// records stay, and their files must not be there.
+    fn assert_migration_backups_with_gone(
+        store: &Store,
+        expected: &[(u64, u64)],
+        gone: &[u64],
+    ) -> Vec<PathBuf> {
         let records: Vec<_> = store
             .connection
             .prepare("SELECT path, from_version, to_version FROM backups ORDER BY rowid")
@@ -1330,7 +1340,11 @@ mod tests {
                 let path = directory.join(name);
                 assert_eq!(path.parent(), Some(directory.as_path()));
                 assert_eq!(backup_version(&path), Some(*from));
-                assert_eq!(verify_backup(&path, Some(*from)).unwrap(), Verdict::Valid);
+                if gone.contains(from) {
+                    assert!(!file_exists(&path).unwrap());
+                } else {
+                    assert_eq!(verify_backup(&path, Some(*from)).unwrap(), Verdict::Valid);
+                }
                 path
             })
             .collect();
@@ -1339,7 +1353,12 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .collect();
         actual.sort();
-        let mut recorded = paths.clone();
+        let mut recorded: Vec<_> = records
+            .iter()
+            .zip(&paths)
+            .filter(|((_, from, _), _)| !gone.contains(from))
+            .map(|(_, path)| path.clone())
+            .collect();
         recorded.sort();
         assert_eq!(actual, recorded);
         let status = store.status().unwrap();
@@ -1973,7 +1992,8 @@ mod tests {
         let legacy = populated_profile_store(paths, 52);
         legacy
             .execute(
-                "UPDATE accounts SET kind = 'prepaid' WHERE id = 'original'",
+                "UPDATE accounts SET kind = 'prepaid', limit_ceiling_percent = NULL
+                 WHERE id = 'original'",
                 [],
             )
             .unwrap();
@@ -2014,7 +2034,8 @@ mod tests {
             store
                 .connection
                 .execute_batch(
-                    "UPDATE accounts SET kind = 'api_key' WHERE id = 'original';
+                    "UPDATE accounts SET kind = 'api_key', limit_ceiling_percent = NULL
+                         WHERE id = 'original';
                      INSERT INTO account_spending
                          (account_id, revision, enabled, limit_minor, period,
                           consent_actor, consent_at, consent_revision)
@@ -2608,8 +2629,10 @@ mod tests {
         drop(upgraded);
         let reopened = Store::open(paths, &guard).unwrap();
         assert_table_rows(&reopened.connection, 53, &upgraded_rows);
+        // Seven copies are more than the first and the five newest, so this open removed the one
+        // of 47.
         assert_eq!(
-            assert_migration_backups(
+            assert_migration_backups_with_gone(
                 &reopened,
                 &[
                     (46, 47),
@@ -2619,7 +2642,8 @@ mod tests {
                     (50, 51),
                     (51, 52),
                     (52, 53)
-                ]
+                ],
+                &[47],
             ),
             copies
         );
@@ -4799,6 +4823,9 @@ mod tests {
     #[test]
     fn opens_store_through_a_linked_ancestor() {
         if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -4819,6 +4846,9 @@ mod tests {
     #[test]
     fn sqlite_refuses_a_linked_database_file() {
         if !matches!(host_os(), HostOs::Linux | HostOs::Macos) {
+            ade_platform::fixture_fs::left_out(
+                "the test needs POSIX fixture semantics, a launcher, or file permissions",
+            );
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -4841,6 +4871,9 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let module = module_path!().split_once("::").unwrap().1;
             let Some(mut command) = command_with_umask_022() else {
+                ade_platform::fixture_fs::left_out(
+                    "the fixture needs the Linux helper that starts a child under umask 022",
+                );
                 return;
             };
             let output = command

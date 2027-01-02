@@ -247,9 +247,10 @@ pub struct View {
     /// local-engines.md 2.1. Older cores omit it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub engines: Vec<Engine>,
-    /// local-engines.md 2.2. Older cores omit it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub devices: Vec<Device>,
+    /// local-engines.md 2.2 and 11.1. None until core first reads the list, then always sent:
+    /// an empty list means the platform read no card. Older cores omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<Device>>,
     /// local-engines.md 11.4. Older cores omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_kept_free: Option<GpuKeptFree>,

@@ -389,6 +389,9 @@ impl ClaudeSession {
 
     async fn refuses(named: bool) {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "ADE-473: Windows has no active Claude account usage or model probe",
+            );
             return;
         }
         let reset = named.then(|| (now() / 1000 + 7200) * 1000);
@@ -427,6 +430,9 @@ impl ClaudeSession {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_claude_session_goes_on_once_the_stopped_account_shows_room() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let scene = ClaudeSession::new(None, true).await;
@@ -495,6 +501,9 @@ async fn a_resume_shown_the_silent_account_must_confirm_the_third_before_launch(
 
 async fn plan_resume(shown: bool) {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut scene = ClaudeSession::new(None, false).await;

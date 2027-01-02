@@ -318,7 +318,7 @@ fn installs(team: &Team, version: &str) {
 /// where the account has room, and says nothing new where it has none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try() {
-    if !has_a_probe() {
+    if !require_probe() {
         // Nobody asks for the limits there, whatever the version.
         return;
     }
@@ -412,7 +412,7 @@ fn stored_numbers(team: &Team) -> (Option<f64>, Option<crate::wire::usage::Usage
 /// new one brings the next try, also when the session has told its numbers since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_claude_code_is_told_also_beside_a_session_of_the_account() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut team, role, work) = works().await;
@@ -496,7 +496,7 @@ async fn stops_beside_an_old_client(mut team: Team, role: Role, work: Work) -> (
 /// is room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_update_brings_the_next_try_also_after_a_look_at_the_limits_that_were_reached() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (team, role) = stopped_beside_an_old_client().await;
@@ -510,7 +510,7 @@ async fn an_update_brings_the_next_try_also_after_a_look_at_the_limits_that_were
 /// own account for extra charges. The plan does not count a limit there that nobody knows now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_update_brings_the_next_try_also_where_the_plan_does_not_count_the_unknown_limit() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut team, role, work) = works().await;
@@ -563,7 +563,7 @@ async fn the_update_moves_nobody(team: &Team, role: &Role, why: &str) {
 /// Nothing says any more that its account is at a limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_update_moves_nobody_from_an_account_whose_limit_has_reset() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (team, role) = stopped_beside_an_old_client().await;
@@ -585,7 +585,7 @@ async fn an_update_moves_nobody_from_an_account_whose_limit_has_reset() {
 /// stop says that the limit is over. Room from before the stop is older than the limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_account() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     // The last one: that room was read long ago, but still after the stop.
@@ -619,7 +619,7 @@ async fn only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_acc
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_the_last_silent_try_the_tab_leaves_the_start_to_the_person() {
     use super::super::super::no_account::{stopped_limit_tab, window_with_limit_answer};
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (team, role) = stopped_beside_an_old_client().await;
@@ -651,7 +651,7 @@ async fn after_the_last_silent_try_the_tab_leaves_the_start_to_the_person() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_nobody_pressed_needs_stored_numbers_where_the_client_is_too_old() {
     use crate::accounts::moves::{BillingCheck, TargetRequest};
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut came = Vec::new();
@@ -725,7 +725,7 @@ async fn a_move_that_nobody_pressed_needs_stored_numbers_where_the_client_is_too
 /// account. The recovery looks again and again, and the person reads of the version once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_recovery_is_on_tells_of_an_old_claude_code_once_in_all_its_looks() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut team, role, _work) = works().await;

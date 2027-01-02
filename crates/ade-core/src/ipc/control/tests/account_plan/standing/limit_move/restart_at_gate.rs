@@ -385,6 +385,11 @@ async fn gate_restart_tells_once_after_the_choice_is_interrupted() {
             crate::notifications::Language::English,
         )
     };
+    // The manual tick bypasses the supervisor's timer. Let the core finish its choice first.
+    wait("the core settles the interrupted gate stop", || {
+        (!scene.core.service().gate_restart_held(scene.id(), 1)).then_some(())
+    })
+    .await;
     scene.core.service().test_tick_gate_restarts();
     assert_eq!(scene.stop_notices(), [expected]);
     scene.reopen_and_listen().await;
@@ -436,6 +441,56 @@ async fn gate_restart_tells_once_when_shutdown_follows_the_no_account_decision()
     scene.core.service().test_tick_gate_restarts();
     assert!(scene.stop_notices().is_empty());
     assert_eq!(work.told(&scene.core), told);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_stop_tells_once_when_shutdown_follows_a_recorded_wait() {
+    let mut scene = Scene::new().await;
+    scene.listen_in_english();
+    {
+        let service = scene.core.service();
+        service.notifications.test_capture(&service);
+    }
+    write_hold(&store(&scene.core), &scene.pair.second.id, scene.reset);
+    scene.at_ceiling(100).await;
+    let decision = crate::pty::tests_hook::park_at("before gate settles the stop", scene.id());
+    let check = scene.enforce();
+    assert!(
+        decision.parks_within(BOUND),
+        "the gate did not reach settlement"
+    );
+    let waits = blocks(&scene.core, &scene.role);
+    assert_eq!(waits.len(), 1, "the wait for the held spare: {waits:?}");
+    let pending = store(&scene.core)
+        .lock()
+        .unwrap()
+        .pending_gate_continuations()
+        .unwrap();
+    assert_eq!(
+        pending,
+        [(scene.id().to_owned(), 1)],
+        "the wait leaves the stop to the core that tells it"
+    );
+    begin_shutdown(&scene.core);
+    decision.open();
+    check.await.unwrap();
+    let mut notices = scene.stop_notices();
+    assert!(scene.moves().is_empty());
+
+    scene.reopen_and_listen().await;
+    scene.core.service().test_tick_gate_restarts();
+    notices.extend(scene.stop_notices());
+    assert_eq!(
+        notices.len(),
+        1,
+        "ADE-1227: one notice for one stop: {notices:?}"
+    );
+    assert_eq!(scene.generations(), [1]);
+    assert_eq!(blocks(&scene.core, &scene.role), waits);
+    scene.reopen_and_listen().await;
+    scene.core.service().test_tick_gate_restarts();
+    assert!(scene.stop_notices().is_empty());
+    assert_eq!(blocks(&scene.core, &scene.role), waits);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -630,6 +685,138 @@ async fn gate_restart_respects_the_policy_changed_to_wait() {
     let interrupted = scene.interrupted(&old);
     assert_waiting_at_the_gate(&mut scene, "project_threshold").await;
     assert_eq!(scene.moves(), [interrupted]);
+}
+
+/// The gate stops the agent with automatic moves off and tells the person. Then moves are on, the
+/// person gives the client back to the plan, and the core closes before the move starts its target.
+/// The notices of the first core, and the move as it stood at the cut.
+async fn told_stop_then_cut_automatic_move(scene: &mut Scene) -> (Vec<String>, MoveRecord) {
+    scene.listen_in_english();
+    {
+        let service = scene.core.service();
+        service.notifications.test_capture(&service);
+    }
+    let pinned = json!({"role_id": scene.role.id, "client_chosen": true});
+    ok(&scene.owner.req("role.set_profile", pinned).await);
+    scene.automatic(false);
+    scene.at_ceiling(99).await;
+    scene.enforce().await.unwrap();
+    scene.gate_ended_source("project_threshold");
+    let notices = scene.stop_notices();
+    assert_eq!(notices.len(), 1, "the stop itself is told: {notices:?}");
+    let pending = store(&scene.core)
+        .lock()
+        .unwrap()
+        .pending_gate_continuations()
+        .unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
+
+    scene.automatic(true);
+    let gate = scene.core.service().pty.park_carried_of(scene.id());
+    let back = json!({"role_id": scene.role.id, "client_chosen": false});
+    ok(&scene.owner.req("role.set_profile", back).await);
+    let parked = gate.parks_within(BOUND);
+    if !parked {
+        gate.open();
+    }
+    assert!(parked, "the automatic move never reached its restart cut");
+    let moves = scene.moves();
+    let [old] = moves.as_slice() else {
+        panic!("expected one automatic move, got {moves:?}");
+    };
+    assert!(old.op_id.is_none());
+    assert_eq!(old.state, MoveState::Starting);
+    assert_eq!(scene.generations(), [1]);
+    begin_shutdown(&scene.core);
+    gate.open();
+    (notices, old.clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_does_not_tell_again_a_stop_told_before_an_interrupted_automatic_move() {
+    let mut scene = Scene::new().await;
+    let (mut notices, old) = told_stop_then_cut_automatic_move(&mut scene).await;
+    scene.automatic(false);
+
+    scene.reopen_and_listen().await;
+    let receipt = scene.interrupted(&old);
+    scene.core.service().test_tick_gate_restarts();
+    notices.extend(scene.stop_notices());
+    assert_eq!(
+        notices.len(),
+        1,
+        "ADE-1227: one notice for one stop: {notices:?}"
+    );
+    assert_eq!(scene.moves(), [receipt]);
+    assert_eq!(scene.generations(), [1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_still_moves_a_stop_told_before_an_interrupted_automatic_move() {
+    let mut scene = Scene::new().await;
+    let (mut notices, old) = told_stop_then_cut_automatic_move(&mut scene).await;
+
+    scene.reopen_and_listen().await;
+    let receipt = scene.interrupted(&old);
+    let (_, peer) = scene.resume_on(&scene.pair.second).await;
+    scene.stays(&[1, 2]).await;
+    notices.extend(scene.stop_notices());
+    assert_eq!(
+        notices.len(),
+        1,
+        "ADE-1227: one notice for one stop: {notices:?}"
+    );
+    let moves = scene.moves();
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!(scene.interrupted(&old), receipt);
+    drop(peer);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gate_restart_keeps_a_told_retry_when_the_core_closes_before_its_first_tick() {
+    // No periodic pass: the second core closes before any tick.
+    let mut scene = plan_removal_scene().await;
+    let (mut notices, old) = told_stop_then_cut_automatic_move(&mut scene).await;
+
+    scene.reopen_and_listen().await;
+    let receipt = scene.interrupted(&old);
+    assert_eq!(scene.moves().as_slice(), std::slice::from_ref(&receipt));
+    assert_eq!(scene.generations(), [1]);
+    notices.extend(scene.stop_notices());
+
+    scene.reopen_and_listen().await;
+    let service = scene.core.service();
+    let tick = tokio::task::spawn_blocking(move || service.test_tick_gate_restarts());
+    let launch = scene
+        .core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the retry starts the agent on the spare");
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    let terminal = json!({"id": scene.id(), "generation": 2});
+    let peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    tick.await.unwrap();
+    wait("the retried move", || {
+        let moves = scene.moves();
+        (moves
+            .iter()
+            .filter(|row| row.state == MoveState::Done)
+            .count()
+            == 1)
+            .then_some(())
+    })
+    .await;
+    notices.extend(scene.stop_notices());
+    assert_eq!(
+        notices.len(),
+        1,
+        "ADE-1227: one notice for one stop: {notices:?}"
+    );
+    let moves = scene.moves();
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!(scene.interrupted(&old), receipt);
+    assert_eq!(scene.generations(), [1, 2]);
+    drop(peer);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

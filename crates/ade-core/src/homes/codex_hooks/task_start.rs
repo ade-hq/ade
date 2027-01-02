@@ -207,14 +207,17 @@ fn saved_approvals(
     // This is the same bounded config.toml read used for the Dialogue setup state. File-backed
     // approval also needs the exact ADE group at the index that its saved key names.
     let config = read_config(files, &home)?;
-    let file_key = KeptHooks::read(files, &home).ok().and_then(|hooks| {
-        installed_key(&hooks.path, &hooks.document().ok()?, definitions, EVENTS[0])
+    let (event, _, label) = EVENTS[0];
+    let file_hash = KeptHooks::read(files, &home).ok().and_then(|hooks| {
+        let document = hooks.document().ok()?;
+        let groups = document["hooks"][event].as_array()?;
+        let index = installed_group(groups, std::slice::from_ref(definitions), event)?;
+        file_approval(files, &hooks.path, &config, label, index).map(str::to_owned)
     });
-    let hashes: Vec<_> = file_key
-        .into_iter()
-        .chain(scoped.then(|| scoped_key(EVENTS[0].2)))
-        .filter_map(|key| enabled_approval(&config, &key).map(str::to_owned))
-        .collect();
+    let scoped_hash = scoped
+        .then(|| scoped_key(label))
+        .and_then(|key| enabled_approval(&config, &key).map(str::to_owned));
+    let hashes: Vec<_> = file_hash.into_iter().chain(scoped_hash).collect();
     (!hashes.is_empty()).then_some(hashes)
 }
 

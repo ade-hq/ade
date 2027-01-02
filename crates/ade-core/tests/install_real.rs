@@ -156,6 +156,9 @@ impl RealCore {
     /// `None` off Linux, where the install is not offered yet (accounts.md 2.7).
     fn start(root: &Path, origin: &str) -> Option<Self> {
         if host_os() != HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "managed account installation is offered by the product on Linux only",
+            );
             return None;
         }
         let home = root.join("home");
@@ -365,6 +368,9 @@ fn read_pid(path: &Path) -> Option<u32> {
 #[test]
 fn a_harmless_script_runs_as_a_real_child_in_file_form_and_the_client_is_found() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let scratch = tempfile::tempdir().unwrap();
@@ -456,6 +462,9 @@ fn a_harmless_script_runs_as_a_real_child_in_file_form_and_the_client_is_found()
 #[test]
 fn stopping_the_core_stops_a_running_installer_and_removes_its_script() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let scratch = tempfile::tempdir().unwrap();
@@ -516,6 +525,9 @@ fn stopping_the_core_stops_a_running_installer_and_removes_its_script() {
 #[test]
 fn the_plan_for_qwen_names_the_bash_profile_file_the_script_would_edit() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let scratch = tempfile::tempdir().unwrap();

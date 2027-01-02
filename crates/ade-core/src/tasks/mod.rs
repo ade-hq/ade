@@ -95,7 +95,7 @@ pub(crate) fn project(
         Caller::Role { role_id, .. } => {
             store
                 .task_role_project(role_id)
-                .map_err(|_| internal())?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .as_deref()
                 == Some(id)
         }
@@ -111,7 +111,7 @@ pub(crate) fn project(
     }
     let project = store
         .project(id)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .filter(|project| project.removed_at.is_none())
         .ok_or_else(|| missing(caller, op, "project", id))?;
     if is_solo(store, id)?
@@ -144,7 +144,10 @@ pub(crate) fn project(
 }
 
 pub(crate) fn is_solo(store: &Store, project: &str) -> Result<bool, TaskFault> {
-    Ok(store.agent_mode(project).map_err(|_| internal())? == Some(AdapterAgentMode::Single))
+    Ok(store
+        .agent_mode(project)
+        .map_err(crate::store::dispatch_journal::at!())?
+        == Some(AdapterAgentMode::Single))
 }
 
 pub(crate) fn team_required() -> TaskFault {

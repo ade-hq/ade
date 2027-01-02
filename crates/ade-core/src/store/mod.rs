@@ -25,6 +25,7 @@ pub(crate) mod control;
 mod creations;
 pub mod daily;
 mod database;
+pub(crate) mod dispatch_journal;
 mod entities;
 pub(crate) mod gate_continuations;
 mod handovers;

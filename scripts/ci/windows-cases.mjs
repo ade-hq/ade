@@ -7,41 +7,16 @@
 // The gate uses windows-tests.mjs to compare the failures with the known list.
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { countsOf, linesOf, parts, programsOf } from "./windows-tests.mjs";
+import { linesOf, outcomesOf, programsOf } from "./windows-report.mjs";
+import { parts } from "./windows-tests.mjs";
 
 const { scripts } = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
 );
 
-function countProgram(lines) {
-  const { announced = 0, counts, complete } = countsOf(lines);
-  if (complete) {
-    const [passed, failed, ignored, measured] = counts;
-    return { ran: passed + failed + measured, failed, ignored, lost: 0 };
-  }
-  // Without its result line the program is counted by the lines of its cases, each name once: a
-  // case that starts the program again prints its own name again.
-  const results = new Map(
-    lines.flatMap((line) => {
-      const [, name, result] =
-        line.match(/^test (.+) \.\.\. (ok|FAILED|ignored)/) ?? [];
-      return name ? [[name, result]] : [];
-    }),
-  );
-  const number = (wanted) =>
-    [...results.values()].filter((result) => result === wanted).length;
-  const failed = number("FAILED");
-  return {
-    ran: number("ok") + failed,
-    failed,
-    ignored: number("ignored"),
-    lost: Number(announced) - results.size,
-  };
-}
-
 function countCargo(lines) {
   const programs = programsOf(lines);
-  const counts = programs.map(countProgram);
+  const counts = programs.map(outcomesOf);
   const sum = (key) => counts.reduce((total, count) => total + count[key], 0);
   const red = lines
     .map((line) => line.match(/^error: (?:doc)?test failed, .* `(.+)`$/)?.[1])
@@ -50,6 +25,14 @@ function countCargo(lines) {
     ran: sum("ran"),
     failed: sum("failed"),
     ignored: sum("ignored"),
+    skipProblems: counts.flatMap(({ skipProblem }, at) =>
+      skipProblem ? [`${programs[at][0].trim()}: ${skipProblem}`] : [],
+    ),
+    left: counts.flatMap(({ left }, at) =>
+      [...left].map(
+        ([name, reason]) => `${programs[at][0].trim()}: ${name}: ${reason}`,
+      ),
+    ),
     lost: sum("lost"),
     // Without --no-fail-fast Cargo starts no program after the first red one.
     note: !programs.length
@@ -89,15 +72,31 @@ export function windowsCases(log) {
   const sum = (key) =>
     results.reduce((total, result) => total + (result[key] ?? 0), 0);
   const notes = results.filter(({ note }) => note);
+  const left = results.flatMap(({ left = [] }) => left);
+  const skipProblems = results.flatMap(({ skipProblems = [] }) => skipProblems);
+  const ran = skipProblems.length ? "unknown number of" : sum("ran");
   return [
-    `# Windows unit tests: ${sum("ran")} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result${notes.length ? ", and programs that never started" : ""}`,
+    `# Windows unit tests: ${ran} cases ran, ${sum("failed")} failed, ${sum("lost")} without a result${notes.length ? ", and programs that never started" : ""}`,
+    "",
+    `Rust cases that did nothing here: ${skipProblems.length ? "unknown" : left.length}.`,
     "",
     "| Part of `bun run test` | Ran | Failed | Without a result | Ignored |",
     "| --- | --- | --- | --- | --- |",
     ...results.map(
-      ({ script, ran = "-", failed = "-", lost = "-", ignored = "-" }) =>
-        `| ${script} | ${ran} | ${failed} | ${lost} | ${ignored} |`,
+      ({
+        script,
+        ran = "-",
+        failed = "-",
+        lost = "-",
+        ignored = "-",
+        skipProblems = [],
+      }) =>
+        `| ${script} | ${skipProblems.length ? "unknown" : ran} | ${failed} | ${lost} | ${ignored} |`,
     ),
+    ...(left.length ? ["", "~~~text", ...left, "~~~"] : []),
+    ...(skipProblems.length
+      ? ["", ...skipProblems.map((problem) => `- ${problem}`)]
+      : []),
     ...(notes.length
       ? [
           "",

@@ -1,9 +1,9 @@
 //! Which task folders may go (core-ipc.md 4.4.9), judged on real repositories.
 
-use std::io::Write;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub(super) use ade_platform::fixture_fs::left_out;
 use rusqlite::{Connection, params, types::Value as Sql};
 use serde_json::Value;
 
@@ -61,17 +61,6 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-/// Some cases need what only some systems can do. The log counts the ones that did not run, past
-/// the test harness, which shows no output of a case that passed.
-pub(super) fn left_out(why: &str) {
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
-    let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    let thread = std::thread::current();
-    let case = thread.name().unwrap_or("a case");
-    let line = format!("\nleft out, {count} so far: {case}: {why}\n");
-    std::io::stderr().write_all(line.as_bytes()).unwrap();
-}
-
 fn id() -> String {
     Uuid::now_v7().to_string()
 }
@@ -127,7 +116,7 @@ impl Case {
         if self.programs_are_told() {
             return Some(self);
         }
-        left_out("the system cannot tell which programs work in a folder");
+        left_out("ADE-904: the system cannot tell which programs work in a folder");
         None
     }
 

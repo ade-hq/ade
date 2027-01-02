@@ -231,7 +231,8 @@ fn the_snapshot_carries_the_host_rows_of_section_three_and_no_row_lacks_an_adapt
     assert!(view.engines.iter().all(|row| {
         row.refusal != Some(EngineRefusal::NoAdapter) && row.gpu != EngineGpu::Verified
     }));
-    assert!(view.devices.is_empty());
+    // No refresh has read the device list yet (local-engines.md 11.1).
+    assert_eq!(view.devices, None);
 }
 
 #[test]

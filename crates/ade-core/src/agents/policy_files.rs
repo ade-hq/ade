@@ -61,8 +61,7 @@ pub(crate) fn claude_preferences(os: HostOs, user: Option<&OsStr>) -> Vec<PathBu
 }
 
 pub(crate) fn claude_registry_policy() -> Option<&'static Path> {
-    ade_platform::policy_value_exists(CLAUDE_REGISTRY_KEY, "Settings")
-        .then(|| Path::new(CLAUDE_REGISTRY_KEY))
+    ade_platform::claude_registry_policy_seen().then(|| Path::new(CLAUDE_REGISTRY_KEY))
 }
 
 pub(crate) fn policy_user(env: &Environment) -> Option<&OsStr> {

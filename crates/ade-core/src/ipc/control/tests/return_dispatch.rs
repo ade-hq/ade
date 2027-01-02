@@ -1,6 +1,7 @@
 use super::*;
 
 mod handed_in;
+mod internal;
 mod person_stop;
 mod same_maker;
 
@@ -1025,7 +1026,7 @@ async fn a_return_that_waits_for_the_yes_is_not_sent_past_it_to_a_worker_the_per
 /// project's own threshold.
 mod at_the_bound {
     use super::super::account_plan::{
-        Pair, SAFE_CLAUDE_MANAGED_SETTINGS, approve_claude_copy, assert_home,
+        Pair, SAFE_CLAUDE_MANAGED_SETTINGS, approve_claude_copy, assert_home, pack_git,
     };
     use super::*;
     use std::time::Instant;
@@ -1091,6 +1092,12 @@ mod at_the_bound {
         /// The worker has handed in, the lead has sent the task back while the worker's turn
         /// still runs, and the worker's account reads 98 % when that turn ends.
         async fn at_the_bound(moves: bool) -> Self {
+            Self::prepared(moves, |_, _| ()).await.0
+        }
+
+        /// `before` sets its hooks ahead of the end of the worker's turn, which the queue waits
+        /// for. It is given the returned task.
+        async fn prepared<T>(moves: bool, before: impl FnOnce(&Core, &Value) -> T) -> (Self, T) {
             // A minute of the queue lasts 600 ms here.
             let core = Core::start_fixture(
                 FakeContainment::Cgroup,
@@ -1128,8 +1135,9 @@ mod at_the_bound {
                 .vendor_off(now())
                 .is_some();
             assert!(!proved_off, "the scene must not prove extra usage off");
+            let hooks = before(&core, &work.task);
             work.end_turn().await;
-            Self {
+            let scene = Self {
                 core,
                 owner,
                 pair,
@@ -1137,7 +1145,8 @@ mod at_the_bound {
                 work,
                 op,
                 reset,
-            }
+            };
+            (scene, hooks)
         }
 
         /// Gives the person's yes where the core asks one for this dispatch.
@@ -1185,6 +1194,90 @@ mod at_the_bound {
                 })
                 .count()
         }
+    }
+
+    /// Where the project moves and another subscription has room, the return takes the move the
+    /// threshold takes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_return_at_the_bound_moves_where_the_project_moves() {
+        let mut scene = Returned::at_the_bound(true).await;
+        let resumed = scene.starts().await;
+        assert_home(&resumed, &scene.pair.second);
+        assert_resume(&scene.work.launch, &resumed, AGAIN);
+        let task = settled(&mut scene.owner, &scene.work.task, scene.op, "admitted").await;
+        assert_eq!(work_assignments(&task).len(), 2);
+        assert!(
+            scene.core.launches.try_recv().is_err(),
+            "the return started twice"
+        );
+    }
+
+    /// ADE-1143: the return found room on the other account of the plan, and a person begins a
+    /// handover of the stopped worker while the queue asks who pays there. The handover waits
+    /// for that person, and the return starts nobody over it: it keeps its place in the queue.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_return_starts_nobody_over_a_handover_saved_while_the_payer_is_asked() {
+        let (mut scene, asked) = Returned::prepared(true, |core, task| {
+            pack_git(core, true);
+            let service = core.service();
+            service
+                .pty
+                .park_after_dispatch_payer(task.as_str().unwrap())
+        })
+        .await;
+        assert!(
+            asked.parks_within(BOUND),
+            "the return never asked who pays on the other account"
+        );
+        let worker = &scene.work.worker;
+        let handover = json!({
+            "role_id": worker["role"]["id"],
+            "expect_generation": worker["terminal"]["generation"],
+            "session": "new",
+            "account_id": scene.pair.second.id,
+            "expect_account_id": scene.pair.second.id,
+            "wait_ms": 1,
+            "handover": {"note": "skip", "confirm": true},
+        });
+        let preview = mutate(&mut scene.owner, "agent.relaunch", handover).await;
+        assert_eq!(
+            preview["handover"]["phase"], "confirming",
+            "the scene's handover that waits for the person: {preview}"
+        );
+        asked.open();
+        // The queue is looked through twice a second.
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(3000) {
+            if let Ok(launch) = scene.core.launches.try_recv() {
+                panic!(
+                    "the return started its worker over a handover that waits for the person: {:?}",
+                    launch.args
+                );
+            }
+            let task = detail(&mut scene.owner, &scene.work.task).await;
+            let entry = queue_entry(&task, scene.op);
+            assert_eq!(
+                entry["state"], "queued",
+                "the return lost its place in the queue: {entry}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The person cancels the handover, and the return goes out once.
+        let cancel = json!({
+            "role_id": scene.work.worker["role"]["id"],
+            "action": "cancel",
+            "handover_id": preview["handover"]["id"],
+        });
+        mutate(&mut scene.owner, "agent.handover_confirm", cancel).await;
+        let resumed = scene.starts().await;
+        assert_home(&resumed, &scene.pair.second);
+        assert_resume(&scene.work.launch, &resumed, AGAIN);
+        let task = settled(&mut scene.owner, &scene.work.task, scene.op, "admitted").await;
+        assert_eq!(work_assignments(&task).len(), 2);
+        assert!(
+            scene.core.launches.try_recv().is_err(),
+            "the return started twice"
+        );
     }
 
     /// A project that waits, waits: the return stays in the queue with the limit and its time,
