@@ -1527,7 +1527,13 @@ async fn ade_789_aborted_ipc_connection_with_blocked_write_wipes_text_and_ends_r
         .expect("connection task did not block in carrier.send");
 
     conn.abort();
-    let _ = timeout(IO_BOUND, conn).await;
+    let join = timeout(IO_BOUND, conn)
+        .await
+        .expect("aborted connection task did not finish within IO_BOUND");
+    assert!(
+        matches!(&join, Err(error) if error.is_cancelled()),
+        "expected cancelled connection task, got {join:?}"
+    );
 
     assert!(
         !core.service.local_models.tries.has_any_stored_text(),

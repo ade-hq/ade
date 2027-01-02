@@ -39,7 +39,6 @@ const QUESTION_BYTES: usize = 4096;
 const TOKEN_LIMIT: u32 = 1024;
 const DEADLINE: Duration = Duration::from_secs(180);
 const READINESS_BOUND: Duration = Duration::from_secs(2);
-const TEARDOWN_BOUND: Duration = Duration::from_secs(2);
 const RESULT_LIFETIME: Duration = Duration::from_secs(300);
 
 /// Constructed only for a ready managed launch with text logging disabled.
@@ -366,7 +365,7 @@ async fn run(
     };
     let outcome = recorder.finish(end, TokenCoverage::Counted);
     if let Some(driver) = driver.take() {
-        driver.close(TEARDOWN_BOUND).await;
+        driver.close().await;
     }
     let model_stopped = unready || !live();
     {

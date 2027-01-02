@@ -72,10 +72,10 @@ async fn post(
 pub(super) struct Connection(Option<JoinHandle<()>>);
 
 impl Connection {
-    pub(super) async fn close(mut self, bound: std::time::Duration) {
+    pub(super) async fn close(mut self) {
         if let Some(handle) = self.0.take() {
             handle.abort();
-            let _ = tokio::time::timeout(bound, handle).await;
+            let _ = handle.await;
         }
     }
 }
