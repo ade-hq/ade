@@ -30,6 +30,7 @@ import { createReplaceDraft } from "./start-draft";
 import {
   OwnerAttachments,
   type AttachmentInsert,
+  type AttachmentPaste,
 } from "../terminal/OwnerAttachments";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
@@ -1937,6 +1938,7 @@ export function ProjectTerminals(props: {
   };
   const [attachmentInput, setAttachmentInput] =
     createSignal<AttachmentInsert>();
+  let pastePictures: AttachmentPaste | undefined;
   const view = createMemo(
     () => {
       const current = terminal();
@@ -3282,6 +3284,12 @@ export function ProjectTerminals(props: {
                 !props.sandbox,
               )}
               insert={attachmentInput()}
+              onPasteReady={(paste) => {
+                pastePictures = paste;
+                return () => {
+                  if (pastePictures === paste) pastePictures = undefined;
+                };
+              }}
               buttonHost={attachHost()}
               dropRegion={() => screenRegion}
             />
@@ -3416,6 +3424,9 @@ export function ProjectTerminals(props: {
                       initiallyDetached={
                         detachedTerminals.get(current().id) ===
                         (isRole() ? current().generation : 0)
+                      }
+                      onPastePictures={(files) =>
+                        pastePictures?.(files) ?? false
                       }
                       onAttachmentInput={(insert) => {
                         setAttachmentInput(() => insert);

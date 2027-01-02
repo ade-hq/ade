@@ -13,7 +13,6 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
-  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
@@ -122,6 +121,7 @@ export function TerminalView(props: {
   initiallyDetached?: boolean;
   onDetachChange?: (detached: boolean) => void;
   onAttachmentInput?: (insert: AttachmentInsert) => () => void;
+  onPastePictures?: (files: File[]) => boolean;
 }) {
   /** Nobody was asked for the terminal: there is no connection. */
   const [cutOff, setCutOff] = createSignal(false);
@@ -296,22 +296,24 @@ export function TerminalView(props: {
     terminal.textarea?.setAttribute("aria-label", props.label);
     terminal.textarea?.setAttribute("aria-describedby", keyboardHelp);
     const platform = detectPlatform(navigator);
-    // Ctrl+V in an agent's tab is a paste, but only of text (ADE-459). On a
-    // Mac the paste is Cmd+V, which has no key to send instead: it stays.
+    // Text belongs to xterm even when the clipboard also holds a picture.
     let keyPastes = false;
     function onPaste(event: ClipboardEvent) {
       const fromKey = keyPastes;
       keyPastes = false;
-      if (
-        platform === "mac" ||
-        !props.agentRuns ||
-        event.clipboardData?.getData("text/plain")
-      )
-        return;
-      // An empty paste says nothing. The agent takes a picture on its own key.
+      const clipboard = event.clipboardData;
+      if (!props.agentRuns || clipboard?.getData("text/plain")) return;
+      const files = Array.from(clipboard?.files ?? []);
+      const attached =
+        files.length > 0 &&
+        files.every((file) => file.type.startsWith("image/")) &&
+        props.onPastePictures?.(files);
+      // Older WebKitGTK hides pictures. Keep the agent's Ctrl+V (ADE-459)
+      // when the page cannot take the paste. Cmd+V has no such fallback.
+      if (!attached && platform === "mac") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (fromKey) terminal.input(agentPaste, true);
+      if (!attached && fromKey) terminal.input(agentPaste, true);
     }
     host.addEventListener("paste", onPaste, true);
     terminal.attachCustomKeyEventHandler((event) => {
@@ -722,30 +724,32 @@ export function TerminalView(props: {
     !ended() &&
     (status() === "attached" || status() === "attaching");
 
-  createEffect(
-    () => status() === "attached" && !ended(),
-    (ready) => {
-      const stream = attachment;
-      if (!ready || !stream) return;
-      const release = props.onAttachmentInput?.(
-        (uploadId, index, generation, pathOnly, automatic, current, writing) =>
-          stream.insertFile(
-            uploadId,
-            index,
-            generation,
-            pathOnly,
-            automatic,
-            () =>
-              current() &&
-              stream === attachment &&
-              status() === "attached" &&
-              !ended(),
-            writing,
-          ),
-      );
-      if (release) onCleanup(release);
-    },
-  );
+  createEffect(takesKeys, (ready) => {
+    if (!ready) return;
+    return props.onAttachmentInput?.(
+      (uploadId, index, generation, pathOnly, automatic, current, writing) => {
+        // A redraw repair can replace the stream during an upload.
+        const stream = attachment;
+        if (!stream || !takesKeys()) return Promise.resolve(false);
+        const sameTerminal = () =>
+          stream === attachment &&
+          stream.terminalId === props.terminalId &&
+          generation === props.generation;
+        if (!sameTerminal()) return Promise.resolve(false);
+        return stream.insertFile(
+          uploadId,
+          index,
+          generation,
+          pathOnly,
+          automatic,
+          // The writer checks readiness directly. Its promise can resume
+          // before Solid commits the corresponding status update.
+          () => current() && sameTerminal() && !ended(),
+          writing,
+        );
+      },
+    );
+  });
 
   const taps = questionTaps();
   const touchPhone = createMedia(TOUCH_PHONE_QUERY);

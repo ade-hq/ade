@@ -2188,6 +2188,8 @@ export const en = {
       connectionLost: "Connection lost",
       restarted: "The agent was restarted. Attach the file again",
       tooMany: "No more than 8 files at a time",
+      otherTab:
+        "Another agent's tab still has an attachment. Insert or remove it there, then try again.",
       photoLarge: "The photo exceeds 10 MB",
       fileLarge: "The file exceeds 32 MB",
       totalLarge: "The files exceed 64 MB in total",

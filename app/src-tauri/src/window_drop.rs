@@ -10,7 +10,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use serde::Serialize;
@@ -76,6 +76,7 @@ struct Opened {
     next: u64,
 }
 
+#[derive(Default)]
 struct Claimed {
     files: Vec<Option<Opened>>,
     served: u64,
@@ -90,8 +91,8 @@ struct Drops {
     claimed: HashMap<String, Claimed>,
 }
 
-#[derive(Default)]
-pub struct WindowDrops(Mutex<Drops>);
+#[derive(Clone, Default)]
+pub struct WindowDrops(Arc<Mutex<Drops>>);
 
 impl WindowDrops {
     fn drops(&self) -> MutexGuard<'_, Drops> {
@@ -99,7 +100,15 @@ impl WindowDrops {
     }
 
     pub fn window_destroyed(&self) {
-        *self.drops() = Drops::default();
+        let previous = std::mem::take(&mut *self.drops());
+        close_files(previous);
+    }
+}
+
+// Even closing a file can wait on its filesystem. The window thread only detaches it.
+fn close_files(previous: Drops) {
+    if !previous.claimed.is_empty() {
+        let _worker = tauri::async_runtime::spawn_blocking(move || drop(previous));
     }
 }
 
@@ -154,12 +163,15 @@ fn open(path: &Path, caps: Caps) -> Result<Opened, Refusal> {
 }
 
 impl Drops {
-    fn watch(&mut self, channel: Channel<Signal>) {
+    fn watch(&mut self, channel: Channel<Signal>) -> Self {
         // A page that starts to listen holds nothing of the page before it.
-        *self = Self {
-            channel: Some(channel),
-            ..Self::default()
-        };
+        std::mem::replace(
+            self,
+            Self {
+                channel: Some(channel),
+                ..Self::default()
+            },
+        )
     }
 
     fn event(
@@ -172,20 +184,24 @@ impl Drops {
         match event {
             DragDropEvent::Enter { paths, position } => {
                 self.unclaimed = None;
+                let was_offered = self.offered;
                 self.offered = paths.iter().any(|path| path.is_absolute());
+                if !self.offered {
+                    return was_offered.then_some(Signal::Leave);
+                }
                 let (x, y) = point(*position, scale, physical);
-                self.offered.then_some(Signal::Over { x, y })
+                Some(Signal::Over { x, y })
             }
             DragDropEvent::Over { position } => {
                 let (x, y) = point(*position, scale, physical);
                 self.offered.then_some(Signal::Over { x, y })
             }
             DragDropEvent::Drop { paths, position } => {
-                self.offered = false;
+                let was_offered = std::mem::take(&mut self.offered);
                 self.unclaimed = None;
                 let files = files(paths);
                 if files.is_empty() {
-                    return None;
+                    return was_offered.then_some(Signal::Leave);
                 }
                 let (x, y) = point(*position, scale, physical);
                 let drop = id();
@@ -197,20 +213,37 @@ impl Drops {
             _ => None,
         }
     }
+}
 
-    fn claim(&mut self, drop: &str, caps: Caps) -> Option<Vec<Entry>> {
-        if self.unclaimed.as_ref()?.0 != drop {
-            return None;
-        }
-        let (drop, paths) = self.unclaimed.take()?;
-        if paths.len() > caps.files {
-            return Some(Vec::new());
-        }
+impl WindowDrops {
+    fn claim(&self, drop: &str, caps: Caps) -> Option<Vec<Entry>> {
+        self.claim_with(drop, caps, open)
+    }
+
+    fn claim_with(
+        &self,
+        drop: &str,
+        caps: Caps,
+        open_file: impl Fn(&Path, Caps) -> Result<Opened, Refusal>,
+    ) -> Option<Vec<Entry>> {
+        let paths = {
+            let mut drops = self.drops();
+            if drops.unclaimed.as_ref()?.0 != drop {
+                return None;
+            }
+            let (id, paths) = drops.unclaimed.take()?;
+            if paths.len() > caps.files {
+                return Some(Vec::new());
+            }
+            // A release, a new watch or window destruction removes this reservation.
+            drops.claimed.insert(id, Claimed::default());
+            paths
+        };
         let mut entries = Vec::with_capacity(paths.len());
         let mut files = Vec::with_capacity(paths.len());
         for path in &paths {
             let name = name(path);
-            match open(path, caps) {
+            match open_file(path, caps) {
                 Ok(opened) => {
                     entries.push(Entry::File {
                         name,
@@ -224,33 +257,56 @@ impl Drops {
                 }
             }
         }
-        self.claimed.insert(drop, Claimed { files, served: 0 });
+        self.drops().claimed.get_mut(drop)?.files = files;
         Some(entries)
     }
 
-    fn read(&mut self, drop: &str, index: usize, offset: u64, caps: Caps) -> Option<Vec<u8>> {
-        let claimed = self.claimed.get_mut(drop)?;
-        let opened = claimed.files.get_mut(index)?.as_mut()?;
-        if offset != opened.next {
-            return None;
-        }
-        let length = caps.part.min(opened.size - opened.next);
-        if claimed.served + length > caps.total {
-            return None;
-        }
+    fn read(&self, drop: &str, index: usize, offset: u64, caps: Caps) -> Option<Vec<u8>> {
+        self.read_with(drop, index, offset, caps, |file, length, bytes| {
+            file.take(length).read_to_end(bytes)
+        })
+    }
+
+    fn read_with(
+        &self,
+        drop: &str,
+        index: usize,
+        offset: u64,
+        caps: Caps,
+        read_part: impl FnOnce(&File, u64, &mut Vec<u8>) -> std::io::Result<usize>,
+    ) -> Option<Vec<u8>> {
+        let (mut opened, length) = {
+            let mut drops = self.drops();
+            let claimed = drops.claimed.get_mut(drop)?;
+            let slot = claimed.files.get_mut(index)?;
+            let opened = slot.as_ref()?;
+            if offset != opened.next {
+                return None;
+            }
+            let length = caps.part.min(opened.size - opened.next);
+            if claimed.served + length > caps.total {
+                return None;
+            }
+            // Reserve the bytes before another file can start. Only one read owns this handle.
+            claimed.served += length;
+            (slot.take()?, length)
+        };
         let mut bytes = Vec::new();
-        (&opened.file)
-            .take(length)
-            .read_to_end(&mut bytes)
-            .ok()
-            .filter(|read| u64::try_from(*read) == Ok(length))?;
+        let read = read_part(&opened.file, length, &mut bytes);
+        let mut drops = self.drops();
+        let claimed = drops.claimed.get_mut(drop)?;
+        if read.ok().and_then(|n| u64::try_from(n).ok()) != Some(length) {
+            // The cursor may have advanced. Discard this file and return its unused budget.
+            claimed.served -= length;
+            return None;
+        }
         opened.next += length;
-        claimed.served += length;
+        claimed.files[index] = Some(opened);
         Some(bytes)
     }
 
-    fn release(&mut self, drop: &str) {
-        self.claimed.remove(drop);
+    fn release(&self, drop: &str) -> Option<Claimed> {
+        self.drops().claimed.remove(drop)
     }
 }
 
@@ -291,7 +347,8 @@ pub fn window_watch_drops(
     channel: Channel<Signal>,
 ) -> Result<(), &'static str> {
     main_window(&webview)?;
-    state.drops().watch(channel);
+    let previous = state.drops().watch(channel);
+    close_files(previous);
     Ok(())
 }
 
@@ -303,7 +360,11 @@ pub async fn window_drop_claim(
     drop: String,
 ) -> Result<Vec<Entry>, &'static str> {
     main_window(&webview)?;
-    state.drops().claim(&drop, CAPS).ok_or(REFUSED)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.claim(&drop, CAPS))
+        .await
+        .map_err(|_| REFUSED)?
+        .ok_or(REFUSED)
 }
 
 /// The next part of one claimed file: at most 1 MiB, from the offset the last part ended at.
@@ -316,9 +377,10 @@ pub async fn window_drop_read(
     offset: u64,
 ) -> Result<Response, &'static str> {
     main_window(&webview)?;
-    state
-        .drops()
-        .read(&drop, index, offset, CAPS)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.read(&drop, index, offset, CAPS))
+        .await
+        .map_err(|_| REFUSED)?
         .map(Response::new)
         .ok_or(REFUSED)
 }
@@ -330,14 +392,19 @@ pub fn window_drop_release(
     drop: String,
 ) -> Result<(), &'static str> {
     main_window(&webview)?;
-    state.drops().release(&drop);
+    if let Some(claimed) = state.release(&drop) {
+        let _worker = tauri::async_runtime::spawn_blocking(move || std::mem::drop(claimed));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Caps, Drops, Entry, Refusal, Signal, point};
-    use std::path::{Path, PathBuf};
+    use super::{Caps, Entry, Refusal, Signal, WindowDrops, open, point};
+    use std::{
+        io::Read,
+        path::{Path, PathBuf},
+    };
     use tauri::{DragDropEvent, PhysicalPosition, ipc::Channel};
 
     const SMALL: Caps = Caps {
@@ -362,7 +429,7 @@ mod tests {
     }
 
     /// Windows removes no folder that still has an open file in it.
-    fn done(drops: Drops, root: &Path) {
+    fn done(drops: WindowDrops, root: &Path) {
         drop(drops);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -371,8 +438,8 @@ mod tests {
         PhysicalPosition::new(x, y)
     }
 
-    fn dropped(drops: &mut Drops, id: &str, paths: Vec<PathBuf>) -> Option<Signal> {
-        drops.event(
+    fn dropped(drops: &WindowDrops, id: &str, paths: Vec<PathBuf>) -> Option<Signal> {
+        drops.drops().event(
             &DragDropEvent::Drop {
                 paths,
                 position: at(30.0, 40.0),
@@ -388,24 +455,24 @@ mod tests {
         assert_eq!(point(at(300.0, 150.0), 1.5, true), (200.0, 100.0));
         assert_eq!(point(at(300.0, 150.0), 1.5, false), (300.0, 150.0));
         assert_eq!(point(at(300.0, 150.0), 0.0, true), (300.0, 150.0));
-        let mut drops = Drops::default();
+        let drops = WindowDrops::default();
         let enter = DragDropEvent::Enter {
             paths: vec![std::env::temp_dir().join("a.png")],
             position: at(300.0, 150.0),
         };
         assert_eq!(
-            drops.event(&enter, 2.0, true, String::new),
+            drops.drops().event(&enter, 2.0, true, String::new),
             Some(Signal::Over { x: 150.0, y: 75.0 })
         );
         assert_eq!(
-            drops.event(&enter, 2.0, false, String::new),
+            drops.drops().event(&enter, 2.0, false, String::new),
             Some(Signal::Over { x: 300.0, y: 150.0 })
         );
     }
 
     #[test]
     fn a_drag_without_an_absolute_path_is_not_offered() {
-        let mut drops = Drops::default();
+        let drops = WindowDrops::default();
         let paths = vec![PathBuf::from("https://example.com/a.png")];
         let enter = DragDropEvent::Enter {
             paths: paths.clone(),
@@ -414,13 +481,15 @@ mod tests {
         let over = DragDropEvent::Over {
             position: at(3.0, 4.0),
         };
-        assert_eq!(drops.event(&enter, 1.0, false, String::new), None);
-        assert_eq!(drops.event(&over, 1.0, false, String::new), None);
+        assert_eq!(drops.drops().event(&enter, 1.0, false, String::new), None);
+        assert_eq!(drops.drops().event(&over, 1.0, false, String::new), None);
         assert_eq!(
-            drops.event(&DragDropEvent::Leave, 1.0, false, String::new),
+            drops
+                .drops()
+                .event(&DragDropEvent::Leave, 1.0, false, String::new),
             None
         );
-        assert_eq!(dropped(&mut drops, "one", paths), None);
+        assert_eq!(dropped(&drops, "one", paths), None);
         assert_eq!(drops.claim("one", SMALL), None);
     }
 
@@ -430,9 +499,9 @@ mod tests {
         let paths: Vec<_> = (0..9)
             .map(|index| file(&root, &format!("{index}.txt"), b"a"))
             .collect();
-        let mut drops = Drops::default();
+        let drops = WindowDrops::default();
         assert_eq!(
-            dropped(&mut drops, "one", paths),
+            dropped(&drops, "one", paths),
             Some(Signal::Drop {
                 x: 30.0,
                 y: 40.0,
@@ -441,7 +510,7 @@ mod tests {
             })
         );
         assert_eq!(drops.claim("one", SMALL), Some(Vec::new()));
-        assert!(drops.claimed.is_empty());
+        assert!(drops.drops().claimed.is_empty());
         assert_eq!(drops.read("one", 0, 0, SMALL), None);
         done(drops, &root);
     }
@@ -452,8 +521,8 @@ mod tests {
         let folder = root.join("photos");
         std::fs::create_dir(&folder).unwrap();
         let good = file(&root, "note.txt", b"note");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![folder, root.join("gone.png"), good]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![folder, root.join("gone.png"), good]);
         let entries = drops.claim("one", SMALL).unwrap();
         assert_eq!(
             entries,
@@ -487,8 +556,8 @@ mod tests {
     fn a_file_above_the_cap_is_never_opened() {
         let root = scratch("large");
         let large = file(&root, "large.bin", b"123456789");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![large]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![large]);
         assert_eq!(
             drops.claim("one", SMALL).unwrap(),
             [Entry::Refused {
@@ -496,7 +565,7 @@ mod tests {
                 refused: Refusal::Large
             }]
         );
-        assert!(drops.claimed["one"].files[0].is_none());
+        assert!(drops.drops().claimed["one"].files[0].is_none());
         assert_eq!(drops.read("one", 0, 0, SMALL), None);
         done(drops, &root);
     }
@@ -505,8 +574,8 @@ mod tests {
     fn a_claim_is_served_once_and_only_under_its_own_id() {
         let root = scratch("claim");
         let path = file(&root, "a.txt", b"a");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![path]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![path]);
         assert_eq!(drops.claim("other", SMALL), None);
         assert_eq!(drops.read("one", 0, 0, SMALL), None);
         assert_eq!(
@@ -524,8 +593,8 @@ mod tests {
     fn reads_go_in_order_and_stop_at_the_claimed_size() {
         let root = scratch("order");
         let path = file(&root, "a.txt", b"12345678");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![path.clone()]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![path.clone()]);
         drops.claim("one", SMALL).unwrap();
         assert_eq!(drops.read("one", 0, 4, SMALL), None);
         assert_eq!(drops.read("one", 0, 0, SMALL).unwrap(), b"1234");
@@ -543,8 +612,8 @@ mod tests {
         let root = scratch("total");
         let first = file(&root, "a.txt", b"12345678");
         let second = file(&root, "b.txt", b"abcdefgh");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![first, second]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![first, second]);
         drops.claim("one", SMALL).unwrap();
         assert_eq!(drops.read("one", 0, 0, SMALL).unwrap(), b"1234");
         assert_eq!(drops.read("one", 0, 4, SMALL).unwrap(), b"5678");
@@ -554,29 +623,54 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_part_closes_the_file_and_returns_its_reserved_bytes() {
+        let root = scratch("read-failure");
+        let first = file(&root, "a.txt", b"12345678");
+        let second = file(&root, "b.txt", b"abcdef");
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![first.clone(), second]);
+        drops.claim("one", SMALL).unwrap();
+        assert_eq!(drops.read("one", 0, 0, SMALL).unwrap(), b"1234");
+        let failed = drops.read_with("one", 0, 4, SMALL, |_, _, _| {
+            Err(std::io::Error::other("read failed"))
+        });
+        assert_eq!(failed, None);
+        assert!(drops.drops().claimed["one"].files[0].is_none());
+        std::fs::remove_file(first).unwrap();
+        assert_eq!(drops.read("one", 0, 4, SMALL), None);
+        // Only the first four bytes count, leaving six for the second file.
+        assert_eq!(drops.drops().claimed["one"].served, 4);
+        assert_eq!(drops.read("one", 1, 0, SMALL).unwrap(), b"abcd");
+        assert_eq!(drops.read("one", 1, 4, SMALL).unwrap(), b"ef");
+        done(drops, &root);
+    }
+
+    #[test]
     fn the_next_drag_forgets_an_unclaimed_drop() {
         let root = scratch("next");
         let path = file(&root, "a.txt", b"a");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![path.clone()]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![path.clone()]);
         let enter = DragDropEvent::Enter {
             paths: vec![path.clone()],
             position: at(1.0, 2.0),
         };
         assert_eq!(
-            drops.event(&enter, 1.0, false, String::new),
+            drops.drops().event(&enter, 1.0, false, String::new),
             Some(Signal::Over { x: 1.0, y: 2.0 })
         );
         assert_eq!(drops.claim("one", SMALL), None);
         assert_eq!(
-            drops.event(&DragDropEvent::Leave, 1.0, false, String::new),
+            drops
+                .drops()
+                .event(&DragDropEvent::Leave, 1.0, false, String::new),
             Some(Signal::Leave)
         );
         // A claimed drop stays through the next drag.
-        dropped(&mut drops, "two", vec![path.clone()]);
+        dropped(&drops, "two", vec![path.clone()]);
         drops.claim("two", SMALL).unwrap();
-        drops.event(&enter, 1.0, false, String::new);
-        dropped(&mut drops, "three", vec![path]);
+        drops.drops().event(&enter, 1.0, false, String::new);
+        dropped(&drops, "three", vec![path]);
         assert_eq!(drops.read("two", 0, 0, SMALL).unwrap(), b"a");
         done(drops, &root);
     }
@@ -585,19 +679,84 @@ mod tests {
     fn a_release_and_a_new_watch_close_the_files() {
         let root = scratch("release");
         let path = file(&root, "a.txt", b"a");
-        let mut drops = Drops::default();
-        dropped(&mut drops, "one", vec![path.clone()]);
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![path.clone()]);
         drops.claim("one", SMALL).unwrap();
-        drops.release("one");
-        assert!(drops.claimed.is_empty());
+        drop(drops.release("one"));
+        assert!(drops.drops().claimed.is_empty());
         assert_eq!(drops.read("one", 0, 0, SMALL), None);
-        dropped(&mut drops, "two", vec![path.clone()]);
+        dropped(&drops, "two", vec![path.clone()]);
         drops.claim("two", SMALL).unwrap();
-        dropped(&mut drops, "three", vec![path]);
+        dropped(&drops, "three", vec![path]);
         // A page that starts to listen: the page before it left these behind.
-        drops.watch(Channel::new(|_| Ok(())));
+        drop(drops.drops().watch(Channel::new(|_| Ok(()))));
         assert_eq!(drops.read("two", 0, 0, SMALL), None);
         assert_eq!(drops.claim("three", SMALL), None);
         done(drops, &root);
+    }
+
+    #[test]
+    fn files_are_opened_and_read_while_the_window_can_take_the_lock() {
+        let root = scratch("lock");
+        let path = file(&root, "a.txt", b"12345678");
+        let drops = WindowDrops::default();
+        dropped(&drops, "one", vec![path.clone()]);
+        let entries = drops.claim_with("one", SMALL, |path, caps| {
+            assert!(drops.0.try_lock().is_ok());
+            open(path, caps)
+        });
+        assert_eq!(entries.unwrap().len(), 1);
+        let bytes = drops.read_with("one", 0, 0, SMALL, |file, length, bytes| {
+            assert!(drops.0.try_lock().is_ok());
+            assert_eq!(drops.read("one", 0, 0, SMALL), None);
+            file.take(length).read_to_end(bytes)
+        });
+        assert_eq!(bytes.unwrap(), b"1234");
+        // A release during the next part discards both the bytes and the handle.
+        let bytes = drops.read_with("one", 0, 4, SMALL, |file, length, bytes| {
+            drop(drops.release("one"));
+            file.take(length).read_to_end(bytes)
+        });
+        assert_eq!(bytes, None);
+        assert_eq!(drops.read("one", 0, 4, SMALL), None);
+
+        dropped(&drops, "two", vec![path]);
+        let entries = drops.claim_with("two", SMALL, |path, caps| {
+            let opened = open(path, caps)?;
+            drop(drops.drops().watch(Channel::new(|_| Ok(()))));
+            Ok(opened)
+        });
+        assert_eq!(entries, None);
+        assert!(drops.drops().claimed.is_empty());
+        assert_eq!(drops.read("two", 0, 0, SMALL), None);
+        done(drops, &root);
+    }
+
+    #[test]
+    fn a_drag_or_drop_without_a_file_takes_the_prompt_away() {
+        let drops = WindowDrops::default();
+        let enter = DragDropEvent::Enter {
+            paths: vec![std::env::temp_dir().join("photo.png")],
+            position: at(1.0, 2.0),
+        };
+        let empty = DragDropEvent::Enter {
+            paths: Vec::new(),
+            position: at(1.0, 2.0),
+        };
+        let over = Some(Signal::Over { x: 1.0, y: 2.0 });
+        assert_eq!(drops.drops().event(&enter, 1.0, false, String::new), over);
+        assert_eq!(
+            drops.drops().event(&empty, 1.0, false, String::new),
+            Some(Signal::Leave)
+        );
+        assert_eq!(drops.drops().event(&enter, 1.0, false, String::new), over);
+        assert_eq!(dropped(&drops, "one", Vec::new()), Some(Signal::Leave));
+        assert_eq!(drops.claim("one", SMALL), None);
+        assert_eq!(
+            drops
+                .drops()
+                .event(&DragDropEvent::Leave, 1.0, false, String::new),
+            None
+        );
     }
 }
