@@ -129,6 +129,7 @@ type Chosen = {
   client: CoreClient;
   phone: boolean;
   stayed: boolean;
+  insert?: AttachmentInsert;
 };
 
 function sameTarget(first: Target, second: Target | undefined): boolean {
@@ -422,6 +423,7 @@ export function OwnerAttachments(props: {
       client,
       phone: client.welcome.principal.kind === "phone",
       stayed: true,
+      insert: props.insert,
     };
     setMenu(false);
     panel.update({ feedback: undefined });
@@ -452,7 +454,13 @@ export function OwnerAttachments(props: {
     setMenu(false);
     panel.update({ feedback: undefined });
     selectedFiles(
-      { target: current, client, phone: phone(), stayed: true },
+      {
+        target: current,
+        client,
+        phone: phone(),
+        stayed: true,
+        insert: props.insert,
+      },
       pictures,
     );
     return true;
@@ -500,6 +508,7 @@ export function OwnerAttachments(props: {
       client,
       phone: false,
       stayed: true,
+      insert: props.insert,
     };
     dropping = chosen;
     // Nothing else is chosen while the window names the files.
@@ -532,7 +541,7 @@ export function OwnerAttachments(props: {
       rows,
       phone: chosen.phone,
       autoInsert: chosen.stayed && chosen.client === props.client,
-      insert: props.insert,
+      insert: props.insert ?? chosen.insert,
       ...(drop === undefined ? {} : { drop }),
     };
     checkBinding(current, target(), props.terminal, props.client, permitted());
@@ -630,7 +639,7 @@ export function OwnerAttachments(props: {
     )
       return;
     current.autoInsert = true;
-    current.insert = props.insert;
+    current.insert = props.insert ?? current.insert;
     panel.update({ transferring: true });
     try {
       await prepare(current);
@@ -788,7 +797,7 @@ export function OwnerAttachments(props: {
     const state = item.current();
     const { published } = state;
     const { selection: current, inserting, transferring } = panel.current();
-    const send = automatic ? current?.insert : props.insert;
+    const send = automatic ? (props.insert ?? current?.insert) : props.insert;
     function refused() {
       if (
         !automatic ||

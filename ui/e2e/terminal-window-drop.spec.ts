@@ -47,6 +47,8 @@ type DropProbe = {
   releaseResize(): void;
   holdFinish(): void;
   releaseFinish(): void;
+  holdNextSnapshot(): void;
+  refuseNextBegin(): void;
   releaseSnapshot(): void;
   loseSnapshot(): void;
   requests: Put[];
@@ -76,6 +78,8 @@ function bridge(setup: Setup) {
   let holdFinish = false;
   let finish: (() => void) | undefined;
   let snapshot: (() => void) | undefined;
+  let holdSnapshot = false;
+  let refuseBegin = false;
   let ev = 1;
   let seq = 0;
   let taskSubs = 0;
@@ -169,6 +173,10 @@ function bridge(setup: Setup) {
     requests.push(args);
     switch (args.action) {
       case "begin": {
+        if (refuseBegin) {
+          refuseBegin = false;
+          return refuse(id, "attachment_total_size");
+        }
         files = args.files;
         const suffix = (100 + ++uploads).toString().padStart(12, "0");
         return reply(id, { upload_id: `01a254bc-f780-7000-8000-${suffix}` });
@@ -254,6 +262,12 @@ function bridge(setup: Setup) {
       if (!finish) throw new Error("Expected a pending upload");
       finish();
       finish = undefined;
+    },
+    holdNextSnapshot() {
+      holdSnapshot = true;
+    },
+    refuseNextBegin() {
+      refuseBegin = true;
     },
     releaseSnapshot() {
       if (!snapshot) throw new Error("Expected a pending replacement snapshot");
@@ -486,8 +500,9 @@ function bridge(setup: Setup) {
               message.set(screen, 17);
               channel?.({ index: index++, message });
             };
-            if (finish) snapshot = deliver;
+            if (finish || holdSnapshot) snapshot = deliver;
             else deliver();
+            holdSnapshot = false;
             return null;
           }
           case "terminal.input": {
@@ -1390,6 +1405,122 @@ test(
     await expect(page.locator(".terminal-attach-file")).toBeDisabled();
   },
 );
+
+for (const action of ["accept", "retry"] as const) {
+  test(
+    `a picture with the stream away at ${action} inserts once when it returns before publication`,
+    { annotation: pasteEngines },
+    async ({ page }) => {
+      await page.clock.install();
+      await open(page, "en");
+      const screen = page.locator(".project-terminals .terminal-screen");
+      await screen.scrollIntoViewIfNeeded();
+      await expect(screen.getByText("Codex fixture")).toBeVisible();
+      const button = page.locator(".terminal-attach-file");
+      await expect(button).toBeEnabled();
+      const picker = page.waitForEvent("filechooser");
+      await button.click();
+      const chooser = await picker;
+      const choose = () =>
+        chooser.setFiles({
+          name: "picked.png",
+          mimeType: "image/png",
+          buffer: Buffer.from(png, "base64"),
+        });
+      const panel = page.locator(".owner-attachments");
+      const retry = panel.getByRole("button", {
+        name: copy.en.retry,
+        exact: true,
+      });
+      if (action === "retry") {
+        await page.evaluate(() =>
+          (window as unknown as WindowProbe).dropProbe.refuseNextBegin(),
+        );
+        await choose();
+        await expect(retry).toBeEnabled();
+        await expect(
+          panel.getByText("The files exceed 64 MB in total"),
+        ).toBeVisible();
+      }
+
+      // Start the replacement before the picker returns or the retry starts.
+      const first = await page.evaluate(() => {
+        const probe = (window as unknown as WindowProbe).dropProbe;
+        probe.holdResize();
+        probe.holdNextSnapshot();
+        probe.holdFinish();
+        return probe.stream;
+      });
+      await page.setViewportSize({ width: 1360, height: 900 });
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as unknown as WindowProbe).dropProbe.resizePending,
+          ),
+        )
+        .toBe(true);
+      await page.clock.fastForward(2500);
+      await page.evaluate(() =>
+        (window as unknown as WindowProbe).dropProbe.releaseResize(),
+      );
+      await page.clock.fastForward(600);
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as unknown as WindowProbe).dropProbe.stream,
+          ),
+        )
+        .toBe(first + 1);
+      await expect(screen).toHaveAttribute("data-attachment", "attaching");
+      await expect(button).toBeDisabled();
+      if (action === "retry") await retry.click();
+      else await choose();
+      await sent(page, "finish", 1);
+      await expect(screen).toHaveAttribute("data-attachment", "attaching");
+      await expect(rows(page)).toHaveCount(1);
+      await page.evaluate(() =>
+        (window as unknown as WindowProbe).dropProbe.releaseSnapshot(),
+      );
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect(screen.getByText("Codex fixture")).toBeVisible();
+      await page.evaluate(() =>
+        (window as unknown as WindowProbe).dropProbe.releaseFinish(),
+      );
+      await expect(
+        panel.getByText(copy.en.inserted, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        panel.getByText("This terminal cannot accept the attachment right now"),
+      ).toHaveCount(0);
+      const all = await requests(page);
+      expect(all.map(({ action }) => action)).toEqual([
+        ...(action === "retry" ? ["begin"] : []),
+        "begin",
+        "part",
+        "finish",
+        "insert",
+      ]);
+      const [begin, part, finish, insert] = all.slice(-4);
+      expect(begin).toMatchObject({
+        terminal_id: terminals[0]!.id,
+        expect_generation: terminals[0]!.generation,
+        files: [{ name: "picked.png", size: atob(png).length }],
+      });
+      expect(part).toMatchObject({ data: png });
+      if (finish?.action !== "finish")
+        throw new Error("Missing upload receipt");
+      expect(insert).toMatchObject({
+        upload_id: finish.upload_id,
+        stream: first + 1,
+        expect_generation: terminals[0]!.generation,
+        index: 0,
+      });
+      expect(insert).not.toHaveProperty("explicit");
+      expect(await typed(page)).toEqual([]);
+      await expect(rows(page)).toHaveCount(0);
+    },
+  );
+}
 
 test(
   "a picture pasted with Ctrl+V in the agent's terminal is attached without Enter",
