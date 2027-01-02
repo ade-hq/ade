@@ -153,3 +153,56 @@ async fn an_unreadable_preferences_file_answers_unavailable_and_keeps_the_file_a
     );
     assert_eq!(next_launch(&core), (4 * GIB, GIB));
 }
+
+/// The schema of a failed protocol-1 response (core-ipc 2.10), compiled from every wire schema of
+/// `contracts/core-ipc` so its references resolve.
+fn error_response_v1() -> (boon::Schemas, boon::SchemaIndex) {
+    let contracts =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/core-ipc");
+    let mut sources = Vec::new();
+    for directory in [contracts.clone(), contracts.join("planned")] {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.to_string_lossy().ends_with(".schema.json") {
+                sources.push(std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let mut compiler = crate::wire::decoder::compiler(&sources).unwrap();
+    let mut schemas = boon::Schemas::new();
+    let index = compiler
+        .compile(
+            "https://ade.invalid/core-ipc/v1/envelope.schema.json#/$defs/error_response_v1",
+            &mut schemas,
+        )
+        .unwrap();
+    (schemas, index)
+}
+
+/// Event: the strict schema of protocol 1 refused this answer, since `preferences` was missing
+/// from the dependencies of `unavailable` (core-ipc 2.9, local-engines.md 11.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answer_to_an_unreadable_preferences_file_passes_the_envelope_schema() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = owner(&core).await;
+    leave_preferences(&core, "{ not json");
+    let (schemas, error_response) = error_response_v1();
+
+    for id in [GPU_KEPT_FREE_WITH_SCREEN, GPU_KEPT_FREE_WITHOUT_SCREEN] {
+        for (op, args) in [
+            ("settings.get", json!({"id": id})),
+            ("settings.set", json!({"id": id, "value": 8})),
+            ("settings.reset", json!({"id": id})),
+        ] {
+            let refused = owner.req(op, args).await;
+            assert_eq!(
+                refused["error"]["details"]["dependency"], "preferences",
+                "{op} {refused}"
+            );
+            if let Err(error) = schemas.validate(&refused, error_response) {
+                panic!("{op} breaks error_response_v1: {error:#}\n{refused}");
+            }
+        }
+    }
+}
