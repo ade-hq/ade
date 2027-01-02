@@ -1,0 +1,206 @@
+name: ADE-1254 queued internal review comparison
+
+on:
+  push:
+    branches: [real/ade-1254-queued-internal-review]
+
+permissions:
+  contents: read
+
+env:
+  CASES_SHA: d8bb237e699cb0c9e9723abfa4704afe24603ad1
+  PRODUCT_SHA: c9172e6f17c3eaff21915c67d9bea8cf18a312ad
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  compile:
+    name: Compile ${{ matrix.arm }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 34
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [red, green]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        with:
+          ref: ${{ matrix.arm == 'red' && env.CASES_SHA || env.PRODUCT_SHA }}
+          persist-credentials: false
+      - name: Install build packages
+        timeout-minutes: 8
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Check the pinned arm's test types
+        timeout-minutes: 21
+        env:
+          PINNED_SHA: ${{ matrix.arm == 'red' && env.CASES_SHA || env.PRODUCT_SHA }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PINNED_SHA"
+          mkdir -p ui/dist
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests --features test-loopback,sandbox -- -D warnings
+
+  red:
+    name: Cases arm
+    if: github.repository == 'ade-hq/ade'
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ARM: red
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        with:
+          ref: ${{ env.CASES_SHA }}
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 3
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &setup
+        name: Install Bun and build packages
+        timeout-minutes: 8
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &web
+        name: Build the locked web assets
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/ci/tests-in-memory.sh
+      - &proof
+        name: Run named cases and controls
+        timeout-minutes: 23
+        shell: bash
+        run: |
+          log_dir="$RUNNER_TEMP/ade-1254-logs"
+          mkdir -p "$log_dir"
+          failed=0
+          control="ipc::control::tests"
+          returns="$control::return_dispatch"
+          accounts="$control::account_plan::standing"
+          retained="$accounts::limit_move::restart_at_gate::retained"
+
+          rust_case() {
+            local expected="$1" name="$2" incidents="${3:-0}" red_site="${4:-}" red_assertion="${5:-}" log status
+            log="$log_dir/${name##*::}.log"
+            status=0
+            cargo test --locked -p ade-core --lib --features test-loopback,sandbox \
+              "$name" -- --exact --nocapture >"$log" 2>&1 || status=$?
+            printf '::group::%s (%s, exit %s)\n' "$name" "$expected" "$status"
+            cat "$log"
+            printf '::endgroup::\n'
+            if [[ "$expected" == red ]]; then
+              if [[ "$status" == 0 ]] ||
+                ! grep -Fq -- "$red_site" "$log" ||
+                ! grep -Fq -- "$red_assertion" "$log" ||
+                ! grep -Fq '0 passed; 1 failed;' "$log"; then
+                printf 'Wrong red result for %s\n' "$name"
+                failed=1
+              fi
+            elif [[ "$status" != 0 ]] || ! grep -Fq '1 passed; 0 failed;' "$log"; then
+              printf 'Expected one passing case for %s\n' "$name"
+              failed=1
+            elif [[ "$incidents" != 0 ]]; then
+              local count
+              count=$(grep -Ec '^queued dispatch store failure incident=[0-9a-f-]{36} op=task\.dispatch site=queued_dispatch\.rs:[0-9]+ kind=io error=permission denied$' "$log" || true)
+              if [[ "$count" != "$incidents" ]]; then
+                printf 'Expected %s injected incidents for %s, got %s\n' "$incidents" "$name" "$count"
+                failed=1
+              fi
+            fi
+          }
+
+          ui_case() {
+            local log="$log_dir/waiting-letter.log" status=0
+            bun run test:ui ui/src/team/waiting-letter.test.ts \
+              -t 'a queued internal failure says adehq will try again in both languages' \
+              --reporter=verbose >"$log" 2>&1 || status=$?
+            printf '::group::waiting-letter (%s, exit %s)\n' "$ARM" "$status"
+            cat "$log"
+            printf '::endgroup::\n'
+            if [[ "$status" != 0 ]] || ! grep -Fq '1 passed' "$log"; then
+              printf 'Expected one passing waiting-letter case\n'
+              failed=1
+            fi
+          }
+
+          if [[ "$ARM" == red ]]; then
+            test "$(git rev-parse HEAD)" = "$CASES_SHA"
+            rust_case red "$retained::a_good_follow_restores_the_queued_limit_hold_after_an_internal_failure" 0 \
+              'restart_at_gate/retained.rs:3284:' 'the limit hold must replace the internal streak'
+            rust_case red "$returns::person_stop::a_post_stop_approval_pauses_after_an_internal_failure_before_starting_once" 0 \
+              'return_dispatch/person_stop.rs:1430:' 'the approved dispatch retried before its pause'
+            rust_case green "$returns::internal::queued_resume_never_repeats_a_launch_after_admission" 1
+          else
+            test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+            rust_case green "$retained::a_good_follow_restores_the_queued_limit_hold_after_an_internal_failure" 1
+            rust_case green "$returns::person_stop::a_post_stop_approval_pauses_after_an_internal_failure_before_starting_once" 1
+            rust_case green "$returns::internal::queued_resume_keeps_one_internal_failure_then_admits" 1
+            rust_case green "$returns::internal::queued_resume_refuses_the_third_consecutive_internal_failure" 3
+            rust_case green "$returns::internal::queued_resume_never_repeats_a_launch_after_admission" 1
+            ui_case
+
+            rust_case green "$returns::deliberate_close_preserves_queued_resume_and_reasks_after_restart"
+            rust_case green "$returns::person_stop::a_person_stop_before_the_next_look_keeps_the_same_dispatch"
+            rust_case green "$returns::person_stop::the_persons_stop_keeps_the_dispatch_held_across_core_restart"
+            rust_case green "$returns::same_maker::a_start_under_a_same_maker_exception_waits_for_the_person"
+
+            removal="$accounts::stopped_work::orderly_stop"
+            rust_case green "$removal::removed_silent_resume_moves_the_queued_task_once"
+            rust_case green "$removal::the_verified_agent_waiting_after_removal_gets_the_queued_brief_once"
+            rust_case green "$removal::a_removal_move_that_never_verifies_leaves_one_brief_for_the_stopped_agent"
+            rust_case green "$removal::removed_silent_resume_stops_once_and_keeps_the_leads_task_queued"
+            rust_case green "$removal::removed_silent_resume_keeps_the_leads_task_queued_when_moves_are_disabled"
+            rust_case green "$removal::removed_silent_resume_stops_without_a_dispatch"
+            rust_case green "$removal::a_dispatch_queued_during_removal_goes_out_once_when_the_plan_has_room"
+            rust_case green "$removal::removal_waits_for_a_draft_on_the_silent_resume"
+            rust_case green "$removal::removal_waits_for_the_silent_resumes_open_mail_wait"
+            rust_case green "$removal::removal_waits_for_the_resumed_agents_turn"
+            rust_case green "$removal::a_limit_alone_waits_for_idle_after_the_silent_move"
+            rust_case green "$removal::removal_waits_for_idle_after_a_persons_bare_resume"
+            rust_case green "$removal::removal_rechecks_input_before_reserving_the_stop"
+
+            rust_case green "$retained::a_queued_task_is_not_refused_while_the_gate_ends_its_idle_worker"
+            rust_case green "$retained::a_queued_task_is_not_refused_when_its_worker_begins_a_turn_between_the_looks"
+            rust_case green "$retained::a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_look"
+          fi
+          exit "$failed"
+      - &logs
+        name: Upload raw case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 3
+        with:
+          name: ade-1254-${{ env.ARM }}-logs
+          path: ${{ runner.temp }}/ade-1254-logs
+          retention-days: 7
+
+  green:
+    name: Product arm
+    if: github.repository == 'ade-hq/ade'
+    needs: [compile, red]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      ARM: green
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - *node
+      - *setup
+      - *web
+      - *proof
+      - *logs
