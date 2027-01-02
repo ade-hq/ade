@@ -1061,28 +1061,6 @@ impl QueuedTask {
         for line in &passes[mark..] {
             println!("DIAG1256   {line}");
         }
-
-        // A control for the reading of the source: the same room, under a later reset. The case
-        // fails after it whatever it shows.
-        let scene = &self.scene;
-        let later = scene.reset + 5 * 60 * 60 * 1000;
-        let mark = scene.core.service().pty.passes_1256().len();
-        println!(
-            "DIAG1256 CONTROL: room again, reset moved from {} to {later}",
-            scene.reset
-        );
-        let vendor = self.vendor.as_ref().expect("a project that waits");
-        vendor.says(20, later);
-        scene.pair.first.reading(&scene.core, 20, later);
-        match scene.core.launches.recv_timeout(BOUND) {
-            Ok(_) => println!("DIAG1256 CONTROL: a start came"),
-            Err(error) => println!("DIAG1256 CONTROL: no start: {error:?}"),
-        }
-        println!("DIAG1256 CONTROL entry: {}", self.entry().await);
-        self.print_stored_1256("after the control");
-        for line in &self.scene.core.service().pty.passes_1256()[mark..] {
-            println!("DIAG1256 CONTROL   {line}");
-        }
     }
 
     /// The queue's and the gate's traces in order, a run of one name counted once.
