@@ -1384,6 +1384,7 @@ fn mounting_restart() -> MountingRestart {
 #[test]
 fn a_restart_into_the_sandbox_mounts_the_linked_worktree_in_generation_two() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return; // The mounts are Bubblewrap's.
     }
     let MountingRestart {
@@ -1408,6 +1409,7 @@ fn a_restart_into_the_sandbox_mounts_the_linked_worktree_in_generation_two() {
 #[test]
 fn a_restart_into_the_sandbox_refuses_a_linked_mount_source_and_keeps_the_role_working() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return; // The mounts are Bubblewrap's.
     }
     let MountingRestart {
@@ -1444,6 +1446,7 @@ fn a_restart_into_the_sandbox_refuses_a_linked_mount_source_and_keeps_the_role_w
 #[test]
 fn a_restart_within_the_sandbox_rebuilds_mounts_in_generation_three() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return; // The mounts are Bubblewrap's.
     }
     let MountingRestart {
@@ -1574,6 +1577,7 @@ fn assert_handover_source_running(case: &mut MountingRestart) {
 #[test]
 fn a_handover_into_the_sandbox_refuses_a_redirected_mount_before_admission() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return;
     }
     let mut case = mounting_handover();
@@ -1603,6 +1607,7 @@ fn a_handover_into_the_sandbox_refuses_a_redirected_mount_before_admission() {
 #[test]
 fn a_handover_into_the_sandbox_starts_one_successor_when_mounts_are_intact() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return;
     }
     let mut case = mounting_handover();
@@ -1655,6 +1660,7 @@ impl Drop for ReleaseHandoverStop {
 #[test]
 fn a_handover_into_the_sandbox_keeps_the_source_if_a_mount_changes_after_admission() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return;
     }
     const PAUSE: &str = "ADE_HANDOVER_MOUNT_PAUSE";

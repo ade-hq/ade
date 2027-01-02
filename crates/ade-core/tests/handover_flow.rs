@@ -2256,6 +2256,9 @@ mod account_relaunch {
     #[test]
     fn a_persons_later_stop_wins_over_a_relaunch_waiting_for_idle() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         let mut setup = MoveFixture::new();

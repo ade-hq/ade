@@ -419,6 +419,9 @@ async fn one_answer_serves_the_letters_of_its_minute() {
 async fn an_answer_counts_only_for_the_sign_in_that_it_was_given_for() {
     if ade_platform::host_os() == ade_platform::HostOs::Macos {
         // The sign-in is in the keychain there, where adehq does not look.
+        ade_platform::fixture_fs::left_out(
+            "on macOS the client keeps the sign-in in the keychain, where adehq does not look",
+        );
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;

@@ -41,6 +41,9 @@ impl Case {
 
     async fn with(config: &str) -> Option<Self> {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
+            ade_platform::fixture_fs::left_out(
+                "ADE-473: Windows has no active Claude account usage or model probe",
+            );
             return None;
         }
         let mut core = Core::start_with_config(FakeContainment::Cgroup, config);

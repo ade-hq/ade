@@ -956,6 +956,9 @@ mod linux {
     #[test]
     fn claude_default_home_starts_behind_a_linked_home() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::build(Layout::Linked);
@@ -976,6 +979,9 @@ mod linux {
     #[test]
     fn codex_home_starts_behind_a_linked_home() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let f = Fixture::build(Layout::Linked);
@@ -989,6 +995,9 @@ mod linux {
     #[test]
     fn linked_home_still_refuses_redirected_paths() {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         const MOVED: Option<&str> = Some("A sandbox path was moved or redirected");

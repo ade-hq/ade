@@ -460,6 +460,9 @@ async fn an_unknown_limit_offer_allows_an_idle_dialogue_to_resume_in_the_termina
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_switch_keeps_unread_dispatch_without_prompting_but_a_stopped_resume_reads_it() {
     let Some((core, launches, messages)) = mode_switch_core_with_reply(true).await else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-903: no qualified managed Claude package on this host",
+        );
         return;
     };
     let mut owner = core.owner().await;

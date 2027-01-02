@@ -847,6 +847,9 @@ async fn at_its_own_reset_an_agent_starts_only_with_a_recovery_and_then_has_no_h
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_that_is_asked_and_gives_no_usable_numbers_ends_the_wait_the_same_way() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = Core::start_fixture(

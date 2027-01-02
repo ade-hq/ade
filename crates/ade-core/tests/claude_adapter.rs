@@ -1885,6 +1885,9 @@ mod compaction {
     #[test]
     fn memory_hook_screens_all_six_files_at_one_mib_before_its_deadline() {
         if std::env::consts::OS != "linux" || std::env::var_os("CI").is_none() {
+            ade_platform::fixture_fs::left_out(
+                "a hosted Linux CI measurement through the native Linux hook endpoint",
+            );
             return;
         }
         let scratch = tempfile::tempdir().unwrap();

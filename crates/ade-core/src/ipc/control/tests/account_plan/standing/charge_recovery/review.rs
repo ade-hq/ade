@@ -598,6 +598,9 @@ async fn a_codex_server_that_never_initializes_still_sends_one_wait_notice() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_arrives_during_a_charge_read_asks_for_its_own_payer() {
     if ade_platform::host_os() != ade_platform::HostOs::Macos {
+        ade_platform::fixture_fs::left_out(
+            "only macOS scopes payer answers, since its sign-in is in the keychain",
+        );
         return;
     }
     let (core, vendor, mut owner, pair) = claude_wait_scene().await;

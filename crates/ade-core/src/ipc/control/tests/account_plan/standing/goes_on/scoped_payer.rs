@@ -14,6 +14,9 @@ fn crash(core: &Core, role: &Role) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ten_waiting_recoveries_share_one_question() {
     if ade_platform::host_os() != ade_platform::HostOs::Macos {
+        ade_platform::fixture_fs::left_out(
+            "only macOS scopes payer answers, since its sign-in is in the keychain",
+        );
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -43,6 +46,9 @@ async fn ten_waiting_recoveries_share_one_question() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_arrives_after_the_question_asks_for_itself() {
     if ade_platform::host_os() != ade_platform::HostOs::Macos {
+        ade_platform::fixture_fs::left_out(
+            "only macOS scopes payer answers, since its sign-in is in the keychain",
+        );
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;
@@ -88,6 +94,9 @@ async fn a_recovery_that_arrives_after_the_question_asks_for_itself() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_payer_answer_serves_one_recovery_when_the_keychain_cannot_be_read() {
     if ade_platform::host_os() != ade_platform::HostOs::Macos {
+        ade_platform::fixture_fs::left_out(
+            "only macOS scopes payer answers, since its sign-in is in the keychain",
+        );
         return;
     }
     let (mut core, _vendor, mut owner, pair) = fixture().await;

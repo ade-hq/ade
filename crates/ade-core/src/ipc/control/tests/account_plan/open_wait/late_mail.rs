@@ -1363,6 +1363,9 @@ async fn late_ci_mail_waits_while_a_vendor_stop_stands_after_the_last_room_readi
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Claude's standalone quota reader is unavailable there, so this undated stop
         // does not hold a non-metered subscription through StrictHandover.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -1941,6 +1944,7 @@ impl SandboxedMailbox {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_ci_mail_keeps_the_sandboxed_pm_when_a_mount_source_is_redirected() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return;
     }
     let mut fixture = SandboxedMailbox::start().await;
@@ -2003,6 +2007,7 @@ async fn late_ci_mail_keeps_the_sandboxed_pm_when_a_mount_source_is_redirected()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn late_ci_mail_resumes_a_sandboxed_pm_with_intact_mount_sources() {
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test exercises Linux bubblewrap sandbox behavior");
         return;
     }
     let mut fixture = SandboxedMailbox::start().await;

@@ -242,6 +242,9 @@ mod sandbox {
 
     async fn idle_failback(redirected: bool) {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let mounts = Arc::new(MountingSandbox::default());

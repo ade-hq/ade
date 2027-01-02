@@ -186,6 +186,7 @@ async fn opencode_finds_the_introduction_beside_the_folders_of_its_launches() {
 async fn opencode_keeps_an_english_introduction_for_a_russian_interface() {
     let client = AccountClient::OpenCode2;
     if !client.definition().launch_available {
+        ade_platform::fixture_fs::left_out("ADE-786: OpenCode launch is qualified only on Linux");
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

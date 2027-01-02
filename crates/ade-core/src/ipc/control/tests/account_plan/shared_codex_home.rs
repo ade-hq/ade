@@ -3130,6 +3130,10 @@ mod linked_payer {
     async fn linked_openai_history_omits_the_payer_when_the_user_home_is_a_symlink() {
         if host_os() == HostOs::Linux {
             payer_at_a_limit(History::LinkedUserHome, true, true).await;
+        } else {
+            ade_platform::fixture_fs::left_out(
+                "the linked user home case is qualified only on Linux (ADE-1211)",
+            );
         }
     }
 
@@ -3162,6 +3166,10 @@ mod linked_payer {
     async fn linked_history_does_not_prove_the_payer_through_a_rollout_link() {
         if host_os() != HostOs::Windows {
             payer_at_a_limit(History::LinkedRollout, true, false).await;
+        } else {
+            ade_platform::fixture_fs::left_out(
+                "the rollout link fixture has no file symlink on Windows",
+            );
         }
     }
 

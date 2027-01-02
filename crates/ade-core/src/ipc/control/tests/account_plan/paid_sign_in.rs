@@ -777,6 +777,9 @@ starts_without_numbers! {
 async fn a_start_without_numbers_is_refused_where_claude_code_goes_by_the_plan() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Claude Code is never asked there, so no start waits for its answer.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let by_plan = ("subscription", "none", Some("claude.ai"));

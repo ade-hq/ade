@@ -4,6 +4,9 @@ use crate::ipc::control::tests::account_plan::extra_usage::store_program_no;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reopened_window_restores_proved_off_claude_at_ninety_nine_percent() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -132,6 +135,9 @@ async fn reopen_after_a_silent_stop(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_claude_stop_keeps_the_future_reset_in_the_restore_summary() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let reset = (now() / 1000 + 3600) * 1000;
@@ -146,6 +152,9 @@ async fn a_silent_claude_stop_keeps_the_future_reset_in_the_restore_summary() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_silent_undated_claude_stop_can_restore_with_fresh_vendor_off_proof() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let (core, account, worker, restored, vendor) = reopen_after_a_silent_stop(None).await;
