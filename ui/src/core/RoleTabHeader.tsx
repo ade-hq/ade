@@ -4578,6 +4578,8 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ? strings.terminal.handedIn.short[hand.verdict]
       : undefined;
   };
+  const compactSummary = () =>
+    launchWarning() ? summary() : (chipVerdict() ?? summary());
   const stateChip = (compact: boolean) => (
     <span
       class="role-tab-state"
@@ -4608,7 +4610,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               : undefined
       }
     >
-      {compact ? summary() : (chipVerdict() ?? badge())}
+      {compact ? compactSummary() : (chipVerdict() ?? badge())}
     </span>
   );
   const details = () => (

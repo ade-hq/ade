@@ -18,7 +18,7 @@ import type { Project } from "../data/projects-source";
 import { strings } from "../strings";
 import { InfoIcon, MoreIcon } from "./icons";
 import { MoreMenu } from "./MoreMenu";
-import { createMedia, SHORT_TERMINALS } from "./phone";
+import { COMPACT_TERMINALS, createMedia } from "./phone";
 import { useNotice } from "./notice";
 import { showPlaceholderControls } from "./placeholder-controls";
 import { measureSticky } from "./sticky";
@@ -65,8 +65,8 @@ export function ProjectHeader(props: {
   editorFolder?: string;
 }) {
   const notice = useNotice();
-  const short = createMedia(SHORT_TERMINALS);
-  const compact = () => props.terminals && short();
+  const compactView = createMedia(COMPACT_TERMINALS);
+  const compact = () => props.terminals && compactView();
   const running = useRunning();
   const folderOf = useFolderHead();
   const branch = () => {

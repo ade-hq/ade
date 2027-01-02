@@ -694,7 +694,7 @@
     }
   }
 
-  .terminal-tabs {
+  .terminal-head:not([data-compact]) .terminal-tabs {
     flex-basis: 100%;
   }
 
@@ -797,7 +797,7 @@
 }
 
 /* The header edge follows the viewport even before the compact controls update. */
-@media (min-width: 44rem) and (max-height: 42rem) {
+@media (max-width: 43.99rem), (min-width: 44rem) and (max-height: 42rem) {
   .terminal-head[data-compact] {
     padding-inline: var(--space-2);
   }
@@ -840,6 +840,7 @@
 .terminal-head[data-compact] .terminal-tabs {
   flex-wrap: nowrap;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
   /* Leave the 2px focus outline and its 1px offset inside the scrollport. */
   padding: 3px;
@@ -865,13 +866,19 @@
   display: contents;
 }
 
-.terminal-head .terminal-attach-file {
+.terminal-head
+  :is(.terminal-attach-file, .terminal-attach-menu > .more-menu-toggle) {
   color: var(--text);
 
   .icon {
     inline-size: 1.125rem;
     block-size: 1.125rem;
   }
+}
+
+.terminal-head .terminal-attach-menu > .more-menu-toggle:disabled {
+  background: transparent;
+  color: var(--text-muted);
 }
 
 .terminal-head[data-compact] .terminal-toolbar {
@@ -897,7 +904,7 @@
   row-gap: 0;
 }
 
-@media (pointer: fine) {
+@media (min-width: 44rem) and (pointer: fine) {
   .terminal-head[data-compact] .role-tab-header {
     --touch-target: 2.25rem;
   }
@@ -1916,7 +1923,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   );
   grid-template-columns: minmax(var(--touch-target), 1fr) auto auto auto;
 
-  @media (pointer: fine) {
+  @media (min-width: 44rem) and (pointer: fine) {
     --role-tool-target: 2rem;
   }
 
@@ -2268,6 +2275,98 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
           flex-basis: 100%;
         }
       }
+    }
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .terminal-head[data-compact] .terminal-tabs-row {
+    gap: var(--space-1);
+  }
+
+  .terminal-head[data-compact] .role-warning {
+    min-block-size: var(--touch-target);
+    padding: var(--space-1) var(--space-2);
+    border-inline-start: 3px solid currentColor;
+    border-radius: 0.375rem;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    --role-compact-lead-size: min(
+      calc(var(--touch-target) + var(--role-tools-size) + var(--space-1)),
+      calc(100cqi - 4 * var(--touch-target) - 4 * var(--space-1))
+    );
+    grid-template-columns: minmax(var(--touch-target), 1fr) auto auto;
+
+    .role-tab-actions:has(> .role-tab-lead:empty):not(
+        :has(> .terminal-tools-slot:not(:empty))
+      ) {
+      --role-lead-size: 0px;
+      grid-template-columns: var(--touch-target);
+
+      > .role-tab-more {
+        grid-column: 1;
+      }
+    }
+
+    &:has(
+      .role-summary > .role-tab-state[data-state="ended"],
+      .role-tab-start-actions > .dialogue-mode-buttons
+    ) {
+      grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto;
+    }
+
+    &:has(.role-summary:not([data-state-dot])):not(
+        :has(
+          .role-tab-lead .role-action-short-icon,
+          .role-tab-start-actions > .dialogue-mode-buttons,
+          .role-summary > .deaf-mark
+        )
+      ) {
+      --role-wrapped-switch-row: 3;
+
+      .role-tab-row > .role-summary {
+        display: contents;
+
+        > .role-details {
+          grid-area: 1 / 1;
+          justify-self: start;
+        }
+
+        > .role-tab-state {
+          grid-area: 2 / 1 / auto / -1;
+          align-self: center;
+          justify-self: start;
+          max-inline-size: 100%;
+          white-space: normal;
+        }
+
+        > .role-tab-facts {
+          grid-column: 1 / -1;
+        }
+      }
+
+      .role-tab-actions {
+        grid-area: 1 / 2;
+        justify-self: end;
+      }
+    }
+  }
+
+  .terminal-head[data-compact] .role-tab-header[data-standalone] {
+    > .role-tab-row {
+      grid-area: 1 / 1 / auto / -1;
+    }
+
+    .role-tab-who {
+      flex: 1 1 0;
+      min-inline-size: 0;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 1 / auto / -1;
+      justify-content: flex-end;
     }
   }
 }

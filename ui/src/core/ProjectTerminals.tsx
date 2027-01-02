@@ -125,7 +125,7 @@ import {
 } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
-import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
+import { COMPACT_TERMINALS, createMedia, PHONE_QUERY } from "../shell/phone";
 import { projectScroller } from "../shell/project-scroller";
 
 const TerminalView = lazy(async () => ({
@@ -2015,8 +2015,8 @@ export function ProjectTerminals(props: {
 
   // ADE-83: a role tab holds the terminal and the dialogue.
   const wide = createWide();
-  const short = createMedia(SHORT_TERMINALS);
-  const compact = () => !props.sandbox && short();
+  const compactView = createMedia(COMPACT_TERMINALS);
+  const compact = () => !props.sandbox && compactView();
   const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
   const [attachHost, setAttachHost] = createSignal<HTMLDivElement>();
   const revealInStrip = () => {
@@ -3294,6 +3294,7 @@ export function ProjectTerminals(props: {
                   if (pastePictures === paste) pastePictures = undefined;
                 };
               }}
+              compact={compact()}
               buttonHost={attachHost()}
               dropRegion={() => screenRegion}
             />

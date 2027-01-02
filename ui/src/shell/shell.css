@@ -1052,15 +1052,23 @@ article.project-page > .back {
 /* The terminal's project row uses the narrow title and keeps the second
    row in a fixed panel. Its height stays the same as the project state changes. */
 article.project-page:has(> .project-head[data-compact]) {
-  block-size: 100%;
   gap: var(--space-1);
   padding-block: var(--space-1);
 }
 
 .project-page:has(> .project-head[data-compact]) > .project-body {
-  flex-basis: 0;
   padding-block-end: var(--space-1);
-  overflow-y: auto;
+}
+
+@media (min-width: 44rem) {
+  article.project-page:has(> .project-head[data-compact]) {
+    block-size: 100%;
+  }
+
+  .project-page:has(> .project-head[data-compact]) > .project-body {
+    flex-basis: 0;
+    overflow-y: auto;
+  }
 }
 
 .project-page > .project-head[data-compact] {

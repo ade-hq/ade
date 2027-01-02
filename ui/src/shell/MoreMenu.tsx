@@ -205,6 +205,7 @@ export function MoreMenu(props: {
   icon?: JSX.Element;
   /** The icon toggle's accessible name and tooltip. The panel keeps the label. */
   toggleLabel?: string;
+  disabled?: boolean;
   toggleRef?: (button: HTMLButtonElement) => void;
   children: JSX.Element;
 }) {
@@ -222,6 +223,12 @@ export function MoreMenu(props: {
     open,
     () => toggle,
     () => list,
+  );
+  createEffect(
+    () => Boolean(props.disabled),
+    (disabled) => {
+      if (disabled) setOpen(false);
+    },
   );
   return (
     <div
@@ -251,6 +258,7 @@ export function MoreMenu(props: {
           props.toggle ? undefined : (props.toggleLabel ?? props.label)
         }
         title={props.toggleLabel ?? props.label}
+        disabled={props.disabled}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={id}
         ref={(element) => {
