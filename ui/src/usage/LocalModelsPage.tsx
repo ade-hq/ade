@@ -802,6 +802,8 @@ export function LocalModelsPage(props: { title: string }) {
           <Engines
             rows={rows()}
             devices={view()?.devices}
+            keptFree={view()?.gpu_kept_free}
+            owner={core?.terminalClient()?.welcome.principal.kind === "owner"}
             models={view()?.reviewed_catalogue ?? []}
             pending={pending()}
             act={(action, control) => void act(action, control)}

@@ -5619,6 +5619,7 @@ export const ru: typeof en = {
         notifications: "Уведомления",
         access: "Доступ",
         folder: "Папка проектов",
+        local_models: "Локальные модели",
         developer: "Для разработчика",
       },
       sectionText: {
@@ -5628,6 +5629,7 @@ export const ru: typeof en = {
         notifications: "Куда приходят вопросы агентов",
         access: "Браузер в домашней сети и телефон",
         folder: "Где лежат проекты и их worktree",
+        local_models: "Свободная память видеокарты при запуске модели",
         developer: "Демо-данные, длинные названия, терминал",
       },
       needsCore:
@@ -6237,6 +6239,17 @@ export const ru: typeof en = {
       intro: "Программы, которые запускают модели на этом компьютере.",
       devices: "Видеокарты",
       noDevices: "Видеокарты не найдены",
+      /** The memory kept free at the start, beside the cards (local-engines.md 11.6). */
+      keptFree: (withScreen: string, withoutScreen: string) =>
+        `При запуске остаётся свободно: на видеокарте с экраном ${withScreen}, без экрана ${withoutScreen}.`,
+      keptFreeChange: "Изменить",
+      keptFreeOnComputer: "Изменить можно на компьютере, в «Настройках».",
+      /** A value of «Настройки» → «Локальные модели» for a reader who cannot change it. */
+      keptFreeValue: (value: string) => `${value}. Меняется на компьютере.`,
+      keptFreeSave: "Сохранить",
+      /** The preferences file cannot be read (local-engines.md 11.4). */
+      keptFreeUnreadable:
+        "Не удалось прочитать сохранённые настройки. Пока их не исправят, модели запускаются со значениями по умолчанию.",
       device: (name: string, memory: string) => `${name} · ${memory}`,
       cards: (count: number, name: string) => `${count} × ${name}`,
       unified: "Память общая с системой",

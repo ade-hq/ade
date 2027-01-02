@@ -42,6 +42,7 @@ mod cleanup_settings;
 mod failed_read;
 mod held_press;
 mod introduction;
+mod kept_free_settings;
 mod matrix;
 mod open_wait;
 mod owner_pages;

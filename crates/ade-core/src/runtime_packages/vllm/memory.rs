@@ -14,12 +14,38 @@ use crate::runtime_packages::serving::ServingError;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-/// What is kept free at the start on a card that has a screen, or may have one. After its warm-up
-/// vLLM lets PyTorch take from memory that is physically free, so a request can later use part of it
-/// (local-engines.md 5.1).
-const KEPT_WITH_SCREEN: u64 = 4 * GIB;
-/// What is kept free at the start on a card without a screen.
-const KEPT_WITHOUT_SCREEN: u64 = GIB;
+/// What a card launch keeps free at the start, from the two settings of local-engines.md 11.4, in
+/// bytes. After its warm-up vLLM lets PyTorch take from memory that is physically free, so a request
+/// can later use part of it (local-engines.md 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptFree {
+    /// On a card that has a screen, or may have one.
+    pub with_screen: u64,
+    /// On a card without a screen.
+    pub without_screen: u64,
+}
+
+impl KeptFree {
+    pub const GIB: u64 = GIB;
+
+    fn of(self, card: &CardMemory) -> u64 {
+        if card.may_have_screen {
+            self.with_screen
+        } else {
+            self.without_screen
+        }
+    }
+}
+
+/// The defaults of local-engines.md 5.1, which the settings keep (11.4).
+impl Default for KeptFree {
+    fn default() -> Self {
+        Self {
+            with_screen: 4 * GIB,
+            without_screen: GIB,
+        }
+    }
+}
 
 /// An estimate that the first run on a real card replaces: what vLLM needs beside the weights and
 /// the cache. vLLM measured 0.85 to 3.27 GiB for the activation peak and the graph pool on gfx1151
@@ -140,10 +166,10 @@ impl MemoryShare {
     const WHOLE: u64 = 10_000;
 
     /// Rounded down, so that rounding never takes from what is kept free.
-    fn of(card: &CardMemory, memory: GpuMemory) -> Self {
+    fn of(card: &CardMemory, memory: GpuMemory, kept: KeptFree) -> Self {
         let budget = memory
             .available_bytes
-            .saturating_sub(kept(card) + BEFORE_SNAPSHOT_BYTES);
+            .saturating_sub(kept.of(card) + BEFORE_SNAPSHOT_BYTES);
         Self(budget.saturating_mul(Self::WHOLE) / memory.total_bytes.max(1))
     }
 }
@@ -159,24 +185,22 @@ impl fmt::Display for MemoryShare {
     }
 }
 
-fn kept(card: &CardMemory) -> u64 {
-    if card.may_have_screen {
-        KEPT_WITH_SCREEN
-    } else {
-        KEPT_WITHOUT_SCREEN
-    }
-}
-
 /// What must be free on one of the chosen cards before a launch that needs `needed` bytes on each
 /// of them. `smallest_total` is the total memory of the smallest one. vLLM itself never fills a card
 /// further than its own margin, `KV_CACHE_MARGIN_FLOOR_BYTES` in
 /// `vllm/v1/worker/extensible_kv_cache.py` (vLLM 0.34.0), so the larger of the two is kept free.
-pub fn required_free(needed: u64, card: &CardMemory, smallest_total: u64) -> u64 {
+pub fn required_free_keeping(
+    needed: u64,
+    card: &CardMemory,
+    smallest_total: u64,
+    kept: KeptFree,
+) -> u64 {
+    let kept = kept.of(card);
     let margin = match card.driver {
         CardDriver::Amdgpu => 3 * GIB,
         CardDriver::Nvidia => GIB,
     };
-    let own = needed.saturating_add(kept(card).max(margin));
+    let own = needed.saturating_add(kept.max(margin));
     // All cards take one share, and it has to hold the need on the smallest of them. So a larger
     // card has to offer the same part of its own total.
     let total = card
@@ -186,8 +210,14 @@ pub fn required_free(needed: u64, card: &CardMemory, smallest_total: u64) -> u64
     let part = (counted * u128::from(total)).div_ceil(u128::from(smallest_total.max(1)));
     let shared = u64::try_from(part)
         .unwrap_or(u64::MAX)
-        .saturating_add(BEFORE_SNAPSHOT_BYTES + kept(card));
+        .saturating_add(BEFORE_SNAPSHOT_BYTES + kept);
     own.max(shared)
+}
+
+/// `required_free_keeping` with the defaults of local-engines.md 11.4.
+#[cfg(test)]
+pub fn required_free(needed: u64, card: &CardMemory, smallest_total: u64) -> u64 {
+    required_free_keeping(needed, card, smallest_total, KeptFree::default())
 }
 
 /// The total memory of the smallest of `cards`; 0 without a reading.
@@ -202,32 +232,54 @@ pub fn smallest_total<'cards>(cards: impl IntoIterator<Item = &'cards CardMemory
 /// Refuses a model that a chosen card cannot hold even when nothing else uses the card. It does
 /// not depend on what is free now, so it comes before a running server is stopped. Errors:
 /// `GpuMemoryShortage`, or `GpuMemoryUnknown` for a card without a reading.
+pub fn check_total_keeping(
+    devices: &[String],
+    cards: &[CardMemory],
+    needed: u64,
+    kept: KeptFree,
+) -> Result<(), ServingError> {
+    refuse_shortage(&chosen(devices, cards)?, needed, kept, |memory| {
+        memory.total_bytes
+    })
+}
+
+/// `check_total_keeping` with the defaults of local-engines.md 11.4.
+#[cfg(test)]
 pub fn check_total(
     devices: &[String],
     cards: &[CardMemory],
     needed: u64,
 ) -> Result<(), ServingError> {
-    refuse_shortage(&chosen(devices, cards)?, needed, |memory| {
-        memory.total_bytes
-    })
+    check_total_keeping(devices, cards, needed, KeptFree::default())
 }
 
 /// The share for a launch that needs `needed` bytes on each chosen card, from what is free there
 /// now. vLLM takes one share for all its cards and gives each the same cache, so the smallest
 /// counts. Errors: `GpuMemoryShortage` when a card has too little free memory, `GpuMemoryUnknown`
 /// for a card without a reading, `InvalidSettings` without a card.
+pub fn launch_share_keeping(
+    devices: &[String],
+    cards: &[CardMemory],
+    needed: u64,
+    kept: KeptFree,
+) -> Result<MemoryShare, ServingError> {
+    let chosen = chosen(devices, cards)?;
+    refuse_shortage(&chosen, needed, kept, |memory| memory.available_bytes)?;
+    chosen
+        .iter()
+        .map(|&(card, memory)| MemoryShare::of(card, memory, kept))
+        .min()
+        .ok_or(ServingError::InvalidSettings)
+}
+
+/// `launch_share_keeping` with the defaults of local-engines.md 11.4.
+#[cfg(test)]
 pub fn launch_share(
     devices: &[String],
     cards: &[CardMemory],
     needed: u64,
 ) -> Result<MemoryShare, ServingError> {
-    let chosen = chosen(devices, cards)?;
-    refuse_shortage(&chosen, needed, |memory| memory.available_bytes)?;
-    chosen
-        .iter()
-        .map(|&(card, memory)| MemoryShare::of(card, memory))
-        .min()
-        .ok_or(ServingError::InvalidSettings)
+    launch_share_keeping(devices, cards, needed, KeptFree::default())
 }
 
 fn chosen<'cards>(
@@ -251,12 +303,19 @@ fn chosen<'cards>(
 fn refuse_shortage(
     chosen: &[(&CardMemory, GpuMemory)],
     needed: u64,
+    kept: KeptFree,
     room: impl Fn(&GpuMemory) -> u64,
 ) -> Result<(), ServingError> {
     let smallest = smallest_total(chosen.iter().map(|&(card, _)| card));
     let short = chosen
         .iter()
-        .map(|&(card, memory)| (required_free(needed, card, smallest), card, memory))
+        .map(|&(card, memory)| {
+            (
+                required_free_keeping(needed, card, smallest, kept),
+                card,
+                memory,
+            )
+        })
         .filter(|(required, _, memory)| *required > room(memory))
         .max_by_key(|(required, _, memory)| required - room(memory));
     match short {

@@ -86,7 +86,13 @@ const coreSettings = new Set([
   "start_at_login",
   "close_behavior",
 ]);
-const corePages = new Set(["accounts", "notifications", "access", "folder"]);
+const corePages = new Set([
+  "accounts",
+  "notifications",
+  "access",
+  "folder",
+  "local_models",
+]);
 
 const controls =
   'input, select, textarea, button, [role="combobox"], [role="switch"]';
