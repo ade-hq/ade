@@ -19,6 +19,8 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import {
+  countedName,
+  deviceText,
   engineOffer,
   firstInstall,
   installRunning,
@@ -109,19 +111,6 @@ function grouped<T>(items: readonly T[], key: (item: T) => string) {
     else groups.set(key(item), [item]);
   }
   return [...groups.values()];
-}
-
-/** Identical cards are counted: «2 × AMD Radeon RX 7900 XTX» (ADE-24). */
-function countedName(name: string, count: number) {
-  return count > 1 ? text.cards(count, name) : name;
-}
-
-/** A card without a total reading shows its name alone (local-engines.md 2.2). */
-function deviceText(group: readonly [Device, ...Device[]]) {
-  const name = countedName(group[0].name, group.length);
-  return group[0].total_bytes > 0
-    ? text.device(name, formatVramSize(group[0].total_bytes, language()))
-    : name;
 }
 
 function placementText(placement: Placement, devices: readonly Device[]) {
