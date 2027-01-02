@@ -6220,6 +6220,9 @@ export const en = {
       /** A value of Settings, Local models, for a reader who cannot change it. */
       keptFreeValue: (value: string) => `${value}. Change it on the computer.`,
       keptFreeSave: "Save",
+      /** The preferences file cannot be read (local-engines.md 11.4). */
+      keptFreeUnreadable:
+        "Could not read the saved settings. Until they are fixed, models start with the default values.",
       device: (name: string, memory: string) => `${name} · ${memory}`,
       cards: (count: number, name: string) => `${count} × ${name}`,
       unified: "Memory shared with the system",
