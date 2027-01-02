@@ -12,6 +12,8 @@ use std::{
 use ade_platform::{Environment, HostOs, host_os};
 use serde_json::Value;
 
+use crate::agents::policy_files::{claude_preferences, policy_file_may_exist, policy_user};
+
 use super::billing_route::project_ancestors;
 
 /// The method of a sign-in by a command that prints the key.
@@ -33,13 +35,12 @@ pub(super) enum Settings {
 /// The policies of an organisation in the Windows registry are not read.
 pub(super) fn settings(home: &Path, cwd: Option<&Path>, env: &Environment) -> Settings {
     let mut files = organisation(&machine(env));
-    if host_os() == HostOs::Macos {
-        // A property list. When it is there, it cannot be read here.
-        let policy = "/Library/Managed Preferences/com.anthropic.claudecode.plist";
-        if !matches!(Path::new(policy).try_exists(), Ok(false)) {
-            files.push(Err(policy.into()));
-        }
-    }
+    files.extend(
+        claude_preferences(host_os(), policy_user(env))
+            .into_iter()
+            .filter(|path| policy_file_may_exist(path))
+            .map(Err),
+    );
     files.push(Ok(home.join("remote-settings.json")));
     files.push(Ok(home.join("settings.json")));
     for folder in cwd.into_iter().flat_map(project_ancestors) {

@@ -1085,6 +1085,25 @@ async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_sa
     assert!(waits(&mut owner, &pair, &role).await.is_null());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_after_reset_cannot_start_on_an_owned_key_without_a_limit() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let (core, _vendor, mut owner, pair) = with_pair(core).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    super::key_without_limit::mark_key_without_limit(&core, &pair.first);
+    let refused = owner
+        .mutation("agent.relaunch", go_on(&role, &wait["id"]), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "key_spending_off",
+        "{refused}"
+    );
+    assert_eq!(role.state(&core), "at_limit");
+    assert_no_launch(&core);
+}
+
 /// The switch lets adehq restart the agent in a terminal, and never write into it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {

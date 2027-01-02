@@ -86,6 +86,20 @@ impl Store {
         )
     }
 
+    /// Rewrites the payment terms of one held start and nothing else. The upsert keeps the terms
+    /// of the hold, so a case that makes its scene through the store sets them here.
+    #[cfg(test)]
+    pub(crate) fn test_set_codex_task_terms(&self, op_id: &str, terms: Option<[u8; 32]>) {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE codex_task_starts SET terms = ?2 WHERE op_id = ?1",
+                params![op_id, terms.as_ref().map(|terms| terms.as_slice())],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "one held start takes the terms");
+    }
+
     pub(crate) fn mark_codex_task_notice(
         &self,
         start: &HeldStart,

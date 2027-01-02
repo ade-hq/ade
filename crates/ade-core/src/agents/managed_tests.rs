@@ -25,6 +25,7 @@ fn fixture(root: &Path) -> (Runtime, Receiver<Value>, SyncSender<Value>) {
         send,
         receive,
         heard: Arc::default(),
+        key_mail_prompt: None,
     };
     (runtime, output, input)
 }

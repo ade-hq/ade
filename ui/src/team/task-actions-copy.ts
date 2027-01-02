@@ -1,3 +1,4 @@
+import { reasonText } from "../core/errors";
 import type {
   Common_Error,
   Common_TaskUnreadDispatch,
@@ -186,6 +187,14 @@ export function dispatchError(error: Common_Error): string {
   const reason = error.details.reason;
   if (
     error.code === "account_unusable" &&
+    typeof reason === "string" &&
+    reason.startsWith("key_")
+  ) {
+    const explanation = reasonText(error.code, error.details);
+    if (explanation) return explanation;
+  }
+  if (
+    error.code === "account_unusable" &&
     (reason === "at_limit" ||
       reason === "restore_limit" ||
       reason === "vendor_limit_reached" ||
@@ -211,12 +220,15 @@ export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
   const words = taskActionCopy();
   // It still goes by itself where the plan pays.
   if (unread.kept === "asking") return words.dispatchKept.asking;
-  const next = unread.kept
-    ? words.dispatchKept[unread.kept]
-    : unread.resume
-      ? words.dispatchRestart(strings.terminal.role.restartSession)
-      : unread.resume_by_owner
-        ? words.dispatchOwner
-        : words.dispatchInspect;
+  const next =
+    unread.kept === "key_sign_in"
+      ? words.dispatchInspect
+      : unread.kept
+        ? words.dispatchKept[unread.kept]
+        : unread.resume
+          ? words.dispatchRestart(strings.terminal.role.restartSession)
+          : unread.resume_by_owner
+            ? words.dispatchOwner
+            : words.dispatchInspect;
   return `${words.dispatchUnread(unread.title)} ${next}`;
 }

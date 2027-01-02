@@ -1,11 +1,15 @@
 use std::{collections::HashSet, error::Error, ffi::OsStr, io, time::Duration};
 
+use ade_platform::SecretValue;
 use chrono::DateTime;
 use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{MAX_MODELS, Why, label, model, model_id, parse_rows};
+use super::{
+    MAX_MODELS, Why, label, model, model_id, parse_rows,
+    vendor_key::{CheckedModels, ensure_no_echo, payer_ref},
+};
 use crate::{
     store::AccountRecord,
     supervisor::{Service, now},
@@ -13,7 +17,7 @@ use crate::{
 };
 
 const KEY: &str = "ANTHROPIC_API_KEY";
-const ENDPOINT: &str = "https://api.anthropic.com/v1/models";
+pub(super) const ENDPOINT: &str = "https://api.anthropic.com/v1/models";
 const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 32;
@@ -53,9 +57,9 @@ pub(super) fn account_key(service: &Service, row: &AccountRecord) -> Result<Key,
     Ok(Key(key))
 }
 
-pub(super) struct Failure {
-    pub(super) why: Why,
-    pub(super) retry_after: Option<Duration>,
+pub(in crate::accounts) struct Failure {
+    pub(in crate::accounts) why: Why,
+    pub(in crate::accounts) retry_after: Option<Duration>,
 }
 
 impl From<Why> for Failure {
@@ -72,13 +76,30 @@ pub(super) type FetchResult = Result<Vec<AccountModelOption>, Failure>;
 pub(super) fn fetch(service: &Service, key: Key) -> FetchResult {
     let runtime = service.runtime_handle.get().ok_or(Why::SourceFailed)?;
     runtime.block_on(async {
-        tokio::time::timeout(DEADLINE, list(key))
+        let url = reqwest::Url::parse(ENDPOINT).expect("valid Models API endpoint");
+        tokio::time::timeout(DEADLINE, list(url, key, None))
+            .await
+            .map_err(|_| Why::Timeout)?
+            .map(|checked| checked.models)
+    })
+}
+
+pub(super) fn check(
+    service: &Service,
+    url: reqwest::Url,
+    key: &SecretValue,
+) -> Result<CheckedModels, Failure> {
+    let runtime = service.runtime_handle.get().ok_or(Why::SourceFailed)?;
+    let mut header = HeaderValue::from_bytes(key.expose()).map_err(|_| Why::AuthRequired)?;
+    header.set_sensitive(true);
+    runtime.block_on(async {
+        tokio::time::timeout(DEADLINE, list(url, Key(header), Some(key)))
             .await
             .map_err(|_| Why::Timeout)?
     })
 }
 
-fn client() -> reqwest::ClientBuilder {
+pub(super) fn client() -> reqwest::ClientBuilder {
     #[expect(
         deprecated,
         reason = "use the ring provider already in ADE's cross-platform build"
@@ -89,15 +110,31 @@ fn client() -> reqwest::ClientBuilder {
         .retry(reqwest::retry::never())
 }
 
-async fn list(key: Key) -> FetchResult {
-    let http = client().build().map_err(|_| Why::SourceFailed)?;
+async fn list(
+    endpoint: reqwest::Url,
+    key: Key,
+    submitted: Option<&SecretValue>,
+) -> Result<CheckedModels, Failure> {
+    let http = if submitted.is_some() {
+        client().no_proxy()
+    } else {
+        client()
+    }
+    .build()
+    .map_err(|_| Why::SourceFailed)?;
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     let mut cursor: Option<String> = None;
     let mut remaining = MAX_BYTES;
     let mut count = 0;
-    for _ in 0..MAX_PAGES {
-        let mut url = reqwest::Url::parse(ENDPOINT).expect("valid Models API endpoint");
+    let mut payer = None;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        if submitted.is_none() && pages > MAX_PAGES {
+            return Err(Why::InvalidCatalog.into());
+        }
+        let mut url = endpoint.clone();
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("limit", "100");
@@ -113,19 +150,16 @@ async fn list(key: Key) -> FetchResult {
             .await
             .map_err(transport)?;
         if response.status() != StatusCode::OK {
-            let why = match response.status() {
-                StatusCode::UNAUTHORIZED => Why::AuthRequired,
-                StatusCode::FORBIDDEN => Why::AccessDenied,
-                StatusCode::TOO_MANY_REQUESTS => Why::RateLimited,
-                StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Why::Timeout,
-                _ => Why::SourceFailed,
-            };
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(retry_delay);
-            return Err(Failure { why, retry_after });
+            return Err(response_failure(&response));
+        }
+        if let Some(secret) = submitted {
+            let reported = payer_ref(response.headers(), "anthropic-organization-id", secret)?;
+            if let Some(reported) = reported {
+                if payer.as_ref().is_some_and(|previous| previous != &reported) {
+                    return Err(Why::InvalidCatalog.into());
+                }
+                payer = Some(reported);
+            }
         }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(transport)? {
@@ -135,24 +169,47 @@ async fn list(key: Key) -> FetchResult {
             body.extend(chunk);
         }
         let page: Value = serde_json::from_slice(&body).map_err(|_| Why::InvalidCatalog)?;
-        let (page_rows, next, len) = parse_page(&page)?;
-        count += len;
-        if count > MAX_MODELS {
-            return Err(Why::InvalidCatalog.into());
+        let (page_rows, next, len) = parse_vendor_page(&page, submitted.is_some())?;
+        if submitted.is_none() {
+            count += len;
+            if count > MAX_MODELS {
+                return Err(Why::InvalidCatalog.into());
+            }
         }
         rows.extend(page_rows);
-        let Some(next) = next else { return Ok(rows) };
+        let Some(next) = next else {
+            return match submitted {
+                Some(secret) => {
+                    CheckedModels::from_response(payer, rows, secret).map_err(Into::into)
+                }
+                None => Ok(CheckedModels {
+                    payer_ref: None,
+                    models: rows,
+                    models_error: None,
+                }),
+            };
+        };
+        if let Some(secret) = submitted {
+            ensure_no_echo(&next, secret)?;
+        }
         if !seen.insert(next.clone()) {
             return Err(Why::InvalidCatalog.into());
         }
         cursor = Some(next);
     }
-    Err(Why::InvalidCatalog.into())
 }
 
+#[cfg(test)]
 fn parse_page(page: &Value) -> Result<(Vec<AccountModelOption>, Option<String>, usize), Why> {
+    parse_vendor_page(page, false)
+}
+
+fn parse_vendor_page(
+    page: &Value,
+    owned: bool,
+) -> Result<(Vec<AccountModelOption>, Option<String>, usize), Why> {
     let entries = page["data"].as_array().ok_or(Why::InvalidCatalog)?;
-    let rows = parse_rows(&page["data"], |entry| {
+    let parse = |entry: &Value| {
         if entry["type"] != "model" {
             return Err(Why::InvalidCatalog);
         }
@@ -162,12 +219,21 @@ fn parse_page(page: &Value) -> Result<(Vec<AccountModelOption>, Option<String>, 
             .ok_or(Why::InvalidCatalog)?;
         match entry["lifecycle"].as_str() {
             Some("active") => {}
+            None if owned && entry.get("lifecycle").is_none() => {}
             Some("retired" | "deprecated") => return Ok(None),
             _ => return Err(Why::InvalidCatalog),
         }
         let name = label(&entry["display_name"]).ok_or(Why::InvalidCatalog)?;
         Ok(Some(model(id, Some(name), None)))
-    })?;
+    };
+    let rows = if owned {
+        entries
+            .iter()
+            .filter_map(|entry| parse(entry).ok().flatten())
+            .collect()
+    } else {
+        parse_rows(&page["data"], parse)?
+    };
     let next = if page["has_more"].as_bool().ok_or(Why::InvalidCatalog)? {
         let last = page["last_id"]
             .as_str()
@@ -183,6 +249,22 @@ fn parse_page(page: &Value) -> Result<(Vec<AccountModelOption>, Option<String>, 
     Ok((rows, next, entries.len()))
 }
 
+pub(super) fn response_failure(response: &reqwest::Response) -> Failure {
+    let why = match response.status() {
+        StatusCode::UNAUTHORIZED => Why::AuthRequired,
+        StatusCode::FORBIDDEN => Why::AccessDenied,
+        StatusCode::TOO_MANY_REQUESTS => Why::RateLimited,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Why::Timeout,
+        _ => Why::SourceFailed,
+    };
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(retry_delay);
+    Failure { why, retry_after }
+}
+
 fn retry_delay(value: &str) -> Option<Duration> {
     if let Ok(seconds) = value.parse() {
         return Some(Duration::from_secs(seconds));
@@ -191,7 +273,7 @@ fn retry_delay(value: &str) -> Option<Duration> {
     Some(Duration::from_millis(ms.max(0) as u64))
 }
 
-fn transport(error: reqwest::Error) -> Why {
+pub(super) fn transport(error: reqwest::Error) -> Why {
     if error.is_timeout() {
         return Why::Timeout;
     }
@@ -268,5 +350,18 @@ mod tests {
         let (rows, cursor, _) = parse_page(&json!({"data": [], "has_more": false})).unwrap();
         assert!(rows.is_empty());
         assert!(cursor.is_none());
+    }
+
+    #[test]
+    fn a_large_key_model_page_skips_unknown_rows() {
+        let mut entries: Vec<_> = (0..513)
+            .map(|number| json!({"type": "model", "id": format!("model-{number}"), "display_name": "Model"}))
+            .collect();
+        entries.push(json!({"type": "future_entry", "id": "ignored"}));
+        let (rows, next, count) =
+            parse_vendor_page(&json!({"data": entries, "has_more": false}), true).unwrap();
+        assert_eq!(count, 514);
+        assert_eq!(rows.len(), 513);
+        assert!(next.is_none());
     }
 }

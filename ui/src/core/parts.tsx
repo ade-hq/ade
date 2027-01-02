@@ -10,6 +10,7 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { accountKeySettingsHref } from "../accounts/settings-link";
 import {
   ProjectsSourceContext,
   connectionProblem,
@@ -160,6 +161,17 @@ export function ErrorMessage(props: {
   settled?: boolean;
 }) {
   const described = () => describeError(props.error, props.plain, props.texts);
+  const rejectedAccount = () => {
+    const error = props.error;
+    if (!(error instanceof CoreError) || error.code !== "account_unusable")
+      return undefined;
+    const { account_id, reason } = error.payload.details;
+    return reason === "key_sign_in" &&
+      typeof account_id === "string" &&
+      account_id
+      ? account_id
+      : undefined;
+  };
   return (
     <div
       class="core-error press-answer"
@@ -167,7 +179,22 @@ export function ErrorMessage(props: {
       ref={(element) => props.place?.(element)}
     >
       <p class={props.settled ? "core-error-settled" : undefined}>
-        {described().text}
+        <Show when={rejectedAccount()} fallback={described().text}>
+          {(id) => {
+            const href = () => accountKeySettingsHref(id());
+            return (
+              <>
+                {strings.core.unusable.key_sign_in}{" "}
+                <a
+                  href={href()}
+                  onClick={(event) => followInApp(event, href())}
+                >
+                  {strings.terminal.role.keySignInRepair}
+                </a>
+              </>
+            );
+          }}
+        </Show>
       </p>
       <Show when={refusedByHold(props.error)}>
         <p>

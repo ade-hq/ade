@@ -139,7 +139,7 @@ export interface Delivery {
   reach: "waiting" | "nudge" | "on_read" | "stopped" | "owner";
   failed?: "role_removed" | "not_acknowledged" | null;
   /** What keeps a queued message from its agent (accounts.md 1.7). */
-  kept?: "key" | "unknown" | "asking";
+  kept?: "key" | "unknown" | "asking" | "key_sign_in";
 }
 
 export interface TaskMessage {

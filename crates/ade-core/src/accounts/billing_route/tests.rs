@@ -9,7 +9,11 @@ use std::{
     },
 };
 
-use ade_platform::fake::{FakeConfig, platform};
+use ade_platform::{
+    HostOs,
+    fake::{FakeConfig, platform},
+    host_os,
+};
 use serde_json::json;
 
 use super::*;
@@ -17,7 +21,7 @@ use crate::homes::fs::{Entry, Meta};
 
 /// One answer of a file: with the token of a subscription as another payer, or without it.
 fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown {
-    let says = claude_file(fs, root, file);
+    let says = claude_file(fs, root, file, ClaudeSettingsUse::Existing);
     if token { says.beside_a_token } else { says.any }
 }
 
@@ -60,6 +64,766 @@ impl Files {
 
 fn with(name: &str) -> String {
     json!({"env": {name: VALUE}}).to_string()
+}
+
+fn refresh_launch(
+    client: AccountClient,
+    root: &Path,
+) -> (crate::claude::LaunchPlan, std::path::PathBuf) {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let claude = client == AccountClient::ClaudeCode;
+    let account = LaunchAccount {
+        account_id: "fixture".into(),
+        resolved_by: ResolvedBy::Explicit,
+        kind: AccountKind::ApiKey,
+        program: root.join(client.storage_name()),
+        home: Some(root.into()),
+        client_version: Some(if claude { "2.1.345" } else { "0.180.0" }.into()),
+    };
+    let forwarder = root.join("ade-core");
+    let request = LaunchRequest {
+        terminal_id: "terminal",
+        role_id: "role",
+        generation: 1,
+        cwd: root,
+        owner_home: root,
+        account: &account,
+        resume: None,
+        model: None,
+        effort: None,
+        prompt: None,
+        title: "Agent",
+        forwarder: &forwarder,
+        generation_dir: root,
+    };
+    let env = Environment::new();
+    let plan = if claude {
+        LaunchPlan::build(request, env, 1_797_000_000_000)
+    } else {
+        LaunchPlan::build_codex(request, env, 1_797_000_000_000)
+    }
+    .unwrap();
+    (plan, forwarder)
+}
+
+#[test]
+fn linked_claude_launch_refreshes_its_helper_after_sixty_seconds() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut plan, forwarder) = refresh_launch(AccountClient::ClaudeCode, root.path());
+    let name = OsStr::new("CLAUDE_CODE_API_KEY_HELPER_TTL_MS");
+    assert_eq!(plan.spec.env.get(name), None);
+    plan.install_account_key_helper(&forwarder).unwrap();
+    assert_eq!(plan.spec.env.get(name), Some(OsStr::new("60000")));
+    assert_eq!(
+        plan.settings.as_ref().unwrap()["env"]["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"],
+        "60000"
+    );
+}
+
+#[test]
+fn linked_codex_launch_refreshes_its_helper_after_sixty_seconds() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut plan, forwarder) = refresh_launch(AccountClient::Codex, root.path());
+    plan.install_codex_account_key_helper(&forwarder).unwrap();
+    let provider = plan
+        .spec
+        .args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .find(|arg| arg.starts_with("model_providers.adehq_key="))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(
+        provider["model_providers"]["adehq_key"]["auth"]
+            .as_table()
+            .and_then(|auth| auth.get("refresh_interval_ms"))
+            .and_then(toml::Value::as_integer),
+        Some(60_000)
+    );
+}
+
+#[test]
+fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for (client, names) in [
+        (
+            AccountClient::ClaudeCode,
+            claude_names().collect::<Vec<_>>(),
+        ),
+        (
+            AccountClient::Codex,
+            CODEX_ROUTE
+                .iter()
+                .chain(CODEX_OWNED_OVERRIDES)
+                .copied()
+                .collect(),
+        ),
+    ] {
+        let account = LaunchAccount {
+            account_id: "fixture".into(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::ApiKey,
+            program: root.join(client.storage_name()),
+            home: Some(root.to_path_buf()),
+            client_version: Some(
+                if client == AccountClient::ClaudeCode {
+                    "2.1.341"
+                } else {
+                    "0.180.0"
+                }
+                .into(),
+            ),
+        };
+        let forwarder = root.join("ade-core");
+        let request = LaunchRequest {
+            terminal_id: "terminal",
+            role_id: "role",
+            generation: 1,
+            cwd: root,
+            owner_home: root,
+            account: &account,
+            resume: None,
+            model: None,
+            effort: None,
+            prompt: None,
+            title: "Agent",
+            forwarder: &forwarder,
+            generation_dir: root,
+        };
+        let mut env = Environment::new();
+        env.set("ADE_TEST_UNRELATED", VALUE);
+        let mut plan = match client {
+            AccountClient::ClaudeCode => LaunchPlan::build(request, env, 1_797_000_000_000),
+            _ => LaunchPlan::build_codex(request, env, 1_797_000_000_000),
+        }
+        .unwrap();
+        for name in &names {
+            plan.spec.env.set(*name, VALUE);
+        }
+        // The record must follow the environment actually passed to the process.
+        plan.recorded["env_names"] = json!(
+            plan.spec
+                .env
+                .names()
+                .map(OsStr::to_string_lossy)
+                .collect::<Vec<_>>()
+        );
+        match client {
+            AccountClient::ClaudeCode => plan.install_account_key_helper(&forwarder),
+            _ => plan.install_codex_account_key_helper(&forwarder),
+        }
+        .unwrap();
+        for name in names {
+            assert!(plan.spec.env.get(OsStr::new(name)).is_none(), "{name}");
+            assert!(
+                !plan.recorded["env_names"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(name))
+            );
+        }
+        assert!(
+            plan.spec
+                .env
+                .get(OsStr::new("ADE_TEST_UNRELATED"))
+                .is_some()
+        );
+    }
+}
+
+fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnce(&str) -> String) {
+    let files = Files::new();
+    let home = files.path("home");
+    let cwd = files.path("worktree");
+    let checkout = files.path("main");
+    let admin = checkout.join(".git/worktrees/worktree");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(cwd.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+
+    let vendor = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    vendor.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", vendor.local_addr().unwrap());
+    let config = content(&url);
+    let path = files.path(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &config).unwrap();
+
+    let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new(), &[]);
+    let Err(NoPlan::Named(named, host)) = shown else {
+        panic!("owned key launch should refuse the settings file");
+    };
+    assert_eq!(host.as_deref(), Some("127.0.0.1"));
+    assert_eq!(
+        Path::new(named.path.as_deref().unwrap())
+            .canonicalize()
+            .unwrap(),
+        path.canonicalize().unwrap(),
+    );
+    assert!(fs::read(&path).unwrap() == config.as_bytes());
+    assert_eq!(vendor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+fn claude_key_accepts_a_pinned_address(file: &str) {
+    let files = Files::new();
+    let root = files.root.path();
+    let home = files.path("home");
+    let cwd = files.path("worktree");
+    let checkout = files.path("main");
+    let admin = checkout.join(".git/worktrees/worktree");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(cwd.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+
+    let settings = files.path(file);
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let config = with(CLAUDE_ADDRESS);
+    fs::write(&settings, &config).unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
+    assert_eq!(
+        owned_key_settings(&files.fs, AccountClient::ClaudeCode, &home, &cwd, &env, &[]),
+        Ok(()),
+    );
+    assert!(fs::read(settings).unwrap() == config.as_bytes());
+}
+
+#[test]
+fn a_claude_key_uses_the_pin_over_its_account_settings() {
+    claude_key_accepts_a_pinned_address("home/settings.json");
+}
+
+#[test]
+fn a_claude_key_uses_the_pin_over_its_project_settings() {
+    claude_key_accepts_a_pinned_address("worktree/.claude/settings.json");
+}
+
+#[test]
+fn a_claude_key_uses_the_pin_over_the_main_checkouts_local_settings() {
+    claude_key_accepts_a_pinned_address("main/.claude/settings.local.json");
+}
+
+#[test]
+fn an_owned_claude_key_ignores_only_the_personal_overrides_the_pin_covers() {
+    let files = Files::new();
+    let root = files.root.path();
+    let config = files.path("settings.json");
+    // Independently name the settings the CLI must receive in the pinned fixture.
+    for (name, expected) in [
+        (CLAUDE_ADDRESS, "https://api.anthropic.com"),
+        ("ANTHROPIC_AUTH_TOKEN", ""),
+        ("ANTHROPIC_API_KEY", ""),
+        ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+        ("CLAUDE_CODE_USE_BEDROCK", ""),
+        ("CLAUDE_CODE_USE_VERTEX", ""),
+        ("CLAUDE_CODE_USE_FOUNDRY", ""),
+        ("CLAUDE_CODE_USE_MANTLE", ""),
+        ("CLAUDE_CODE_USE_ANTHROPIC_AWS", ""),
+        ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", ""),
+    ] {
+        assert!(claude_owned_key_pin().any(|pair| pair == (name, expected)));
+        fs::write(&config, with(name)).unwrap();
+        assert_eq!(
+            claude_file(
+                &files.fs,
+                root,
+                "settings.json",
+                ClaudeSettingsUse::OwnedKeyPersonal
+            )
+            .any,
+            Ok(()),
+            "{name}",
+        );
+    }
+    for name in [
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+        "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+        "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_CONFIG_DIR",
+    ] {
+        fs::write(&config, with(name)).unwrap();
+        files.names(
+            claude_file(
+                &files.fs,
+                root,
+                "settings.json",
+                ClaudeSettingsUse::OwnedKeyPersonal,
+            )
+            .any,
+            "settings.json",
+            Kind::Way,
+        );
+    }
+}
+
+#[test]
+fn a_codex_key_refuses_the_address_in_its_config_file() {
+    owned_key_refuses_file(AccountClient::Codex, "home/config.toml", |url| {
+        format!("openai_base_url = {url:?}\n")
+    });
+}
+
+#[test]
+fn a_codex_key_refuses_the_address_in_the_selected_profile() {
+    owned_key_refuses_file(AccountClient::Codex, "home/config.toml", |url| {
+        format!(
+            "profile = 'other'\n[profiles.other]\nmodel_provider = 'other'\n[model_providers.other]\nbase_url = {url:?}\n"
+        )
+    });
+}
+
+fn owned_codex_include_refuses(project: bool) {
+    let files = Files::new();
+    let home = files.path("home");
+    let cwd = files.path("project");
+    let config = if project {
+        cwd.join(".codex/config.toml")
+    } else {
+        home.join("config.toml")
+    };
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let vendor = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    vendor.set_nonblocking(true).unwrap();
+    fs::write(&config, "include = ['route.toml']\n").unwrap();
+    fs::write(
+        config.with_file_name("route.toml"),
+        format!(
+            "openai_base_url = 'http://{}'\n",
+            vendor.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        owned_key_settings(
+            &files.fs,
+            AccountClient::Codex,
+            &home,
+            &cwd,
+            &Environment::new(),
+            &[]
+        ),
+        Err(in_file(Kind::Way, &config)),
+    );
+    assert_eq!(vendor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_include_in_the_account() {
+    owned_codex_include_refuses(false);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_include_in_the_project() {
+    owned_codex_include_refuses(true);
+}
+
+fn owned_codex_home_policy_refuses(file: &str, os: HostOs) {
+    let files = Files::new();
+    let home = files.root.path();
+    let path = home.join(file);
+    fs::write(&path, "{}\n").unwrap();
+    let layers = codex_home_layers(home, os).unwrap();
+    assert!(layers.contains(&path));
+    assert_eq!(
+        first_of(
+            layers
+                .iter()
+                .map(|path| opaque_policy_layer(&files.fs, path))
+        ),
+        Err(in_file(Kind::Unreadable, &path)),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_cloud_policy_cache() {
+    owned_codex_home_policy_refuses("cloud-config-bundle-cache.json", HostOs::Linux);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_a_cloud_policy_bundle() {
+    owned_codex_home_policy_refuses("managed-config-example.json", HostOs::Linux);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_windows_home_managed_config() {
+    owned_codex_home_policy_refuses("managed_config.toml", HostOs::Windows);
+}
+
+fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &[&str]) {
+    use crate::agents::policy_files::codex_preferences;
+
+    let files = Files::new();
+    let user = Some(OsStr::new("fixture"));
+    let layers = match client {
+        AccountClient::ClaudeCode => claude_preferences(HostOs::Macos, user),
+        AccountClient::Codex => codex_preferences(HostOs::Macos, user),
+        _ => unreachable!(),
+    }
+    .into_iter()
+    .map(|path| files.root.path().join(path.strip_prefix("/").unwrap()))
+    .collect::<Vec<_>>();
+    let path = relative
+        .iter()
+        .fold(files.path("Library/Managed Preferences"), |path, part| {
+            path.join(part)
+        });
+    assert!(layers.contains(&path));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "<plist/>").unwrap();
+    let root = files.root.path();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
+    assert_eq!(
+        owned_key_settings(&files.fs, client, root, root, &env, &layers),
+        Err(in_file(Kind::Unreadable, &path)),
+    );
+}
+
+#[test]
+fn an_owned_claude_key_names_settings_with_a_policy_helper() {
+    let files = Files::new();
+    let root = files.root.path();
+    let config = root.join("remote-settings.json");
+    fs::write(
+        &config,
+        json!({"policyHelper": {"path": VALUE}}).to_string(),
+    )
+    .unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
+    assert_eq!(
+        owned_key_settings(&files.fs, AccountClient::ClaudeCode, root, root, &env, &[]),
+        Err(in_file(Kind::Way, &config)),
+    );
+}
+
+#[test]
+fn a_claude_subscription_still_accepts_settings_with_a_policy_helper() {
+    let files = Files::new();
+    let settings = json!({"policyHelper": {"path": VALUE}}).to_string();
+    assert_eq!(files.claude(&settings, false), Ok(()));
+    assert_eq!(files.claude(&settings, true), Ok(()));
+}
+
+#[test]
+fn an_empty_policy_user_falls_back_to_login_name_then_home() {
+    let mut env = Environment::new();
+    env.set("USER", "");
+    env.set("LOGNAME", "login-user");
+    env.set("HOME", "fixture/home-user");
+    assert_eq!(policy_user(&env), Some(OsStr::new("login-user")));
+    env.set("LOGNAME", "");
+    assert_eq!(policy_user(&env), Some(OsStr::new("home-user")));
+}
+
+#[test]
+fn an_owned_codex_key_refuses_user_managed_preferences() {
+    owned_key_refuses_macos_preferences(
+        AccountClient::Codex,
+        &["fixture", "com.openai.codex.plist"],
+    );
+}
+
+#[test]
+fn an_owned_claude_key_refuses_machine_managed_preferences() {
+    owned_key_refuses_macos_preferences(
+        AccountClient::ClaudeCode,
+        &["com.anthropic.claudecode.plist"],
+    );
+}
+
+#[test]
+fn an_owned_claude_key_refuses_user_managed_preferences() {
+    owned_key_refuses_macos_preferences(
+        AccountClient::ClaudeCode,
+        &["fixture", "com.anthropic.claudecode.plist"],
+    );
+}
+
+#[test]
+fn an_owned_claude_key_names_a_windows_policy() {
+    let path = Path::new(r"SOFTWARE\Policies\ClaudeCode");
+    assert_eq!(
+        owned_key_registry_layer(Some(path)),
+        Err(in_file(Kind::Unreadable, path))
+    );
+}
+
+#[test]
+fn an_owned_key_route_reports_only_the_address_host() {
+    let files = Files::new();
+    let address = concat!(
+        "https://fixture-login:fixture-password",
+        "@",
+        "elsewhere.invalid:9443/private?extra=one#two",
+    );
+    let shown = files.claude(json!({"env": {CLAUDE_ADDRESS: address}}).to_string(), false);
+    let refusal = owned_key_route_error(AccountClient::ClaudeCode, "account", shown.unwrap_err());
+    assert_eq!(refusal.code, ErrorCode::AccountUnusable);
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": files.path("settings.json"),
+            "host": "elsewhere.invalid",
+            "vendor": "Anthropic"
+        })
+    );
+    let response = serde_json::to_string(&refusal).unwrap();
+    for excluded in [
+        "fixture-login",
+        "fixture-password",
+        "9443",
+        "/private",
+        "extra=one",
+        "#two",
+    ] {
+        assert!(!response.contains(excluded));
+    }
+}
+
+#[test]
+fn an_owned_key_route_omits_the_host_of_an_unreadable_address() {
+    let files = Files::new();
+    let shown = files.claude(with(CLAUDE_ADDRESS), false);
+    let refusal = owned_key_route_error(AccountClient::ClaudeCode, "account", shown.unwrap_err());
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": files.path("settings.json"),
+            "vendor": "Anthropic"
+        })
+    );
+    assert!(!serde_json::to_string(&refusal).unwrap().contains(VALUE));
+}
+
+#[test]
+fn a_claude_owned_key_route_refuses_an_override_to_its_own_vendor_without_naming_the_host() {
+    let files = Files::new();
+    let shown = files.claude(
+        json!({"env": {CLAUDE_ADDRESS: "https://api.anthropic.com"}}).to_string(),
+        false,
+    );
+    let refusal = owned_key_route_error(AccountClient::ClaudeCode, "account", shown.unwrap_err());
+    assert_eq!(refusal.code, ErrorCode::AccountUnusable);
+    assert_eq!(refusal.details["vendor"], json!("Anthropic"));
+    assert!(!refusal.details.contains_key("host"));
+}
+
+#[test]
+fn a_codex_owned_key_route_refuses_overrides_to_its_own_vendor_without_naming_the_host() {
+    let files = Files::new();
+    let cwd = files.path("checkout");
+    fs::create_dir(&cwd).unwrap();
+    for config in [
+        "openai_base_url = 'https://api.openai.com/v1'\n",
+        "model_provider = 'other'\n[model_providers.other]\nbase_url = 'https://api.openai.com/v1'\n",
+    ] {
+        fs::write(files.path("config.toml"), config).unwrap();
+        let shown = owned_key_settings(
+            &files.fs,
+            AccountClient::Codex,
+            files.root.path(),
+            &cwd,
+            &Environment::new(),
+            &[],
+        );
+        let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
+        assert_eq!(refusal.code, ErrorCode::AccountUnusable);
+        assert_eq!(refusal.details["vendor"], json!("OpenAI"));
+        assert!(!refusal.details.contains_key("host"));
+    }
+}
+
+#[test]
+fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
+    let files = Files::new();
+    fs::write(files.path("config.toml"), "model_provider = 'other'\n").unwrap();
+    let cwd = files.path("checkout");
+    fs::create_dir(&cwd).unwrap();
+    let shown = owned_key_settings(
+        &files.fs,
+        AccountClient::Codex,
+        files.root.path(),
+        &cwd,
+        &Environment::new(),
+        &[],
+    );
+    let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": files.path("config.toml"),
+            "vendor": "OpenAI"
+        })
+    );
+}
+
+#[test]
+fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
+    let mut env = Environment::new();
+    env.set("OPENAI_BASE_URL", "https://elsewhere.invalid");
+    let shown = first_of(codex_environment(&env, CODEX_OWNED_OVERRIDES));
+    let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": "OPENAI_BASE_URL",
+            "host": "elsewhere.invalid",
+            "vendor": "OpenAI"
+        })
+    );
+}
+
+#[test]
+fn a_codex_owned_key_route_refuses_shell_overrides_left_after_sanitizing() {
+    let files = Files::new();
+    let root = files.root.path();
+    for name in ["OPENAI_API_KEY", "CODEX_PROFILE", "CODEX_CONFIG"] {
+        let mut env = Environment::new();
+        env.set(name, VALUE);
+        assert_eq!(
+            owned_key_settings(&files.fs, AccountClient::Codex, root, root, &env, &[]),
+            Err(in_environment(Kind::Way, name)),
+        );
+        owned_key_environment(AccountClient::Codex, &mut env);
+        assert_eq!(
+            owned_key_settings(&files.fs, AccountClient::Codex, root, root, &env, &[]),
+            Ok(())
+        );
+    }
+}
+
+fn codex_system_layer(file: &str, expected: bool, content: Option<&str>, host: Option<&str>) {
+    let files = Files::new();
+    let system_root = files.path("system");
+    let cwd = files.path("checkout");
+    let home = files.path("account");
+    fs::create_dir(&cwd).unwrap();
+    fs::create_dir(&home).unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramData", system_root.as_os_str());
+    let system = codex_system_layers(&env)
+        .into_iter()
+        .map(|path| match path.strip_prefix("/") {
+            Ok(relative) => system_root.join(relative),
+            Err(_) => path,
+        })
+        .collect::<Vec<_>>();
+    let path = system_root.join(file);
+    assert_eq!(system.contains(&path), expected, "{path:?} in {system:?}");
+    if !expected {
+        return;
+    }
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    let check = || owned_key_settings(&files.fs, AccountClient::Codex, &home, &cwd, &env, &system);
+    assert_eq!(check(), Ok(()));
+    let expected = match content {
+        Some(content) => {
+            fs::write(&path, content).unwrap();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "toml")
+            {
+                in_file_with_host(Kind::Way, &path, host.map(str::to_owned))
+            } else {
+                in_file(Kind::Unreadable, &path)
+            }
+        }
+        None => {
+            fs::create_dir(&path).unwrap();
+            in_file(Kind::Unreadable, &path)
+        }
+    };
+    assert_eq!(check(), Err(expected));
+}
+
+const CODEX_SYSTEM_OTHER_HOST: &str = "openai_base_url = 'https://elsewhere.invalid/test'\n";
+
+fn codex_system_config_file() -> &'static str {
+    match host_os() {
+        HostOs::Windows => r"OpenAI\Codex\config.toml",
+        HostOs::Linux | HostOs::Macos => "etc/codex/config.toml",
+    }
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_config() {
+    codex_system_layer(
+        codex_system_config_file(),
+        true,
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_managed_config() {
+    codex_system_layer(
+        "etc/codex/managed_config.toml",
+        host_os() != HostOs::Windows,
+        Some(CODEX_SYSTEM_OTHER_HOST),
+        Some("elsewhere.invalid"),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_requirements() {
+    codex_system_layer(
+        match host_os() {
+            HostOs::Windows => r"OpenAI\Codex\requirements.toml",
+            HostOs::Linux | HostOs::Macos => "etc/codex/requirements.toml",
+        },
+        true,
+        Some("allowed_approval_policies = ['never']\n"),
+        None,
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_system_managed_preferences() {
+    codex_system_layer(
+        "Library/Managed Preferences/com.openai.codex.plist",
+        host_os() == HostOs::Macos,
+        Some("<?xml version=\"1.0\"?><plist><dict/></plist>"),
+        None,
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_unreadable_system_config() {
+    codex_system_layer(codex_system_config_file(), true, None, None);
 }
 
 #[test]

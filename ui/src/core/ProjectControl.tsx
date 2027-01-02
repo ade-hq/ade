@@ -11,7 +11,7 @@ import {
   onSettled,
 } from "solid-js";
 import { canPickFolder, pickFolder } from "../accounts/folderPicker";
-import { accountSettingsId } from "../accounts/AccountPlanStatus";
+import { accountSettingsId } from "../accounts/settings-link";
 import { ClientName } from "../clients/ClientMark";
 import { CoreNotReady } from "../data/core-source";
 import type {

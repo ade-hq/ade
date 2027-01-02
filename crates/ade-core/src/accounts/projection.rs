@@ -704,6 +704,9 @@ pub(super) mod fixture {
                 let canonical = paths.canonicalize(&home).unwrap();
                 AccountRecord {
                     account: Account {
+                        key: None,
+                        payer_ref: None,
+                        spending: None,
                         id: (*id).to_owned(),
                         client: AccountClient::ClaudeCode,
                         label,

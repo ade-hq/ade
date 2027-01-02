@@ -8,17 +8,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ade_platform::{Environment, HostOs, host_os};
+#[cfg(test)]
+use ade_platform::HostOs;
+use ade_platform::{Environment, host_os};
 use serde_json::Value;
 
 use super::{
     checkout::main_checkout,
     claude::{self, Layer, version_at_least},
     folder_trust::same_folder,
+    policy_files::{CODEX_INCLUDE, codex_home_layers, codex_system_layers, policy_file_may_exist},
     qwen,
 };
 use crate::{
-    accounts::{billing_route::project_ancestors, model_catalog::codex::system_layers},
+    accounts::billing_route::project_ancestors,
     wire::agents::{
         AccountClient,
         ClientPrompts::{self, Asks, DoesNotAsk, Reviews, Unknown},
@@ -126,23 +129,17 @@ fn codex(start: &Start<'_>) -> Option<ClientPrompts> {
     ];
     /// These change which file decides, or whether Codex reviews its own questions.
     const TURNING: &[&str] = &[
-        "include",
+        CODEX_INCLUDE,
         "model_provider",
         "model_providers",
         "openai_base_url",
         "profile",
         "project_root_markers",
     ];
-    let mut elsewhere = system_layers(start.env);
-    // What the company's server sent last.
-    elsewhere.push(start.home.join("cloud-config-bundle-cache.json"));
-    if host_os() == HostOs::Windows {
-        elsewhere.push(start.home.join("managed_config.toml"));
-    }
-    if !elsewhere
-        .iter()
-        .all(|path| matches!(path.try_exists(), Ok(false)))
-        || cloud_policy(start.home).ok()?
+    if codex_system_layers(start.env)
+        .into_iter()
+        .chain(codex_home_layers(start.home, host_os()).ok()?)
+        .any(|path| policy_file_may_exist(&path))
     {
         return None;
     }
@@ -195,21 +192,6 @@ fn reviewer_switch(settings: &toml::Table) -> bool {
         .get("features")
         .and_then(|features| features.get("guardian_approval"))
         .is_some()
-}
-
-fn cloud_policy(home: &Path) -> io::Result<bool> {
-    let entries = match fs::read_dir(home) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        entries => entries?,
-    };
-    for entry in entries {
-        let name = entry?.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("managed-config-") && name.ends_with(".json") {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Whether the person marked the folder of this start untrusted. `None`: it cannot be read.

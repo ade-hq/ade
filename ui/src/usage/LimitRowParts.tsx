@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { accountSettingsId } from "../accounts/AccountPlanStatus";
+import { accountSettingsId } from "../accounts/settings-link";
 import { quotaTone } from "../i18n/quota";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";

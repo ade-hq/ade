@@ -24,8 +24,8 @@ pub(crate) use roles::codex_task_start::{
     list as list_codex_task_starts, watch as watch_codex_task_starts,
 };
 pub(crate) use roles::recovery::{
-    ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT,
-    SESSION_OPEN, SIGN_IN_CHECK,
+    ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, KEY_LOCKED,
+    NO_RESUME_ACCOUNT, SESSION_OPEN, SIGN_IN_CHECK,
 };
 pub(crate) use roles::window_close;
 
@@ -155,6 +155,7 @@ struct Spawn {
     assignment_id: Option<String>,
     unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
+    owned_key: Option<super::account_key::Route>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     /// The launch resumes a conversation that adehq copied to another account by the plan.
@@ -685,6 +686,7 @@ impl Manager {
                 assignment_id: None,
                 unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
+                owned_key: None,
                 handover: None,
                 recovery: None,
                 plan_copy: false,
@@ -720,6 +722,7 @@ impl Manager {
             assignment_id,
             unread_dispatch_after_reset,
             sign_in_account,
+            owned_key,
             mut handover,
             recovery,
             plan_copy,
@@ -1340,6 +1343,7 @@ impl Manager {
             told: Mutex::default(),
             owed_reports: Mutex::default(),
             sign_in_account,
+            owned_key,
         });
         row.state = State::Running;
         row.updated_at = spawned_at;
@@ -2049,7 +2053,7 @@ impl Manager {
                 Some(monitor) if adapter.profile.current() => {
                     monitor.record(&mut store, &row.id, process.generation, &mut adapter)
                 }
-                _ => store.sync_claude_usage(&row.id, &mut adapter, true),
+                _ => store.finalize_claude_usage(&row.id, &mut adapter, at),
             };
             if let Err(cause) = usage {
                 service.trace("adapter.usage.drain_failed");
@@ -2068,7 +2072,7 @@ impl Manager {
             if !adapter.profile.current() {
                 adapter = before_drain;
                 store
-                    .sync_claude_usage(&row.id, &mut adapter, true)
+                    .finalize_claude_usage(&row.id, &mut adapter, at)
                     .map_err(store_failure)?;
             }
             if ending.captured.is_none() {
@@ -2097,6 +2101,12 @@ impl Manager {
                 }
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
+            if let Some(reason) = store
+                .spending_stop_reason(&row.id, process.generation)
+                .map_err(store_failure)?
+            {
+                adapter.binding.last_error = Some(reason);
+            }
             if matches!(ending.mail_stop, Some(MailStop::SilentCodex))
                 && super::unread::verified_resume_source(&adapter).is_some()
             {
@@ -2877,6 +2887,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 }
                 let adapter_tick = time >= next_adapter;
                 let mut left_by_person = false;
+                let mut stopped_for_spending = false;
                 if adapter_tick {
                     super::hand_session::tick(&service, &store, &session, &process);
                     let permission = super::managed::tick(&service, &store, &session, &process);
@@ -2895,8 +2906,9 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         hook_review,
                     ) {
                         // New usage moves the project's share (accounts.md 4.4).
-                        Ok((account, left)) => {
+                        Ok((account, left, stopped)) => {
                             left_by_person = left;
+                            stopped_for_spending = stopped;
                             if let Some(account) = account {
                                 service.pty.usage_committed(&account);
                             }
@@ -2944,7 +2956,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     .expect("OpenCode monitor poisoned")
                     .as_ref()
                     .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
-                let over = local_failed
+                let over = stopped_for_spending
+                    || local_failed
                     || process.writer.unsettled()
                     || exit
                         .as_ref()
@@ -3053,13 +3066,13 @@ impl Told {
 /// gates of when the generation's usage grew, and whether the agent stands at a limit at which a
 /// person had stopped it: the plan leaves it there.
 fn update_adapter(
-    service: &Service,
+    service: &Arc<Service>,
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
     permission: Option<crate::agents::managed::Permission>,
     hook_review: Option<bool>,
-) -> Result<(Option<String>, bool)> {
+) -> Result<(Option<String>, bool, bool)> {
     let (overloads, limit, answered) =
         (process.managed.lock().expect("managed transport poisoned"))
             .as_mut()
@@ -3088,20 +3101,20 @@ fn update_adapter(
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
     else {
-        return Ok((None, false));
+        return Ok((None, false, false));
     };
     let before = adapter.clone();
     adapter.observe_spawn(now());
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    let turn_started = if adapter.profile.current() {
+    let (turn_started, key_turn) = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
-        let turn_started = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        let turns = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
-        turn_started
+        turns
     } else {
-        None
+        (None, None)
     };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
@@ -3136,6 +3149,18 @@ fn update_adapter(
             .sync_claude_usage(&session.id, &mut adapter, false)
             .map_err(store_failure)?;
     }
+    if let Some(reason) = store
+        .spending_stop_reason(&session.id, process.generation)
+        .map_err(store_failure)?
+    {
+        adapter.binding.last_error = Some(reason);
+        if store.save_claude(&session.id, &adapter).is_err() {
+            service.trace("adapter.update_failed");
+        }
+        // Finalization drains any complete records already on their way.
+        // Do not deliver new work or take the automatic move path.
+        return Ok((None, false, true));
+    }
     // These come from the running process too.
     told.tell(&mut adapter);
     let ownership_waiting = process.ownership_waits();
@@ -3156,6 +3181,11 @@ fn update_adapter(
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
+    let key_check = match key_turn.filter(|_| adapter.profile.current()) {
+        Some(turn) => super::key_sign_in::codex::observe(&store, &session.id, &mut adapter, turn)
+            .map_err(store_failure)?,
+        None => None,
+    };
     {
         let mut managed = process.managed.lock().expect("managed transport poisoned");
         let runtime = managed.as_mut();
@@ -3176,6 +3206,12 @@ fn update_adapter(
     }
     *told = Told::default();
     drop(told);
+    if adapter.key_sign_in_refusal != before.key_sign_in_refusal {
+        super::key_sign_in::changed(service, &store, process, &adapter);
+    }
+    if let Some(check) = key_check {
+        service.pty.codex_key_checks.schedule(service, check);
+    }
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
     if reread_changed {
@@ -3287,13 +3323,13 @@ fn update_adapter(
         false => None,
     };
     if adapter.binding.usage == before.binding.usage || !adapter.profile.current() {
-        return Ok((refused, left));
+        return Ok((refused, left, false));
     }
     let account = store
         .claude_account(&session.id, process.generation)
         .map_err(store_failure)?
         .map(|binding| binding.account_id);
-    Ok((account, left))
+    Ok((account, left, false))
 }
 
 /// Counts the calls that the session's own record has got (tasks.md 2.4). Only this tick reads

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts, agents, attachments,
+    account_keys, accounts, agents, attachments,
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
@@ -124,6 +124,12 @@ requests! {
     AccountOwnSkillsPreview(Call<accounts::OwnSkillsPreviewArgs>) => "account.own_skills.preview", "accounts", "own_skills_preview_request";
     AccountOwnSkillsSet(Call<accounts::OwnSkillsSetArgs>) => "account.own_skills.set", "accounts", "own_skills_set_request";
     AccountCreate(IdempotentCall<accounts::CreateArgs>) => "account.create", "accounts", "create_request";
+    AccountKeyAdd(IdempotentCall<account_keys::KeyAddArgs>) => "account.key_add", "accounts", "key_add_request";
+    AccountKeyCheck(Call<accounts::AccountIdArgs>) => "account.key_check", "accounts", "key_check_request";
+    AccountKeyReplace(IdempotentCall<account_keys::KeyReplaceArgs>) => "account.key_replace", "accounts", "key_replace_request";
+    AccountKeyRemove(IdempotentCall<accounts::AccountIdArgs>) => "account.key_remove", "accounts", "key_remove_request";
+    AccountKeyCleanup(Call<session::OperationGetArgs>) => "account.key_cleanup", "accounts", "key_cleanup_request";
+    AccountSpendingSet(IdempotentCall<accounts::AccountSpendingSetArgs>) => "account.spending_set", "accounts", "spending_set_request";
     AccountUpdate(Call<accounts::UpdateArgs>) => "account.update", "accounts", "update_request";
     AccountGeneratorGet(Call<accounts::GeneratorGetArgs>) => "account.generator.get", "accounts", "generator_get_request";
     AccountGeneratorPreview(Call<accounts::GeneratorPreviewArgs>) => "account.generator.preview", "accounts", "generator_preview_request";

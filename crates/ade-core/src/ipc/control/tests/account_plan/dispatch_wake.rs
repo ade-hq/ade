@@ -6,6 +6,7 @@ use super::*;
 mod failed_read;
 mod in_settings;
 mod late_press;
+mod restored_key;
 mod stop_after_question;
 
 const BRIEF: &str = "Check the example and write the findings";
@@ -334,6 +335,78 @@ async fn an_assignment_to_a_brought_back_codex_checks_the_adopted_threads_payer(
             assert!(launches.try_recv().is_err());
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dispatch_cannot_wake_a_role_on_an_owned_key_without_a_limit() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    super::key_without_limit::mark_key_without_limit(&core, &account);
+    let args = team.assignment(&idle, "Keep the task as mail").await;
+    let response = dispatch(&mut team.owner, args).await;
+    assert_unread_without_resume(&response);
+    assert!(response["result"]["queued_dispatch"].is_null());
+    assert_one_letter(&core, &idle);
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_dispatch_refuses_the_key_linked_before_its_attempt() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    let args = team.assignment(&idle, "Link a key after dispatch").await;
+    let task = args["task_id"].clone();
+
+    // Dispatch can journal the request while the worker's next launch is held here.
+    let operations = core.service().pty.project_role_operations(&team.project);
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let lock = tokio::task::spawn_blocking(move || {
+        let _guard = operations.lock().unwrap();
+        ready.send(()).unwrap();
+        let _ = released.blocking_recv();
+    });
+    held.await.unwrap();
+    let response = dispatch(&mut team.owner, args).await;
+    let queue = &ok(&response)["queued_dispatch"];
+    assert_eq!(queue["state"], "queued");
+    let queue_id = queue["op_id"].clone();
+    super::key_without_limit::mark_key_without_limit(&core, &account);
+    release.send(()).unwrap();
+    lock.await.unwrap();
+
+    let detail = tokio::time::timeout(BOUND, async {
+        loop {
+            let detail = task_detail(&mut team.owner, &task).await;
+            let entry = &detail["queued_dispatches"][0];
+            assert_eq!(entry["op_id"], queue_id);
+            if entry["state"] != "queued" {
+                return detail;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the queued dispatch must settle");
+    let entry = &detail["queued_dispatches"][0];
+    assert_eq!(entry["state"], "refused");
+    assert_eq!(entry["error"]["code"], "account_unusable");
+    assert_eq!(entry["error"]["details"]["reason"], "key_spending_off");
+    assert_eq!(entry["error"]["details"]["account_id"], account.id);
+    assert_eq!(
+        detail["holder"]["holder"]["role_id"],
+        team.lead["role"]["id"]
+    );
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+    assert_no_letter(&core, &idle);
 }
 
 async fn billing_approval_keeps_the_source_running(kind: &str, reason: &str) {

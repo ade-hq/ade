@@ -112,6 +112,7 @@ export function sectionUrl(section: Section): URL {
   else url.searchParams.set(sectionParam, section);
   // Настройки keeps its open section (`?settings=`) only while it is shown.
   if (section !== "settings") url.searchParams.delete("settings");
+  url.searchParams.delete("account_key");
   // A rail link opens «Лимиты» and «Ресурсы» for all projects.
   setUsageLanding(url, section);
   url.hash = "";
@@ -142,6 +143,10 @@ export function followInApp(event: MouseEvent, href: string) {
     return;
   event.preventDefault();
   if (event.currentTarget instanceof Element) keepRow(event.currentTarget);
+  openInApp(href);
+}
+
+export function openInApp(href: string) {
   history.pushState(null, "", href);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }

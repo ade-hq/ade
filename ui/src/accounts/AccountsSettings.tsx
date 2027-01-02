@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
+import { dropRepeatedEnter } from "../actions/keys";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -34,9 +35,10 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { KeyCleanupNotice, keyVendorInfo } from "./AddKey";
 import { AccountPlanEditor } from "./AccountPlanEditor";
 import { LimitPolicySettings } from "./LimitPolicySettings";
-import { accountSettingsId } from "./AccountPlanStatus";
+import { accountSettingsId } from "./settings-link";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
@@ -50,6 +52,7 @@ import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
 import { handoverTrouble } from "./handover-state";
 import { createInstallClient } from "./InstallClient";
+import { KeyControls } from "./KeyControls";
 import { OwnSkills } from "./OwnSkills";
 import {
   accountClients,
@@ -58,7 +61,12 @@ import {
   inHome,
   reportedKind,
 } from "./clients";
-import { accountErrorText, homeMissing, installFix } from "./errors";
+import {
+  accountErrorText,
+  homeMissing,
+  installFix,
+  keyErrorText,
+} from "./errors";
 import { ceilingText } from "./gates";
 import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
@@ -151,6 +159,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
   // The person asked to look again: their own folder is read again too.
   const [looks, setLooks] = createSignal(0);
+  const [pendingAdds, setPendingAdds] =
+    createSignal<Result<"account.list">["pending_key_adds"]>();
+  const [cleanupRefresh, setCleanupRefresh] = createSignal(0);
   let again = false;
   let forced = false;
 
@@ -187,6 +198,42 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
     () => props.core.terminalClient(),
     () => {
       void detect();
+    },
+  );
+
+  createEffect(
+    () => props.core.terminalClient(),
+    (client) => {
+      setPendingAdds(undefined);
+      return client?.onEvent((event) => {
+        if (
+          event.name === "events.lagged" ||
+          (event.name === "operation.updated" &&
+            event.data.operation.op === "account.key_add")
+        ) {
+          setCleanupRefresh((count) => count + 1);
+        }
+      });
+    },
+  );
+
+  createEffect(
+    () => ({ client: props.core.terminalClient(), refresh: cleanupRefresh() }),
+    ({ client }) => {
+      if (!client) return;
+      const read = new AbortController();
+      void client
+        .request("account.list", {}, undefined, {
+          background: true,
+          signal: read.signal,
+        })
+        .then(
+          ({ pending_key_adds }) => {
+            if (!read.signal.aborted) setPendingAdds(pending_key_adds);
+          },
+          () => {},
+        );
+      return () => read.abort();
     },
   );
 
@@ -227,6 +274,23 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
       </div>
       <p class="muted">{text.lead}</p>
       <LimitPolicySettings core={props.core} actions={props.actions} />
+      <For each={pendingAdds()}>
+        {(pending) => (
+          <KeyCleanupNotice
+            core={props.core}
+            client={
+              pending.vendor === "anthropic"
+                ? "claude_code"
+                : pending.vendor === "openai"
+                  ? "codex"
+                  : undefined
+            }
+            opId={pending.op_id}
+            adding
+            onChanged={() => setCleanupRefresh((count) => count + 1)}
+          />
+        )}
+      </For>
       <Show when={props.actions.planAvailable()}>
         <AccountPlanEditor core={props.core} actions={props.actions} />
       </Show>
@@ -506,6 +570,7 @@ function InstalledVersion(props: { version: string | null }) {
 function chipText(account: Common_Account): string {
   const refused = refusedHome(account);
   if (refused) return text.homeChip[refused];
+  if (account.key) return text.keys.chip[account.key.state];
   if (account.client === "open_code2" && account.sign_in.state === "configured")
     return text.signIn.signed_in;
   return text.signIn[account.sign_in.state];
@@ -539,6 +604,10 @@ function AccountItem(props: {
   onChanged: () => void;
 }) {
   const account = props.account;
+  const keyClient = () => {
+    const { client, key } = account();
+    if (key && (client === "claude_code" || client === "codex")) return client;
+  };
   const action = createAction(props.core);
   // When the client gives no answer, the core keeps the stored sign-in time.
   const [unanswered, setUnanswered] = createSignal<{
@@ -567,6 +636,10 @@ function AccountItem(props: {
     action.running,
   );
   const [confirming, setConfirming] = createSignal(false);
+  const removalVendor = () => {
+    const client = keyClient();
+    return client ? keyVendorInfo[client] : undefined;
+  };
   const removalImpact = createRemovalImpact(
     props.core,
     props.actions,
@@ -603,14 +676,25 @@ function AccountItem(props: {
   let readySignInScreen: HTMLElement | undefined;
   let revealWhenReady: ((screen: HTMLElement) => void) | undefined;
   let accountRow: HTMLLIElement | undefined;
+  let keyControls: HTMLElement | undefined;
   let sameButton: HTMLButtonElement | undefined;
   const rowId = () => accountSettingsId(account().id);
-  onSettled(() => {
-    if (location.hash !== `#${rowId()}`) return;
+  const openLinkedAccount = () => {
+    const linkedKey = new URLSearchParams(location.search).get("account_key");
+    if (location.hash !== `#${rowId()}` && linkedKey !== account().id) return;
     setOpenedFromLink(true);
     setDetails(true);
-    accountRow?.focus();
-    accountRow?.scrollIntoView({ block: "center" });
+    queueMicrotask(() => {
+      const target = keyControls ?? accountRow;
+      if (!target?.isConnected) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    });
+  };
+  onSettled(() => {
+    openLinkedAccount();
+    window.addEventListener("popstate", openLinkedAccount);
+    return () => window.removeEventListener("popstate", openLinkedAccount);
   });
   const terminal = () => {
     const tab = signInTab();
@@ -751,6 +835,7 @@ function AccountItem(props: {
   // sign-in tab: the owner signs in with the vendor's own `agy` (1.8).
   const canCheckSignIn = () =>
     !replaced() &&
+    !account().key &&
     (account().client === "claude_code" ||
       account().client === "codex" ||
       account().client === "antigravity");
@@ -859,7 +944,20 @@ function AccountItem(props: {
     await action.run(() => props.actions.setDefault(account().id), "shown");
   }
 
+  const [unlockForRemoval, setUnlockForRemoval] = createSignal(false);
+  const lockedRemoval = () => {
+    const error = action.error();
+    return (
+      account().key &&
+      activity() === "removing" &&
+      error instanceof CoreError &&
+      error.payload.details.reason === "store_locked"
+    );
+  };
+
   async function remove() {
+    if (action.running()) return;
+    setUnlockForRemoval(account().key?.state === "locked" || !!lockedRemoval());
     setConfirming(false);
     answer.pressed();
     setActivity("removing");
@@ -964,9 +1062,28 @@ function AccountItem(props: {
         <>
           <ErrorMessage
             error={error()}
-            texts={accountErrorText}
+            lineOnly={activity() === "removing" && !!removalVendor()}
+            texts={(code, details) => {
+              const vendor = removalVendor();
+              if (
+                activity() === "removing" &&
+                vendor &&
+                code === "key_unusable"
+              )
+                return keyErrorText(details.reason, "remove", vendor.name);
+              return accountErrorText(code, details);
+            }}
             place={answer.place}
           />
+          <Show when={lockedRemoval()}>
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={() => void remove()}
+            >
+              {text.keys.retry}
+            </button>
+          </Show>
           <Show when={installFix(error(), account().client)}>
             {(fix) => (
               <a
@@ -1048,7 +1165,9 @@ function AccountItem(props: {
         </Show>
         <span
           class="account-chip"
-          data-state={refused() ?? account().sign_in.state}
+          data-state={
+            refused() ?? account().key?.state ?? account().sign_in.state
+          }
           title={signInText(account())}
           aria-live="polite"
         >
@@ -1298,10 +1417,12 @@ function AccountItem(props: {
               </dd>
             </div>
           </Show>
-          <div>
-            <dt>{text.facts.billing}</dt>
-            <dd>{billingText(account())}</dd>
-          </div>
+          <Show when={!keyClient()}>
+            <div>
+              <dt>{text.facts.billing}</dt>
+              <dd>{billingText(account())}</dd>
+            </div>
+          </Show>
           <Show when={quota()}>
             {(reading) => (
               <div>
@@ -1364,11 +1485,28 @@ function AccountItem(props: {
             }}
           />
         </Show>
-        <AccountSteps
-          account={account()}
-          remote={remote()}
-          signInAvailable={canSignIn()}
-        />
+        <Show
+          when={keyClient()}
+          fallback={
+            <AccountSteps
+              account={account()}
+              remote={remote()}
+              signInAvailable={canSignIn()}
+            />
+          }
+        >
+          {(client) => (
+            <Show when={details()}>
+              <KeyControls
+                ref={(element) => (keyControls = element)}
+                core={props.core}
+                client={client()}
+                account={account()}
+                onChanged={props.onChanged}
+              />
+            </Show>
+          )}
+        </Show>
         <Show when={showInlineSignIn()}>
           <button
             type="button"
@@ -1388,8 +1526,23 @@ function AccountItem(props: {
           class="core-confirm account-remove-confirm"
           role="group"
           aria-label={text.removeLabel(account().label)}
+          onKeyDown={dropRepeatedEnter}
         >
-          <p>{text.confirmRemove(account().label, account().home.path)}</p>
+          <Show
+            when={removalVendor()}
+            fallback={
+              <p>{text.confirmRemove(account().label, account().home.path)}</p>
+            }
+          >
+            {(vendor) => (
+              <>
+                <p>{text.keys.removeAccountNote(vendor().name)}</p>
+                <a href={vendor().keys} target="_blank" rel="noreferrer">
+                  {text.keys.openKeys}
+                </a>
+              </>
+            )}
+          </Show>
           <Show when={removalImpact().phase === "checking"}>
             <p role="status">{text.removeImpact.checking}</p>
           </Show>
@@ -1420,14 +1573,23 @@ function AccountItem(props: {
             type="button"
             onClick={() => void remove()}
             hidden={checkingRemoval()}
-            disabled={checkingRemoval()}
+            disabled={checkingRemoval() || action.running()}
           >
-            {text.confirmRemoveButton}
+            {removalVendor()
+              ? text.keys.removeAccount
+              : text.confirmRemoveButton}
           </button>
           <button
+            ref={(element) => {
+              if (removalVendor()) {
+                queueMicrotask(() => {
+                  if (element.isConnected) element.focus();
+                });
+              }
+            }}
             type="button"
             class="quiet"
-            hidden={checkingRemoval()}
+            hidden={!removalVendor() && checkingRemoval()}
             onClick={() => setConfirming(false)}
           >
             {text.cancel}
@@ -1435,6 +1597,13 @@ function AccountItem(props: {
         </div>
       </Show>
       <Progress action={action} what={text[activity()]} />
+      <Show
+        when={
+          action.running() && activity() === "removing" && unlockForRemoval()
+        }
+      >
+        <p>{text.keys.unlockPrompt}</p>
+      </Show>
       {refusal()}
       <Show when={props.core.terminalClient()} keyed>
         {(connected) => (

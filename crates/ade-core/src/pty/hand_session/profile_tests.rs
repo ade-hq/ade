@@ -91,6 +91,9 @@ pub(crate) fn synthetic_account(
     let canonical = paths.canonicalize(home).unwrap();
     AccountRecord {
         account: Account {
+            key: None,
+            payer_ref: None,
+            spending: None,
             id: id.into(),
             client,
             label: "Synthetic".into(),

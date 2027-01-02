@@ -3,7 +3,7 @@
 //! running process knows of it, and when its notice is due.
 
 use super::{
-    Manager, Result, Running, Session,
+    Failure, Manager, Result, Running, Session,
     brought_back::{self, LetterWay, keeps_letters, waits_for_an_answer},
     mail_wake,
     open_wait::managed,
@@ -114,7 +114,9 @@ fn reads_now(
     adapter: &Generation,
     task: Option<&str>,
 ) -> bool {
-    if keeps_letters(service, store, terminal, process, adapter).is_some() {
+    if super::key_sign_in::held(store, adapter)
+        || keeps_letters(service, store, terminal, process, adapter).is_some()
+    {
         // An open wait hands nothing over there either.
         return false;
     }
@@ -146,16 +148,18 @@ enum DispatchStanding {
 pub(crate) enum DispatchReadiness {
     Mail,
     Unread(TaskUnreadDispatch),
+    KeyRefused(TaskUnreadDispatch, Failure),
     Resume(DispatchIdle),
     /// The gate owns the stop. A fresh request queues, but cannot stop or restart this source.
     Removing(DispatchIdle),
 }
 
 impl DispatchReadiness {
-    pub(crate) fn idle(self) -> Option<DispatchIdle> {
+    pub(crate) fn idle(self) -> Result<Option<DispatchIdle>> {
         match self {
-            Self::Resume(idle) => Some(idle),
-            _ => None,
+            Self::Resume(idle) => Ok(Some(idle)),
+            Self::KeyRefused(_, refusal) => Err(refusal),
+            _ => Ok(None),
         }
     }
 }
@@ -488,15 +492,30 @@ impl Manager {
         else {
             return Ok(DispatchReadiness::Mail);
         };
+        if super::key_sign_in::held(store, &adapter) {
+            return Ok(DispatchReadiness::Unread(TaskUnreadDispatch {
+                role: role.key.clone(),
+                title: role.shown_title().into(),
+                resume: false,
+                resume_by_owner: false,
+                kept: Some(TaskMailKept::KeySignIn),
+            }));
+        }
         if adapter.binding.state == AdapterState::Running {
             return Ok(DispatchReadiness::Mail);
         }
         let kept = brought_back::kept(service, store, &row.id, &process, &adapter);
-        let unread = |resume, resume_by_owner| unread(resume, resume_by_owner, kept);
+        let unread = |resume, resume_by_owner| TaskUnreadDispatch {
+            role: role.key.clone(),
+            title: role.shown_title().into(),
+            resume,
+            resume_by_owner,
+            kept,
+        };
         // In a dialogue a task is a letter like any other. A person's own task puts the agent to work.
         let person = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
         if kept.is_some() && managed(&adapter) && !person {
-            return Ok(unread(false, false));
+            return Ok(DispatchReadiness::Unread(unread(false, false)));
         }
         let first_turn = match self.dispatch_stands(
             service,
@@ -511,6 +530,9 @@ impl Manager {
         };
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
+        if let Some(refusal) = Self::dispatch_key_refusal(service, store, row, binding)? {
+            return Ok(DispatchReadiness::KeyRefused(unread(false, false), refusal));
+        }
         let allowed = self.idle_dispatch_account_allowed(
             service,
             store,
@@ -561,7 +583,10 @@ impl Manager {
             && binding.client != AccountClient::OpenCode2;
         let can_resume = resumable
             && grants::check_role_mutation(store, principal, "agent.relaunch", &role.id).is_ok();
-        Ok(unread(can_resume, resumable && !can_resume))
+        Ok(DispatchReadiness::Unread(unread(
+            can_resume,
+            resumable && !can_resume,
+        )))
     }
 
     /// What keeps the letters from this role's agent.
@@ -587,10 +612,16 @@ impl Manager {
     fn way_now(&self, service: &Service, store: &Store, role: &str) -> Option<LetterWay> {
         let (terminal, generation) = store.live_generation(role).ok().flatten()?;
         let process = self.get(&terminal)?.running()?;
-        if process.generation != generation || self.turn_runs(store, (&terminal, generation)) {
+        if process.generation != generation {
             return None;
         }
         let adapter = store.claude_generation(&terminal, generation).ok()??;
+        if super::key_sign_in::held(store, &adapter) {
+            return Some(LetterWay::Kept(TaskMailKept::KeySignIn));
+        }
+        if self.turn_runs(store, (&terminal, generation)) {
+            return None;
+        }
         if let Some(kept) = brought_back::kept(service, store, &terminal, &process, &adapter) {
             return Some(LetterWay::Kept(kept));
         }

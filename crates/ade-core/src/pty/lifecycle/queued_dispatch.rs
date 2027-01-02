@@ -1,3 +1,4 @@
+use super::super::Failure;
 use super::{
     Manager, Result, Service, SharedStore, Store, codex_rights, json, now,
     roles::{
@@ -180,6 +181,19 @@ impl Manager {
         self.park_restart_of(&format!("{op}/dispatch-after"))
     }
 
+    pub(in crate::pty) fn dispatch_key_refusal(
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        binding: &AdapterSession,
+    ) -> Result<Option<Failure>> {
+        let Some(id) = resume_source(store, row, binding)? else {
+            return Ok(None);
+        };
+        let account = store.account(&id).map_err(store_failure)?;
+        Ok(account.and_then(|account| service.require_start_key(&account).err()))
+    }
+
     pub(in crate::pty) fn idle_dispatch_account_allowed(
         &self,
         service: &Service,
@@ -226,6 +240,25 @@ impl Manager {
                         || crate::accounts::moves::metered_refusal(&row).is_none()
                 }),
         )
+    }
+
+    fn dispatch_waits_for_key(&self, store: &Store, row: &TerminalRecord) -> Result<bool> {
+        if row.state == State::Running {
+            return Ok(self.linked_key_holds(store, (&row.id, row.generation)));
+        }
+        let Some(binding) = store
+            .claude_account(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(false);
+        };
+        crate::pty::key_sign_in::unattended_refused(
+            store,
+            &row.id,
+            row.generation,
+            &binding.account_id,
+        )
+        .map_err(store_failure)
     }
 
     fn advance_dispatches(&self, service: &Arc<Service>) {
@@ -568,6 +601,9 @@ impl Manager {
             if !(ended || stopping) {
                 return Ok(None);
             }
+            if self.dispatch_waits_for_key(store, &row)? {
+                return Ok(None);
+            }
             let project_id = &role.project_id;
             let caller = dispatch_queue::caller(store, entry, project_id)?;
             let task = chain::find(store, &caller, "task.dispatch", &entry.view.task_id)?;
@@ -601,7 +637,7 @@ impl Manager {
                     return Ok(None);
                 }
                 readiness
-                    .idle()
+                    .idle()?
                     .filter(|idle| Some(idle.position) == entry.idle_input)
                     .ok_or_else(|| match metered {
                         // The account is refused for extra charges: no later look finds it otherwise.
@@ -614,7 +650,11 @@ impl Manager {
                     })?
                     .binding
             } else {
-                roles::verified_binding(&role)?.clone()
+                let binding = roles::verified_binding(&role)?;
+                if let Some(refusal) = Self::dispatch_key_refusal(service, store, &row, binding)? {
+                    return Err(refusal);
+                }
+                binding.clone()
             };
             roles::check_lease(store, &role, &row, &binding, stopping)?;
             super::window_close::check_resume_limit(service, store, &row)?;
@@ -958,6 +998,9 @@ impl Manager {
                 let current = roles::role_terminal(&store, &launch.role)?;
                 if current.generation != source.generation {
                     return Err(stale(service, "dispatch_queue.changed.generation_moved"));
+                }
+                if self.dispatch_waits_for_key(&store, &current)? {
+                    return Ok(());
                 }
                 roles::check_lease(&store, &launch.role, &current, &binding, stopping)?;
                 super::window_close::check_resume_limit(service, &store, &current)?;
@@ -1406,7 +1449,7 @@ impl Manager {
                 if matches!(readiness, crate::pty::DispatchReadiness::Removing(_)) {
                     return Ok(Follow::Deferred);
                 }
-                readiness.idle()
+                readiness.idle()?
             };
             // The later generation has stopped again before the queue looked, as after a start
             // by the agent's own recovery that met its limit once more. The work is not lost with
@@ -1586,6 +1629,7 @@ impl Manager {
         if end_reserved(&session, row.generation)
             || self.about_to_end(service, &session, &process)
             || process.keeps_stop()
+            || self.linked_key_holds(store, (&row.id, row.generation))
             || super::managed_plan::check_pause(service, store, &entry.principal, &role.project_id)
                 .is_err()
             || store
@@ -1608,7 +1652,7 @@ impl Manager {
             return Ok(false);
         }
         Ok(readiness
-            .idle()
+            .idle()?
             .is_none_or(|idle| idle.position != position))
     }
 
@@ -1643,7 +1687,7 @@ impl Manager {
                 &entry.view.task_id,
                 None,
             )?
-            .idle()
+            .idle()?
             .filter(|idle| {
                 Some(idle.position) == entry.idle_input
                     && idle.binding.id == binding.id

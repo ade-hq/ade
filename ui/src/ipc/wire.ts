@@ -3,12 +3,14 @@ import type { Wire } from "./wire.generated";
 export type Operation = keyof Wire["operations"];
 export type Args<K extends Operation> = Wire["operations"][K]["args"];
 export type Result<K extends Operation> = Wire["operations"][K]["result"];
-export type Mutation = {
+type IdempotentOperation = {
   [K in Operation]: Wire["operations"][K]["idempotent"] extends true
     ? K
     : never;
 }[Operation];
-export type RequestOperation = Exclude<Operation, Mutation>;
+export type KeySubmission = "account.key_add" | "account.key_replace";
+export type Mutation = Exclude<IdempotentOperation, KeySubmission>;
+export type RequestOperation = Exclude<Operation, IdempotentOperation>;
 export type ClientFrame =
   | Wire["hello"]
   | { t: "req"; id: number; op: Operation; args: unknown; op_id?: string }

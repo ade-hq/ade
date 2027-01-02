@@ -372,6 +372,24 @@ pub(crate) fn words(
             "аккаунт здесь не разрешён",
         ),
         "account_removed" => ("the account was removed", "аккаунт удалён"),
+        "key_spending_off" => (
+            "adehq cannot start agents on this key yet",
+            "adehq пока не запускает агентов на этом ключе",
+        ),
+        "key_spending_restored" => (
+            "spending on the key is off after a restore from a backup",
+            "траты на ключе выключены после восстановления из копии",
+        ),
+        "key_spending_replaced" => (
+            "spending on the key is off since the key was replaced",
+            "траты на ключе выключены после замены ключа",
+        ),
+        "key_missing" => (
+            "the key is missing on this device",
+            "на этом устройстве нет ключа",
+        ),
+        "key_locked" => ("the key store is locked", "хранилище ключей закрыто"),
+        "key_rejected" => ("the vendor rejected the key", "поставщик отклонил ключ"),
         "metered" => (
             "work on this account can cost money",
             "работа на этом аккаунте может стоить денег",
