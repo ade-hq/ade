@@ -308,16 +308,6 @@ fn request_refusal(request: &httparse::Request<'_, '_>) -> Option<Failure> {
     }
     match request.path.and_then(|path| path.split('?').next()) {
         Some("/v1/responses/compact") => Some(Failure::VendorSummary),
-        Some("/v1/responses") => request
-            .headers
-            .iter()
-            .any(|header| {
-                // Both pinned Codex clients identify local compaction on the ordinary route.
-                header.name.eq_ignore_ascii_case("x-codex-turn-metadata")
-                    && serde_json::from_slice::<serde_json::Value>(header.value)
-                        .is_ok_and(|metadata| metadata["request_kind"] == "compaction")
-            })
-            .then_some(Failure::VendorSummary),
         Some("/v1/messages") => request
             .headers
             .iter()

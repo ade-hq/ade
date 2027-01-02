@@ -675,6 +675,184 @@ fn request_refusals_name_the_option_tool_and_unavailable_price_separately() {
 }
 
 #[tokio::test]
+async fn codex_counts_the_whole_namespace_and_never_sends_client_metadata() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let namespace = json!({
+        "type": "namespace", "name": "local_tools", "description": "Local tools for the answer",
+        "tools": [
+            {"type":"function", "name":"lookup", "description":"Look up local data",
+                "strict":true, "defer_loading":false, "parameters":{"type":"object","properties":{}}},
+            {"type":"custom","name":"note","description":"Write a local note",
+                "format":{"type":"grammar","syntax":"lark","definition":"start: \"note\""}}
+        ]
+    });
+    let mut body = opaque_request();
+    body["input"][1]["content"] = json!("Summarize the conversation.");
+    body["tools"] = json!([namespace]);
+
+    let mut text = "é\"\n".to_owned();
+    let initial_bytes = serde_json::to_vec(&json!({"new.field":text}))
+        .unwrap()
+        .len();
+    text.push_str(&"x".repeat(16 * 1024 - initial_bytes));
+    let metadata = json!({"new.field":text});
+    assert_eq!(serde_json::to_vec(&metadata).unwrap().len(), 16 * 1024);
+    let expected = body.clone();
+    let model = Fixture::model();
+    let prefix = model.replay_prefix(expected.clone()).unwrap();
+    body["client_metadata"] = metadata;
+    assert_eq!(model.replay_prefix(body.clone()), Ok(prefix));
+
+    let store = Arc::clone(&fixture.store);
+    let server = tokio::spawn(async move {
+        let (socket, path, counted) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        assert_eq!(
+            counted,
+            json!({
+                "model": expected["model"], "input": expected["input"], "tools": expected["tools"],
+                "reasoning": expected["reasoning"]
+            })
+        );
+        assert_eq!(accounting(&store), (0, 0, 0));
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            r#"{"object":"response.input_tokens","input_tokens":272000}"#,
+        )
+        .await;
+        let (socket, path, forwarded) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        let mut expected = expected;
+        expected["max_output_tokens"] = json!(64_000);
+        assert_eq!(forwarded, expected);
+        assert_eq!(accounting(&store), (800, 0, 0));
+        let event = json!({"type":"response.completed","response":final_response()});
+        answer(
+            socket,
+            "text/event-stream",
+            "identity",
+            &format!("data: {event}\n\n"),
+        )
+        .await;
+    });
+    let outcome = fixture.forward(&upstream, body).await;
+    server.await.unwrap();
+    assert_eq!(outcome, Ok(Outcome::Settled));
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+}
+
+#[tokio::test]
+async fn invalid_codex_metadata_and_namespace_members_are_refused_before_egress() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let mut cases = Vec::new();
+    for metadata in [
+        Value::Null,
+        json!("value"),
+        json!(["value"]),
+        json!({"value":1}),
+        json!({"value":{"nested":"string"}}),
+        json!({"x":"z".repeat(16 * 1024 - r#"{"x":""}"#.len() + 1)}),
+    ] {
+        let mut body = opaque_request();
+        body["client_metadata"] = metadata;
+        cases.push((body, Failure::UnsupportedOption));
+    }
+    for tools in [
+        json!([]),
+        json!([{"type":"web_search"}]),
+        json!([{"type":"mcp","name":"remote"}]),
+        json!([{"type":"namespace","name":"nested","tools":[]}]),
+        json!([{"type":"function","name":"deferred","defer_loading":true}]),
+        json!([{"type":"function","name":"unknown","server_url":"https://example.test"}]),
+        json!([{"type":0,"name":"bad_type"}]),
+    ] {
+        let mut body = opaque_request();
+        body["tools"] =
+            json!([{"type":"namespace","name":"local","description":"Local", "tools":tools}]);
+        cases.push((body, Failure::PaidTool));
+    }
+    let mut body = opaque_request();
+    body["tools"] = json!([{"type":"namespace","name":"local","description":"Local",
+        "unknown_option":true, "tools":[{"type":"function","name":"local"}]}]);
+    cases.push((body, Failure::PaidTool));
+
+    for (body, reason) in cases {
+        let outcome = tokio::select! {
+            result = fixture.forward(&upstream, body) => result,
+            _ = listener.accept() => panic!("invalid request reached upstream"),
+        };
+        assert_eq!(outcome, Err(reason));
+        assert_eq!(accounting(&fixture.store), (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+async fn explicit_vendor_compaction_is_refused_before_counting_or_holding_money() {
+    let (listener, upstream) = server().await;
+    let (claude, model) = claude_refusal_fixture();
+    let ordinary = json!({"model":model.id, "max_tokens":1024,
+        "messages":[{"role":"user","content":"Summarize the conversation."}]});
+    assert_eq!(
+        Prepared::new(ordinary.clone(), &model)
+            .unwrap_or_else(|failure| { panic!("ordinary Claude summary refused: {failure:?}") })
+            .output,
+        Some(1024)
+    );
+
+    for (field, value, reason) in [
+        (
+            "context_management",
+            json!({"edits":[{"type":"clear_thinking_20251015"}]}),
+            Failure::ClaudeContextManagement,
+        ),
+        (
+            "context_management",
+            json!({"edits":[{"type":"compact_20260112"}]}),
+            Failure::ClaudeContextManagement,
+        ),
+        (
+            "compaction",
+            json!({"enabled":true}),
+            Failure::VendorSummary,
+        ),
+    ] {
+        let mut body = ordinary.clone();
+        body[field] = value;
+        let request = Request {
+            binding: claude.binding,
+            key_slot: claude.slot,
+            project_id: None,
+            task_id: None,
+            model: &model,
+            body,
+            prior: None,
+            after_compaction: false,
+        };
+        let mut writer = tokio::io::sink();
+        let outcome = tokio::select! {
+            result = upstream.forward(&claude.store, request, "synthetic-fixture", &mut writer) => result,
+            _ = listener.accept() => panic!("Claude managed compaction reached upstream"),
+        };
+        assert_eq!(outcome, Err(reason));
+        assert_eq!(accounting(&claude.store), (0, 0, 0));
+    }
+
+    let codex = Fixture::new();
+    let mut body = opaque_request();
+    body["context_management"] = json!([{"type":"compaction","compact_threshold":9000}]);
+    let outcome = tokio::select! {
+        result = codex.forward(&upstream, body) => result,
+        _ = listener.accept() => panic!("OpenAI managed compaction reached upstream"),
+    };
+    assert_eq!(outcome, Err(Failure::VendorSummary));
+    assert_eq!(accounting(&codex.store), (0, 0, 0));
+}
+
+#[tokio::test]
 async fn a_rejection_forwards_only_a_valid_retry_delay_header() {
     use tokio::io::AsyncWriteExt as _;
 

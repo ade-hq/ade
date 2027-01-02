@@ -148,6 +148,105 @@ fn linked_codex_launch_refreshes_its_helper_after_sixty_seconds() {
 }
 
 #[test]
+fn only_linked_key_launches_pin_vendor_search_and_claude_experimental_betas() {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let forwarder = root.join("ade-core");
+    let beta = "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS";
+    for (client, version) in [
+        (AccountClient::ClaudeCode, "2.1.345"),
+        (AccountClient::ClaudeCode, "2.1.358"),
+        (AccountClient::Codex, "0.178.0"),
+        (AccountClient::Codex, "0.180.0"),
+    ] {
+        let claude = client == AccountClient::ClaudeCode;
+        let fixed_args = if claude {
+            ["--disallowedTools", "WebSearch"]
+        } else {
+            ["-c", r#"web_search="disabled""#]
+        };
+        for linked in [false, true] {
+            let account = LaunchAccount {
+                account_id: "fixture".into(),
+                resolved_by: ResolvedBy::Explicit,
+                kind: if linked {
+                    AccountKind::ApiKey
+                } else {
+                    AccountKind::Subscription
+                },
+                program: root.join(client.storage_name()),
+                home: Some(root.into()),
+                client_version: Some(version.into()),
+            };
+            let request = LaunchRequest {
+                terminal_id: "terminal",
+                role_id: "role",
+                generation: 1,
+                cwd: root,
+                owner_home: root,
+                account: &account,
+                resume: None,
+                model: None,
+                effort: None,
+                prompt: None,
+                title: "Agent",
+                forwarder: &forwarder,
+                generation_dir: root,
+            };
+            let env = Environment::new();
+            let mut plan = if claude {
+                LaunchPlan::build(request, env, 1_797_000_000_000)
+            } else {
+                LaunchPlan::build_codex(request, env, 1_797_000_000_000)
+            }
+            .unwrap();
+            if linked {
+                if claude {
+                    plan.install_account_key_helper(&forwarder).unwrap();
+                } else {
+                    plan.install_codex_account_key_helper(&forwarder).unwrap();
+                }
+            }
+            assert_eq!(
+                plan.spec.args.windows(2).any(|pair| {
+                    pair[0] == OsStr::new(fixed_args[0]) && pair[1] == OsStr::new(fixed_args[1])
+                }),
+                linked,
+                "{version}"
+            );
+            assert_eq!(
+                plan.recorded["args"]
+                    .as_array()
+                    .unwrap()
+                    .windows(2)
+                    .any(|pair| { pair[0] == fixed_args[0] && pair[1] == fixed_args[1] }),
+                linked,
+                "{version}"
+            );
+            if claude {
+                let settings = plan.settings.as_ref().unwrap();
+                assert_eq!(
+                    plan.spec.env.get(OsStr::new(beta)),
+                    linked.then_some(OsStr::new("1"))
+                );
+                assert_eq!(settings["env"][beta].as_str(), linked.then_some("1"));
+                assert_eq!(
+                    settings["permissions"]["deny"]
+                        .as_array()
+                        .is_some_and(|rules| rules.iter().any(|rule| rule == "WebSearch")),
+                    linked
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
     use crate::{
         claude::{LaunchAccount, LaunchPlan, LaunchRequest},
