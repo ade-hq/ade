@@ -1439,9 +1439,9 @@ for (const width of [390, 1024, 1200, 1440]) {
             ...topRow.map((box) => box!.y + box!.height),
           );
           expect(topBottom).toBeLessThanOrEqual(launcherRow[0]!.y);
-          expect(
-            launcherRow[0]!.x + launcherRow[0]!.width,
-          ).toBeLessThanOrEqual(launcherRow[1]!.x);
+          expect(launcherRow[0]!.x + launcherRow[0]!.width).toBeLessThanOrEqual(
+            launcherRow[1]!.x,
+          );
           const positionsOfLaunchers = launcherRow.map((box) => box!.x);
           if (standaloneLauncherPositions)
             expect(positionsOfLaunchers).toEqual(standaloneLauncherPositions);

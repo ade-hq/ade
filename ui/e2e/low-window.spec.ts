@@ -371,9 +371,9 @@ test("ADE-1264 phone terminal tab strip fades only the clipped side @webkit", as
   const last = strip.getByRole("tab").last();
   await expect(first).toHaveAttribute("aria-selected", "true");
   await page.evaluate(() => document.fonts.ready);
-  expect(
-    await strip.evaluate((row) => row.scrollWidth > row.clientWidth),
-  ).toBe(true);
+  expect(await strip.evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(
+    true,
+  );
   // Start of the strip: only the trailing side is cut.
   await expect(strip).not.toHaveAttribute("data-more-start");
   await expect(strip).toHaveAttribute("data-more-end", "");
@@ -399,9 +399,9 @@ test("ADE-1264 phone terminal tab strip fades only the clipped side @webkit", as
   // Desktop compact width keeps no fade even when the strip overflows.
   await page.setViewportSize({ width: 800, height: 600 });
   await expect(strip).toBeVisible();
-  expect(
-    await strip.evaluate((row) => row.scrollWidth > row.clientWidth),
-  ).toBe(true);
+  expect(await strip.evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(
+    true,
+  );
   await expect(strip).not.toHaveAttribute("data-more-start");
   await expect(strip).not.toHaveAttribute("data-more-end");
   await expect(strip).toHaveCSS("mask-image", "none");
