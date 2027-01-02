@@ -1,0 +1,528 @@
+name: Cut A speech proof
+run-name: ADE-1269 Cut A speech proof on d805e95997c9889d1a5984768393226a2026a707
+
+on:
+  push:
+    branches: [real/ade-1269-cut-a-speech-proof]
+
+permissions:
+  contents: read
+
+env:
+  CI: "true"
+  SPEECH_PRODUCT_SHA: d805e95997c9889d1a5984768393226a2026a707
+
+jobs:
+  compile-linux:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Run the public-content fixture
+        shell: bash
+        run: |
+          mkdir -p artifacts/ade-1269
+          node --test scripts/check-public.fixture.mjs 2>&1 | tee artifacts/ade-1269/public-content-fixture.log
+      - name: Install native build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh build
+      - name: Compile test targets without running them
+        shell: bash
+        run: |
+          mkdir -p ui/dist artifacts/ade-1269
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests --features test-loopback -- -D warnings 2>&1 | tee artifacts/ade-1269/clippy-linux.log
+      - name: Upload compiler output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-clippy-linux-${{ github.run_attempt }}
+          path: artifacts/ade-1269/*.log
+          if-no-files-found: ignore
+
+  core-linux:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - name: Install native build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh build
+      - name: Run speech and adjacent regression cases
+        shell: bash
+        run: |
+          mkdir -p ui/dist artifacts/ade-1269
+          touch ui/dist/index.html
+          product_lib_cases=(
+            completed_root_turn_resolves_the_recorded_text_past_the_display_limit
+            incomplete_ambiguous_child_and_failed_turns_do_not_resolve
+            claude_candidate_has_a_bound_root_user_and_one_final_assistant_row
+            recorded_claude_attachment_carries_the_final_reply_ancestry
+            speech_pack_management_and_preview_require_the_desktop_owner
+            speech_pack_resumes_then_rejects_damage_and_cleans_up_cancelled_transfer
+            normalization_table
+            neutral_sentences_follow_the_previous_sentence_or_interface
+            route_each_sentence_and_skip_code_and_link_targets
+            a_reply_past_the_dialogue_display_limit_keeps_its_last_words
+            wrong_digest_cannot_publish_and_interrupted_staging_is_cleaned
+            cancelling_a_partial_transfer_cleans_up_and_releases_the_install_slot
+            download_log_reports_interrupted_body
+            a_recorded_codex_rollout_renders_turns_tool_calls_and_errors
+            a_recorded_claude_transcript_renders_turns_tool_calls_and_errors
+            the_newest_page_and_older_pages_cover_a_long_file_once_in_order
+            a_verified_codex_generation_gets_growth_from_its_source
+            growth_follows_the_bound_claude_session_and_not_an_older_file_that_sorts_first
+            a_terminal_the_device_queued_before_its_revoke_is_never_admitted
+          )
+          core_cases=(
+            speech_requires_assent_explicit_download_and_a_verified_reply
+            speech_reference_arrives_with_the_recorded_completion_and_is_bound_to_its_reply
+            speech_stop_and_replacement_end_the_previous_helper
+            speech_streams_first_sentence_and_keeps_the_input_out_of_core_data
+          )
+          vendor_cases=(
+            recorded_tool_turns_show_user_answer_call_and_matching_result
+            recorded_qwen_quota_and_resume_read_in_file_order
+            antigravity_ignores_injected_context_and_shows_errors
+            both_pack_sources_filter_before_reader_cuts
+            antigravity_vendor_cuts_keep_fragments_out_of_the_pack_and_results_unpaired
+          )
+          failed=0
+          run_case() {
+            local test_name="${!#}"
+            if ! cargo test --locked -p ade-core "$@" -- --nocapture 2>&1 | tee "artifacts/ade-1269/$test_name.log"; then
+              failed=1
+            fi
+            if ! grep -q 'running 1 test$' "artifacts/ade-1269/$test_name.log"; then
+              echo "::error::Expected one selected test in $test_name"
+              failed=1
+            fi
+          }
+          for case_name in "${product_lib_cases[@]}"; do
+            run_case --lib "$case_name"
+          done
+          for case_name in "${core_cases[@]}"; do
+            run_case --test speech "$case_name"
+          done
+          for case_name in "${vendor_cases[@]}"; do
+            run_case --test vendor_dialogue "$case_name"
+          done
+          exit "$failed"
+      - name: Upload core case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-core-linux-${{ github.run_attempt }}
+          path: artifacts/ade-1269/*.log
+          if-no-files-found: ignore
+
+  native-linux:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - name: Install native build libraries
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh build
+      - name: Install the pinned pack through the core and make owner samples
+        shell: bash
+        run: |
+          mkdir -p ui/dist artifacts/ade-1269/wav
+          touch ui/dist/index.html
+          export ADE_SPEECH_WAV_DIR="$PWD/artifacts/ade-1269/wav"
+          cargo test --locked -p ade-core --features test-loopback --test speech hosted_m1_download_and_samples -- --ignored --nocapture 2>&1 | tee artifacts/ade-1269/native-linux.log
+          grep -q 'running 1 test$' artifacts/ade-1269/native-linux.log
+          for language in en ru mixed; do
+            test -s "$ADE_SPEECH_WAV_DIR/m1-$language.wav"
+          done
+          printf 'product %s\nrunner %s %s\n' "$SPEECH_PRODUCT_SHA" "$(uname -s)" "$(uname -m)" > "$ADE_SPEECH_WAV_DIR/revision.txt"
+      - name: Upload voice samples and native records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-sound-linux-${{ github.run_attempt }}
+          path: |
+            artifacts/ade-1269/wav/
+            artifacts/ade-1269/*.log
+          if-no-files-found: ignore
+
+  desktop-linux:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web assets
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Install hosted browsers and their system libraries
+        shell: bash
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
+      - name: Capture the speech Settings and Dialogue frames
+        shell: bash
+        env:
+          SPEECH_ENGINE: ${{ matrix.engine }}
+        run: |
+          mkdir -p artifacts/ade-1269
+          node node_modules/@playwright/test/cli.js test --config=ui/playwright.config.ts speech.spec.ts --project="$SPEECH_ENGINE" 2>&1 | tee artifacts/ade-1269/desktop.log
+      - name: Upload desktop frames and test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-desktop-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: |
+            artifacts/browser/**/*.png
+            artifacts/ade-1269/desktop.log
+          if-no-files-found: ignore
+
+  phone-linux:
+    if: github.repository == 'ade-hq/ade'
+    needs: compile-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun, build libraries and the delegated user bus
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install locked dependencies and build the web assets
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Install hosted browsers and their system libraries
+        shell: bash
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
+      - name: Build the host core and local relay, and package the phone UI
+        shell: bash
+        run: |
+          mkdir -p .tmp
+          ADE_BUILD_RELEASE=43 ADE_BUILD_COMMIT="$SPEECH_PRODUCT_SHA" \
+            cargo build --locked -p ade-core --features test-loopback --bin ade-core
+          cargo build --locked -p ade-phone --features relay-fixture --example phone-core
+          version="$(target/debug/ade-core --version)"
+          bash scripts/build-phone.sh "${version#ade-core }"
+      - name: Prepare an isolated overlay of the existing real-core phone harness
+        shell: bash
+        run: |
+          mkdir -p .tmp/speech-phone-harness
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync, copyFileSync } from "node:fs";
+
+          const source = "ui/e2e-phone";
+          const overlay = ".tmp/speech-phone-harness";
+          for (const file of ["claude-question.mjs", "fake-claude.mjs", "link.mjs"]) {
+            copyFileSync(`${source}/${file}`, `${overlay}/${file}`);
+          }
+
+          function patch(file, patches) {
+            let text = readFileSync(`${source}/${file}`, "utf8");
+            for (const [anchor, replacement] of patches) {
+              const location = text.indexOf(anchor);
+              if (location < 0 || text.indexOf(anchor, location + anchor.length) >= 0) {
+                throw new Error(`Expected one ${file} overlay anchor`);
+              }
+              text = text.slice(0, location) + replacement + text.slice(location + anchor.length);
+            }
+            writeFileSync(`${overlay}/${file}`, text, { mode: 0o600 });
+          }
+
+          const fakeCodexImports = [
+            'import { spawnSync } from "node:child_process";',
+            'import { randomUUID } from "node:crypto";',
+            'import { mkdirSync, writeFileSync } from "node:fs";',
+            'import { dirname, join } from "node:path";',
+            "",
+          ].join("\n");
+          const writeFinalReply = String.raw`  const session = randomUUID();
+            const home = process.env.CODEX_HOME ?? join(process.env.HOME, ".codex");
+            const date = new Date().toISOString();
+            const transcript = join(home, "sessions", ...date.slice(0, 10).split("-"),
+              "rollout-" + date.slice(0, 19).replaceAll(":", "-") + "-" + session + ".jsonl");
+            mkdirSync(dirname(transcript), { recursive: true });
+            const text = "The hosted build has passed all of its checks. The report is ready for review. The next step is to read the report together.";
+            const turn = randomUUID();
+            const rows = [
+              { type: "session_meta", payload: { id: session, timestamp: date, cwd: process.cwd() } },
+              { type: "event_msg", payload: { type: "task_started", turn_id: turn, root_turn_id: turn } },
+              { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer",
+                content: [{ type: "output_text", text }] } },
+              { type: "event_msg", payload: { type: "task_complete", turn_id: turn, root_turn_id: turn,
+                last_agent_message: text } },
+            ];
+            writeFileSync(transcript, rows.map((row) => JSON.stringify({ timestamp: date, ...row })).join("\n") + "\n");
+            const declaration = args.find((arg) => arg.startsWith("hooks.SessionStart="));
+            const quoted = declaration?.match(/\bcommand\s*=\s*("(?:[^"\\]|\\.)*")/)?.[1];
+            if (!quoted) throw new Error("The speech fixture needs the launch-bound SessionStart hook");
+            const hook = spawnSync(JSON.parse(quoted), {
+              shell: true,
+              input: JSON.stringify({ hook_event_name: "SessionStart", session_id: session,
+                transcript_path: transcript, cwd: process.cwd(), source: "startup" }),
+              stdio: ["pipe", "ignore", "ignore"],
+              timeout: 10_000,
+            });
+            if (hook.status !== 0) throw new Error("The fixture SessionStart hook failed");
+          `;
+          const rawMode = "  process.stdin.setRawMode(true);";
+          const fakeCodexImport = 'import { appendFileSync } from "node:fs";';
+          patch("fake-codex.mjs", [
+            [fakeCodexImport, fakeCodexImports + fakeCodexImport],
+            [rawMode, writeFinalReply + rawMode],
+          ]);
+
+          const methods = String.raw`    async function speechScene(installed) {
+                const features = ["accounts", "agents", "speech"];
+                return withOwner(owner, origin, async (request) => {
+                  if (installed) {
+                    await request("speech.download", {
+                      voice: "supertonic-3-m1",
+                      licence_revision: "aafc6e32416a594460b32413efc49d7fe4ce6d46",
+                    });
+                    const deadline = Date.now() + 180_000;
+                    while (true) {
+                      const { rows } = await request("speech.state", {});
+                      if (rows.length === 2 && rows.every((row) => row.status === "installed")) break;
+                      if (rows.some((row) => row.status === "failed") || Date.now() >= deadline)
+                        throw new Error("The pinned phone voice did not install");
+                      await wait(250);
+                    }
+                  }
+                  const tab = await agentTab(request);
+                  const deadline = Date.now() + 20_000;
+                  while (Date.now() < deadline) {
+                    const page = await request("dialogue.read", { terminal_id: tab.id });
+                    if (page.speech_replies?.length === 1) {
+                      const { link } = await request("remote.pairing_offer", {});
+                      return { offer: link, origin, project: projectId, terminal: tab.id,
+                        revoke: origin + "/_phone-e2e/revoke" };
+                    }
+                    await wait(100);
+                  }
+                  throw new Error("The real core did not resolve the synthetic Codex reply");
+                }, features);
+              }
+          `;
+          const returnCore = "    return {\n      offer,\n      build,";
+          patch("core.mjs", [
+            ['  const instance = `phone${process.pid}`;', '  const instance = "phone" + randomBytes(4).toString("hex");'],
+            [returnCore, methods + "    return {\n      speechScene,\n      offer,\n      build,"],
+          ]);
+
+          const start = `  if (suite === "speech") {
+              const options = { accounts: true, control: true, attachments: true };
+              core = await startRealCore(coreBinary, origin, relay, options);
+              speechMissingCore = await startRealCore(coreBinary, origin, relay, options);
+              if (core.build !== build || speechMissingCore.build !== build)
+                throw new Error("Speech phone build does not match the host core");
+              const installed = await core.speechScene(true);
+              const missing = await speechMissingCore.speechScene(false);
+              await writeFile(".tmp/speech-phone-e2e.json", JSON.stringify({ installed, missing }), { mode: 0o600 });
+            } else if (coreBinary) {`;
+          patch("run.mjs", [
+            ['  "attachments",\n];', '  "attachments",\n  "speech",\n];'],
+            ["let core;\n", "let core;\nlet speechMissingCore;\n"],
+            ["  if (coreBinary) {", start],
+            ['  await rm(input, { force: true });', '  await speechMissingCore?.close();\n  await rm(".tmp/speech-phone-e2e.json", { force: true });\n  await rm(input, { force: true });'],
+          ]);
+          JS
+      - name: Run the paired phone speech cases
+        shell: bash
+        env:
+          SPEECH_ENGINE: ${{ matrix.engine }}
+        run: |
+          version="$(target/debug/ade-core --version)"
+          node .tmp/speech-phone-harness/run.mjs target/debug/examples/phone-core \
+            "$SPEECH_ENGINE" "${version#ade-core }" target/debug/ade-core speech
+      - name: Upload paired-phone frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-phone-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: artifacts/phone/speech/**/*.png
+          if-no-files-found: ignore
+
+  compile-windows:
+    if: github.repository == 'ade-hq/ade'
+    needs: [core-linux, native-linux, desktop-linux, phone-linux]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - name: Compile the Windows test targets without running them
+        shell: bash
+        run: |
+          mkdir -p ui/dist artifacts/ade-1269
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests --features test-loopback -- -D warnings 2>&1 | tee artifacts/ade-1269/clippy-windows.log
+      - name: Upload Windows compiler output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-clippy-windows-${{ github.run_attempt }}
+          path: artifacts/ade-1269/*.log
+          if-no-files-found: ignore
+
+  native-windows:
+    if: github.repository == 'ade-hq/ade'
+    needs: [compile-windows, core-linux, native-linux]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - name: Run native install and playback cases
+        shell: bash
+        run: |
+          mkdir -p ui/dist artifacts/ade-1269/wav
+          touch ui/dist/index.html
+          ADE_SPEECH_WAV_DIR="$(cygpath -w "$PWD/artifacts/ade-1269/wav")"
+          export ADE_SPEECH_WAV_DIR
+          cargo test --locked -p ade-core --lib windows_installs_a_zip_package_through_the_store -- --nocapture 2>&1 | tee artifacts/ade-1269/zip-windows.log
+          cargo test --locked -p ade-core --test speech speech_streams_first_sentence_and_keeps_the_input_out_of_core_data -- --nocapture 2>&1 | tee artifacts/ade-1269/stream-windows.log
+          cargo test --locked -p ade-core --features test-loopback --test speech hosted_m1_download_and_samples -- --ignored --nocapture 2>&1 | tee artifacts/ade-1269/native-windows.log
+          grep -q 'running 1 test$' artifacts/ade-1269/native-windows.log
+          for language in en ru mixed; do
+            test -s "artifacts/ade-1269/wav/m1-$language.wav"
+          done
+          printf 'product %s\nrunner %s %s\n' "$SPEECH_PRODUCT_SHA" "$RUNNER_OS" "$RUNNER_ARCH" > artifacts/ade-1269/wav/revision.txt
+      - name: Upload Windows WAVs and test records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-sound-windows-${{ github.run_attempt }}
+          path: |
+            artifacts/ade-1269/wav/
+            artifacts/ade-1269/*.log
+          if-no-files-found: ignore
+
+  native-macos:
+    if: github.repository == 'ade-hq/ade'
+    needs: [core-linux, native-linux, desktop-linux, phone-linux]
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product and carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SPEECH_PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/probe.yml
+      - name: Install and load the pinned pack and make samples through speech.speak
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ui/dist artifacts/ade-1269/wav
+          touch ui/dist/index.html
+          export ADE_SPEECH_WAV_DIR="$PWD/artifacts/ade-1269/wav"
+          cargo test --locked -p ade-core --features test-loopback --test speech hosted_m1_download_and_samples -- --ignored --nocapture 2>&1 | tee artifacts/ade-1269/native-macos.log
+          grep -q 'running 1 test$' artifacts/ade-1269/native-macos.log
+          for language in en ru mixed; do
+            test -s "$ADE_SPEECH_WAV_DIR/m1-$language.wav"
+          done
+          printf 'product %s\nrunner %s %s\n' "$SPEECH_PRODUCT_SHA" "$RUNNER_OS" "$RUNNER_ARCH" > "$ADE_SPEECH_WAV_DIR/revision.txt"
+      - name: Upload macOS WAVs and native test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1269-sound-macos-${{ github.run_attempt }}
+          path: |
+            artifacts/ade-1269/wav/
+            artifacts/ade-1269/*.log
+          if-no-files-found: ignore
