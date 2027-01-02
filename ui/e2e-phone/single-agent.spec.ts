@@ -299,7 +299,14 @@ PhoneStream.prototype.receive_frame = async function (limit) {
   const terminals = page.locator(".project-terminals");
   const header = roleHeader(terminals);
   await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
-  await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
+  const detailsToggle = header.locator(".role-details > .more-menu-toggle");
+  await expect(detailsToggle).toBeVisible();
+  await expect(detailsToggle).toHaveAccessibleName("Об агенте, Свободен");
+  await detailsToggle.click();
+  const detailsState = header.locator(".role-details .role-tab-state");
+  await expect(detailsState).toBeVisible();
+  await expect(detailsState).toHaveText("Свободен");
+  await detailsToggle.click();
   await checkMenu(terminals);
   const terminalView = page
     .getByRole("group", { name: "Что показать у роли" })
@@ -335,7 +342,7 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     const words = range.getBoundingClientRect();
     const plate = button.getBoundingClientRect();
     const state = document
-      .querySelector(".project-terminals .role-tab-state")!
+      .querySelector(".project-terminals .role-details > .more-menu-toggle")!
       .getBoundingClientRect();
     return {
       spill: Math.max(

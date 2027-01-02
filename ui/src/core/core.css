@@ -694,7 +694,7 @@
     }
   }
 
-  .terminal-tabs {
+  .terminal-head:not([data-compact]) .terminal-tabs {
     flex-basis: 100%;
   }
 
@@ -797,7 +797,7 @@
 }
 
 /* The header edge follows the viewport even before the compact controls update. */
-@media (min-width: 44rem) and (max-height: 42rem) {
+@media (max-width: 43.99rem), (min-width: 44rem) and (max-height: 42rem) {
   .terminal-head[data-compact] {
     padding-inline: var(--space-2);
   }
@@ -840,6 +840,7 @@
 .terminal-head[data-compact] .terminal-tabs {
   flex-wrap: nowrap;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: thin;
   /* Leave the 2px focus outline and its 1px offset inside the scrollport. */
   padding: 3px;
@@ -865,13 +866,19 @@
   display: contents;
 }
 
-.terminal-head .terminal-attach-file {
+.terminal-head
+  :is(.terminal-attach-file, .terminal-attach-menu > .more-menu-toggle) {
   color: var(--text);
 
   .icon {
     inline-size: 1.125rem;
     block-size: 1.125rem;
   }
+}
+
+.terminal-head .terminal-attach-menu > .more-menu-toggle:disabled {
+  background: transparent;
+  color: var(--text-muted);
 }
 
 .terminal-head[data-compact] .terminal-toolbar {
@@ -897,7 +904,7 @@
   row-gap: 0;
 }
 
-@media (pointer: fine) {
+@media (min-width: 44rem) and (pointer: fine) {
   .terminal-head[data-compact] .role-tab-header {
     --touch-target: 2.25rem;
   }
@@ -1159,7 +1166,8 @@
 }
 
 /* The agent's state as one chip, its colour by the state the core reports. */
-.role-tab-state {
+.role-tab-state,
+.role-details-state {
   --chip: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -1174,6 +1182,7 @@
 }
 
 .role-tab-state[data-recovery-reset],
+.role-details-state[data-recovery-reset],
 .terminal-head[data-compact]
   .role-summary
   > .role-tab-state[data-recovery-reset] {
@@ -1181,7 +1190,8 @@
   white-space: normal;
 }
 
-.role-tab-state::before {
+.role-tab-state::before,
+.role-details-state::before {
   content: "";
   flex: none;
   inline-size: 0.5rem;
@@ -1190,18 +1200,20 @@
   background: currentColor;
 }
 
-:is(.role-tab-state, .role-details-state-dot)[data-state="running"] {
+.role-tab-state[data-state="running"],
+.role-details-state[data-state="running"],
+.role-details-state-dot[data-state="running"] {
   --chip: var(--ok);
 }
 
-:is(.role-tab-state, .role-details-state-dot):is(
+:is(.role-tab-state, .role-details-state, .role-details-state-dot):is(
   [data-state="waiting_input"],
   [data-state="waiting_approval"]
 ) {
   --chip: var(--accent-text);
 }
 
-.role-tab-state:is(
+:is(.role-tab-state, .role-details-state):is(
   [data-state="at_limit"],
   [data-state="waiting_key"],
   [data-state="waiting_decision"]
@@ -1210,26 +1222,35 @@
 }
 
 /* ADE-750: adehq starts a stopped agent again, or has given up. */
-.role-tab-state[data-comes-back] {
+.role-tab-state[data-comes-back],
+.role-details-state[data-comes-back] {
   white-space: normal;
 }
 
-.role-tab-state[data-comes-back="starting"] {
+.role-tab-state[data-comes-back="starting"],
+.role-details-state[data-comes-back="starting"] {
   --chip: var(--text-muted);
 }
 
-.role-tab-state:is([data-comes-back="waiting"], [data-comes-back="held"]) {
+:is(.role-tab-state, .role-details-state):is(
+  [data-comes-back="waiting"],
+  [data-comes-back="held"]
+) {
   --chip: var(--warn);
 }
 
-.role-tab-state[data-comes-back="failed"] {
+.role-tab-state[data-comes-back="failed"],
+.role-details-state[data-comes-back="failed"] {
   --chip: var(--danger);
 }
 
 /* ADE-266 B2: the Dialogue's notice in short holds the role back. ADE-742: a
    resumed session that did not go on waits for a message. */
 .role-tab-state[data-resumed],
-:is(.role-tab-state, .role-details-state-dot)[data-blocked] {
+.role-details-state[data-resumed],
+.role-tab-state[data-blocked],
+.role-details-state[data-blocked],
+.role-details-state-dot[data-blocked] {
   --chip: var(--warn);
 }
 
@@ -1916,7 +1937,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   );
   grid-template-columns: minmax(var(--touch-target), 1fr) auto auto auto;
 
-  @media (pointer: fine) {
+  @media (min-width: 44rem) and (pointer: fine) {
     --role-tool-target: 2rem;
   }
 
@@ -2268,6 +2289,208 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
           flex-basis: 100%;
         }
       }
+    }
+  }
+}
+
+@media (max-width: 43.99rem) {
+  .terminal-head[data-compact] .terminal-tabs-row {
+    gap: var(--space-1);
+  }
+
+  .terminal-head[data-compact] .terminal-tabs {
+    --terminal-tab-fade: 1.75rem;
+    scroll-padding-inline: var(--terminal-tab-fade);
+  }
+
+  .terminal-head[data-compact] .terminal-tabs[data-more-start] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--text) var(--terminal-tab-fade)
+    );
+  }
+
+  .terminal-head[data-compact] .terminal-tabs[data-more-end] {
+    mask-image: linear-gradient(
+      to left,
+      transparent,
+      var(--text) var(--terminal-tab-fade)
+    );
+  }
+
+  .terminal-head[data-compact] .terminal-tabs[data-more-start][data-more-end] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--text) var(--terminal-tab-fade),
+      var(--text) calc(100% - var(--terminal-tab-fade)),
+      transparent
+    );
+  }
+
+  .terminal-head[data-compact] .role-warning {
+    min-block-size: var(--touch-target);
+    padding: var(--space-1) var(--space-2);
+    border-inline-start: 3px solid currentColor;
+    border-radius: 0.375rem;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
+
+  .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    --role-wrapped-switch-row: 2;
+    --role-state-row: 3;
+    --role-compact-lead-size: min(
+      calc(var(--touch-target) + var(--role-tools-size) + var(--space-1)),
+      calc(100cqi - 4 * var(--touch-target) - 4 * var(--space-1))
+    );
+    grid-template-columns: minmax(var(--touch-target), 1fr) auto auto;
+
+    .role-tab-lead button {
+      line-height: 1.25;
+
+      &:is(.primary, [data-settled]) {
+        padding-inline: var(--space-3);
+      }
+    }
+
+    .role-tab-lead:not(:has(.role-action-short-icon)) {
+      justify-self: stretch;
+    }
+
+    .role-tab-start-actions:not([data-start-fresh]) > .role-tab-action {
+      justify-items: end;
+
+      > button:is(.primary, [data-settled]) {
+        max-inline-size: 8rem;
+      }
+    }
+
+    .role-tab-actions:has(> .role-tab-lead:empty):not(
+        :has(> .terminal-tools-slot:not(:empty))
+      ) {
+      --role-lead-size: 0px;
+      grid-template-columns: var(--touch-target);
+
+      > .role-tab-more {
+        grid-column: 1;
+      }
+    }
+
+    &:has(
+      .role-summary > .role-tab-state[data-state="ended"],
+      .role-tab-start-actions > .dialogue-mode-buttons
+    ) {
+      --role-wrapped-switch-row: 2;
+      grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto;
+
+      .role-tab-row > .role-summary > .role-tab-state {
+        grid-area: 3 / 1;
+      }
+
+      &:has(.role-tab-start-actions > .dialogue-mode-buttons) {
+        .dialogue-mode-buttons {
+          grid-area: 3 / 2 / auto / -1;
+        }
+      }
+    }
+
+    &:has(.role-summary:not([data-state-dot])):not(
+        :has(
+          .role-tab-lead .role-action-short-icon,
+          .role-summary > .role-tab-state[data-state="ended"],
+          .role-tab-start-actions > .dialogue-mode-buttons,
+          .role-tab-start-actions[data-start-fresh],
+          .role-summary > .deaf-mark
+        )
+      ) {
+      --role-wrapped-switch-row: 2;
+
+      .role-tab-row > .role-summary {
+        display: contents;
+
+        > .role-details {
+          grid-area: 1 / 1;
+          justify-self: start;
+        }
+
+        > .role-tab-state {
+          grid-area: 3 / 1 / auto / -1;
+          align-self: center;
+          justify-self: start;
+          max-inline-size: 100%;
+          white-space: normal;
+        }
+
+        > .role-tab-facts {
+          grid-column: 1 / -1;
+        }
+      }
+
+      .role-tab-actions {
+        grid-area: 1 / 2;
+        justify-self: end;
+      }
+    }
+
+    &:has(.role-tab-start-actions[data-start-fresh]):has(
+        .role-summary > .role-tab-state
+      ) {
+      --role-wrapped-switch-row: 2;
+      --role-compact-lead-size: min(
+        11.5rem,
+        calc(100cqi - 3 * var(--touch-target) - 3 * var(--space-1))
+      );
+      grid-template-columns: var(--touch-target) minmax(0, 1fr) auto;
+
+      .role-tab-row > .role-summary {
+        display: contents;
+
+        > .role-details {
+          grid-area: 3 / 1;
+          align-self: center;
+          justify-self: start;
+        }
+
+        > .role-tab-state {
+          grid-area: 3 / 2 / auto / -1;
+          align-self: center;
+          justify-self: start;
+          max-inline-size: 100%;
+          white-space: normal;
+        }
+
+        > .role-tab-facts {
+          grid-column: 1 / -1;
+        }
+      }
+
+      .role-tab-actions {
+        grid-area: 1 / 1 / auto / 3;
+        justify-self: end;
+        align-items: center;
+      }
+
+      .role-tab-more,
+      > .terminals-bar {
+        align-self: center;
+      }
+    }
+  }
+
+  .terminal-head[data-compact] .role-tab-header[data-standalone] {
+    > .role-tab-row {
+      grid-area: 1 / 1 / auto / -1;
+    }
+
+    .role-tab-who {
+      flex: 1 1 0;
+      min-inline-size: 0;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 1 / auto / -1;
+      justify-content: flex-end;
     }
   }
 }

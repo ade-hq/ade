@@ -1744,7 +1744,7 @@ test(
     await open(page, "ru", "phone");
     await expect(
       page
-        .locator(".owner-attachments")
+        .locator(".terminal-head[data-compact] .terminal-attach-menu")
         .getByRole("button", { name: "Прикрепить", exact: true }),
     ).toBeEnabled();
     await pastePicture(page);

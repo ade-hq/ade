@@ -264,7 +264,8 @@ for (const language of ["ru", "en"] as const)
       test(`ADE-1253 late role details and fonts leave Start in place and the whole account line in view, ${at}`, async ({
         page,
       }, info) => {
-        await page.setViewportSize({ width, height });
+        // Short enough for the compact phone header to still trigger the opening scroll.
+        await page.setViewportSize({ width, height: 460 });
         // The initial plan read keeps the card provisional. The role list
         // supplies the control line, and Inter can wrap the output button.
         await addLateAnswers(page, "account.plan.get");
@@ -280,7 +281,8 @@ for (const language of ["ru", "en"] as const)
         const card = page.locator(".stopped-role");
         const start = card.locator(".role-tab-action > button");
         const line = card.locator("[data-launch-account]");
-        const control = page.locator(".role-tab-header .role-control");
+        const header = page.locator(".role-tab-header");
+        const control = header.locator(".role-control");
         await expect(line).toHaveAttribute(
           "data-launch-account",
           "provisional",
@@ -308,7 +310,8 @@ for (const language of ["ru", "en"] as const)
         releaseFonts();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
-        await expect(control).toBeVisible();
+        await expect(control).toHaveCount(1);
+        await expect(control).toBeHidden();
         await releaseAnswers(page);
         await expect(line).toHaveText(text.next);
         await frame(page, info, "after-opening");
@@ -316,6 +319,13 @@ for (const language of ["ru", "en"] as const)
           .soft(await position(), "Start after the role list and fonts")
           .toEqual(before);
         await expect(line).toBeInViewport({ ratio: 1 });
+        const details = header.getByRole("button", {
+          name:
+            language === "ru" ? /^Об агенте(?:$|,)/ : /^About the agent(?:$|,)/,
+        });
+        await details.click();
+        await expect(control).toBeVisible();
+        await details.click();
       });
   }
 

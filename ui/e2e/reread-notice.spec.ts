@@ -77,10 +77,21 @@ test("the header tells of missed files, and over midnight adds the day", async (
   test.skip(browserName !== "chromium", "one engine");
   await page.clock.install({ time: Date.parse("2026-12-24T23:59:30.000Z") });
   await open(page, { observed_at: at, reread: "missed" });
+  const warning = headerOf(page).locator(".role-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveAttribute("data-tone", "notice");
+  await expect(warning).toHaveText(
+    "В 14:20 после пересказа разговора агент не получил выбранные файлы. Проверьте, что они на месте, и попросите агента их прочитать.",
+  );
+  await expect(lineOf(page)).toBeHidden();
+  await warning.click();
   await expect(lineOf(page)).toBeVisible();
   await expect(lineOf(page)).toContainText("В 14:20 после пересказа разговора");
   await page.clock.fastForward("01:00");
   await expect(lineOf(page)).toContainText("24 дек., 14:20 после пересказа");
+  await expect(warning).toHaveText(
+    "24 дек., 14:20 после пересказа разговора агент не получил выбранные файлы. Проверьте, что они на месте, и попросите агента их прочитать.",
+  );
 });
 
 test("a compaction that brought every file back has no line", async ({
@@ -94,9 +105,14 @@ test("a compaction that brought every file back has no line", async ({
     observed_at: at,
     reread: "prepared",
   });
-  await expect(
-    headerOf(page).getByText("Контекст 37 %", { exact: true }),
-  ).toBeVisible();
+  const context = headerOf(page).getByText("Контекст 37 %", { exact: true });
+  await expect(headerOf(page).locator(".role-warning")).toHaveCount(0);
+  await expect(lineOf(page)).toHaveCount(0);
+  await expect(context).toBeHidden();
+  await headerOf(page)
+    .getByRole("button", { name: /^Об агенте(?:$|,)/ })
+    .click();
+  await expect(context).toBeVisible();
   await expect(lineOf(page)).toHaveCount(0);
 });
 

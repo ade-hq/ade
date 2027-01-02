@@ -11,6 +11,7 @@ import { CoreError, type CoreClient } from "../ipc/client";
 import { base64, type Result } from "../ipc/wire";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { PaperclipIcon } from "../shell/icons";
+import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
 import { runningAgent } from "./agents";
 import { heicPhoto, photoFile, preparePhoto } from "./attachment-photo";
@@ -204,7 +205,9 @@ export function OwnerAttachments(props: {
   active: boolean;
   insert?: AttachmentInsert;
   onPasteReady?: (paste: AttachmentPaste) => () => void;
-  /** The window's header row takes the button; a phone keeps it in the strip. */
+  /** Compact terminal headers put the attach icon in the tab strip. */
+  compact?: boolean;
+  /** The header row takes the button; a non-compact phone keeps it in the strip. */
   buttonHost?: HTMLElement;
   /** Where a file dragged onto the window is dropped for this terminal. */
   dropRegion?: () => HTMLElement | undefined;
@@ -280,6 +283,8 @@ export function OwnerAttachments(props: {
   const busy = (state: ReturnType<typeof panel.current>) =>
     state.transferring || state.inserting;
   const phone = () => permitted()?.welcome.principal.kind === "phone";
+  const phoneInHeader = () =>
+    Boolean(phone() && props.compact && props.buttonHost);
   const offered = () => Boolean(target() && permitted());
   const canChoose = (
     state: ReturnType<typeof panel.current>,
@@ -927,15 +932,45 @@ export function OwnerAttachments(props: {
           </Portal>
         )}
       </Show>
+      <Show
+        when={offered() && phoneInHeader() ? props.buttonHost : undefined}
+        keyed
+      >
+        {(mount) => (
+          <Portal mount={mount}>
+            <MoreMenu
+              class="terminal-attach-menu"
+              label={text().attach}
+              icon={<PaperclipIcon />}
+              disabled={!canChoose(panel.view(), (item) => item.view())}
+            >
+              <button type="button" onClick={() => choose(photos)}>
+                {text().photos}
+              </button>
+              <button type="button" onClick={() => choose(camera)}>
+                {text().camera}
+              </button>
+              <button type="button" onClick={() => choose(files)}>
+                {text().files}
+              </button>
+            </MoreMenu>
+          </Portal>
+        )}
+      </Show>
       <Show when={panel.view().held}>
         <div class="owner-attachment-drop" role="status">
           <span>{text().dropToAttach}</span>
         </div>
       </Show>
-      {/* In the window the strip stands only while it has something to show. */}
-      <Show when={(offered() && (phone() || notice())) || rows().length > 0}>
+      {/* In compact headers and the desktop window, the strip stands only while it has something to show. */}
+      <Show
+        when={
+          (offered() && ((phone() && !phoneInHeader()) || notice())) ||
+          rows().length > 0
+        }
+      >
         <div class="owner-attachments">
-          <Show when={offered() && phone()}>
+          <Show when={offered() && phone() && !phoneInHeader()}>
             <div class="owner-attachment-actions">
               <button
                 type="button"

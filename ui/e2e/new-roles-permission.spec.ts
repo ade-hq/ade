@@ -245,6 +245,18 @@ for (const language of ["ru", "en"] as const) {
         });
         const header = page.locator(".project-terminals .role-tab-header");
         const mark = header.locator(".worktree-sandbox-mark");
+        if (width === 390) {
+          await expect(mark).toBeHidden();
+          const details = header.getByRole("button", {
+            name:
+              language === "ru"
+                ? /^Об агенте(?:$|,)/
+                : /^About the agent(?:$|,)/,
+          });
+          await expect(details).toBeVisible();
+          await details.click();
+          await expect(mark).toBeVisible();
+        }
         await expect(mark).toHaveText(text.chip);
         await expect(mark).toBeInViewport({ ratio: 1 });
         await frame(page, info, "chip");

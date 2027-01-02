@@ -125,7 +125,7 @@ import {
 } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
-import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
+import { COMPACT_TERMINALS, createMedia, PHONE_QUERY } from "../shell/phone";
 import { projectScroller } from "../shell/project-scroller";
 
 const TerminalView = lazy(async () => ({
@@ -549,6 +549,7 @@ export function createProjectTerminals(
       setAttemptedLaunch(undefined);
   };
   const [accountAsked, setAccountAsked] = createSignal<string>();
+  const [detailsAsked, setDetailsAsked] = createSignal<string>();
   // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
   const [goOnRefused, setGoOnRefused] = createSignal<{
     roleId: string;
@@ -1618,6 +1619,11 @@ export function createProjectTerminals(
       }
       setAccountAsked(roleId);
     },
+    /** The terminal opened from a roster launch warning; its compact header opens details. */
+    detailsAsked,
+    askDetails(terminalId: string | undefined) {
+      setDetailsAsked(terminalId);
+    },
     busy,
     awaitsCore,
     elsewhere,
@@ -2015,10 +2021,30 @@ export function ProjectTerminals(props: {
 
   // ADE-83: a role tab holds the terminal and the dialogue.
   const wide = createWide();
-  const short = createMedia(SHORT_TERMINALS);
-  const compact = () => !props.sandbox && short();
+  const compactView = createMedia(COMPACT_TERMINALS);
+  const phoneView = createMedia(PHONE_QUERY);
+  const compact = () => !props.sandbox && compactView();
   const [toolbarHost, setToolbarHost] = createSignal<HTMLDivElement>();
   const [attachHost, setAttachHost] = createSignal<HTMLDivElement>();
+  const updateTabsFade = () => {
+    if (!tablist) return;
+    if (!compact() || !phoneView()) {
+      tablist.toggleAttribute("data-more-start", false);
+      tablist.toggleAttribute("data-more-end", false);
+      return;
+    }
+    const start = tablist.scrollLeft;
+    const moreStart = start > 0.5;
+    const moreEnd = tablist.scrollWidth - tablist.clientWidth - start > 0.5;
+    tablist.toggleAttribute("data-more-start", moreStart);
+    tablist.toggleAttribute("data-more-end", moreEnd);
+  };
+  const tablistObserver = new ResizeObserver(updateTabsFade);
+  document.fonts.addEventListener("loadingdone", updateTabsFade);
+  onCleanup(() => {
+    tablistObserver.disconnect();
+    document.fonts.removeEventListener("loadingdone", updateTabsFade);
+  });
   const revealInStrip = () => {
     const tab = tablist?.querySelector('[aria-selected="true"]');
     if (!tablist || !tab) return;
@@ -2030,8 +2056,24 @@ export function ProjectTerminals(props: {
       item.right - strip.right + (parseFloat(scrollPaddingRight) || 0);
     if (left < 0) tablist.scrollLeft += left;
     else if (right > 0) tablist.scrollLeft += right;
+    updateTabsFade();
     return tab;
   };
+  createEffect(
+    () => {
+      if (!props.open) return undefined;
+      return [
+        compact(),
+        phoneView(),
+        terminal()?.id,
+        ...terminals().map((item) => terminalName(item)),
+      ];
+    },
+    (state) => {
+      if (!state) return;
+      onSettled(updateTabsFade);
+    },
+  );
   // A selection from the address or palette can land on another row or
   // beyond the edge of the short window's single horizontal strip.
   createChangeEffect(
@@ -2206,6 +2248,9 @@ export function ProjectTerminals(props: {
       if (props.open && props.controls.roleViewRevision() === revision)
         focusQuietly(
           dialogueRegion?.querySelector<HTMLElement>('[role="log"]'),
+          window.matchMedia(PHONE_QUERY).matches
+            ? { preventScroll: true }
+            : undefined,
         );
     });
   };
@@ -2752,7 +2797,13 @@ export function ProjectTerminals(props: {
       class="terminal-tabs"
       role="tablist"
       aria-label={text.select}
-      ref={(element) => (tablist = element)}
+      ref={(element) => {
+        tablistObserver.disconnect();
+        tablist = element;
+        tablistObserver.observe(element);
+        onSettled(updateTabsFade);
+      }}
+      onScroll={updateTabsFade}
       onKeyDown={moveTab}
     >
       <For each={terminals()} keyed={(item) => item.id}>
@@ -3294,6 +3345,7 @@ export function ProjectTerminals(props: {
                   if (pastePictures === paste) pastePictures = undefined;
                 };
               }}
+              compact={compact()}
               buttonHost={attachHost()}
               dropRegion={() => screenRegion}
             />

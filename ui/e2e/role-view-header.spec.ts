@@ -466,6 +466,9 @@ test(
       await expect(dialogueView).toHaveAttribute("aria-pressed", "true");
       await expect(dialogue).toBeVisible();
       await expect(terminal).toBeHidden();
+      if (width === 390) {
+        await expect(header).toHaveAttribute("data-compact", "");
+      }
       await page.evaluate(() => document.fonts.ready);
       let runningBoxes: Awaited<ReturnType<typeof headerBoxes>> | undefined;
 
@@ -888,7 +891,7 @@ for (const [language, catalog] of [
             {
               type: "why-widths",
               description:
-                "The compact header at 800×600, narrow rows at 430 and 800×900, project rail at 1024 and split at 1200 leave different room for the actions.",
+                "The compact header at 430×932 and 800×600, narrow rows at 800×900, project rail at 1024 and split at 1200 leave different room for the actions.",
             },
             {
               type: "why-languages",
@@ -910,7 +913,7 @@ for (const [language, catalog] of [
             verification: "verified" as const,
             resumable: true,
           };
-          const compact = width === 800 && height === 600;
+          const compact = width <= 703 || (width === 800 && height === 600);
           await addControlCore(page, {
             available: true,
             approvals: [],
@@ -958,12 +961,21 @@ for (const [language, catalog] of [
               ),
             ).toHaveCount(0);
             await expect(header).toHaveAttribute("data-compact", "");
-            await expect(
-              roleHeader.getByRole("button", {
-                name: labels.role.details,
-                exact: true,
-              }),
-            ).toBeVisible();
+            const detailsButton = roleHeader.getByRole("button", {
+              name: labels.role.details,
+              exact: true,
+            });
+            await expect(detailsButton).toBeVisible();
+            if (width <= 703) {
+              const clientName = roleHeader.locator(
+                ".role-tab-title .client-name",
+              );
+              await expect(clientName).toBeHidden();
+              await detailsButton.click();
+              await expect(clientName).toBeVisible();
+              await detailsButton.click();
+              await expect(clientName).toBeHidden();
+            }
           } else {
             await expect(
               roleHeader.locator(".role-tab-title .client-name"),

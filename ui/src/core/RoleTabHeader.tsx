@@ -4010,6 +4010,28 @@ function createRoleTab(props: RoleTabHeaderProps) {
   // ADE-281: the palette reads the reasons these buttons show and runs an
   // action through them, so a stop still asks first and a form still opens.
   let section: HTMLElement | undefined;
+  // Opening a tab from the roster's unconfirmed-launch warning shows its reason.
+  createEffect(
+    () =>
+      Boolean(
+        props.visible && props.controls.detailsAsked() === props.terminal.id,
+      ),
+    (asked) => {
+      if (!asked) return;
+      props.controls.askDetails(undefined);
+      if (!props.compact) return;
+      onSettled(() => {
+        openDetails();
+        onSettled(() =>
+          section
+            ?.querySelector<HTMLElement>(
+              '.role-details .role-launch[data-launch="unverified"]',
+            )
+            ?.scrollIntoView({ block: "nearest" }),
+        );
+      });
+    },
+  );
   const answer = (reason: string | undefined): ActionState =>
     reason === undefined
       ? { kind: "ready" }
@@ -4578,39 +4600,48 @@ function createRoleTab(props: RoleTabHeaderProps) {
       ? strings.terminal.handedIn.short[hand.verdict]
       : undefined;
   };
-  const stateChip = (compact: boolean) => (
-    <span
-      class="role-tab-state"
-      data-state={
-        waitsForKey(props.terminal)
-          ? "waiting_key"
-          : hasOpenDecision(props.terminal) &&
-              props.terminal.key_sign_in_refusal
-            ? "waiting_approval"
-            : waitsForDecision(props.terminal)
-              ? "waiting_decision"
-              : agent().state
-      }
-      data-comes-back={back()?.kind}
-      data-recovery-reset={namesReset() ? "" : undefined}
-      data-blocked={blocked() ? "" : undefined}
-      data-resumed={
-        props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
-      }
-      data-launch={compact ? launchWarning()?.state : undefined}
-      title={
-        compact
-          ? summary()
-          : chipVerdict()
-            ? badge()
-            : hooks().place === "tooltip"
-              ? text.hookStatus.reported(hooks().reportedAt ?? null)
-              : undefined
-      }
-    >
-      {compact ? summary() : (chipVerdict() ?? badge())}
-    </span>
-  );
+  const compactSummary = () =>
+    launchWarning() ? summary() : (chipVerdict() ?? summary());
+  const effectiveState = () => {
+    if (waitsForKey(props.terminal)) return "waiting_key";
+    if (
+      props.terminal.state === "running" &&
+      hasOpenDecision(props.terminal) &&
+      props.terminal.key_sign_in_refusal
+    )
+      return "waiting_approval";
+    if (waitsForDecision(props.terminal)) return "waiting_decision";
+    return agent().state;
+  };
+  const stateChip = (compact: boolean) => {
+    const foldedCopy = () =>
+      !compact && props.compact === true && phone() && !showStateDot();
+    return (
+      <span
+        class={foldedCopy() ? "role-details-state" : "role-tab-state"}
+        aria-hidden={foldedCopy() ? "true" : undefined}
+        data-state={effectiveState()}
+        data-comes-back={back()?.kind}
+        data-recovery-reset={namesReset() ? "" : undefined}
+        data-blocked={blocked() ? "" : undefined}
+        data-resumed={
+          props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
+        }
+        data-launch={compact ? launchWarning()?.state : undefined}
+        title={
+          compact
+            ? summary()
+            : chipVerdict()
+              ? badge()
+              : hooks().place === "tooltip"
+                ? text.hookStatus.reported(hooks().reportedAt ?? null)
+                : undefined
+        }
+      >
+        {compact ? compactSummary() : (chipVerdict() ?? badge())}
+      </span>
+    );
+  };
   const details = () => (
     <div class="role-tab-who">
       <div class="role-tab-title">
@@ -4753,22 +4784,24 @@ function createRoleTab(props: RoleTabHeaderProps) {
       <Show when={!folded()}>{roleNotes()}</Show>
     </div>
   );
-  const showStateDot = createMemo(
-    () =>
-      props.compact === true &&
-      [
-        "starting",
-        "running",
-        "waiting_input",
-        "waiting_approval",
-        "unknown",
-      ].includes(agent().state) &&
+  const showStateDot = createMemo(() => {
+    if (props.compact !== true || props.terminal.state !== "running")
+      return false;
+    const state = effectiveState();
+    const dotStates = phone()
+      ? ["starting", "running", "waiting_input"]
+      : ["starting", "running", "waiting_input", "waiting_approval", "unknown"];
+    return (
+      dotStates.includes(state) &&
+      (!phone() || !hasOpenDecision(props.terminal)) &&
       !launchWarning() &&
       !deaf() &&
       !back() &&
       props.terminal.waits?.reason !== "resumed_idle" &&
-      !limitNote(),
-  );
+      props.terminal.waits?.reason !== "limit_reset" &&
+      !limitNote()
+    );
+  });
   const detailsLabel = () =>
     showStateDot() ? text.details + ", " + summary() : text.details;
 
@@ -4811,7 +4844,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
                   <InfoIcon />
                   <span
                     class="role-details-state-dot"
-                    data-state={agent().state}
+                    data-state={effectiveState()}
                     data-blocked={blocked() ? "" : undefined}
                     aria-hidden="true"
                   />
@@ -4827,7 +4860,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               terminal={props.terminal}
               task={props.task}
             />
-            {stateChip(true)}
+            <Show when={!(phone() && showStateDot())}>{stateChip(true)}</Show>
             <Show when={!props.stoppedNotesMount && limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
             </Show>
@@ -5177,18 +5210,23 @@ function createRoleTab(props: RoleTabHeaderProps) {
       </Show>
       <Show when={firstWarning()}>
         {(line) => (
-          <button
-            type="button"
-            class="quiet role-warning"
-            data-tone={line().tone}
-            title={line().words}
-            onClick={openDetails}
-          >
-            <span>{line().words}</span>
-            <Show when={warnings().length > 1}>
-              <bdi>+{warnings().length - 1}</bdi>
-            </Show>
-          </button>
+          <>
+            <span class="visually-hidden" role="status">
+              {line().words}
+            </span>
+            <button
+              type="button"
+              class="quiet role-warning"
+              data-tone={line().tone}
+              title={line().words}
+              onClick={openDetails}
+            >
+              <span>{line().words}</span>
+              <Show when={warnings().length > 1}>
+                <bdi>+{warnings().length - 1}</bdi>
+              </Show>
+            </button>
+          </>
         )}
       </Show>
       <Show when={folded()}>

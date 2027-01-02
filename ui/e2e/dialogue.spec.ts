@@ -1599,6 +1599,19 @@ for (const locale of ["ru", "en"] as const) {
       const title = ru ? "Диалог" : "Dialogue";
       const header = page.locator(".terminal-head[data-role]");
       const facts = header.locator(".role-tab-facts");
+      const detailsToggle = header.locator(".role-details > .more-menu-toggle");
+      if (width === 390) {
+        await expect(detailsToggle).toBeVisible();
+        await expect(detailsToggle).toHaveAccessibleName(
+          ru ? "Об агенте" : "About the agent",
+        );
+        await expect(
+          header.locator('.role-summary > .role-tab-state[data-state="ended"]'),
+        ).toBeVisible();
+        await expect(facts).toBeHidden();
+        await detailsToggle.click();
+        await expect(facts).toBeVisible();
+      }
       await expect(facts.locator("dd")).toHaveText([
         "GPT-5.5",
         ru ? "Высокое" : "High",
@@ -1620,6 +1633,10 @@ for (const locale of ["ru", "en"] as const) {
         { separator: false, lines: 1 },
         { separator: false, lines: 1 },
       ]);
+      if (width === 390) {
+        await detailsToggle.click();
+        await expect(facts).toBeHidden();
+      }
 
       for (const name of [
         title,
@@ -2027,7 +2044,9 @@ for (const locale of ["ru", "en"] as const) {
         "data-attachment",
         "attached",
       );
-      await terminal.getByRole("button", { name: labels.actions }).click();
+      await (phone ? page.locator(".terminal-head[data-compact]") : terminal)
+        .getByRole("button", { name: labels.actions })
+        .click();
       const actions = terminal.getByRole("region", { name: labels.actions });
       const guide = actions
         .locator(".output-row")
@@ -3200,4 +3219,31 @@ test("ADE-800 closes agent details before focusing the terminal from Dialogue at
   await expect(infoButton).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".role-details .more-menu-list")).toBeHidden();
   await expect(page.locator(".terminal-mount textarea")).toBeFocused();
+});
+
+test("ADE-1264 stopped Dialogue opens at scrollY 0 with log focused on a phone @webkit", async ({
+  page,
+}) => {
+  await open(page, { width: 390, height: 844, lines: conversation(4) });
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await page
+    .getByRole("region", { name: "Агент", exact: true })
+    .getByRole("button", { name: "Диалог", exact: true })
+    .click();
+  const dialogue = page.getByRole("region", { name: "Диалог" });
+  const log = dialogue.getByRole("log");
+  await expect(dialogue).toBeVisible();
+  await expect(log).toBeFocused();
+  // Wait a frame so any browser scroll caused by focusing the log settles.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  const activeTab = page.locator(
+    '.terminal-head .terminal-tab[aria-selected="true"]',
+  );
+  await expect(activeTab).toBeInViewport({ ratio: 1 });
 });

@@ -93,7 +93,7 @@
   color: var(--accent-text);
 }
 
-@media (pointer: fine) {
+@media (min-width: 44rem) and (pointer: fine) {
   .terminal-toolbar > button {
     min-block-size: 2rem;
     min-inline-size: 2rem;
@@ -111,7 +111,7 @@
   min-inline-size: 0;
 }
 
-@media (pointer: fine) {
+@media (min-width: 44rem) and (pointer: fine) {
   .terminal-display {
     --terminal-tools: 2rem;
   }

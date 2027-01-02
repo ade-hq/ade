@@ -612,8 +612,18 @@ for (const place of [
         await page.goto(`/?project=${projectId}&tab=${place.tab}`);
         const box = page.locator(place.box);
         const mark = box.locator(".worktree-sandbox-mark");
-        await expect(mark).toHaveText(ru ? "В песочнице" : "Sandboxed");
         await expect(box.locator(place.name)).toContainText(title);
+        if (width === 390 && place.key === "header") {
+          await expect(mark).toBeHidden();
+          const details = box.getByRole("button", {
+            name: ru ? "Об агенте, Работает" : "About the agent, Running",
+            exact: true,
+          });
+          await expect(details).toBeVisible();
+          await details.click();
+          await expect(mark).toBeVisible();
+        }
+        await expect(mark).toHaveText(ru ? "В песочнице" : "Sandboxed");
         await page.evaluate(() => document.fonts.ready);
         await mark.scrollIntoViewIfNeeded();
         await shot(page, {

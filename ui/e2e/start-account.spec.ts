@@ -7364,6 +7364,7 @@ async function stoppedControls(
   return {
     card,
     tab,
+    point,
     async staysPut(pressOutput: boolean) {
       const after = await boxes();
       expect
@@ -7615,15 +7616,23 @@ test(
       accounts: [current, spare],
       roles: [savedLegacyRole(saved)],
     });
-    const { tab, staysPut } = await stoppedControls(page, view);
-    const facts = tab.locator(".role-tab-row > .role-tab-who .role-tab-facts");
+    const { tab, point, staysPut } = await stoppedControls(page, view);
+    const header = tab.locator(".role-tab-header");
+    const details = header.getByRole("button", { name: /^Об агенте(?:$|,)/ });
+    const facts = tab.locator(".role-details .role-tab-who .role-tab-facts");
     const limit = facts.locator("div").filter({
       has: page.getByText("Лимит", { exact: true }),
     });
+    await expect(facts).toBeHidden();
+    await expect(limit).toHaveCount(0);
+    const before = await header.boundingBox();
+    expect(before).not.toBeNull();
+    await details.click();
+    await expect(facts).toBeVisible();
     await expect(facts).toContainText(current.label);
     await expect(limit).toHaveCount(0);
-    const before = await facts.boundingBox();
-    expect(before).not.toBeNull();
+    await details.click();
+    await page.mouse.move(point.x, point.y);
 
     await publishEvent(page, "terminal.updated", 800, {
       terminal: {
@@ -7638,17 +7647,24 @@ test(
         },
       },
     });
-    await expect(limit.locator("dd")).toHaveText("Достигнут");
-    expect((await facts.boundingBox())?.height).toBe(before!.height);
+    expect((await header.boundingBox())?.height).toBe(before!.height);
     await staysPut(false);
+    await details.click();
+    await expect(limit.locator("dd")).toBeVisible();
+    await expect(limit.locator("dd")).toHaveText("Достигнут");
+    await details.click();
+    await page.mouse.move(point.x, point.y);
 
     await publishEvent(page, "account.updated", 801, {
       account: { ...active, label: current.label },
     });
     await publishEvent(page, "terminal.updated", 802, { terminal: saved });
-    await expect(limit.locator("dd")).toHaveText("неделя: осталось 1 %");
-    expect((await facts.boundingBox())?.height).toBe(before!.height);
+    expect((await header.boundingBox())?.height).toBe(before!.height);
     await staysPut(true);
+    await details.click();
+    await expect(limit.locator("dd")).toBeVisible();
+    await expect(limit.locator("dd")).toHaveText("неделя: осталось 1 %");
+    await details.click();
   },
 );
 
@@ -11541,11 +11557,15 @@ test.describe("ADE-1055 quota rounding", () => {
           animations: "disabled",
         });
       }
-      await expect(
-        page
-          .locator(".role-tab-facts")
-          .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
-      ).toBeVisible();
+      const roleLimit = page
+        .locator(".role-tab-facts")
+        .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true });
+      await expect(roleLimit).toBeHidden();
+      await page
+        .locator(".project-terminals .role-tab-header")
+        .getByRole("button", { name: /^Об агенте(?:$|,)/ })
+        .click();
+      await expect(roleLimit).toBeVisible();
       if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
         await shot(page, {
           path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),

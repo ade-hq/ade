@@ -188,13 +188,23 @@ test("ADE-800 keeps the strip at its start after a title update at 800×600 @web
   expect(await tab.strip.evaluate((row) => row.scrollLeft)).toBe(0);
 });
 
-test("ADE-800 reveals the selected terminal among wrapped tabs on a phone @webkit", async ({
+test("ADE-800 reveals the selected terminal in a single-row strip on a phone @webkit", async ({
   page,
 }) => {
   const { strip, selected } = await openLateTab(page, 390, 844);
-  expect(
-    await strip.evaluate((row) => row.getBoundingClientRect().height),
-  ).toBeGreaterThan(844);
+  await expect(strip).toHaveCSS("flex-wrap", "nowrap");
+  const layout = await strip.evaluate((row) => {
+    const active = row.querySelector('[aria-selected="true"]')!;
+    const activeTop = active.getBoundingClientRect().top;
+    return {
+      oneRow: [...row.children].every(
+        (item) => Math.abs(item.getBoundingClientRect().top - activeTop) <= 1,
+      ),
+      scrollable: row.scrollWidth > row.clientWidth,
+      scrolled: row.scrollLeft > 0,
+    };
+  });
+  expect(layout).toEqual({ oneRow: true, scrollable: true, scrolled: true });
   await expect(selected).toBeInViewport({ ratio: 1 });
 });
 
@@ -301,4 +311,98 @@ test("ADE-800 keeps the long selected name and both tab controls on one line at 
   await row.getByRole("tab").first().press("End");
   await expect(name).toHaveText((await name.getAttribute("title")) ?? "");
   await expect(selected).toBeInViewport({ ratio: 1 });
+});
+
+test("ADE-1264 phone terminal tab strip has no fade when all tabs fit @webkit", async ({
+  page,
+}) => {
+  const role = terminals.find((item) => item.id === workerTerminal);
+  if (!role?.agent) throw new Error("Missing role fixture");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [{ ...role, position: 0 }],
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const strip = page.locator(".terminal-head[data-compact] .terminal-tabs");
+  await expect(strip).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await strip.evaluate((row) => row.scrollWidth <= row.clientWidth),
+  ).toBe(true);
+  await expect(strip).not.toHaveAttribute("data-more-start");
+  await expect(strip).not.toHaveAttribute("data-more-end");
+  await expect(strip).toHaveCSS("mask-image", "none");
+});
+
+test("ADE-1264 phone terminal tab strip fades only the clipped side @webkit", async ({
+  page,
+}) => {
+  const role = terminals.find((item) => item.id === workerTerminal);
+  if (!role?.agent) throw new Error("Missing role fixture");
+  const shells = Array.from({ length: 8 }, (_, index) => ({
+    ...role,
+    id: `01a254bc-f780-7002-8003-${String(index + 1).padStart(12, "0")}`,
+    shell: { program: "/bin/bash", args: [] },
+    position: index + 1,
+    title: "Локальный терминал",
+    title_user: "Локальный терминал",
+    accounts: undefined,
+    agent: undefined,
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    terminals: [{ ...role, position: 0 }, ...shells],
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  const strip = page.locator(".terminal-head[data-compact] .terminal-tabs");
+  const first = strip.getByRole("tab").first();
+  const last = strip.getByRole("tab").last();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(() => document.fonts.ready);
+  expect(await strip.evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(
+    true,
+  );
+  // Start of the strip: only the trailing side is cut.
+  await expect(strip).not.toHaveAttribute("data-more-start");
+  await expect(strip).toHaveAttribute("data-more-end", "");
+  await expect(strip).toHaveCSS("mask-image", /linear-gradient\(/);
+
+  // Middle of the strip: both sides are cut.
+  await strip.evaluate((row) => {
+    row.scrollLeft = Math.round((row.scrollWidth - row.clientWidth) / 2);
+  });
+  await expect(strip).toHaveAttribute("data-more-start", "");
+  await expect(strip).toHaveAttribute("data-more-end", "");
+  await expect(strip).toHaveCSS("mask-image", /linear-gradient\(/);
+
+  // End of the strip: only the leading side is cut.
+  await first.focus();
+  await page.keyboard.press("End");
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(strip).toHaveAttribute("data-more-start", "");
+  await expect(strip).not.toHaveAttribute("data-more-end");
+  await expect(strip).toHaveCSS("mask-image", /linear-gradient\(/);
+
+  // Desktop compact width keeps no fade even when the strip overflows.
+  await page.setViewportSize({ width: 800, height: 600 });
+  await expect(strip).toBeVisible();
+  expect(await strip.evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(
+    true,
+  );
+  await expect(strip).not.toHaveAttribute("data-more-start");
+  await expect(strip).not.toHaveAttribute("data-more-end");
+  await expect(strip).toHaveCSS("mask-image", "none");
 });

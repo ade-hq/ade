@@ -374,10 +374,26 @@ for (const language of ["ru", "en"] as const) {
         expect(await sent(page, "role.set_profile")).toEqual([
           { role_id: workerRole, permission: "full" },
         ]);
-        await expect(mark).toBeVisible();
+        if (width === 390) {
+          await expect(mark).toHaveCount(1);
+          await expect(mark).toBeHidden();
+        } else {
+          await expect(mark).toBeVisible();
+        }
         await frame(page, info, "menu-field");
         await choice.press("Escape");
         await expect(field).toHaveCount(0);
+        if (width === 390) {
+          const details = header.getByRole("button", {
+            name:
+              language === "ru"
+                ? /^Об агенте(?:$|,)/
+                : /^About the agent(?:$|,)/,
+          });
+          await details.click();
+          await expect(mark).toBeVisible();
+          await details.click();
+        }
         const again = await openMenu(page);
         await expect(again.row).toHaveAccessibleDescription(
           `${text.full}. ${text.next}`,
@@ -448,16 +464,27 @@ for (const language of ["ru", "en"] as const) {
             }
 
             await page.goto(workerTab);
-            const { header, row } = await openMenu(page);
+            const tabHeader = page.locator(
+              ".project-terminals .role-tab-header",
+            );
+            const mark = tabHeader
+              .locator(".worktree-sandbox-mark")
+              .filter({ hasText: text.full });
+            await expect(mark).toBeHidden();
+            const details = tabHeader.getByRole("button", {
+              name:
+                language === "ru"
+                  ? /^Об агенте(?:$|,)/
+                  : /^About the agent(?:$|,)/,
+            });
+            await details.click();
+            // The mark says what was asked for, and stays.
+            await expect(mark).toBeVisible();
+            await details.click();
+            const { row } = await openMenu(page);
             await expect(row).toHaveAccessibleDescription(
               skipFolderTrust ? text.full : `${text.full}. ${text.qwen}`,
             );
-            // The mark says what was asked for, and stays.
-            await expect(
-              header
-                .locator(".worktree-sandbox-mark")
-                .filter({ hasText: text.full }),
-            ).toBeVisible();
             if (skipFolderTrust) return;
             await row.scrollIntoViewIfNeeded();
             await frame(page, info, "qwen-menu");
@@ -486,12 +513,30 @@ for (const language of ["ru", "en"] as const) {
         page,
       }, info) => {
         await open(page, workerTab, worker("open_code2", both));
-        const { header, menu, row } = await openMenu(page);
-        await expect(
-          header
+        if (width === 390) {
+          const tabHeader = page.locator(".project-terminals .role-tab-header");
+          const mark = tabHeader
             .locator(".worktree-sandbox-mark")
-            .filter({ hasText: text.full }),
-        ).toBeVisible();
+            .filter({ hasText: text.full });
+          await expect(mark).toBeHidden();
+          const details = tabHeader.getByRole("button", {
+            name:
+              language === "ru"
+                ? /^Об агенте(?:$|,)/
+                : /^About the agent(?:$|,)/,
+          });
+          await details.click();
+          await expect(mark).toBeVisible();
+          await details.click();
+        }
+        const { header, menu, row } = await openMenu(page);
+        if (width !== 390) {
+          await expect(
+            header
+              .locator(".worktree-sandbox-mark")
+              .filter({ hasText: text.full }),
+          ).toBeVisible();
+        }
         await expect(row).toHaveAccessibleDescription(text.full);
         await expect(
           menu.getByRole("button", { name: text.language, exact: true }),

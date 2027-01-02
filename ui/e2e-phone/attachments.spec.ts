@@ -83,7 +83,7 @@ async function open(page: Page, request: APIRequestContext, carrier: Carrier) {
   );
   await expect(
     page
-      .locator(".owner-attachments")
+      .locator(".terminal-head[data-compact] .terminal-attach-menu")
       .getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
 }
@@ -97,10 +97,12 @@ async function choose(
   kind: "Photos" | "Camera" | "Files",
   files: (typeof photo)[],
 ) {
-  const row = page.locator(".owner-attachments");
-  await row.getByRole("button", { name: "Attach", exact: true }).click();
+  const menu = page.locator(
+    ".terminal-head[data-compact] .terminal-attach-menu",
+  );
+  await menu.getByRole("button", { name: "Attach", exact: true }).click();
   const picker = page.waitForEvent("filechooser");
-  await row.getByRole("button", { name: kind, exact: true }).click();
+  await menu.getByRole("button", { name: kind, exact: true }).click();
   const chooser = await picker;
   if (kind === "Camera")
     expect(await chooser.element().getAttribute("capture")).toBe("environment");
@@ -250,7 +252,9 @@ test("a phone retries without choosing again and can cancel the next upload", as
   await page.getByRole("button", { name: "Remove attachment" }).click();
   await releasePart(page);
   await expect(
-    row.getByRole("button", { name: "Attach", exact: true }),
+    page
+      .locator(".terminal-head[data-compact] .terminal-attach-menu")
+      .getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
   await expect.poll(() => capture(request)).toEqual(before);
 });

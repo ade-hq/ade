@@ -1057,7 +1057,11 @@ for (const locale of ["en", "ru"] as const) {
         // Another letter, so that only the core's snapshot brings the X back.
         await paint("\x1b[1;5HY");
         await expect(line).toHaveText(wideSign.line.replace("X", "Y"));
-        await view
+        const detachHost =
+          width === 390
+            ? page.locator(".project-terminals > .terminal-head")
+            : view;
+        await detachHost
           .getByRole("button", { name: text.detach, exact: true })
           .click();
         await view
