@@ -603,6 +603,60 @@
     "guard": "owner_only"
   },
   {
+    "id": "gpu_kept_free_with_screen_gib",
+    "section": "local_models",
+    "scope": "app",
+    "kind": "integer",
+    "default": 4,
+    "allowed": {
+      "min": 0,
+      "max": 64
+    },
+    "label": {
+      "en": "Free memory of a card with a screen",
+      "ru": "Свободная память видеокарты с экраном"
+    },
+    "description": {
+      "en": "GB kept free at the start of a model for the screen and other programs, from 0 to 64. An unusual request can use part of it later.",
+      "ru": "Сколько ГБ при запуске модели остаётся свободно для экрана и других программ, от 0 до 64. Необычный запрос может позже занять часть."
+    },
+    "effect": {
+      "en": "Applies from the next start of a model; a running model keeps running.",
+      "ru": "Действует со следующего запуска модели; запущенная модель продолжает работать."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "free card memory at the start of a model",
+      "ru": "свободная память видеокарты при запуске модели"
+    }
+  },
+  {
+    "id": "gpu_kept_free_without_screen_gib",
+    "section": "local_models",
+    "scope": "app",
+    "kind": "integer",
+    "default": 1,
+    "allowed": {
+      "min": 0,
+      "max": 64
+    },
+    "label": {
+      "en": "Free memory of a card without a screen",
+      "ru": "Свободная память видеокарты без экрана"
+    },
+    "description": {
+      "en": "GB kept free at the start of a model for other programs, from 0 to 64. An unusual request can use part of it later.",
+      "ru": "Сколько ГБ при запуске модели остаётся свободно для других программ, от 0 до 64. Необычный запрос может позже занять часть."
+    },
+    "effect": {
+      "en": "Applies from the next start of a model; a running model keeps running.",
+      "ru": "Действует со следующего запуска модели; запущенная модель продолжает работать."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
     "id": "show_deploy",
     "section": "overview",
     "scope": "project",
