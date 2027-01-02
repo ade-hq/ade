@@ -1299,6 +1299,9 @@ impl Service {
             ));
         }
         let agents = call.agents;
+        if op.starts_with("speech.") && !call.features.speech {
+            return Err(unsupported(op));
+        }
         if (!agents || !accounts)
             && (matches!(request,Request::TerminalList(c) if c.args.past_sessions.is_some())
                 || matches!(request,Request::TerminalCreate(c) if c.args.resume_past.is_some())
@@ -1920,9 +1923,57 @@ impl Service {
             Request::DialogueTurn(call) => {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }
-            Request::DialogueRead(call) => {
+            Request::DialogueRead(read) => {
                 let owner = matches!(caller, Caller::Owner);
-                object(self.read_dialogue(&call.args, owner, &mut effects.read_at)?)
+                object(self.read_dialogue(
+                    &read.args,
+                    owner,
+                    call.features.speech,
+                    &mut effects.read_at,
+                )?)
+            }
+            Request::SpeechState(_) => object(self.speech.state()),
+            Request::SpeechDownload(call) => object(
+                self.speech
+                    .download(&call.args.voice, &call.args.licence_revision)?,
+            ),
+            Request::SpeechCancelDownload(call) => {
+                object(self.speech.cancel_download(&call.args.voice)?)
+            }
+            Request::SpeechDelete(call) => object(self.speech.delete(self, &call.args.voice)?),
+            Request::SpeechSpeak(call) => {
+                let job = match &call.args {
+                    crate::wire::speech::Speak::Preview { preview } => self.speech.preview(
+                        self,
+                        connection,
+                        principal,
+                        &preview.voice,
+                        preview.language,
+                    )?,
+                    crate::wire::speech::Speak::Reply { reply } => {
+                        let (generation, _) = self.dialogue_generation(
+                            &reply.terminal_id,
+                            matches!(caller, Caller::Owner),
+                        )?;
+                        let text = crate::dialogue::speech::resolve(
+                            self.platform.paths.as_ref(),
+                            &generation,
+                            reply,
+                        )
+                        .ok_or_else(|| crate::speech::conflict("reply_unavailable"))?;
+                        self.speech
+                            .speak(self, connection, principal, reply, &text)?
+                    }
+                };
+                object(job)
+            }
+            Request::SpeechNext(call) => {
+                self.speech.next(connection, call.args.job_id)?;
+                object(json!({}))
+            }
+            Request::SpeechStop(call) => {
+                self.speech.stop(self, connection, Some(call.args.job_id));
+                object(json!({}))
             }
             Request::DialogueConfigureCodex(call) => {
                 if !matches!(caller, Caller::Owner) {
@@ -2348,6 +2399,7 @@ impl Service {
         &self,
         args: &crate::wire::agents::DialogueReadArgs,
         owner: bool,
+        speech: bool,
         at: &mut Option<Seq>,
     ) -> Result<crate::wire::agents::DialogueReadResult, Error<ErrorCode>> {
         if args.before.is_some() && args.after.is_some() {
@@ -2386,6 +2438,19 @@ impl Service {
         };
         let mut result =
             crate::dialogue::read_with(&generation, args, options).map_err(read_error)?;
+        if speech
+            && let (Some(start), Some(end), Some(items)) =
+                (result.start, result.end, result.items.as_deref())
+        {
+            result.speech_replies = crate::dialogue::speech::references(
+                self.platform.paths.as_ref(),
+                &generation,
+                &args.terminal_id,
+                start..end,
+                items,
+                args.after.is_some(),
+            );
+        }
         if owner
             && result.client == AccountClient::Codex
             && result.reason == Some(DialogueUnavailable::SessionPending)

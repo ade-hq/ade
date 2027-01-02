@@ -7,6 +7,7 @@ import type {
   Common_CodexDialogueSetup,
   Common_DialogueUnavailable,
   Common_dialogue_configure_codex_args,
+  Speech_reply,
 } from "../ipc/wire.generated";
 import { createChangeEffect, same } from "../on-change";
 import { createPacer } from "../usage/refresh";
@@ -54,6 +55,26 @@ export function createDialogue(input: {
   reread?: () => unknown;
 }) {
   const feed = createFeed();
+  const [replies, setReplies] = createSignal<ReadonlyMap<string, Speech_reply>>(
+    new Map(),
+  );
+  function holdReplies(received: readonly Speech_reply[] = [], reset = false) {
+    if (!received.length && reset) {
+      setReplies(new Map());
+      return;
+    }
+    setReplies((prior) => {
+      const next = reset ? new Map<string, Speech_reply>() : new Map(prior);
+      for (const [key, reply] of next) {
+        if (reply.offset < start || reply.offset >= end) next.delete(key);
+      }
+      for (const reply of received) {
+        if (reply.offset >= start && reply.offset < end)
+          next.set(`${reply.offset}.${reply.n}`, reply);
+      }
+      return next;
+    });
+  }
   const [state, setState] = createSignal<DialogueState>({ phase: "loading" });
   const [older, setOlder] = createSignal(false);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
@@ -85,6 +106,7 @@ export function createDialogue(input: {
   };
   let epoch = 0;
   let session: string | undefined;
+  let generation: number | undefined;
   let start = 0;
   let end = 0;
   let reads: ReturnType<typeof createPacer> | undefined;
@@ -128,7 +150,9 @@ export function createDialogue(input: {
       if (token !== epoch) return;
       if (result.state === "unavailable") {
         session = undefined;
+        generation = undefined;
         feed.reset([]);
+        holdReplies([], true);
         showOlder(false);
         unavailable = result.reason ?? "file_unreadable";
         showState({
@@ -141,11 +165,13 @@ export function createDialogue(input: {
       }
       unavailable = undefined;
       session = result.session_id;
+      generation = result.generation;
       start = result.start ?? 0;
       end = result.end ?? 0;
       showOlder(result.older ?? false);
       showLatest(true);
       feed.reset(result.items ?? []);
+      holdReplies(result.speech_replies, true);
       showState({ phase: "ready" });
       if (result.more || overtaken()) void reads?.poke();
     } catch (problem) {
@@ -228,7 +254,12 @@ export function createDialogue(input: {
           { background: true, signal: visit.signal },
         );
         if (token !== epoch) return;
-        if (result.state === "unavailable" || result.session_id !== session) {
+        if (
+          result.state === "unavailable" ||
+          result.session_id !== session ||
+          result.generation !== generation
+        ) {
+          holdReplies([], true);
           reload(true);
           return;
         }
@@ -237,6 +268,7 @@ export function createDialogue(input: {
         // Read page by page. While the owner is above the end, drop the
         // newest overflow and offer the way back to the latest.
         settle();
+        holdReplies(result.speech_replies);
         if (!onLatest || !result.more) break;
       }
     } catch (problem) {
@@ -287,7 +319,12 @@ export function createDialogue(input: {
         { background: true, signal: visit.signal },
       );
       if (token !== epoch) return;
-      if (result.state === "unavailable" || result.session_id !== session) {
+      if (
+        result.state === "unavailable" ||
+        result.session_id !== session ||
+        result.generation !== generation
+      ) {
+        holdReplies([], true);
         reload(true);
       }
     } catch (problem) {
@@ -324,6 +361,7 @@ export function createDialogue(input: {
         end = cut;
         showLatest(false);
       }
+      holdReplies(result.speech_replies);
     } catch (problem) {
       // The file was replaced or shortened below the held start: the newest page
       // is the way on. Any other failure is offered again on the next scroll to
@@ -407,6 +445,7 @@ export function createDialogue(input: {
 
   return {
     feed,
+    replies,
     state,
     older,
     loadingOlder,

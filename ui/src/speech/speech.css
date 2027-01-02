@@ -1,0 +1,31 @@
+.speech-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+}
+
+.speech-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.speech-controls select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.speech-terms {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+}
+
+.speech-terms input {
+  flex-shrink: 0;
+}

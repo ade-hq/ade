@@ -4042,6 +4042,7 @@
         "session_id": { "type": "string", "minLength": 1, "maxLength": 256 },
         "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "items": { "type": "array", "maxItems": 6400, "items": { "$ref": "#/$defs/DialogueItem" } },
+        "speech_replies": { "type": "array", "maxItems": 6400, "items": { "$ref": "speech.schema.json#/$defs/reply" } },
         "start": { "$ref": "#/$defs/Seq" },
         "end": { "$ref": "#/$defs/Seq" },
         "size": { "$ref": "#/$defs/Seq" },
@@ -4057,7 +4058,7 @@
         {
           "properties": { "state": { "const": "unavailable" } },
           "required": ["reason"],
-          "not": { "anyOf": [{ "required": ["session_id"] }, { "required": ["generation"] }, { "required": ["items"] }, { "required": ["start"] }, { "required": ["end"] }, { "required": ["size"] }, { "required": ["older"] }, { "required": ["more"] }] },
+          "not": { "anyOf": [{ "required": ["session_id"] }, { "required": ["generation"] }, { "required": ["items"] }, { "required": ["speech_replies"] }, { "required": ["start"] }, { "required": ["end"] }, { "required": ["size"] }, { "required": ["older"] }, { "required": ["more"] }] },
           "if": { "required": ["codex_setup"] },
           "then": { "properties": { "client": { "const": "codex" }, "reason": { "const": "session_pending" } } }
         }

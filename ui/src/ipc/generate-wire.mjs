@@ -27,6 +27,7 @@ const families = [
   "pick",
   "pick-policy",
   "owner-pages",
+  "speech",
 ];
 const directory = new URL("../../../contracts/core-ipc/", import.meta.url);
 const schemas = Object.fromEntries(
@@ -206,6 +207,7 @@ for (const family of [
   "meetings",
   "pick",
   "owner-pages",
+  "speech",
 ]) {
   for (const [name, request] of Object.entries(schemas[family])) {
     if (

@@ -72,6 +72,15 @@ function size(value: Record<string, unknown>): boolean {
 
 function streamEvent(name: string, data: Record<string, unknown>): boolean {
   switch (name) {
+    case "speech.job":
+      return (
+        typeof data.job_id === "string" &&
+        (data.state === "preparing" ||
+          data.state === "done" ||
+          data.state === "cancelled" ||
+          (data.state === "failed" && typeof data.reason === "string") ||
+          (data.state === "streaming" && integer(data.bytes, 1, 2_097_152)))
+      );
     case "stream.snapshot":
       return (
         integer(data.snap, 1, 0xffff_ffff) &&

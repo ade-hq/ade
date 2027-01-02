@@ -1392,6 +1392,8 @@ pub struct DialogueReadResult {
     pub generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<DialogueItem>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speech_replies: Vec<super::speech::Reply>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Seq>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1414,6 +1416,7 @@ impl DialogueReadResult {
             session_id: None,
             generation: None,
             items: None,
+            speech_replies: Vec::new(),
             start: None,
             end: None,
             size: None,

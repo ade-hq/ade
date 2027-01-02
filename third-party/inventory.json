@@ -590,18 +590,76 @@
     {
       "id": "sherpa-onnx",
       "name": "sherpa-onnx",
-      "version": "",
+      "version": "2.0.4",
       "licence": "Apache-2.0",
-      "delivery": "planned",
-      "mention": "sherpa-onnx"
+      "delivery": "fetched",
+      "mention": "sherpa-onnx 2.0.4",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": [
+        "https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4",
+        "aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242",
+        "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c",
+        "d8d86685fdc42ee5b335d7bf1192b17d07a40bb53171d4dd9422b121befabce5",
+        "02b6a651f12fbddab0264a5cacc91a99507e591e0407de3c3a136495797bb838",
+        "3409100eb859c33ffb6922ccf274b312ba5b94621ffff09665776932a0dfb0a6"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "RUNTIME_RELEASE: &str = \"v([^\"]+)\"",
+          "value": "2.0.4"
+        },
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "\"sherpa-onnx-v2\\.0\\.4-linux-x64-shared-lib\\.tar\\.bz2\",\\s*[0-9_]+,\\s*\"([0-9a-f]{64})\"",
+          "value": "aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242"
+        },
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "\"sherpa-onnx-v2\\.0\\.4-linux-aarch64-shared-cpu-lib\\.tar\\.bz2\",\\s*[0-9_]+,\\s*\"([0-9a-f]{64})\"",
+          "value": "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c"
+        },
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "\"sherpa-onnx-v2\\.0\\.4-osx-universal2-shared-lib\\.tar\\.bz2\",\\s*[0-9_]+,\\s*\"([0-9a-f]{64})\"",
+          "value": "d8d86685fdc42ee5b335d7bf1192b17d07a40bb53171d4dd9422b121befabce5"
+        },
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "\"sherpa-onnx-v2\\.0\\.4-win-x64-shared-MD-Release-lib\\.tar\\.bz2\",\\s*[0-9_]+,\\s*\"([0-9a-f]{64})\"",
+          "value": "02b6a651f12fbddab0264a5cacc91a99507e591e0407de3c3a136495797bb838"
+        },
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "\"sherpa-onnx-v2\\.0\\.4-win-arm64-shared-MD-Release-lib\\.tar\\.bz2\",\\s*[0-9_]+,\\s*\"([0-9a-f]{64})\"",
+          "value": "3409100eb859c33ffb6922ccf274b312ba5b94621ffff09665776932a0dfb0a6"
+        }
+      ]
     },
     {
       "id": "supertonic",
-      "name": "Supertonic",
-      "version": "",
-      "licence": "Its own model licence",
-      "delivery": "planned",
-      "mention": "Supertonic"
+      "name": "Supertonic 3 M1 INT8",
+      "version": "2026-05-11",
+      "licence": "BigScience Open RAIL-M",
+      "delivery": "fetched",
+      "mention": "Supertonic 3 M1 INT8",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": [
+        "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
+        "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+      ],
+      "pins": [
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "sha256: \"([0-9a-f]{64})\"",
+          "value": "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"
+        },
+        {
+          "file": "crates/ade-core/src/speech/pack.rs",
+          "pattern": "LICENCE_REVISION: &str = \"([0-9a-f]{40})\"",
+          "value": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+        }
+      ]
     }
   ],
   "skills": [

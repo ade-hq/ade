@@ -45,6 +45,7 @@ fn main() -> ExitCode {
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some(ENV_DUMP_FLAG) => ade_platform::env_dump_main(),
         Some("--ade-hook") => ade_core::hook_main(args),
+        Some("--speech-helper") => return ade_core::speech::helper_main(args),
         Some(ade_core::cli::FLAG) => return ade_core::cli::main(args),
         Some("--desktop-daily") => return ade_core::desktop_daily::main(args),
         Some(ade_core::installer::FLAG) => return ade_core::installer::main(args),

@@ -49,6 +49,7 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
+import { SpeechSettings } from "../speech/SpeechSettings";
 import { pollRead } from "../usage/refresh";
 import {
   TerminalFontSetting,
@@ -80,14 +81,17 @@ const sectionOrder = [
   pickPolicySetting,
   "catalogue",
   "notifications",
+  "speech",
   "access",
   "cli",
   "folder",
   "developer",
 ] as const;
 export type SettingsSection = (typeof sectionOrder)[number];
-const sectionIds = sectionOrder.filter((section) =>
-  settingsRegistry.some((setting) => setting.section === section),
+const sectionIds = sectionOrder.filter(
+  (section) =>
+    section === "speech" ||
+    settingsRegistry.some((setting) => setting.section === section),
 );
 
 const icons: Record<SettingsSection, () => JSX.Element> = {
@@ -96,6 +100,7 @@ const icons: Record<SettingsSection, () => JSX.Element> = {
   [pickPolicySetting]: LayersIcon,
   catalogue: LayersIcon,
   notifications: BellIcon,
+  speech: BellIcon,
   access: ShieldIcon,
   cli: TerminalIcon,
   folder: FolderIcon,
@@ -117,12 +122,14 @@ export function shownSettingsSections(facts: {
   developerShown: boolean;
   control: boolean;
   owner: boolean;
+  speech?: boolean;
 }): SettingsSection[] {
   return sectionIds.filter(
     (id) =>
       (id !== "developer" || facts.developer) &&
       (id !== "catalogue" || !facts.core || facts.developerShown) &&
       (id !== pickPolicySetting || facts.owner) &&
+      (id !== "speech" || facts.speech === true) &&
       (id !== "cli" || facts.control),
   );
 }
@@ -130,12 +137,14 @@ export function shownSettingsSections(facts: {
 /** A section's name and hint; «Доступ из командной строки» names its own. */
 export function sectionTitle(section: SettingsSection): string {
   if (section === pickPolicySetting) return settingText(section, "label");
+  if (section === "speech") return strings.speech.title;
   return section === "cli"
     ? settingText("cli_sessions", "label")
     : text.settings.sections[section];
 }
 
 function sectionHint(section: SettingsSection): string {
+  if (section === "speech") return strings.speech.hint;
   return settingsSummary(section);
 }
 
@@ -381,6 +390,13 @@ export function SettingsPage(props: {
   const developer = () =>
     props.developer !== undefined &&
     (props.developerShown === true || developerMode());
+  const speechClient = () => {
+    const client = core?.terminalClient();
+    return client?.welcome.principal.kind === "owner" &&
+      client.welcome.features.includes("speech")
+      ? client
+      : undefined;
+  };
   const sections = () =>
     shownSettingsSections({
       developer: developer(),
@@ -388,6 +404,7 @@ export function SettingsPage(props: {
       developerShown: props.developerShown === true,
       control: source.control !== undefined,
       owner: owner(),
+      speech: Boolean(speechClient()),
     });
   // The sections change once the core is live; the open one is not drawn anew.
   const shown = createMemo((): SettingsSection => {
@@ -425,6 +442,12 @@ export function SettingsPage(props: {
           <NotificationSettings />
         ) : (
           <NeedsCore section={section} />
+        );
+      case "speech":
+        return (
+          <Show when={speechClient()} keyed>
+            {(client) => <SpeechSettings client={client} />}
+          </Show>
         );
       case "access":
         return core ? (

@@ -47,7 +47,7 @@ pub struct InstallJob {
 }
 
 impl InstallJob {
-    pub(super) fn new(total_bytes: u64) -> Self {
+    pub(crate) fn new(total_bytes: u64) -> Self {
         Self {
             state: Arc::new(Mutex::new(InstallProgress {
                 phase: InstallPhase::Downloading,
@@ -98,7 +98,7 @@ impl InstallJob {
         true
     }
 
-    pub(super) fn phase(&self, phase: InstallPhase) -> Result<(), Failure> {
+    pub(crate) fn phase(&self, phase: InstallPhase) -> Result<(), Failure> {
         let mut state = self.state.lock().expect("runtime install progress");
         if state.phase == InstallPhase::Cancelling {
             return Err(Failure::Cancelled);
@@ -107,7 +107,7 @@ impl InstallJob {
         Ok(())
     }
 
-    pub(super) fn finish(&self, result: Result<(), Failure>) {
+    pub(crate) fn finish(&self, result: Result<(), Failure>) {
         let mut state = self.state.lock().expect("runtime install progress");
         (state.phase, state.failure) = match (state.phase, result) {
             (InstallPhase::Cancelling, _) | (_, Err(Failure::Cancelled)) => {
@@ -147,7 +147,7 @@ impl InstallJob {
         let (bytes, sha256, sha512) = tokio::select! {
             biased;
             () = self.cancel.notified() => Err(Failure::Cancelled),
-            result = download(source, file, self, offset) => result,
+            result = download(source, file, self, offset, 0) => result,
         }?;
         self.phase(InstallPhase::Verifying)?;
         let verified = match source.integrity {
@@ -158,6 +158,43 @@ impl InstallJob {
             return Err(Failure::DigestMismatch);
         }
         Ok((bytes, sha256))
+    }
+
+    /// Resumes one exact-size, SHA-256-pinned asset in a private staging file.
+    /// The caller owns the staging file and decides whether to retain it after failure.
+    pub(crate) async fn resume_asset(
+        &self,
+        pin: &ModelFile,
+        file: &mut File,
+        completed_bytes: u64,
+    ) -> Result<(), Failure> {
+        self.phase(InstallPhase::Downloading)?;
+        let transport = download_transport(&pin.url).ok_or(Failure::InvalidPin)?;
+        let source = DownloadSource {
+            archive: pin.name.clone(),
+            url: pin.url.clone(),
+            integrity: Integrity::Sha256(pin.sha256),
+            download_limit: pin.bytes,
+            transport,
+            timeout: Duration::from_secs(30 * 60),
+        };
+        let mut length = file.metadata()?.len();
+        if length > pin.bytes {
+            file.set_len(0)?;
+            length = 0;
+        }
+        let (_, digest, _) = tokio::select! {
+            biased;
+            () = self.cancel.notified() => Err(Failure::Cancelled),
+            result = download(&source, file, self, completed_bytes, length) => result,
+        }?;
+        self.phase(InstallPhase::Verifying)?;
+        if digest != pin.sha256 {
+            file.set_len(0)?;
+            return Err(Failure::DigestMismatch);
+        }
+        file.sync_all()?;
+        Ok(())
     }
 }
 
@@ -619,11 +656,32 @@ async fn download(
     file: &mut File,
     job: &InstallJob,
     offset: u64,
+    resume: u64,
 ) -> Result<(u64, [u8; 32], Option<[u8; 64]>), Failure> {
     #[expect(deprecated, reason = "use ADE's existing ring TLS provider")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let npm = matches!(source.integrity, Integrity::NpmSha512(_));
     let archive = &source.archive;
+    let limit = source.download_limit;
+    let mut digest = Sha256::new();
+    file.rewind()?;
+    if resume > 0 {
+        let mut buffer = vec![0; 64 * 1024];
+        let mut remaining = resume;
+        while remaining > 0 {
+            let length = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..length])?;
+            digest.update(&buffer[..length]);
+            remaining -= length as u64;
+        }
+    }
+    job.state
+        .lock()
+        .expect("runtime install progress")
+        .downloaded_bytes = offset + resume;
+    if resume > 0 && resume == limit && !npm {
+        return Ok((limit, digest.finalize().into(), None));
+    }
     let client = reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
@@ -644,22 +702,48 @@ async fn download(
         .timeout(source.timeout)
         .build()
         .map_err(|_| download_failed(archive, &source.url, "HTTP client setup failed"))?;
-    let mut response = client
-        .get(source.url.clone())
+    let mut request = client.get(source.url.clone());
+    if resume > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={resume}-"));
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|error| download_failed(archive, &source.url, request_failure(&error)))?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err(download_status(archive, &response));
-    }
+    let resume = match response.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT if resume > 0 => {
+            let expected = format!("bytes {resume}-{}/{limit}", limit - 1);
+            let returned = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok());
+            if returned != Some(expected.as_str()) {
+                return Err(download_failed(
+                    archive,
+                    response.url(),
+                    "incorrect Content-Range",
+                ));
+            }
+            resume
+        }
+        reqwest::StatusCode::OK => {
+            if resume > 0 {
+                file.set_len(0)?;
+                file.rewind()?;
+                digest = Sha256::new();
+            }
+            0
+        }
+        _ => return Err(download_status(archive, &response)),
+    };
     let announced = response.content_length();
-    let limit = source.download_limit;
+    let remaining = limit - resume;
     if let Some(bytes) = announced {
-        if !npm && bytes != limit {
+        if !npm && bytes != remaining {
             return Err(download_failed(
                 archive,
                 response.url(),
-                format_args!("announced size {bytes} instead of {limit} bytes"),
+                format_args!("announced size {bytes} instead of {remaining} bytes"),
             ));
         }
         if bytes > limit {
@@ -670,8 +754,7 @@ async fn download(
             ));
         }
     }
-    let expected = if npm { announced } else { Some(limit) };
-    let mut digest = Sha256::new();
+    let expected = if npm { announced } else { Some(remaining) };
     let mut integrity = npm.then(Sha512::new);
     let mut received = 0u64;
     while let Some(chunk) = response.chunk().await.map_err(|error| {
@@ -679,7 +762,7 @@ async fn download(
     })? {
         received = received
             .checked_add(chunk.len() as u64)
-            .filter(|total| *total <= limit)
+            .filter(|total| *total <= remaining)
             .ok_or_else(|| {
                 download_failed(
                     archive,
@@ -695,13 +778,13 @@ async fn download(
         job.state
             .lock()
             .expect("runtime install progress")
-            .downloaded_bytes = offset + received;
+            .downloaded_bytes = offset + resume + received;
     }
-    if !npm && received != limit {
+    if !npm && received != remaining {
         return Err(download_failed(
             archive,
             response.url(),
-            format_args!("transfer ended after {received} of {limit} bytes"),
+            format_args!("transfer ended after {received} of {remaining} bytes"),
         ));
     }
     if received == 0 {
@@ -712,7 +795,7 @@ async fn download(
         ));
     }
     Ok((
-        received,
+        resume + received,
         digest.finalize().into(),
         integrity.map(|hash| hash.finalize().into()),
     ))

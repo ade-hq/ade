@@ -67,10 +67,10 @@ pub use file_revision::{
     is_junction, same_file_revision,
 };
 pub use host::{
-    CardDriver, CardMemory, GpuMemory, HostOs, InferenceMemory, RocmHost, card_memory,
-    copy_executable, covering_mount, host_os, inference_memory, is_runnable_file, link_executable,
-    recorded_home, refresh_copy, replace_process, restrict_to_owner, rocm_host, same_program,
-    short_path, without_console,
+    CardDriver, CardMemory, GpuMemory, HostOs, InferenceMemory, NativeLibrary, RocmHost,
+    card_memory, copy_executable, covering_mount, host_os, inference_memory, is_runnable_file,
+    link_executable, load_native_library, recorded_home, refresh_copy, replace_process,
+    restrict_to_owner, rocm_host, same_program, short_path, without_console,
 };
 pub use host::{GpuBackend, GpuDevice, gpu_devices};
 pub use portable::paths::{own_exe, own_exe_replaced};

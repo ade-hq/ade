@@ -6,7 +6,7 @@ use super::{
     control,
     envelope::{Approval, RequestTag},
     lan, local_models, meetings, owner_pages, pick, projects, remote, search, session, settings,
-    sprints, strictness, tasks, telemetry, terminals, usage, worktrees,
+    speech, sprints, strictness, tasks, telemetry, terminals, usage, worktrees,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +177,13 @@ requests! {
     AgentGoOn(Call<agents::GoOnArgs>) => "agent.go_on", "agents", "go_on_request";
     DialogueTurn(Call<agents::DialogueTurnArgs>) => "dialogue.turn", "agents", "dialogue_turn_request";
     DialogueRead(Call<agents::DialogueReadArgs>) => "dialogue.read", "agents", "dialogue_read_request";
+    SpeechState(Call<EmptyArgs>) => "speech.state", "speech", "state_request";
+    SpeechDownload(Call<speech::Download>) => "speech.download", "speech", "download_request";
+    SpeechCancelDownload(Call<speech::Voice>) => "speech.cancel_download", "speech", "cancel_download_request";
+    SpeechDelete(Call<speech::Voice>) => "speech.delete", "speech", "delete_request";
+    SpeechSpeak(Call<speech::Speak>) => "speech.speak", "speech", "speak_request";
+    SpeechNext(Call<speech::JobArgs>) => "speech.next", "speech", "next_request";
+    SpeechStop(Call<speech::JobArgs>) => "speech.stop", "speech", "stop_request";
     DialogueConfigureCodex(Call<agents::ConfigureCodexArgs>) => "dialogue.configure_codex", "agents", "dialogue_configure_codex_request";
     AgentHandoverPack(Call<agents::HandoverPackArgs>) => "agent.handover_pack", "agents", "handover_pack_request";
     AgentHandoverConfirm(IdempotentCall<agents::HandoverConfirmArgs>) => "agent.handover_confirm", "agents", "handover_confirm_request";

@@ -190,6 +190,8 @@ pub struct StreamEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", content = "data")]
 pub enum StreamData {
+    #[serde(rename = "speech.job")]
+    Speech(super::speech::JobEvent),
     #[serde(rename = "stream.snapshot")]
     Snapshot {
         snap: u32,

@@ -374,6 +374,7 @@ export class CoreClient {
       // The core enables the features both sides name (core-ipc 2.7).
       features: [
         "agents",
+        "speech",
         "codex_task_starts",
         "accounts",
         "confirm_full_limit",

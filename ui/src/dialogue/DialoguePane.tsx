@@ -23,6 +23,7 @@ import type {
 import { appName } from "../i18n/app-name";
 import { Markdown } from "../output/Markdown";
 import { ChevronRight } from "../shell/icons";
+import { Listen } from "../speech/Listen";
 import { language, strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { createDialogue } from "./reader";
@@ -347,6 +348,26 @@ export function DialoguePane(props: {
                             phone={phone()}
                             row={rows().get(block)}
                           />
+                          <Show
+                            when={props.visible !== false && props.client()}
+                            keyed
+                          >
+                            {(client) => (
+                              <Show when={dialogue.replies().get(block.key)}>
+                                {(reply) => (
+                                  <Listen
+                                    client={client}
+                                    identity={reply().reply_id}
+                                    args={{ reply: reply() }}
+                                    phone={
+                                      phone() ||
+                                      client.welcome.principal.kind === "phone"
+                                    }
+                                  />
+                                )}
+                              </Show>
+                            )}
+                          </Show>
                         </li>
                       </Show>
                     )}

@@ -11,8 +11,6 @@ The machine-readable inventory is `third-party/inventory.json`, and the notices 
 | Component | Licence | Planned use |
 | --- | --- | --- |
 | Piper | GPL-3.0 | Separate program, downloaded on first voice enablement |
-| sherpa-onnx | Apache-2.0 | Embedded |
-| Supertonic | Its own model licence | Downloaded on first enablement; use limits are shown |
 | Our skills | CC-BY-SA-4.0 | Separate files with their licence and author |
 
 ## Embedded
@@ -65,6 +63,8 @@ ADE does not host or ship these files. The core downloads them from the upstream
 
 | Component | Licence | Use |
 | --- | --- | --- |
+| sherpa-onnx 2.0.4 | [Apache-2.0](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/LICENSE) | Pinned publisher CPU libraries loaded by the speech helper. The host fetches them with the explicitly requested voice. See `third-party/notices/speech.md`. |
+| Supertonic 3 M1 INT8 | [BigScience Open RAIL-M](https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE) | Pinned publisher archive, downloaded after licence acceptance. The two fixed publisher previews are fetched into memory on request. See `third-party/notices/speech.md`. |
 | Ollama 0.40.22 (x86-64 and ARM64 Linux) | MIT, with bundled library notices | Runs as a separate local models process from a verified upstream archive. See `third-party/notices/ollama.md`. |
 | llama.cpp b13361 (Linux x86-64 Vulkan and Apple Silicon Metal) | MIT, with upstream third-party notices | Separate Local models process fetched from a verified upstream release. See `third-party/notices/llama-server.md`. |
 | whisper.cpp b5907 (v1.9.6 CPU build, x86-64 and ARM64 Linux) | MIT | Runs as a separate local transcription process. Pinned upstream release archive and SHA-256 for each architecture. Licence bundled by upstream. See `third-party/notices/whisper.md`. |

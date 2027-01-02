@@ -192,6 +192,7 @@ pub(crate) struct Service {
     pub(crate) notifications: crate::notifications::Notifications,
     pub(crate) accounts: crate::accounts::Registry,
     pub(crate) meetings: crate::meetings::Meetings,
+    pub(crate) speech: crate::speech::Speech,
     pub(crate) handover_build: Duration,
     pub(crate) worker_ended_quiet_ms: i64,
     pub(crate) warnings: crate::tasks::warnings::Registry,
@@ -319,6 +320,7 @@ impl Service {
         let remote = crate::remote::Remote::open(&platform.paths.dirs().state);
         let notifications = crate::notifications::Notifications::open(&platform.paths.dirs().state);
         let meetings = crate::meetings::Meetings::new(platform.paths.clone());
+        let speech = crate::speech::Speech::new(platform.paths.clone());
         let client_icons = crate::accounts::icons::load(
             &platform
                 .paths
@@ -383,6 +385,7 @@ impl Service {
             accounts: crate::accounts::Registry::default(),
             usage: crate::usage::Usage::load(),
             local_models,
+            speech,
             handover_confirm_default: Default::default(),
             handover_build: Duration::from_secs(30),
             worker_ended_quiet_ms: 300_000,

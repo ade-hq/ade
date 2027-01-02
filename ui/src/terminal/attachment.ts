@@ -304,6 +304,7 @@ export class TerminalAttachment {
           return;
         case "stream.resync":
         case "stream.size_owner":
+        case "speech.job":
           return;
       }
     }

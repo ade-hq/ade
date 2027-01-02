@@ -560,6 +560,14 @@
         }
       }
     },
+    "speech_job": {
+      "$ref": "envelope.schema.json#/$defs/stream_event_base",
+      "required": ["name", "data"],
+      "properties": {
+        "name": { "const": "speech.job" },
+        "data": { "$ref": "speech.schema.json#/$defs/job_event" }
+      }
+    },
     "stream_event": {
       "oneOf": [
         { "$ref": "#/$defs/stream_snapshot" },
@@ -567,7 +575,8 @@
         { "$ref": "#/$defs/stream_size_owner" },
         { "$ref": "#/$defs/stream_generation" },
         { "$ref": "#/$defs/stream_resync" },
-        { "$ref": "#/$defs/stream_ended" }
+        { "$ref": "#/$defs/stream_ended" },
+        { "$ref": "#/$defs/speech_job" }
       ]
     }
   }

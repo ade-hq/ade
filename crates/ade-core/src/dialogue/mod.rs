@@ -11,6 +11,7 @@ mod claude;
 pub(crate) mod codex;
 mod page;
 mod qwen;
+pub(crate) mod speech;
 
 use std::{collections::BTreeMap, io, ops::Range, path::PathBuf, time::Instant};
 
@@ -182,6 +183,7 @@ pub(crate) fn read_with(
                 session_id: generation.binding.session.id.clone(),
                 generation: Some(generation.generation),
                 items: Some(Vec::new()),
+                speech_replies: Vec::new(),
                 start: Some(0),
                 end: Some(0),
                 size: Some(0),
@@ -258,6 +260,7 @@ pub(crate) fn read_file(
         session_id,
         generation: Some(generation),
         items: Some(page.items),
+        speech_replies: Vec::new(),
         start: Some(page.start),
         end: Some(page.end),
         size: Some(page.size),

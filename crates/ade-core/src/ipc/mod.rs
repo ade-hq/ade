@@ -418,6 +418,7 @@ struct Features {
     project_memory: bool,
     terminal_files: bool,
     attachments: bool,
+    speech: bool,
     agent_answer: bool,
     letters_held: bool,
     late_waits: LateWaits,
@@ -465,6 +466,7 @@ impl Features {
             project_memory: has(crate::wire::projects::MEMORY_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
             attachments: has(crate::wire::attachments::FEATURE),
+            speech: has(crate::wire::speech::FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
             letters_held: has(crate::wire::agents::LETTERS_HELD_FEATURE),
             late_waits: LateWaits {
@@ -519,6 +521,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_memory: _,
         terminal_files: _,
         attachments,
+        speech,
         agent_answer,
         letters_held,
         late_waits: _,
@@ -615,6 +618,12 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
                     .then_some(&crate::wire::attachments::OP),
             )
             .chain(create_ops)
+            .chain(
+                (speech && principal.kind == PrincipalKind::Phone)
+                    .then_some(crate::wire::speech::PHONE_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(task_ops.iter().filter(|op| {
                 task_phone_op(op)
                     && (task_diff || **op != crate::wire::tasks::DIFF_OP)
@@ -698,6 +707,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
     let attachments = requested.attachments && agents && owner;
+    let speech = requested.speech && agents && owner;
     let agent_answer = requested.agent_answer && agents && owner;
     let letters_held = requested.letters_held && agents && owner;
     let late_waits = LateWaits {
@@ -796,6 +806,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(project_memory.then(|| crate::wire::projects::MEMORY_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(attachments.then(|| crate::wire::attachments::FEATURE.to_owned()))
+            .chain(speech.then(|| crate::wire::speech::FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
             .chain(letters_held.then(|| crate::wire::agents::LETTERS_HELD_FEATURE.to_owned()))
             .chain(
@@ -884,6 +895,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 project_memory,
                 terminal_files,
                 attachments,
+                speech,
                 agent_answer,
                 letters_held,
                 late_waits,
@@ -905,6 +917,7 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
         PrincipalKind::Phone => {
             PHONE_OPS.contains(&op)
                 || op == crate::wire::attachments::OP
+                || crate::wire::speech::PHONE_OPS.contains(&op)
                 || crate::wire::accounts::OPS.contains(&op)
                 || op == crate::wire::accounts::PACE_SET
                 || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
@@ -1368,6 +1381,7 @@ pub(crate) async fn connection(
     // Before this one's terminals pass their size on: a connection that is closing gets none.
     service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
+    service.speech.stop(&service, id, None);
     service.hub.detach(id);
     service.usage.visible.release(id);
     dispatcher.abort();

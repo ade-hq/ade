@@ -57,6 +57,7 @@ bumpalo	3.20.4	MIT OR Apache-2.0
 bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT
 byteorder	1.5.1	Unlicense OR MIT
 bytes	1.12.2	MIT
+bzip2-rs	0.1.2	MIT/Apache-2.0
 cairo-rs	0.22.11	MIT
 cairo-sys-rs	0.22.9	MIT
 camino	1.2.6	MIT OR Apache-2.0
@@ -381,6 +382,7 @@ ppv-lite86	0.2.21	MIT OR Apache-2.0
 precomputed-hash	0.1.1	MIT
 proc-macro-crate	3.5.0	MIT OR Apache-2.0
 proc-macro2	1.0.107	MIT OR Apache-2.0
+pulldown-cmark	0.13.6	MIT
 qrcode	0.15.0	MIT OR Apache-2.0
 quick-xml	0.42.0	MIT
 quote	1.0.47	MIT OR Apache-2.0
@@ -538,6 +540,7 @@ tungstenite	0.30.0	MIT OR Apache-2.0
 typeid	1.0.3	MIT OR Apache-2.0
 typenum	1.20.1	MIT OR Apache-2.0
 uds_windows	1.2.1	MIT
+unicase	2.10.0	MIT OR Apache-2.0
 unicode-bidi	0.3.18	MIT OR Apache-2.0
 unicode-ident	1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
 unicode-normalization	0.1.26	(MIT OR Apache-2.0) AND Unicode-3.0

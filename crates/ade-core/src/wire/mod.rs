@@ -35,6 +35,7 @@ pub mod requests;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod speech;
 pub mod sprints;
 pub mod strictness;
 pub mod tasks;

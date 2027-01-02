@@ -1906,6 +1906,61 @@ export type Wire = {
       result: Record<string, never>;
       idempotent: false;
     };
+    "speech.state": {
+      args: Speech_empty;
+      result: Speech_state;
+      idempotent: false;
+    };
+    "speech.download": {
+      args: {
+        voice: "supertonic-3-m1";
+        licence_revision: string;
+      };
+      result: Speech_state;
+      idempotent: false;
+    };
+    "speech.cancel_download": {
+      args: {
+        voice: "supertonic-3-m1";
+      };
+      result: Speech_state;
+      idempotent: false;
+    };
+    "speech.delete": {
+      args: {
+        voice: "supertonic-3-m1";
+      };
+      result: Speech_state;
+      idempotent: false;
+    };
+    "speech.speak": {
+      args:
+        | {
+            reply: Speech_reply;
+          }
+        | {
+            preview: {
+              voice: "supertonic-3-m1";
+              language: Speech_language;
+            };
+          };
+      result: Speech_job;
+      idempotent: false;
+    };
+    "speech.stop": {
+      args: {
+        job_id: Common_Uuid7;
+      };
+      result: Speech_empty;
+      idempotent: false;
+    };
+    "speech.next": {
+      args: {
+        job_id: Common_Uuid7;
+      };
+      result: Speech_empty;
+      idempotent: false;
+    };
   };
   hello: Session_hello;
   welcome: Session_welcome;
@@ -2769,6 +2824,7 @@ export type Common_dialogue_read_result = {
   session_id?: string;
   generation?: number;
   items?: Common_DialogueItem[];
+  speech_replies?: Speech_reply[];
   start?: Common_Seq;
   end?: Common_Seq;
   size?: Common_Seq;
@@ -4475,6 +4531,46 @@ export type Owner_pages_preview_issue = {
     | "cyclic_chain";
 };
 
+export type Speech_empty = Record<string, never>;
+
+export type Speech_state = {
+  rows: {
+    language: Speech_language;
+    voice: "supertonic-3-m1";
+    download_bytes: number;
+    downloaded_bytes: number;
+    status:
+      | "unavailable"
+      | "missing"
+      | "downloading"
+      | "verifying"
+      | "installing"
+      | "cancelling"
+      | "installed"
+      | "cancelled"
+      | "failed";
+    licence: "BigScience Open RAIL-M";
+    licence_url: string;
+    licence_revision: string;
+  }[];
+};
+
+export type Speech_reply = {
+  terminal_id: Common_Uuid7;
+  generation: number;
+  session_id: string;
+  offset: Common_Seq;
+  n: number;
+  reply_id: string;
+};
+
+export type Speech_language = "ru" | "en";
+
+export type Speech_job = {
+  job_id: Common_Uuid7;
+  stream_id: number;
+};
+
 export type Session_hello = {
   t: "hello";
   protocol: {
@@ -4630,7 +4726,8 @@ export type Events_stream_event =
   | Events_stream_size_owner
   | Events_stream_generation
   | Events_stream_resync
-  | Events_stream_ended;
+  | Events_stream_ended
+  | Events_speech_job;
 
 export type Events_subscription_event =
   | Events_core_updated
@@ -7415,6 +7512,11 @@ export type Events_stream_ended = Envelope_stream_event_base & {
   };
 };
 
+export type Events_speech_job = Envelope_stream_event_base & {
+  name: "speech.job";
+  data: Speech_job_event;
+};
+
 export type Events_core_updated = Envelope_sub_event_base & {
   name?: "core.updated";
   data?: Events_core_data;
@@ -9387,6 +9489,22 @@ export type Envelope_stream_event_base = {
   name: string;
   data: Record<string, unknown>;
 };
+
+export type Speech_job_event =
+  | {
+      job_id: Common_Uuid7;
+      state: "preparing" | "done" | "cancelled";
+    }
+  | {
+      job_id: Common_Uuid7;
+      state: "streaming";
+      bytes: number;
+    }
+  | {
+      job_id: Common_Uuid7;
+      state: "failed";
+      reason: string;
+    };
 
 export type Common_project_creation_data = {
   creation: Common_ProjectCreation;

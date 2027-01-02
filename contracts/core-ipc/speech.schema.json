@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ade.invalid/core-ipc/v1/speech.schema.json",
+  "title": "ADE IPC v1: local speech",
+  "description": "Opt-in local speech of verified final replies and fixed voice previews.",
+  "$defs": {
+    "language": {
+      "enum": [
+        "ru",
+        "en"
+      ]
+    },
+    "reply": {
+      "type": "object",
+      "required": [
+        "terminal_id",
+        "generation",
+        "session_id",
+        "offset",
+        "n",
+        "reply_id"
+      ],
+      "properties": {
+        "terminal_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "offset": {
+          "$ref": "common.schema.json#/$defs/Seq"
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "reply_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "state_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.state"
+        },
+        "args": {
+          "$ref": "#/$defs/empty"
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "state_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    },
+    "download_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.download"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "voice",
+            "licence_revision"
+          ],
+          "properties": {
+            "voice": {
+              "const": "supertonic-3-m1"
+            },
+            "licence_revision": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "download_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    },
+    "cancel_download_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.cancel_download"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "voice"
+          ],
+          "properties": {
+            "voice": {
+              "const": "supertonic-3-m1"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "cancel_download_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    },
+    "delete_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.delete"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "voice"
+          ],
+          "properties": {
+            "voice": {
+              "const": "supertonic-3-m1"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "delete_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/state"
+        }
+      }
+    },
+    "speak_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.speak"
+        },
+        "args": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "reply"
+              ],
+              "properties": {
+                "reply": {
+                  "$ref": "#/$defs/reply"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "preview"
+              ],
+              "properties": {
+                "preview": {
+                  "type": "object",
+                  "required": [
+                    "voice",
+                    "language"
+                  ],
+                  "properties": {
+                    "voice": {
+                      "const": "supertonic-3-m1"
+                    },
+                    "language": {
+                      "$ref": "#/$defs/language"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "speak_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/job"
+        }
+      }
+    },
+    "stop_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.stop"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "job_id"
+          ],
+          "properties": {
+            "job_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "stop_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/empty"
+        }
+      }
+    },
+    "empty": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "rows"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "required": [
+              "language",
+              "voice",
+              "download_bytes",
+              "downloaded_bytes",
+              "status",
+              "licence",
+              "licence_url",
+              "licence_revision"
+            ],
+            "properties": {
+              "language": {
+                "$ref": "#/$defs/language"
+              },
+              "voice": {
+                "const": "supertonic-3-m1"
+              },
+              "download_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "downloaded_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "status": {
+                "enum": [
+                  "unavailable",
+                  "missing",
+                  "downloading",
+                  "verifying",
+                  "installing",
+                  "cancelling",
+                  "installed",
+                  "cancelled",
+                  "failed"
+                ]
+              },
+              "licence": {
+                "const": "BigScience Open RAIL-M"
+              },
+              "licence_url": {
+                "type": "string",
+                "format": "uri"
+              },
+              "licence_revision": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "stream_id"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "common.schema.json#/$defs/Uuid7"
+        },
+        "stream_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      },
+      "additionalProperties": false
+    },
+    "job_event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "job_id",
+            "state"
+          ],
+          "properties": {
+            "job_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "state": {
+              "enum": [
+                "preparing",
+                "done",
+                "cancelled"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "job_id",
+            "state",
+            "bytes"
+          ],
+          "properties": {
+            "job_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "state": {
+              "const": "streaming"
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2097152
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "job_id",
+            "state",
+            "reason"
+          ],
+          "properties": {
+            "job_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            },
+            "state": {
+              "const": "failed"
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "^[a-z_]+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "next_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "speech.next"
+        },
+        "args": {
+          "type": "object",
+          "required": [
+            "job_id"
+          ],
+          "properties": {
+            "job_id": {
+              "$ref": "common.schema.json#/$defs/Uuid7"
+            }
+          },
+          "additionalProperties": false
+        },
+        "op_id": false
+      },
+      "unevaluatedProperties": false
+    },
+    "next_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/empty"
+        }
+      }
+    }
+  }
+}

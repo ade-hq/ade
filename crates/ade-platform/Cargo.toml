@@ -77,6 +77,7 @@ window = ["dep:gtk"]
 
 # Section 13 of the contract. Any other crate, or another windows-sys feature, goes through the lead.
 [dependencies]
+libloading = "=0.9.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"

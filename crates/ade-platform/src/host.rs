@@ -33,6 +33,37 @@ pub const fn host_os() -> HostOs {
     }
 }
 
+pub use libloading::Library as NativeLibrary;
+
+/// Loads an absolute library path. Windows resolves dependencies in the
+/// library's folder and System32.
+///
+/// # Safety
+///
+/// The caller must trust the library and its dependencies to load into this
+/// process, and use the correct types for any symbols it calls.
+pub unsafe fn load_native_library(path: &Path) -> Result<NativeLibrary, libloading::Error> {
+    #[cfg(windows)]
+    {
+        use libloading::os::windows::{
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+        };
+        // SAFETY: caller supplies the trusted absolute path.
+        unsafe {
+            Library::load_with_flags(
+                path,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+            .map(Into::into)
+        }
+    }
+    #[cfg(not(windows))]
+    // SAFETY: caller supplies the trusted absolute path.
+    unsafe {
+        NativeLibrary::new(path)
+    }
+}
+
 /// Mount point covering an absolute path in this process's mount namespace.
 /// Linux can find it even when the current user cannot enter the directory.
 pub fn covering_mount(path: &Path) -> Option<PathBuf> {
