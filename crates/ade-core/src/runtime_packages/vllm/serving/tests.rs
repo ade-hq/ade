@@ -1179,3 +1179,71 @@ async fn the_next_start_takes_the_saved_kept_free_value() {
     assert!(args.contains("--gpu-memory-utilization 0.8125 "), "{args}");
     fixture.serving.stop().unwrap();
 }
+
+/// Every reading after the first gives nothing kept free, as if the person lowered both values
+/// while the command ran.
+fn lowered_after_the_first_reading(fixture: &mut Fixture) {
+    let readings = AtomicUsize::new(0);
+    fixture.read_kept_free(move || {
+        if readings.fetch_add(1, Ordering::Relaxed) == 0 {
+            KeptFree::default()
+        } else {
+            KeptFree {
+                with_screen: 0,
+                without_screen: 0,
+            }
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_active_build_that_starts_again_after_a_failed_staged_build_reads_the_values_anew() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+    fixture.install(BROKEN).await;
+    lowered_after_the_first_reading(&mut fixture);
+
+    assert_eq!(
+        fixture.serving.start(&settings).await,
+        Err(Failure::Readiness.into())
+    );
+    assert_eq!(fixture.running().as_deref(), Some(FIRST));
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    // (20 GiB free - 0.5 GiB before the snapshot) / 24 GiB: the second reading keeps nothing free,
+    // where the first kept 4 GiB (local-engines.md 11.4).
+    assert!(args.contains("--gpu-memory-utilization 0.8125 "), "{args}");
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_previous_settings_that_start_again_after_failed_ones_read_the_values_anew() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    // Another model answers on the port, which fails readiness at once.
+    let rejected = fixture.card_settings("rejected", LARGE_CARD);
+    let behaviour = json!({ "cards": "0", "max_model_len": 8192, "other_model": true });
+    fs::write(
+        rejected.model_directory.join(BEHAVIOUR),
+        behaviour.to_string(),
+    )
+    .unwrap();
+    lowered_after_the_first_reading(&mut fixture);
+
+    assert_eq!(
+        fixture.serving.apply(&rejected).await,
+        Err(Failure::Readiness.into())
+    );
+    assert_eq!(fixture.serving.launch.as_ref().unwrap().settings, settings);
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    // The first reading kept 4 GiB free for the check and the rejected launch; the previous
+    // settings start with the second one (local-engines.md 11.4).
+    assert!(args.contains("--gpu-memory-utilization 0.8125 "), "{args}");
+    fixture.serving.stop().unwrap();
+}
