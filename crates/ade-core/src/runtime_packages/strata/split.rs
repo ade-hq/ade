@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::LINUX;
+use super::{LINUX, WINDOWS};
 use crate::runtime_packages::serving::{GpuStatus, ServingError};
 use crate::wire::local_models::{Device, EngineBackend, Placement, PlacementRefusal};
 
@@ -20,7 +20,7 @@ const MIN_LAYERS_PER_CARD: u32 = 3;
 /// The packs whose engine splits the layers across cards, by the SHA-256 of the engine archive,
 /// so a new pack states its own capability (local-engines.md 5.2, Capability per pack). The
 /// Windows pack is another archive and has no split until a confirmation names one (ADE-27).
-const LAYER_SPLIT_ENGINES: [&str; 1] = [LINUX.engine.sha256];
+const LAYER_SPLIT_ENGINES: [&str; 2] = [LINUX.engine.sha256, WINDOWS.engine.sha256];
 
 /// A named split layout on an exact pack. Its status changes only with live evidence of that
 /// layout on that pack (local-engines.md 5.2, Profiles).
@@ -130,7 +130,7 @@ pub fn plan_split(
         // Built-in graphics takes its number even where a split refuses it.
         let number = host
             .iter()
-            .filter(|device| device.backends.contains(&backend))
+            .filter(|device| device.backends.contains(&backend) && !device.unified)
             .position(|device| &device.id == id)
             .and_then(|number| u8::try_from(number).ok())
             .ok_or(PlacementRefusal::UnknownDevice)?;
