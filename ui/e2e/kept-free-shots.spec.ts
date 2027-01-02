@@ -152,6 +152,8 @@ function bridge(
     "events.unsubscribe": () => ({ sub: 1 }),
     "terminal.list": () => ({ terminals: [] }),
     "local_models.get": () => local,
+    // The page opens with a refresh; this snapshot does not change.
+    "local_models.action": () => local,
     "settings.get": ({ id }) =>
       id in values ? { value: values[id], configured: true } : undefined,
     "settings.set": ({ id, value }) => {
