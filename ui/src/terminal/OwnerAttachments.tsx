@@ -118,6 +118,8 @@ type Selection = {
   rows: Row[];
   phone: boolean;
   autoInsert: boolean;
+  /** The accepting view can finish this upload while its paperclip is hidden. */
+  insert?: AttachmentInsert;
   upload?: Upload;
   /** The window's drop these rows came from, while a file of it may still be read. */
   drop?: string;
@@ -530,6 +532,7 @@ export function OwnerAttachments(props: {
       rows,
       phone: chosen.phone,
       autoInsert: chosen.stayed && chosen.client === props.client,
+      insert: props.insert,
       ...(drop === undefined ? {} : { drop }),
     };
     checkBinding(current, target(), props.terminal, props.client, permitted());
@@ -627,6 +630,7 @@ export function OwnerAttachments(props: {
     )
       return;
     current.autoInsert = true;
+    current.insert = props.insert;
     panel.update({ transferring: true });
     try {
       await prepare(current);
@@ -767,11 +771,11 @@ export function OwnerAttachments(props: {
     return true;
   }
 
-  function canInsert(current: Selection, state: RowState) {
+  function canInsert(current: Selection, state: RowState, send = props.insert) {
     return (
       !state.removed &&
       state.published &&
-      props.insert &&
+      send &&
       sameTarget(current.target, target()) &&
       permitted() === state.published.client
     );
@@ -781,19 +785,34 @@ export function OwnerAttachments(props: {
     notice === "imageUnsupported" || notice === "imageFormat";
 
   async function insert(item: Row, automatic: boolean) {
-    const send = props.insert;
     const state = item.current();
     const { published } = state;
     const { selection: current, inserting, transferring } = panel.current();
+    const send = automatic ? current?.insert : props.insert;
+    function refused() {
+      if (
+        !automatic ||
+        !current?.autoInsert ||
+        current !== panel.current().selection ||
+        !current.rows.includes(item) ||
+        !sameTarget(current.target, target())
+      )
+        return;
+      const row = item.current();
+      if (!row.removed && row.published && !row.notice)
+        item.update({ notice: "refused" });
+    }
     if (
       !send ||
       !published ||
       !current?.rows.includes(item) ||
       inserting ||
       (!automatic && transferring) ||
-      !canInsert(current, state)
-    )
+      !canInsert(current, state, send)
+    ) {
+      refused();
       return;
+    }
     panel.update({ inserting: true });
     try {
       const inserted = await send(
@@ -804,7 +823,7 @@ export function OwnerAttachments(props: {
         automatic,
         () =>
           Boolean(
-            canInsert(current, item.current()) &&
+            canInsert(current, item.current(), send) &&
             (!automatic || current.autoInsert),
           ),
         () => item.update({ writing: true }),
@@ -814,7 +833,7 @@ export function OwnerAttachments(props: {
         panel.update({
           feedback: { target: current.target, notice: "inserted" },
         });
-      }
+      } else refused();
     } catch (error) {
       const detail = error instanceof CoreError ? reason(error) : "uncertain";
       const partial =

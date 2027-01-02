@@ -461,10 +461,11 @@ function bridge(setup: Setup) {
               output_epoch: setup.epoch,
               seq_head: screen.length,
             });
+            const snapshotStream = stream;
             const deliver = () => {
               send({
                 t: "evt",
-                stream,
+                stream: snapshotStream,
                 name: "stream.snapshot",
                 data: {
                   snap: 1,
@@ -480,7 +481,7 @@ function bridge(setup: Setup) {
               const header = new DataView(message.buffer, 1);
               header.setUint8(0, 2);
               header.setUint8(1, 1);
-              header.setUint32(4, stream);
+              header.setUint32(4, snapshotStream);
               header.setBigUint64(8, BigInt(screen.length));
               message.set(screen, 17);
               channel?.({ index: index++, message });
@@ -1180,10 +1181,22 @@ test(
 async function uploadDuringRepair(
   page: Page,
   source: "paperclip" | "paste",
-  narrow = false,
+  layout: "desktop" | "narrow" | "two-tabs" = "desktop",
 ) {
   await page.clock.install();
-  await open(page, narrow ? "ru" : "en");
+  const narrow = layout !== "desktop";
+  await open(
+    page,
+    narrow ? "ru" : "en",
+    layout === "two-tabs" ? "two-tabs" : "codex",
+  );
+  if (layout === "two-tabs") {
+    const tab = page.locator(
+      `.terminal-tabs [data-terminal="${terminals[0]!.id}"]`,
+    );
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+  }
   if (narrow) await page.setViewportSize({ width: 390, height: 844 });
   const screen = page.locator(".project-terminals .terminal-screen");
   await screen.scrollIntoViewIfNeeded();
@@ -1195,7 +1208,7 @@ async function uploadDuringRepair(
       ).dropProbe;
       return { stream, detached, resizePending };
     });
-  const first = (await state()).stream;
+  const { stream: first, detached } = await state();
   await page.evaluate(() =>
     (window as unknown as WindowProbe).dropProbe.holdFinish(),
   );
@@ -1226,9 +1239,11 @@ async function uploadDuringRepair(
     (window as unknown as WindowProbe).dropProbe.releaseResize(),
   );
   await page.clock.fastForward(600);
-  await expect
-    .poll(state)
-    .toEqual({ stream: first + 1, detached: [first], resizePending: false });
+  await expect.poll(state).toEqual({
+    stream: first + 1,
+    detached: [...detached, first],
+    resizePending: false,
+  });
   await expect(screen).toHaveAttribute("data-attachment", "attaching");
   await page.evaluate(() =>
     (window as unknown as WindowProbe).dropProbe.releaseFinish(),
@@ -1302,7 +1317,7 @@ test(
   "losing the replacement during paste leaves a refusal and only the button inserts",
   { annotation: pasteEngines },
   async ({ page }, info) => {
-    const stream = await uploadDuringRepair(page, "paste", true);
+    const stream = await uploadDuringRepair(page, "paste", "narrow");
     await page.evaluate(() =>
       (window as unknown as WindowProbe).dropProbe.loseSnapshot(),
     );
@@ -1340,6 +1355,39 @@ test(
         .getByText(copy.ru.inserted, { exact: true }),
     ).toBeVisible();
     await expectOneInsertion(page, stream + 1, true);
+  },
+);
+
+test(
+  "leaving the tab during the held snapshot inserts nothing and tells the other tab nothing",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    const stream = await uploadDuringRepair(page, "paste", "two-tabs");
+    const tab = page.locator(`.terminal-tabs [data-terminal="${secondId}"]`);
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.locator(".project-terminals .terminal-screen"),
+    ).toHaveAttribute("data-attachment", "attached");
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.releaseSnapshot(),
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as WindowProbe).dropProbe.detached,
+        ),
+      )
+      .toContain(stream);
+    expect((await requests(page)).map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+    ]);
+    expect(await typed(page)).toEqual([]);
+    await expect(rows(page)).toHaveCount(0);
+    await expect(page.locator(".owner-attachment-notice")).toHaveCount(0);
+    await expect(page.locator(".terminal-attach-file")).toBeDisabled();
   },
 );
 

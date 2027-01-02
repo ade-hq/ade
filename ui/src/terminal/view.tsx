@@ -13,7 +13,6 @@ import {
   createEffect,
   createSignal,
   createUniqueId,
-  onCleanup,
   onSettled,
   useContext,
 } from "solid-js";
@@ -728,11 +727,26 @@ export function TerminalView(props: {
   createEffect(
     () => status() === "attached" && !ended(),
     (ready) => {
-      const stream = attachment;
-      if (!ready || !stream) return;
-      const release = props.onAttachmentInput?.(
-        (uploadId, index, generation, pathOnly, automatic, current, writing) =>
-          stream.insertFile(
+      if (!ready || !attachment) return;
+      return props.onAttachmentInput?.(
+        (
+          uploadId,
+          index,
+          generation,
+          pathOnly,
+          automatic,
+          current,
+          writing,
+        ) => {
+          // A redraw repair can replace the stream during an upload.
+          const stream = attachment;
+          if (!stream || !takesKeys()) return Promise.resolve(false);
+          const sameTerminal = () =>
+            stream === attachment &&
+            stream.terminalId === props.terminalId &&
+            generation === props.generation;
+          if (!sameTerminal()) return Promise.resolve(false);
+          return stream.insertFile(
             uploadId,
             index,
             generation,
@@ -740,13 +754,13 @@ export function TerminalView(props: {
             automatic,
             () =>
               current() &&
-              stream === attachment &&
+              sameTerminal() &&
               status() === "attached" &&
               !ended(),
             writing,
-          ),
+          );
+        },
       );
-      if (release) onCleanup(release);
     },
   );
 
