@@ -252,7 +252,9 @@ test("a phone retries without choosing again and can cancel the next upload", as
   await page.getByRole("button", { name: "Remove attachment" }).click();
   await releasePart(page);
   await expect(
-    row.getByRole("button", { name: "Attach", exact: true }),
+    page
+      .locator(".terminal-head[data-compact] .terminal-attach-menu")
+      .getByRole("button", { name: "Attach", exact: true }),
   ).toBeEnabled();
   await expect.poll(() => capture(request)).toEqual(before);
 });

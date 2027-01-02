@@ -3900,7 +3900,17 @@ test.describe("limit gates", () => {
       await expect(header.getByRole("status")).toHaveText(
         "Потолок 90 % достигнут, сброс в 14:00",
       );
+      const details = header.getByRole("button", {
+        name: "Об агенте",
+        exact: true,
+      });
+      if (width === 390) {
+        await details.click();
+      }
       await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
+      if (width === 390) {
+        await details.click();
+      }
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);

@@ -4582,7 +4582,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     launchWarning() ? summary() : (chipVerdict() ?? summary());
   const stateChip = (compact: boolean) => {
     const foldedCopy = () =>
-      !compact && props.compact === true && !showStateDot();
+      !compact && props.compact === true && phone() && !showStateDot();
     return (
       <span
         class={foldedCopy() ? "role-details-state" : "role-tab-state"}
@@ -4834,7 +4834,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               terminal={props.terminal}
               task={props.task}
             />
-            <Show when={!showStateDot()}>{stateChip(true)}</Show>
+            <Show when={!(phone() && showStateDot())}>{stateChip(true)}</Show>
             <Show when={!props.stoppedNotesMount && limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
             </Show>

@@ -414,12 +414,19 @@ test.describe("an agent whose other account keeps its reserve", () => {
       await expect(
         header.locator('.role-tab-state[data-state="at_limit"]'),
       ).toBeVisible();
+      const details = header.locator(".role-details > .more-menu-toggle");
+      if (width === 390) {
+        await details.click();
+      }
       await expect(header.locator(".role-tab-facts dd").first()).toBeVisible();
       await expect(
         header.locator(".role-tab-facts dd", {
           hasText: /^(Достигнут|Reached)$/,
         }),
       ).toHaveCount(0);
+      if (width === 390) {
+        await details.click();
+      }
       await expect(notice.locator("p")).toHaveText(text.tab);
       await expect(notice.locator("li")).toHaveText([text.spare]);
       await notice.scrollIntoViewIfNeeded();
