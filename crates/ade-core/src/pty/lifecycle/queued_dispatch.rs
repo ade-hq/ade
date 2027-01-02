@@ -410,6 +410,7 @@ impl Manager {
                     .iter()
                     .any(|(id, at)| asked.room_at.get(id).is_none_or(|previous| at > previous))
             {
+                clear_internal();
                 #[cfg(test)]
                 self.pass_gate(&format!("{id}/dispatch-held-follow"));
                 continue;
@@ -421,6 +422,7 @@ impl Manager {
                     || !(limit_has_ended(service, &shared, &entry)
                         || asked.plan != plan_revision(&shared, &entry)))
             {
+                clear_internal();
                 #[cfg(test)]
                 self.pass_gate(&format!("{id}/dispatch-held-follow"));
                 continue;
