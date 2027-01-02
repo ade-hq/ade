@@ -43,6 +43,109 @@ function copy(original, scratch, source) {
   requireProof(diff.status === 1, "Expected a diff for " + original);
 }
 
+// These edits live only in the runner's scratch build. Emit booleans, MIME
+// types and state labels, never a file name, path or clipboard contents.
+function instrumentView(source) {
+  const from =
+    '      if (!props.agentRuns || clipboard?.getData("text/plain")) return;';
+  const to = "      // Older WebKitGTK hides pictures.";
+  const original = source.slice(point(source, from), point(source, to));
+  const report = `      const agentRuns = Boolean(props.agentRuns);
+      const text = agentRuns && Boolean(clipboard?.getData("text/plain"));
+      const trace = { agentRuns, platform, text, fromKey };
+      if (!agentRuns || text) {
+        document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+          detail: { stage: "onPaste", ...trace, earlyReturn: true },
+        }));
+        return;
+      }
+`;
+  const after = `      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+        detail: { stage: "onPaste", ...trace, files: files.length,
+          types: files.map((file) => file.type), attached: Boolean(attached) },
+      }));
+`;
+  return replace(
+    source,
+    from,
+    to,
+    report + original.slice(from.length + 1) + after,
+  );
+}
+
+function instrumentPanel(source) {
+  const start = "    if (!current || !client || !props.insert) return false;";
+  const end = "    choosing = undefined;\n    setMenu(false);";
+  const trace = `    const ready = { target: Boolean(current), client: Boolean(client), insert: Boolean(props.insert) };
+    const report = (canChoose: boolean | null, result: boolean) => {
+      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+        detail: { stage: "pastePictures", ...ready, canChoose, result },
+      }));
+      return result;
+    };
+    if (!current || !client || !props.insert) return report(null, false);
+    if (!canChoose(panel.current(), (item) => item.current())) return report(false, true);
+`;
+  source = replace(source, start, end, trace);
+  const success =
+    "    return true;\n  }\n\n  function selected(input: HTMLInputElement)";
+  point(source, success);
+  source = source.replace(
+    success,
+    success.replace("return true;", "return report(true, true);"),
+  );
+  const marker = "  const stopPaste = props.onPasteReady?.(pastePictures);";
+  const at = point(source, marker);
+  const snapshot = `  const snapshot = () => {
+    const state = panel.current();
+    document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+      detail: {
+        stage: "panel",
+        transferring: state.transferring,
+        inserting: state.inserting,
+        notice: notice() ?? null,
+        feedback: state.feedback?.notice ?? null,
+        autoInsert: state.selection?.autoInsert ?? null,
+        uploaded: Boolean(state.selection?.upload),
+        rows: state.selection?.rows.map((item) => {
+          const row = item.current();
+          return { notice: row.notice ?? null, progress: row.progress,
+            prepared: Boolean(row.file), preview: Boolean(row.preview),
+            published: Boolean(row.published), writing: row.writing, removed: row.removed };
+        }) ?? [],
+      },
+    }));
+  };
+  document.addEventListener("ade-paste-snapshot", snapshot);
+  onCleanup(() => document.removeEventListener("ade-paste-snapshot", snapshot));
+
+`;
+  return source.slice(0, at) + snapshot + source.slice(at);
+}
+
+function prepare(scratch) {
+  for (const [file, instrument] of [
+    ["ui/src/terminal/view.tsx", instrumentView],
+    ["ui/src/terminal/OwnerAttachments.tsx", instrumentPanel],
+  ]) {
+    const destination = join(scratch, file);
+    const source = read(file);
+    requireProof(
+      read(destination) === source,
+      "Scratch input differs from checkout",
+    );
+    writeFileSync(destination, instrument(source));
+    const diff = spawnSync(
+      "git",
+      ["diff", "--no-index", "--", file, destination],
+      {
+        stdio: "inherit",
+      },
+    );
+    requireProof(diff.status === 1, "Expected a scratch diagnostic diff");
+  }
+}
+
 function page(source) {
   // Keep the real F9 clipboard write and xdotool pressKey. Never synthesize a paste.
   const scene = String.raw`    await check("ADE-1206 clipboard picture in the attached Claude tab", async () => {
@@ -61,7 +164,11 @@ function page(source) {
       await call("e2e_note", { name: "paste-pixels", text: JSON.stringify([...pixels]) });
 
       const pastes = [];
+      const trace = [];
+      let dispatched;
+      document.addEventListener("ade-paste-trace", (event) => trace.push(event.detail));
       window.addEventListener("paste", (event) => {
+        dispatched = event;
         const data = event.clipboardData;
         const files = Array.from(data?.files ?? []);
         pastes.push({
@@ -69,10 +176,12 @@ function page(source) {
           focused: event.target === field,
           types: Array.from(data?.types ?? []),
           text: Boolean(data?.getData("text/plain")),
+          items: Array.from(data?.items ?? [], ({ kind, type }) => ({ kind, type })),
           files: files.map(({ type, size }) => ({ type, size })),
         });
       }, { capture: true });
 
+      try {
       const first = seen.length;
       await pressKey("ctrl+v");
       await until("the clipboard event", () => pastes.length);
@@ -97,6 +206,26 @@ function page(source) {
       }
       if (pastes.length !== 1 || seen.length !== first + 1)
         throw new Error("Expected one key and one paste");
+      } finally {
+        document.dispatchEvent(new Event("ade-paste-snapshot"));
+        await log("ADE-1206 diagnostic " + JSON.stringify({
+          defaultPrevented: dispatched?.defaultPrevented ?? null,
+          fileCount: pastes[0]?.files.length ?? 0,
+          itemCount: pastes[0]?.items.length ?? 0,
+          trace,
+        }));
+        try {
+          const record = await call("e2e_wait", { name: "keys-role", timeoutMs: 2000 });
+          const delta = record.slice(before.length);
+          const kind = delta === "" ? "empty" : delta === "16" ? "Ctrl+V" :
+            delta.startsWith("1b5b3230307e") && delta.endsWith("1b5b3230317e20")
+              ? "bracketed paste" : "other";
+          const enter = (delta.match(/../g) ?? []).some((byte) => byte === "0d" || byte === "0a");
+          await log("ADE-1206 recorder " + JSON.stringify({ bytes: delta.length / 2, kind, enter }));
+        } catch {
+          await log("ADE-1206 recorder unavailable");
+        }
+      }
     });
   }
 
@@ -244,5 +373,6 @@ function run() {
   }
 }
 
-if (process.argv[2] === "verify") verify(process.argv[3], process.argv[4]);
+if (process.argv[2] === "prepare") prepare(process.argv[3]);
+else if (process.argv[2] === "verify") verify(process.argv[3], process.argv[4]);
 else run();
