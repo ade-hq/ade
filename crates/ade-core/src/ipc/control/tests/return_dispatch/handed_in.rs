@@ -868,6 +868,136 @@ async fn a_failed_queued_start_closes_the_dispatch_with_its_assignment() {
         .role_queued_mail(work.worker["role"]["id"].as_str().unwrap())
         .unwrap();
     assert!(queued.is_empty(), "a failed start left an orphaned letter");
+    let failed = second_dispatch(
+        &mut planner.pm_client,
+        &planner.project,
+        &work,
+        &assignment["id"],
+    )
+    .await;
+    assert_eq!(failed["delivery"]["state"], "failed");
+    assert!(failed["delivery"]["failed"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_wait_can_take_the_unconfirmed_brief_in_the_same_generation() {
+    let core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = stopped_after_reading(&core, &mut owner, &mut planner).await;
+    let (resumed, launch) = given_again(&core, &mut owner, &mut planner, &work).await;
+    fs::remove_file(transcript(&work.launch)).unwrap();
+    let mut peer = verified_claude(&core, &resumed["terminal"], &launch, true).await;
+    let task = detail(&mut owner, &work.task).await;
+    let assignment = &last_assignment(&task, "work")["id"];
+    let record = second_dispatch(&mut planner.pm_client, &planner.project, &work, assignment).await;
+    let id = record["id"].as_str().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let letter = || shared.lock().unwrap().mail(id).unwrap().unwrap();
+    assert_eq!(record["delivery"]["state"], "delivered");
+    assert_eq!(letter().delivery.deliveries, 0);
+    {
+        let mut store = shared.lock().unwrap();
+        let terminal = resumed["terminal"]["id"].as_str().unwrap();
+        assert!(store.mail_delivery(id).unwrap().is_none());
+        store.confirm_notices(terminal, 2, i64::MAX).unwrap();
+        assert_eq!(
+            store.mail(id).unwrap().unwrap().delivery.state,
+            crate::wire::tasks::TaskMailDeliveryState::Delivered
+        );
+    }
+    let (mut reader, _) = core.capability(&launch).await;
+    let inbox = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]));
+    assert_eq!(ok(&inbox)["more"], 0);
+
+    // The first turn failed before any prompt or tool report proved receipt.
+    hook(
+        &mut peer,
+        &resumed,
+        &launch.session,
+        "StopFailure",
+        json!({"error":"server_error"}),
+    )
+    .await;
+    until("the unconfirmed brief returned to the inbox", || {
+        letter().delivery.state == crate::wire::tasks::TaskMailDeliveryState::Queued
+    })
+    .await;
+    let answer = reader
+        .req(
+            "event.wait",
+            json!({"for":[{"kind":"mail"}],"wait_ms":4000}),
+        )
+        .await;
+    let messages = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{answer}");
+    assert_eq!(messages[0]["id"], id);
+    assert_eq!(messages[0]["delivery"]["state"], "delivered");
+    assert_eq!(messages[0]["delivery"]["deliveries"], 1);
+    until("the wait's delivery", || letter().delivery.deliveries == 1).await;
+    assert!(shared.lock().unwrap().mail_delivery(id).unwrap().is_some());
+    let inbox = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    assert_eq!(ok(&inbox)["messages"][0]["id"], id);
+    hook(
+        &mut peer,
+        &resumed,
+        &launch.session,
+        "UserPromptSubmit",
+        json!({"prompt":"Read the letter"}),
+    )
+    .await;
+    end_turn(&mut peer, &resumed, &launch).await;
+    until("the ordinary notice confirmation", || {
+        letter().delivery.state == crate::wire::tasks::TaskMailDeliveryState::Acked
+    })
+    .await;
+    assert_eq!(letter().delivery.deliveries, 1);
+    let inbox = reader.req("mail.inbox", json!({"task_id":work.task})).await;
+    assert_eq!(ok(&inbox)["messages"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarting_the_core_preserves_the_unconfirmed_launch_notice() {
+    let mut core = start();
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let work = stopped_after_reading(&core, &mut owner, &mut planner).await;
+    let (resumed, launch) = given_again(&core, &mut owner, &mut planner, &work).await;
+    fs::remove_file(transcript(&work.launch)).unwrap();
+    let _peer = verified_claude(&core, &resumed["terminal"], &launch, true).await;
+    let task = detail(&mut owner, &work.task).await;
+    let assignment = &last_assignment(&task, "work")["id"];
+    let record = second_dispatch(&mut planner.pm_client, &planner.project, &work, assignment).await;
+    assert_eq!(record["delivery"]["state"], "delivered");
+    assert_eq!(record["delivery"]["deliveries"], 0);
+    core.restart();
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let id = record["id"].as_str().unwrap();
+    let after = store.mail(id).unwrap().unwrap();
+    assert_eq!(after.text, record["text"].as_str().unwrap());
+    assert_eq!(after.delivery.deliveries, 0);
+    let role = work.worker["role"]["id"].as_str().unwrap();
+    let queued = store.role_queued_mail(role).unwrap();
+    let generation = store
+        .generation(resumed["terminal"]["id"].as_str().unwrap(), 2)
+        .unwrap()
+        .unwrap();
+    if generation.ended_at.is_some() {
+        assert_eq!(
+            after.delivery.state,
+            crate::wire::tasks::TaskMailDeliveryState::Queued
+        );
+        assert_eq!(queued.iter().filter(|letter| letter.id == id).count(), 1);
+    } else {
+        assert_eq!(
+            after.delivery.state,
+            crate::wire::tasks::TaskMailDeliveryState::Delivered
+        );
+        assert!(store.mail_delivery(id).unwrap().is_none());
+        assert!(queued.iter().all(|letter| letter.id != id));
+    }
 }
 
 /// What this subscriber has been told about the role's tab since it last looked.

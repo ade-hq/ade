@@ -633,9 +633,9 @@ The core assigns `owner_source` when it admits an owner's message. An owner admi
 | State | Meaning |
 | --- | --- |
 | `queued` | stored, and no running agent has it |
-| `delivered` | the text was in an answer to `mail.inbox` or `event.wait` that the core wrote to a connection of the role's live generation, or of the session |
+| `delivered` | the text was in an answer to `mail.inbox` or `event.wait` that the core wrote to a connection of the role's live generation, or of the session. A queued dispatch's launch holds its notice here with zero deliveries until the client proves it took the brief or the first turn or generation ends without proof. |
 | `acked` | the role confirmed it with `mail.ack`, or replied to it. A question is also confirmed by an answer from anybody (3.6), and by no other reply of somebody it was not sent to |
-| `failed` | it will not arrive: the role was removed, or it was delivered three times and never confirmed |
+| `failed` | it will not arrive: the role was removed, or it was delivered three times and never confirmed. If the start the dispatch notice was written for failed, the assignment records `start_failed` and the notice has a null failure reason. |
 
 Rules:
 

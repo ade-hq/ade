@@ -14,7 +14,7 @@ pub(crate) enum TaskWrite {
     /// The step an assignment was given out under (strictness.md 8).
     Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
     QueueDispatch(Box<super::dispatch_queue::QueuedDispatch>),
-    DispatchLaunchReceipt(String, String),
+    DispatchLaunchReceipt(String, String, bool),
     DocumentLanguageFirstTask(String, u64),
     UpdateDispatch(Box<TaskQueuedDispatch>),
     ReassignDispatch(Box<super::dispatch_queue::QueuedDispatch>),
@@ -102,6 +102,7 @@ fn put_mutation(
     task: &TaskRecord,
     mutation: &TaskMutation,
 ) -> Result<(), StoreError> {
+    let mut launch_notice = None;
     for write in &mutation.writes {
         match write {
             TaskWrite::ReturnStop(terminal, generation, owner_input, observation) => {
@@ -111,8 +112,11 @@ fn put_mutation(
                     params![terminal, integer(*generation)?, integer(*owner_input)?, integer(*observation)?],
                 )?;
             }
-            TaskWrite::DispatchLaunchReceipt(dispatch, receipt) => {
+            TaskWrite::DispatchLaunchReceipt(dispatch, receipt, owns_brief) => {
                 connection.execute("UPDATE task_dispatch_queue SET launch_op_id = ?2 WHERE op_id = ?1 AND state = 'admitted'", params![dispatch, receipt])?;
+                if *owns_brief {
+                    launch_notice = Some(dispatch);
+                }
             }
             TaskWrite::DocumentLanguageFirstTask(terminal, generation) => {
                 connection.execute(
@@ -296,6 +300,9 @@ fn put_mutation(
                 notice,
             )?;
         }
+    }
+    if let Some(dispatch) = launch_notice {
+        super::mail::reserve_launch_notice(connection, dispatch)?;
     }
     Ok(())
 }
@@ -804,6 +811,11 @@ pub(in crate::store) fn end_generation(
          WHERE terminal_id = ?1 AND generation = ?2 AND ended_at IS NULL",
         params![generation.terminal_id, number, at],
     )?;
+    let launch_notice = if start_failed.is_some() {
+        super::mail::launch_notice_id(connection, &generation.terminal_id, number)?
+    } else {
+        None
+    };
     super::mail::release_generation(connection, &generation.terminal_id, number, at)?;
     for work in rows {
         let mut notice = TaskNotice {
@@ -819,6 +831,9 @@ pub(in crate::store) fn end_generation(
             run: None,
         };
         let (kind, text, ended) = if start_failed.as_ref() == Some(&work.task) {
+            if let Some(id) = &launch_notice {
+                super::mail::close_failed_launch(connection, id, &work.id)?;
+            }
             finish_assignment(
                 connection,
                 &work.id,

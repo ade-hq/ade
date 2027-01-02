@@ -613,6 +613,97 @@ async fn a_verdict_of_changes_starts_the_stopped_opencode_worker_again() {
     started_again(&mut at.lead, &at.task).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_takes_the_queued_brief_once_and_leaves_no_copy_after_exit() {
+    use crate::{
+        store::tasks::Inbox,
+        wire::tasks::{TaskHolder, TaskMailDeliveryState},
+    };
+
+    if !starts() {
+        return;
+    }
+    let mut at = HandedIn::worker().await;
+    at.lead.server.turn(false, "succeeded");
+    at.lead.stops().await;
+    let given = at.dispatches_again().await;
+    assert!(given["queued_dispatch"].is_object(), "{given}");
+    started_again(&mut at.lead, &at.task).await;
+    let lead = &mut at.lead;
+    let tab = json!([{"terminal_id":lead.terminal,"generation":2}]);
+    let answer = lead
+        .owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":tab, "until":["brief_running"], "wait_ms":8000,
+            }),
+        )
+        .await;
+    assert_eq!(
+        ok(&answer)["met"][0]["condition"],
+        "brief_running",
+        "{answer}"
+    );
+    assert_eq!(ok(&answer)["tabs"][0]["launch"]["evidence"], "accepted");
+    assert_eq!(lead.server.0.lock().unwrap().messages, 2);
+    let list = at
+        .boss
+        .req(
+            "mail.list",
+            json!({
+                "project_id":lead.project, "task_id":at.task,
+                "holder":{"kind":"role","role_id":lead.role},
+            }),
+        )
+        .await;
+    let record = ok(&list)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|letter| {
+            letter["notice"]["event"] == "dispatched"
+                && letter["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Once more"))
+        })
+        .expect("the queued dispatch has a record");
+    assert_eq!(record["delivery"]["state"], "acked");
+    let id = record["id"].as_str().unwrap();
+    let mut args = stop(&lead.started);
+    args["expect_generation"] = json!(2);
+    ok(&lead
+        .owner
+        .mutation("agent.stop", args, Uuid::now_v7())
+        .await);
+    let ended = lead
+        .owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":tab, "until":["ended"], "wait_ms":5000,
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    let shared = lead.core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    assert_eq!(
+        store.mail(id).unwrap().unwrap().delivery.state,
+        TaskMailDeliveryState::Acked
+    );
+    let holder = TaskHolder::Role {
+        role_id: lead.role.clone(),
+    };
+    let inbox = Inbox {
+        project_id: &lead.project,
+        holder: &holder,
+        task_id: at.task.as_str(),
+    };
+    let messages = store.mail_open(inbox, false, u64::MAX, &[]).unwrap();
+    assert!(messages.iter().all(|letter| letter.id != id));
+}
+
 /// The queued dispatch is admitted, after the owner's yes where it asks for one, and the worker
 /// runs again in its session.
 async fn started_again(lead: &mut Lead, task: &Value) {

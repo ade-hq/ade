@@ -796,10 +796,7 @@ impl EventWait {
                     holds
                 }
                 Condition::Delivered(id) => {
-                    message = store
-                        .mail(id)
-                        .map_err(|_| internal())?
-                        .filter(|message| message.delivery.state != TaskMailDeliveryState::Queued);
+                    message = store.mail_delivery(id).map_err(|_| internal())?;
                     if let Some(message) = &mut message {
                         mail::shows_its_way(&self.service, store, message);
                     }

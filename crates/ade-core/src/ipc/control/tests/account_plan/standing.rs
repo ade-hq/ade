@@ -778,19 +778,12 @@ impl Dialogue {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
-    use crate::agents::managed::{Queue, queue_path};
-    use crate::wire::agents::ManagedTurnState;
-
-    const BRIEF: &str = "Count the rows again using the appendix";
-    let (core, vendor, mut owner, pair) = fixture().await;
-    let dialogue = Dialogue::install(&core).await;
-    assert!(dialogue.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux);
-    let Some(dialogue) = dialogue else {
-        return;
-    };
-    vendor.says(20, now() + 60 * MINUTE);
+async fn stopped_dialogue_worker(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    dialogue: &Dialogue,
+) -> (Value, Value, Launch) {
     let created = owner
         .mutation(
             "task.create",
@@ -814,10 +807,9 @@ async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
         )
         .await;
     let worker = ok(&started);
-    let role = &worker["role"]["id"];
     let terminal = &worker["terminal"];
     let source = dialogue.launch();
-    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    let mut peer = verified_claude(core, terminal, &source, false).await;
     let first = wait("the first assignment", || {
         dialogue.told.lock().unwrap().first().cloned()
     })
@@ -850,6 +842,25 @@ async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
     })).await;
     assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
     assert_eq!(dialogue.told(), 1);
+    (worker.clone(), task.clone(), source)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
+    use crate::agents::managed::{Queue, queue_path};
+    use crate::wire::agents::ManagedTurnState;
+
+    const BRIEF: &str = "Count the rows again using the appendix";
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let dialogue = Dialogue::install(&core).await;
+    assert!(dialogue.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux);
+    let Some(dialogue) = dialogue else {
+        return;
+    };
+    vendor.says(20, now() + 60 * MINUTE);
+    let (worker, task, source) = stopped_dialogue_worker(&core, &mut owner, &pair, &dialogue).await;
+    let role = &worker["role"]["id"];
+    let terminal = &worker["terminal"];
     let sent = owner.mutation("mail.send", json!({
         "project_id":pair.project,"to":{"kind":"role","role_id":role},"text":"Check the dates too.",
     }), Uuid::now_v7()).await;
@@ -963,6 +974,101 @@ async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
         1
     );
     assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_before_a_dialogue_replay_returns_the_queued_brief_on_exit() {
+    use super::dispatch_wake::terminal_call;
+    use crate::wire::tasks::TaskMailDeliveryState;
+
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let dialogue = Dialogue::install(&core).await;
+    assert!(dialogue.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux);
+    let Some(dialogue) = dialogue else {
+        return;
+    };
+    vendor.says(20, now() + 60 * MINUTE);
+    let (worker, task, source) = stopped_dialogue_worker(&core, &mut owner, &pair, &dialogue).await;
+    let role = &worker["role"]["id"];
+    let terminal = &worker["terminal"]["id"];
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    let dispatched = owner.mutation("task.dispatch", json!({
+        "task_id":task,"purpose":"work","note":"Count again","to":{"kind":"role","role_id":role},
+    }), Uuid::now_v7()).await;
+    assert_eq!(ok(&dispatched)["queued_dispatch"]["attempt"], 2);
+    let launch = dialogue.launch();
+    assert_eq!(launch.session, source.session);
+    let next = json!({"id":terminal,"generation":2});
+    let _peer = verified_claude(&core, &next, &launch, true).await;
+    let frame = wait("the initial frame before replay", || {
+        dialogue.told.lock().unwrap().get(1).cloned()
+    })
+    .await;
+    let status = owner.req("dialogue.turn", json!({
+        "terminal_id":terminal,"expect_generation":2,"action":{"kind":"status","id":frame["uuid"]},
+    })).await;
+    assert_eq!(ok(&status)["submission"]["state"], "submitting", "{status}");
+    let shared = store(&core);
+    let role = role.as_str().unwrap();
+    let list = owner
+        .req(
+            "mail.list",
+            json!({
+                "project_id":pair.project,"task_id":task,"holder":{"kind":"role","role_id":role},
+            }),
+        )
+        .await;
+    let record = ok(&list)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|letter| {
+            letter["notice"]["event"] == "dispatched"
+                && letter["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Count again"))
+        })
+        .expect("the dispatch record");
+    assert_eq!(record["delivery"]["state"], "delivered");
+    assert_eq!(record["delivery"]["deliveries"], 0);
+    let mut window = core.owner().await;
+    let attached = terminal_call(
+        &mut window,
+        "terminal.attach",
+        json!({"terminal_id":terminal,"mode":"control"}),
+    )
+    .await;
+    terminal_call(
+        &mut window,
+        "terminal.signal",
+        json!({
+            "stream":attached["stream"],"expect_generation":2,"signal":"INT",
+        }),
+    )
+    .await;
+    let ended = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":terminal,"generation":2}],"until":["ended"],"wait_ms":5000,
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    let offline = owner.req("dialogue.turn", json!({
+        "terminal_id":terminal,"expect_generation":2,"action":{"kind":"status","id":frame["uuid"]},
+    })).await;
+    assert!(!ok(&offline)["online"].as_bool().unwrap());
+    assert_eq!(ok(&offline)["submission"]["state"], "unknown", "{offline}");
+    let unread = shared.lock().unwrap().role_queued_mail(role).unwrap();
+    let copies: Vec<_> = unread
+        .iter()
+        .filter(|letter| letter.id == record["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].delivery.state, TaskMailDeliveryState::Queued);
+    assert_eq!(copies[0].delivery.deliveries, 0);
+    assert_eq!(copies[0].text, record["text"].as_str().unwrap());
 }
 
 /// Who may bring this role back, and after which stops. Returns the revision for the next change:
