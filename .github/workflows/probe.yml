@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$BASE"
           git apply --whitespace=error - <<'PATCH'
           diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
-          index e5d933b4d..b43bafb2f 100644
+          index e5d933b4d..e9ab51562 100644
           --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
           +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
           @@ -1786,2 +1786,4 @@ async fn a_task_goes_out_on_the_next_account_of_the_conversations_own_client() {
@@ -64,7 +64,7 @@ jobs:
                                                double.copied.fetch_add(1, Ordering::SeqCst);
           +                                    double.answered.notify_one();
                                            }
-          @@ -1911,2 +1929,305 @@ impl AsksWhose {
+          @@ -1911,2 +1929,308 @@ impl AsksWhose {
 
           +async fn probe_until(mut ready: impl FnMut() -> bool) -> bool {
           +    tokio::time::timeout(BOUND, async {
@@ -204,9 +204,9 @@ jobs:
           +                    Ok((
           +                        row.get::<_, String>(0)?,
           +                        row.get::<_, String>(1)?,
-          +                        row.get::<_, u64>(2)?,
-          +                        row.get::<_, Option<u64>>(3)?,
-          +                        row.get::<_, Option<u64>>(4)?,
+          +                        row.get::<_, i64>(2)?,
+          +                        row.get::<_, Option<i64>>(3)?,
+          +                        row.get::<_, Option<i64>>(4)?,
           +                        row.get::<_, bool>(5)?,
           +                        row.get::<_, bool>(6)?,
           +                    ))
@@ -218,6 +218,9 @@ jobs:
           +        eprintln!("{phase} mail_briefs={} inbox_briefs={}", rows.len(), seen.letters.len());
           +        let mut matching = 0;
           +        for (id, state, deliveries, generation, launch_generation, assigned, same_terminal) in rows {
+          +            let deliveries = u64::try_from(deliveries).unwrap();
+          +            let generation = generation.map(u64::try_from).transpose().unwrap();
+          +            let launch_generation = launch_generation.map(u64::try_from).transpose().unwrap();
           +            let read = seen.letters.get(&id).copied();
           +            let launch_receipt = assigned && same_terminal && generation.is_some()
           +                && generation == launch_generation
@@ -370,7 +373,7 @@ jobs:
           +}
           +
            /// ADE-1143: Claude Code asks whose the conversation is when the task takes the stopped worker to
-          @@ -1917,2 +2238,15 @@ impl AsksWhose {
+          @@ -1917,2 +2241,15 @@ impl AsksWhose {
            async fn the_clients_question_about_the_other_account_is_answered_once() {
           +    // Keep the assertion and its location, but never print arguments or client input.
           +    std::panic::set_hook(Box::new(|info| {
@@ -386,7 +389,7 @@ jobs:
           +        bound: BOUND,
           +    });
                let mut asks = None;
-          @@ -1923,4 +2257,31 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+          @@ -1923,4 +2260,31 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
                let signed_in = scene.pair.second.home.join(CLAUDE_ORGANIZATION_FIXTURE);
           -    std::fs::write(signed_in, Uuid::now_v7().to_string()).unwrap();
           -    scene.pair.second.reading(&scene.core, 20, scene.reset);
@@ -420,7 +423,7 @@ jobs:
           +        release.send(()).unwrap();
           +    }
                let launch = queued.starts().await;
-          @@ -1928,7 +2289,48 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+          @@ -1928,7 +2292,48 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
                assert_resume(&launch, &scene.pair.second, &scene.role.launch);
           -    assert!(
           -        launch.args.last().unwrap().contains(BOUND_BRIEF),
