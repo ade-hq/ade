@@ -28,7 +28,7 @@ jobs:
       - name: Confirm the product tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = bc7c8ec9d3a8f313474c80cdc99e853bd52804bb
+          test "$(git rev-parse HEAD^)" = 74b444ba12d882b5016861482683d65abdf33664
           git fetch --depth=1 origin 992f54bb7a064908f5965b7c9b138075ccbf62b7
           test "$(git rev-parse FETCH_HEAD)" = 992f54bb7a064908f5965b7c9b138075ccbf62b7
           test "$(git rev-parse "FETCH_HEAD^{tree}")" = e21c5dfd2d4177b380aaac88197cac221fc670dd
@@ -53,6 +53,15 @@ jobs:
           bun run build
           cargo clippy --locked --tests -p ade-desktop -p ade-core \
             --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox -- -D warnings
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          git archive HEAD | tar -xf - -C "$scratch"
+          ln -s "$PWD/node_modules" "$scratch/node_modules"
+          node scripts/ci/picture-paste-fedora.mjs prepare "$scratch"
+          export CARGO_TARGET_DIR="$PWD/target"
+          cd "$scratch"
+          bun run build
+          grep -qrl --include='*.js' 'ade-paste-snapshot' ui/dist
           bash scripts/desktop-e2e.sh scenarios prepare
       - name: Real Ctrl+V in the Claude Code tab
         shell: bash
