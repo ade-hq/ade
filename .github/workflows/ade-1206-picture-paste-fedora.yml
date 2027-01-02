@@ -28,10 +28,10 @@ jobs:
       - name: Confirm the product tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = d37da3b3a85fbe7270452fa084659c6f4d405b44
-          git fetch --depth=1 origin 6bd20d5e153d77e8b8b9b2429110ccd91a4cef9c
-          test "$(git rev-parse FETCH_HEAD)" = 6bd20d5e153d77e8b8b9b2429110ccd91a4cef9c
-          test "$(git rev-parse "FETCH_HEAD^{tree}")" = 4ccbfe9a2aabe2e7681dc9526d955f8b70b07eb9
+          test "$(git rev-parse HEAD^)" = bc7c8ec9d3a8f313474c80cdc99e853bd52804bb
+          git fetch --depth=1 origin 992f54bb7a064908f5965b7c9b138075ccbf62b7
+          test "$(git rev-parse FETCH_HEAD)" = 992f54bb7a064908f5965b7c9b138075ccbf62b7
+          test "$(git rev-parse "FETCH_HEAD^{tree}")" = e21c5dfd2d4177b380aaac88197cac221fc670dd
           git diff --exit-code FETCH_HEAD HEAD -- . ':!.github/workflows/ade-1206-picture-paste-fedora.yml' ':!scripts/ci/picture-paste-fedora.mjs'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
