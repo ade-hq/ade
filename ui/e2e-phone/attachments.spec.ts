@@ -77,6 +77,7 @@ async function open(page: Page, request: APIRequestContext, carrier: Carrier) {
   await expect(terminal).toHaveAttribute("data-attachment", "attached", {
     timeout: 20_000,
   });
+  await terminal.locator(".xterm-screen").scrollIntoViewIfNeeded();
   await expect(terminal.locator(".xterm-accessibility-tree")).toContainText(
     "ADE-1206 ready",
   );
