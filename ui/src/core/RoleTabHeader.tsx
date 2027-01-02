@@ -4790,13 +4790,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
     const state = effectiveState();
     const dotStates = phone()
       ? ["starting", "running", "waiting_input"]
-      : [
-          "starting",
-          "running",
-          "waiting_input",
-          "waiting_approval",
-          "unknown",
-        ];
+      : ["starting", "running", "waiting_input", "waiting_approval", "unknown"];
     return (
       dotStates.includes(state) &&
       (!phone() || !hasOpenDecision(props.terminal)) &&
