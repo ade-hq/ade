@@ -209,6 +209,8 @@ set "LLAMA_FIXTURE_BUILD={advertised}"
 if "%~1"=="" goto run
 if "%~1"=="--no-webui" (
   set "LLAMA_FIXTURE_--no-webui=1"
+) else if "%~1"=="--log-disable" (
+  set "LLAMA_FIXTURE_--log-disable=1"
 ) else (
   set "LLAMA_FIXTURE_%~1=%~2"
   shift
