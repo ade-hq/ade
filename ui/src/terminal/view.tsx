@@ -724,43 +724,32 @@ export function TerminalView(props: {
     !ended() &&
     (status() === "attached" || status() === "attaching");
 
-  createEffect(
-    () => status() === "attached" && !ended(),
-    (ready) => {
-      if (!ready || !attachment) return;
-      return props.onAttachmentInput?.(
-        (
+  createEffect(takesKeys, (ready) => {
+    if (!ready) return;
+    return props.onAttachmentInput?.(
+      (uploadId, index, generation, pathOnly, automatic, current, writing) => {
+        // A redraw repair can replace the stream during an upload.
+        const stream = attachment;
+        if (!stream || !takesKeys()) return Promise.resolve(false);
+        const sameTerminal = () =>
+          stream === attachment &&
+          stream.terminalId === props.terminalId &&
+          generation === props.generation;
+        if (!sameTerminal()) return Promise.resolve(false);
+        return stream.insertFile(
           uploadId,
           index,
           generation,
           pathOnly,
           automatic,
-          current,
+          // The writer checks readiness directly. Its promise can resume
+          // before Solid commits the corresponding status update.
+          () => current() && sameTerminal() && !ended(),
           writing,
-        ) => {
-          // A redraw repair can replace the stream during an upload.
-          const stream = attachment;
-          if (!stream || !takesKeys()) return Promise.resolve(false);
-          const sameTerminal = () =>
-            stream === attachment &&
-            stream.terminalId === props.terminalId &&
-            generation === props.generation;
-          if (!sameTerminal()) return Promise.resolve(false);
-          return stream.insertFile(
-            uploadId,
-            index,
-            generation,
-            pathOnly,
-            automatic,
-            // The writer checks readiness directly. Its promise can resume
-            // before Solid commits the corresponding status update.
-            () => current() && sameTerminal() && !ended(),
-            writing,
-          );
-        },
-      );
-    },
-  );
+        );
+      },
+    );
+  });
 
   const taps = questionTaps();
   const touchPhone = createMedia(TOUCH_PHONE_QUERY);
