@@ -422,7 +422,14 @@ export function TaskDispatch(props: Props & { autoMove?: boolean }) {
                         ? copy().refused
                         : copy()[item.state]}
                   </p>
-                  <Show when={item.reason} keyed>
+                  <Show
+                    when={
+                      waitingLetter(item, props.autoMove)
+                        ? undefined
+                        : item.reason
+                    }
+                    keyed
+                  >
                     {(reason) => <p>{copy()[reason]}</p>}
                   </Show>
                   <Show

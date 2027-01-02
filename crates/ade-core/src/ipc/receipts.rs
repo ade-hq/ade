@@ -111,7 +111,7 @@ impl Receipt {
         &self,
         admission: Result<Admission, StoreError>,
     ) -> Result<Option<JsonObject>, Error<ErrorCode>> {
-        match admission.map_err(|_| internal())? {
+        match admission.map_err(crate::store::dispatch_journal::at!())? {
             Admission::Admitted => Ok(None),
             Admission::Replay(row) => self.replay(&row).map(Some),
             Admission::Conflict => Err(self.conflict()),

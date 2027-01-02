@@ -28,7 +28,7 @@ pub(in crate::pty::lifecycle) fn resume_source(
     if row.state == State::Lost
         && let Some(moved) = store
             .moves_of(&row.id)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .pop()
             .filter(|moved| {
                 moved.generation.checked_add(1) == Some(row.generation)
@@ -45,7 +45,7 @@ pub(in crate::pty::lifecycle) fn resume_source(
     let account = |generation| {
         store
             .claude_account(&row.id, generation)
-            .map_err(store_failure)
+            .map_err(crate::store::dispatch_journal::at!())
             .map(|held| held.map(|held| held.account_id))
     };
     let source = store
@@ -55,25 +55,28 @@ pub(in crate::pty::lifecycle) fn resume_source(
             binding.client,
             binding.id.as_deref(),
         )
-        .map_err(store_failure)?;
+        .map_err(crate::store::dispatch_journal::at!())?;
     if let Some(account) = account(source)? {
         return Ok(Some(account));
     }
     // A start that was refused to a handover of the core's own holds no account: the session
     // stayed on the account of the generation that the handover left. A tab that has none for any
     // other reason has none on purpose.
-    let Some(role) = store.role_id(&row.id).map_err(store_failure)? else {
+    let Some(role) = store
+        .role_id(&row.id)
+        .map_err(crate::store::dispatch_journal::at!())?
+    else {
         return Ok(None);
     };
     let Some(left) = store
         .left_by_a_move(&role, &row.id, row.generation, false)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
     else {
         return Ok(None);
     };
     let same_session = store
         .claude_generation(&row.id, left)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .is_some_and(|held| {
             held.binding.session.client == binding.client && held.binding.session.id == binding.id
         });

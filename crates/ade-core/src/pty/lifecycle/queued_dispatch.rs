@@ -4,7 +4,6 @@ use super::{
         self, AntigravityPreflight, LaunchOptions, PayerApproval, TaskStart,
         roles_approval::resume_source,
     },
-    store_failure,
 };
 use crate::{
     accounts::gate::{
@@ -15,7 +14,8 @@ use crate::{
     ipc::{Caller, receipts},
     pty::{Session, brought_back::waits_for_a_person, unread::no_first_turn},
     store::{
-        AccountRecord, Change, GenerationState, MoveRecord, TerminalRecord,
+        AccountRecord, Change, GenerationState, MoveRecord, OperationLookup, TerminalRecord,
+        dispatch_journal,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
     },
     strictness,
@@ -47,6 +47,8 @@ use uuid::Uuid;
 /// How often a queued task is tried while a client has not answered a sign-in or billing
 /// check. Then the one who gave the task is told, as after any other refusal.
 const ASKED_AT_MOST: u32 = 10;
+const INTERNAL_FAILURES: &str = "internal_failures";
+const BEFORE_INTERNAL: &str = "before_internal";
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
 
@@ -108,6 +110,8 @@ struct Told {
     standing: Cell<bool>,
     /// The try came as far as a question that a vendor's client or the payer may be asked.
     asked: Cell<bool>,
+    /// The receipt whose transaction admits this letter along with the new generation.
+    launch_receipt: Cell<Option<Uuid>>,
 }
 
 pub(crate) async fn watch(service: Weak<Service>) {
@@ -129,7 +133,13 @@ pub(crate) async fn watch(service: Weak<Service>) {
 
 #[cfg(test)]
 type LaunchFaults = std::sync::Mutex<
-    HashMap<String, (bool, std::sync::mpsc::Sender<Arc<crate::pty::tests_hook::Gate>>)>,
+    HashMap<
+        String,
+        (
+            bool,
+            std::sync::mpsc::Sender<Arc<crate::pty::tests_hook::Gate>>,
+        ),
+    >,
 >;
 
 #[cfg(test)]
@@ -152,7 +162,7 @@ pub(crate) fn fail_dispatch_launch(
 
 #[cfg(test)]
 fn launch_fault() -> super::Failure {
-    store_failure(crate::store::StoreError::Io(std::io::Error::from(
+    dispatch_journal::internal(crate::store::StoreError::Io(std::io::Error::from(
         std::io::ErrorKind::PermissionDenied,
     )))
 }
@@ -223,7 +233,7 @@ impl Manager {
         if !super::managed_plan::is_person(principal)
             && let Some(adapter) = store
                 .claude_generation(&row.id, row.generation)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
             && waits_for_a_person(service, store, &row.id, &adapter).is_some()
         {
             return Ok(false);
@@ -240,12 +250,14 @@ impl Manager {
         };
         if store
             .role_choice(&role.id)
-            .map_err(store_failure)?
+            .map_err(dispatch_journal::at!())?
             .is_some_and(|(client, account)| client == binding.client && account == account_id)
         {
             return Ok(true);
         }
-        let account = store.account(&account_id).map_err(store_failure)?;
+        let account = store
+            .account(&account_id)
+            .map_err(dispatch_journal::at!())?;
         // A bare resume through the plan only keeps an unchosen source when the
         // plan includes it and permits its billing. Dispatch keeps the conversation
         // on its source, so leave the assignment as mail when that source is excluded.
@@ -265,6 +277,7 @@ impl Manager {
         let Some(shared) = service.store_handle() else {
             return;
         };
+        let _journal = dispatch_journal::queued_pass();
         let Ok(ids) = shared.lock().expect("store poisoned").queued_dispatch_ids() else {
             return;
         };
@@ -285,7 +298,7 @@ impl Manager {
                 let pause = service.recovery.retry_ms.saturating_mul(times);
                 Duration::from_millis(pause.unsigned_abs())
             };
-            let entry = {
+            let mut entry = {
                 let store = shared.lock().expect("store poisoned");
                 let Ok(Some(entry)) = store.queued_dispatch(&id) else {
                     continue;
@@ -304,6 +317,19 @@ impl Manager {
                 .expect("store poisoned")
                 .person_stop(&entry.view.target_role_id)
                 .map_or(true, |stop| stop.is_some());
+            let after_internal = internal_failures(entry.view.error.as_ref()) > 0;
+            if after_internal {
+                // Account holds still guide selection while the last error describes the retry.
+                entry.view.error = before_internal(entry.view.error.as_ref());
+            }
+            let clear_internal = || {
+                if after_internal {
+                    let mut store = shared.lock().expect("store poisoned");
+                    if clear_internal_failure(service, &mut store, &entry).is_err() {
+                        service.trace("dispatch_queue.settlement_failed");
+                    }
+                }
+            };
             let mut told = Told::default();
             #[cfg(test)]
             if held && has_stop {
@@ -312,17 +338,25 @@ impl Manager {
             if !has_stop {
                 match self.follow(service, &shared, &entry, &told) {
                     Ok(Follow::Same) => {}
-                    Ok(Follow::Deferred) => continue,
+                    Ok(Follow::Deferred) => {
+                        clear_internal();
+                        continue;
+                    }
                     Ok(Follow::Rebound) => {
+                        clear_internal();
                         seen.remove(&id);
                         continue;
                     }
                     Ok(Follow::Settled) => {
+                        clear_internal();
                         unanswered.remove(&id);
                         seen.remove(&id);
                         continue;
                     }
                     Err(error) => {
+                        if error.code != ErrorCode::Internal {
+                            clear_internal();
+                        }
                         if is_changed(&error) {
                             name_changed(service, "dispatch_queue.changed.follow");
                             if !told.standing.get() {
@@ -335,8 +369,13 @@ impl Manager {
                             }
                         }
                         let mut store = shared.lock().expect("store poisoned");
-                        if settle(service, &mut store, &entry, error).is_err() {
-                            service.trace("dispatch_queue.settlement_failed");
+                        match settle(service, &mut store, &entry, error, &told) {
+                            Ok(true) => {
+                                let retry_state = Unanswered::stale(asked, retry(ASK_AGAIN_AFTER));
+                                unanswered.insert(id, retry_state);
+                            }
+                            Ok(false) => {}
+                            Err(_) => service.trace("dispatch_queue.settlement_failed"),
                         }
                         continue;
                     }
@@ -384,6 +423,9 @@ impl Manager {
             if let Err(error) =
                 self.resume_dispatch(service, &shared, &entry, first, limit_retry_due, &mut told)
             {
+                if error.code != ErrorCode::Internal {
+                    clear_internal();
+                }
                 if error.code == ErrorCode::ApprovalRequired {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
@@ -468,15 +510,23 @@ impl Manager {
                 // had already asked.
                 if !is_changed(&error) || told.standing.get() {
                     let mut store = shared.lock().expect("store poisoned");
-                    if settle(service, &mut store, &entry, error).is_err() {
-                        service.trace("dispatch_queue.settlement_failed");
+                    match settle(service, &mut store, &entry, error, &told) {
+                        Ok(true) => {
+                            let retry_state = Unanswered::stale(asked, retry(ASK_AGAIN_AFTER));
+                            unanswered.insert(id, retry_state);
+                        }
+                        Ok(false) => {}
+                        Err(_) => service.trace("dispatch_queue.settlement_failed"),
                     }
                 } else if told.asked.get() {
                     let retry_state = Unanswered::stale(asked, retry(ASK_AGAIN_AFTER));
                     unanswered.insert(id, retry_state);
                 }
-            } else if self.warn_return_stop(service, &shared, &entry).is_err() {
-                service.trace("return_stop.notice_failed");
+            } else {
+                clear_internal();
+                if self.warn_return_stop(service, &shared, &entry).is_err() {
+                    service.trace("return_stop.notice_failed");
+                }
             }
             #[cfg(test)]
             self.pass_gate(&format!("{}/dispatch-after", entry.view.op_id));
@@ -500,7 +550,8 @@ impl Manager {
         let started = self.resume_dispatch_on(service, shared, entry, first, limit_retry_due, told);
         match (started, told.own_hold.take()) {
             (Err(refused), Some(hold))
-                if !roles::changed_while_asked(&refused)
+                if refused.code != ErrorCode::Internal
+                    && !roles::changed_while_asked(&refused)
                     && !is_changed(&refused)
                     && !matches!(
                         refused.details.get("state").and_then(Value::as_str),
@@ -542,7 +593,7 @@ impl Manager {
             let store = shared.lock().expect("store poisoned");
             store
                 .person_stop(&entry.view.target_role_id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .map(|stop| {
                     roles::live_role(&store, &entry.view.target_role_id).map(|role| (stop, role))
                 })
@@ -565,7 +616,7 @@ impl Manager {
             let role = roles::live_role(store, &entry.view.target_role_id)?;
             if store
                 .running_move(&role.id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .is_some()
             {
                 return Ok(None);
@@ -587,7 +638,7 @@ impl Manager {
             }
             let generation = store
                 .generation(&row.id, row.generation)
-                .map_err(store_failure)?;
+                .map_err(dispatch_journal::at!())?;
             let ended = generation.is_some_and(|generation| {
                 generation.state == GenerationState::Ended
                     && generation.survivors == Survivors::None
@@ -602,7 +653,9 @@ impl Manager {
             let caller = dispatch_queue::caller(store, entry, project_id)?;
             let task = chain::find(store, &caller, "task.dispatch", &entry.view.task_id)?;
             record::require_open(&task)?;
-            if let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)?
+            if let Some((operation, _)) = store
+                .person_stop(&role.id)
+                .map_err(dispatch_journal::at!())?
                 && release.as_ref() != Some(&operation)
             {
                 return Ok(None);
@@ -655,7 +708,7 @@ impl Manager {
                 && entry.idle_input == Some(0)
                 && store
                     .removed_after_move(&row.id, row.generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .is_some();
             // A gate owns the stop and the first move. Wait for its decision even if this
             // pass read the entry just before the hold and the notice were committed.
@@ -672,7 +725,7 @@ impl Manager {
                 && let Some(plan) = super::managed_plan::read(store, project_id)?
                 && store
                     .outside_plan(&plan.plan, &role.id, id)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
             {
                 Some(held.clone())
             } else {
@@ -715,7 +768,7 @@ impl Manager {
                 account
                     .map(|id| store.account(&id))
                     .transpose()
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .flatten()
             } else {
                 None
@@ -822,7 +875,7 @@ impl Manager {
             let store = shared.lock().expect("store poisoned");
             let row = (account.as_deref().map(|id| store.account(id)))
                 .transpose()
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .flatten();
             letter_gates(service, &store, entry, row.as_ref(), &project.id)?
         };
@@ -970,15 +1023,16 @@ impl Manager {
         if entry.idle_input.is_some() {
             {
                 let store = shared.lock().expect("store poisoned");
-                if let Some((operation, _)) =
-                    store.person_stop(&launch.role.id).map_err(store_failure)?
+                if let Some((operation, _)) = store
+                    .person_stop(&launch.role.id)
+                    .map_err(dispatch_journal::at!())?
                     && launch.person_stop_release.as_ref() != Some(&operation)
                 {
                     return Ok(());
                 }
                 if !store
                     .queued_dispatch(&entry.view.op_id)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .is_some_and(|current| current.approval_revision == entry.approval_revision)
                 {
                     return Ok(());
@@ -1019,7 +1073,7 @@ impl Manager {
                 let store = shared.lock().expect("store poisoned");
                 let gone = store
                     .generation(&source.id, source.generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .is_some_and(|generation| {
                         generation.state == GenerationState::Ended
                             && generation.survivors == Survivors::None
@@ -1043,6 +1097,7 @@ impl Manager {
                 after
             })
         };
+        told.launch_receipt.set(Some(receipt.request.op_id));
         #[cfg(test)]
         if fault == Some(false) {
             return Err(launch_fault());
@@ -1113,11 +1168,11 @@ impl Manager {
                 // The conversation stands where the agent's last generation ran.
                 let there = store
                     .claude_account(&row.id, row.generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .is_some_and(|account| account.account_id == from);
                 let adapter = store
                     .claude_generation(&row.id, row.generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .filter(|_| there);
                 let Some(adapter) = adapter else {
                     return Ok(None);
@@ -1134,7 +1189,7 @@ impl Manager {
             // given for another login. A refusal or no answer leaves the work where it waits.
             let asked = {
                 let store = shared.lock().expect("store poisoned");
-                store.account(chosen).map_err(store_failure)?
+                store.account(chosen).map_err(dispatch_journal::at!())?
             };
             let Some(asked) = asked else {
                 return Ok(None);
@@ -1180,7 +1235,7 @@ impl Manager {
                     let present = crate::claude::carry::already_present(&adapter.home, &home, id)
                         .unwrap_or(false);
                     store = shared.lock().expect("store poisoned");
-                    let current = store.account(chosen).map_err(store_failure)?;
+                    let current = store.account(chosen).map_err(dispatch_journal::at!())?;
                     let Some(current) = current.filter(|current| {
                         current.account.id == target.account.id
                             && service.account_home(current).as_deref() == Some(home.as_path())
@@ -1264,21 +1319,26 @@ impl Manager {
             let store = shared.lock().expect("store poisoned");
             if store
                 .person_stop(&role.id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .is_some()
                 != release_stop
             {
                 return Ok(None);
             }
             let mut found = None;
-            for id in store.queued_dispatch_ids().map_err(store_failure)? {
-                let entry = store.queued_dispatch(&id).map_err(store_failure)?;
+            for id in store
+                .queued_dispatch_ids()
+                .map_err(dispatch_journal::at!())?
+            {
+                let entry = store
+                    .queued_dispatch(&id)
+                    .map_err(dispatch_journal::at!())?;
                 found = entry.filter(|entry| {
                     let selected = if release_stop {
                         entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson)
                     } else {
                         entry.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
-                            && entry.view.error.is_some()
+                            && has_other_hold(entry.view.error.as_ref())
                     };
                     selected
                         && entry.view.target_role_id == role.id
@@ -1331,14 +1391,14 @@ impl Manager {
             let row = roles::role_terminal(&store, &role)?;
             if store
                 .person_stop(&role.id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .is_some()
             {
                 return Ok(Follow::Deferred);
             }
             if store
                 .running_move(&role.id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .is_some()
             {
                 return Ok(Follow::Deferred);
@@ -1357,7 +1417,7 @@ impl Manager {
             let after_removal = entry.idle_input == Some(0)
                 && store
                     .removed_after_move(&row.id, entry.target_generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .is_some();
             // The move record can be finished while the gate or the session still owns the tab.
             if after_removal && self.on_its_way(&row.id) {
@@ -1372,7 +1432,7 @@ impl Manager {
             if held_by_person && entry.args.same_maker.is_some() {
                 let Some(mut current) = store
                     .queued_dispatch(&entry.view.op_id)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .filter(|current| current.view.reason == entry.view.reason)
                 else {
                     return Ok(Follow::Deferred);
@@ -1382,10 +1442,10 @@ impl Manager {
                 let mut task = chain::find(&store, &Caller::Owner, "task.dispatch", task_id)?;
                 let mut mutation = crate::store::tasks::TaskMutation::default();
                 dispatch_queue::update(&mut task, &mut mutation, current.view, now());
-                let since = store.task_max_event().map_err(store_failure)?;
+                let since = store.task_max_event().map_err(dispatch_journal::at!())?;
                 store
                     .apply(&[Change::MutateTask(&task, &mutation)])
-                    .map_err(store_failure)?;
+                    .map_err(dispatch_journal::at!())?;
                 tasks::publish(service, &store, since);
                 return Ok(Follow::Deferred);
             }
@@ -1402,7 +1462,7 @@ impl Manager {
                 let account = held.details.get("account_id").and_then(Value::as_str);
                 let moved = store
                     .latest_account_move(&row.id)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .filter(|moved| {
                         moved.generation == entry.target_generation
                             && account == Some(moved.from_account_id.as_str())
@@ -1413,7 +1473,7 @@ impl Manager {
                             && row.generation.saturating_sub(moved.generation) <= 2
                             && store
                                 .claude_account(&row.id, row.generation)
-                                .map_err(store_failure)?
+                                .map_err(dispatch_journal::at!())?
                                 .is_some_and(|binding| account == Some(binding.account_id.as_str()))
                     }
                     Some(moved) => {
@@ -1465,7 +1525,7 @@ impl Manager {
             let ended = (rolled_back || !running)
                 && store
                     .generation(&row.id, row.generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .is_some_and(|generation| {
                         generation.state == GenerationState::Ended
                             && generation.survivors == Survivors::None
@@ -1476,7 +1536,7 @@ impl Manager {
             if idle.is_some() || ended {
                 let mut current = store
                     .queued_dispatch(&entry.view.op_id)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                     .ok_or_else(|| stale(service, "dispatch_queue.changed.rebind_entry"))?;
                 current.target_generation = row.generation;
                 current.idle_input = idle.map(|idle| idle.position);
@@ -1488,7 +1548,7 @@ impl Manager {
                 };
                 store
                     .apply(&[Change::MutateTask(&task, &mutation)])
-                    .map_err(store_failure)?;
+                    .map_err(dispatch_journal::at!())?;
                 // The same generation stays bound with what its limit hold has counted.
                 return Ok(if same || rolled_back || ended {
                     Follow::Rebound
@@ -1501,7 +1561,7 @@ impl Manager {
             if after_removal {
                 let Some(adapter) = store
                     .claude_generation(&row.id, row.generation)
-                    .map_err(store_failure)?
+                    .map_err(dispatch_journal::at!())?
                 else {
                     return Ok(Follow::Deferred);
                 };
@@ -1550,16 +1610,16 @@ impl Manager {
         let role = roles::live_role(&store, &role.id)?;
         let mut current = store
             .queued_dispatch(&entry.view.op_id)
-            .map_err(store_failure)?
+            .map_err(dispatch_journal::at!())?
             .filter(|current| current.approval_revision == entry.approval_revision)
             .ok_or_else(|| stale(service, "dispatch_queue.changed.letter_entry"))?;
         if store
             .running_move(&role.id)
-            .map_err(store_failure)?
+            .map_err(dispatch_journal::at!())?
             .is_some()
             || store
                 .person_stop(&role.id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .is_some()
         {
             return Ok(Follow::Deferred);
@@ -1597,10 +1657,10 @@ impl Manager {
         current.view.error = None;
         current.view.assignment_id = Some(plan.id.clone());
         dispatch_queue::update(&mut task, &mut plan.mutation, current.view, now());
-        let since = store.task_max_event().map_err(store_failure)?;
+        let since = store.task_max_event().map_err(dispatch_journal::at!())?;
         store
             .apply(&[Change::MutateTask(&task, &plan.mutation)])
-            .map_err(store_failure)?;
+            .map_err(dispatch_journal::at!())?;
         tasks::publish(service, &store, since);
         tasks::mail::flush(service, &store);
         Ok(Follow::Settled)
@@ -1640,7 +1700,7 @@ impl Manager {
                 .is_err()
             || store
                 .unfinished_handover(&role.id)
-                .map_err(store_failure)?
+                .map_err(dispatch_journal::at!())?
                 .is_some()
         {
             return Ok(false);
@@ -1871,7 +1931,10 @@ fn task_start(
 
 /// The task, and that other letters wait beside it.
 fn with_mail(store: &Store, role: &str, prompt: &str) -> Result<String> {
-    let count = store.role_queued_mail(role).map_err(store_failure)?.len() as u64;
+    let count = store
+        .role_queued_mail(role)
+        .map_err(dispatch_journal::at!())?
+        .len() as u64;
     Ok(if count == 0 {
         prompt.to_owned()
     } else {
@@ -1944,7 +2007,7 @@ fn kept_after_lost_move(
     }
     let moved = store
         .latest_account_move(&row.id)
-        .map_err(store_failure)?
+        .map_err(dispatch_journal::at!())?
         .filter(|moved| lost_its_agent(moved, row.generation));
     Ok(moved.is_some_and(|moved| {
         crate::wire::accounts::parse_limit_timestamp(&entry.view.created_at)
@@ -1960,8 +2023,14 @@ fn held_at_start_bound(error: &tasks::TaskFault) -> bool {
 /// Whether automatic work waits in the queue at the start bound for this generation of the role,
 /// which stood idle when the work was given.
 pub(super) fn waits_at_start_bound(store: &Store, role: &str, generation: u64) -> Result<bool> {
-    for id in store.queued_dispatch_ids().map_err(store_failure)? {
-        let Some(entry) = store.queued_dispatch(&id).map_err(store_failure)? else {
+    for id in store
+        .queued_dispatch_ids()
+        .map_err(dispatch_journal::at!())?
+    {
+        let Some(entry) = store
+            .queued_dispatch(&id)
+            .map_err(dispatch_journal::at!())?
+        else {
             continue;
         };
         if entry.view.target_role_id == role
@@ -2003,7 +2072,7 @@ fn letter_gates(
     let allowed = account
         .map(|row| allows_paid_work(service, store, row, Some(project), asked))
         .transpose()
-        .map_err(store_failure)?
+        .map_err(dispatch_journal::at!())?
         .unwrap_or(false);
     Ok(if allowed {
         Gates::Strict
@@ -2104,7 +2173,7 @@ fn wait_for_room(
 ) -> Result<()> {
     let Some(mut current) = store
         .queued_dispatch(&entry.view.op_id)
-        .map_err(store_failure)?
+        .map_err(dispatch_journal::at!())?
         .filter(|current| {
             current.approval_revision == entry.approval_revision
                 && (current.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
@@ -2115,7 +2184,7 @@ fn wait_for_room(
     };
     if store
         .person_stop(&current.view.target_role_id)
-        .map_err(store_failure)?
+        .map_err(dispatch_journal::at!())?
         .is_some()
     {
         return Ok(());
@@ -2123,7 +2192,7 @@ fn wait_for_room(
     let account = (error.details.get("account_id").and_then(Value::as_str))
         .map(|id| store.account(id))
         .transpose()
-        .map_err(store_failure)?
+        .map_err(dispatch_journal::at!())?
         .flatten();
     if account.is_some_and(|row| !can_ask_limits(&row)) {
         error.details.insert("unaskable".into(), json!(true));
@@ -2146,10 +2215,82 @@ fn wait_for_room(
     )?;
     let mut mutation = crate::store::tasks::TaskMutation::default();
     dispatch_queue::update(&mut task, &mut mutation, current.view, now());
-    let since = store.task_max_event().map_err(store_failure)?;
+    let since = store.task_max_event().map_err(dispatch_journal::at!())?;
     store
         .apply(&[Change::MutateTask(&task, &mutation)])
-        .map_err(store_failure)?;
+        .map_err(dispatch_journal::at!())?;
+    tasks::publish(service, store, since);
+    Ok(())
+}
+
+fn internal_failures(error: Option<&tasks::TaskFault>) -> u64 {
+    error
+        .filter(|error| error.code == ErrorCode::Internal)
+        .and_then(|error| error.details.get(INTERNAL_FAILURES))
+        .and_then(Value::as_u64)
+        .filter(|count| (1..3).contains(count))
+        .unwrap_or(0)
+}
+
+fn before_internal(error: Option<&tasks::TaskFault>) -> Option<tasks::TaskFault> {
+    let previous = error?.details.get(BEFORE_INTERNAL)?;
+    serde_json::from_value(previous.clone()).ok()
+}
+
+fn has_other_hold(error: Option<&tasks::TaskFault>) -> bool {
+    if internal_failures(error) == 0 {
+        error.is_some()
+    } else {
+        before_internal(error).is_some()
+    }
+}
+
+fn current_wait(store: &Store, entry: &QueuedDispatch) -> Result<Option<QueuedDispatch>> {
+    let Some(current) = store
+        .queued_dispatch(&entry.view.op_id)
+        .map_err(dispatch_journal::at!())?
+        .filter(|current| {
+            current.approval_revision == entry.approval_revision
+                && (current.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
+                    || entry.view.reason == current.view.reason)
+        })
+    else {
+        return Ok(None);
+    };
+    if store
+        .person_stop(&current.view.target_role_id)
+        .map_err(dispatch_journal::at!())?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(current))
+}
+
+fn clear_internal_failure(
+    service: &Service,
+    store: &mut Store,
+    entry: &QueuedDispatch,
+) -> Result<()> {
+    let Some(mut current) = current_wait(store, entry)? else {
+        return Ok(());
+    };
+    if internal_failures(current.view.error.as_ref()) == 0 {
+        return Ok(());
+    }
+    current.view.error = before_internal(current.view.error.as_ref());
+    let mut task = chain::find(
+        store,
+        &Caller::Owner,
+        "task.dispatch",
+        &current.view.task_id,
+    )?;
+    let mut mutation = crate::store::tasks::TaskMutation::default();
+    dispatch_queue::update(&mut task, &mut mutation, current.view, now());
+    let since = store.task_max_event().map_err(dispatch_journal::at!())?;
+    store
+        .apply(&[Change::MutateTask(&task, &mutation)])
+        .map_err(dispatch_journal::at!())?;
     tasks::publish(service, store, since);
     Ok(())
 }
@@ -2158,34 +2299,20 @@ fn settle(
     service: &Service,
     store: &mut Store,
     entry: &QueuedDispatch,
-    error: tasks::TaskFault,
-) -> Result<()> {
+    mut error: tasks::TaskFault,
+    told: &Told,
+) -> Result<bool> {
     let reason = error.details.get("reason").and_then(Value::as_str);
     if matches!(
         error.code,
         ErrorCode::ShuttingDown | ErrorCode::StoreUnavailable | ErrorCode::NotReady
     ) || (error.code == ErrorCode::NotResumable && reason == Some("lease_held"))
     {
-        return Ok(());
+        return Ok(false);
     }
-    let Some(mut current) = store
-        .queued_dispatch(&entry.view.op_id)
-        .map_err(store_failure)?
-        .filter(|current| {
-            current.approval_revision == entry.approval_revision
-                && (current.view.reason != Some(TaskDispatchQueueReason::StoppedByPerson)
-                    || entry.view.reason == current.view.reason)
-        })
-    else {
-        return Ok(());
+    let Some(mut current) = current_wait(store, entry)? else {
+        return Ok(false);
     };
-    if store
-        .person_stop(&current.view.target_role_id)
-        .map_err(store_failure)?
-        .is_some()
-    {
-        return Ok(());
-    }
     let mut task = chain::find(
         store,
         &Caller::Owner,
@@ -2193,14 +2320,15 @@ fn settle(
         &current.view.task_id,
     )?;
     let mut letter = None;
+    let mut waiting = false;
     if error.code == ErrorCode::ApprovalRequired {
         letter = payer_letter(store, &current, &task, &error)?;
         if current.view.reason == Some(TaskDispatchQueueReason::ApprovalPending) {
             if let Some(letter) = letter {
-                store.put_mail(&letter).map_err(store_failure)?;
+                store.put_mail(&letter).map_err(dispatch_journal::at!())?;
                 tasks::mail::flush(service, store);
             }
-            return Ok(());
+            return Ok(false);
         }
         current.view.reason = Some(TaskDispatchQueueReason::ApprovalPending);
         current.view.error = None;
@@ -2215,32 +2343,59 @@ fn settle(
         };
         return store
             .apply(&[Change::MutateTask(&task, &mutation)])
-            .map_err(store_failure);
-    } else {
+            .map_err(dispatch_journal::at!())
+            .map(|()| false);
+    } else if task.summary.state == crate::wire::tasks::TaskState::Closed
+        || !store
+            .role(&entry.view.target_role_id)
+            .map_err(dispatch_journal::at!())?
+            .is_some_and(|role| role.removed_at.is_none())
+    {
         current.view.reason = None;
-        if task.summary.state == crate::wire::tasks::TaskState::Closed
-            || !store
-                .role(&entry.view.target_role_id)
-                .map_err(store_failure)?
-                .is_some_and(|role| role.removed_at.is_none())
-        {
-            current.view.state = TaskDispatchQueueState::Withdrawn;
+        current.view.state = TaskDispatchQueueState::Withdrawn;
+    } else {
+        let failures = internal_failures(current.view.error.as_ref()) + 1;
+        waiting = error.code == ErrorCode::Internal
+            && failures < 3
+            && current.target_generation == entry.target_generation
+            && !error.admitted
+            && told.launch_receipt.get().is_none_or(|id| {
+                // Admission records this receipt and marks the letter admitted before spawn.
+                // A failed receipt lookup cannot prove that a launch stayed before admission.
+                matches!(
+                    store.operation(id, now()).map_err(dispatch_journal::at!()),
+                    Ok(OperationLookup::Missing)
+                )
+            });
+        if waiting {
+            let prior = if failures == 1 {
+                current.view.error.take()
+            } else {
+                before_internal(current.view.error.as_ref())
+            };
+            if let Some(prior) = prior {
+                error.details.insert(BEFORE_INTERNAL.into(), json!(prior));
+            }
+            error
+                .details
+                .insert(INTERNAL_FAILURES.into(), json!(failures));
         } else {
+            current.view.reason = None;
             current.view.state = TaskDispatchQueueState::Refused;
-            current.view.error = Some(error);
         }
+        current.view.error = Some(error);
     }
     let mut mutation = crate::store::tasks::TaskMutation::default();
     dispatch_queue::update(&mut task, &mut mutation, current.view, now());
-    let since = store.task_max_event().map_err(store_failure)?;
+    let since = store.task_max_event().map_err(dispatch_journal::at!())?;
     let mut changes = vec![Change::MutateTask(&task, &mutation)];
     changes.extend(letter.as_ref().map(Change::PutMail));
-    store.apply(&changes).map_err(store_failure)?;
+    store.apply(&changes).map_err(dispatch_journal::at!())?;
     tasks::publish(service, store, since);
     if letter.is_some() {
         tasks::mail::flush(service, store);
     }
-    Ok(())
+    Ok(waiting)
 }
 
 fn payer_letter(
@@ -2269,9 +2424,9 @@ fn payer_letter(
     };
     if !store
         .role(&entry.view.target_role_id)
-        .map_err(store_failure)?
+        .map_err(dispatch_journal::at!())?
         .is_some_and(|role| role.client == crate::wire::agents::AccountClient::Antigravity)
-        || store.mail(id).map_err(store_failure)?.is_some()
+        || store.mail(id).map_err(dispatch_journal::at!())?.is_some()
     {
         return Ok(None);
     }

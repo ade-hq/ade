@@ -3245,8 +3245,9 @@ fn invalid(pointer: &str) -> Failure {
     )
 }
 
-fn store_failure(_: StoreError) -> Failure {
-    internal()
+#[track_caller]
+fn store_failure(error: StoreError) -> Failure {
+    crate::store::dispatch_journal::internal(error)
 }
 
 pub(crate) fn wire_failure(failure: Failure) -> Error {

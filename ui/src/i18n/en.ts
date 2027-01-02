@@ -3348,6 +3348,8 @@ export const en = {
     },
     /** A dispatch that waits for room on its agent's account. */
     letter: {
+      internal:
+        "An internal error in adehq kept the agent from starting. We will try again.",
       planMoves:
         "Dispatch is waiting for an account in the plan with room. adehq will start the agent when there is room.",
       planWaits:

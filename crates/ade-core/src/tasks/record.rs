@@ -46,7 +46,7 @@ pub(crate) fn find(
     };
     let task = store
         .task(reference)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .ok_or_else(|| missing(caller, op, "task", id))?;
     project(store, caller, op, &task.summary.project_id)?;
     Ok(task)

@@ -5275,7 +5275,9 @@ impl Manager {
                 if adopting && gated {
                     adoption::check_plan(&store, &role.project_id, &account.account_id)?;
                 }
-                let Some(record) = store.account(&account.account_id).map_err(store_failure)?
+                let Some(record) = store
+                    .account(&account.account_id)
+                    .map_err(crate::store::dispatch_journal::at!())?
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
@@ -5322,7 +5324,7 @@ impl Manager {
                         (now(), service.accounts.limits.fresh_ms),
                         confirmed.is_some(),
                     )
-                    .map_err(store_failure)?;
+                    .map_err(crate::store::dispatch_journal::at!())?;
                     if let (Some(permission), Some((stop, _))) =
                         (&mut threshold_permission, &account_check.threshold_continue)
                     {
@@ -5420,7 +5422,7 @@ impl Manager {
             let recovery = match &recovery {
                 Some(admission) => Some(admission.admit(service, &store, &row)?),
                 None => crate::supervisor::duty::supersede(&store, &role.id, now())
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .map(|(episode, row)| (episode, vec![row])),
             };
             if let Some(staged) = staged {
@@ -5430,7 +5432,9 @@ impl Manager {
             plan.recorded["sandbox"] = json!(mode);
             // The newest generation still is the one that this launch follows.
             let chosen_client = match client_choice {
-                Choice::Keep => store.chosen_client(&row.id).map_err(store_failure)?,
+                Choice::Keep => store
+                    .chosen_client(&row.id)
+                    .map_err(crate::store::dispatch_journal::at!())?,
                 Choice::Person => Some(role.client),
                 Choice::Plan => None,
             };
@@ -5456,12 +5460,12 @@ impl Manager {
             if !allowed_by_person && row.generation > 1 {
                 let before = store
                     .claude_generation(&row.id, row.generation - 1)
-                    .map_err(store_failure)?;
+                    .map_err(crate::store::dispatch_journal::at!())?;
                 plan.generation.brought_back |= before.is_some_and(|before| before.brought_back);
             }
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
-                .map_err(store_failure)?;
+                .map_err(crate::store::dispatch_journal::at!())?;
             unread_dispatch_after_reset =
                 if let Some(limit) = prepared.carried_limit().filter(|_| held_dispatch_for_reset) {
                     let by_itself = matches!(
@@ -5471,13 +5475,13 @@ impl Manager {
                         && !paused(service, &store, &role.project_id)?
                         && store
                             .recovery_policy(&role.id)
-                            .map_err(store_failure)?
+                            .map_err(crate::store::dispatch_journal::at!())?
                             .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
                         && account
                             .as_ref()
                             .map(|binding| store.account(&binding.account_id))
                             .transpose()
-                            .map_err(store_failure)?
+                            .map_err(crate::store::dispatch_journal::at!())?
                             .flatten()
                             .is_some_and(|record| {
                                 let session = prepared.session();
@@ -5498,7 +5502,7 @@ impl Manager {
             if let Some(id) = &role.worktree_id
                 && store
                     .worktree(id)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .is_some_and(|worktree| worktree.location == worktrees::Location::Main)
             {
                 role.worktree_id = None;
@@ -5507,7 +5511,7 @@ impl Manager {
             let writing = (role.id.as_str(), false);
             let creation = store
                 .creation_offering_retry(&role.project_id, writing, row.updated_at)
-                .map_err(store_failure)?;
+                .map_err(crate::store::dispatch_journal::at!())?;
             let mut changes = vec![
                 Change::PutTerminal(&row),
                 Change::PutGeneration(&generation),
@@ -5583,12 +5587,14 @@ impl Manager {
             let document_already_waits = pending_document
                 .map(|text| store.has_unread_note(&role.id, text))
                 .transpose()
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .unwrap_or(false);
             if !document_already_waits {
                 changes.extend(told.as_ref().map(Change::PutMail));
             }
-            let since = store.task_max_event().map_err(store_failure)?;
+            let since = store
+                .task_max_event()
+                .map_err(crate::store::dispatch_journal::at!())?;
             if let Some(id) = &refusal_id {
                 crate::ipc::dispatch::refused_starts::check_admission(
                     &store,
@@ -5617,7 +5623,7 @@ impl Manager {
                     .map(|(id, revision)| {
                         let queued = store
                             .queued_dispatch(id)
-                            .map_err(store_failure)?
+                            .map_err(crate::store::dispatch_journal::at!())?
                             .filter(|queued| &queued.approval_revision == revision)
                             .ok_or_else(|| crate::tasks::chain::conflict("changed"))?;
                         let caller = crate::tasks::dispatch_queue::caller(
@@ -5695,7 +5701,7 @@ impl Manager {
             }) {
                 store
                     .codex_task_start(&receipt.request.op_id.to_string())
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
             } else {
                 None
             };
@@ -5761,10 +5767,12 @@ impl Manager {
                 self.check_stopping()?;
             }
             match &receipt {
-                None => store.apply(&changes).map_err(store_failure)?,
+                None => store
+                    .apply(&changes)
+                    .map_err(crate::store::dispatch_journal::at!())?,
                 Some(receipt) if admitted => store
                     .update_operation(receipt.request.op_id, &progress, None, now(), &changes)
-                    .map_err(store_failure)?,
+                    .map_err(crate::store::dispatch_journal::at!())?,
                 Some(receipt) => {
                     if let Some(result) = receipt.admit(&mut store, &progress, &changes)? {
                         return Ok(result);
@@ -6103,7 +6111,7 @@ pub(super) fn repository_turn<'a>(
         .lock()
         .expect("store poisoned")
         .project(project)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .filter(|row| row.removed_at.is_none())
         .ok_or_else(|| not_found("project", project))?;
     service
@@ -6115,14 +6123,14 @@ pub(super) fn repository_turn<'a>(
 pub(super) fn live_role(store: &Store, id: &str) -> Result<AdapterRole> {
     store
         .role(id)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .ok_or_else(|| not_found("role", id))
 }
 
 pub(super) fn role_project_record(store: &Store, id: &str) -> Result<ProjectRecord> {
     store
         .project(id)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .filter(|project| project.removed_at.is_none())
         .ok_or_else(|| not_found("project", id))
 }
@@ -6134,7 +6142,9 @@ pub(super) fn role_project(store: &SharedStore, id: &str) -> Result<String> {
 /// Whether the core or a duty was still going to go on with this agent, whose process has ended: by
 /// an open recovery, or by the core's own next try.
 fn waits_to_go_on(service: &Service, store: &Store, terminal: &str, role: &str) -> Result<bool> {
-    let open = store.open_episode(role).map_err(store_failure)?;
+    let open = store
+        .open_episode(role)
+        .map_err(crate::store::dispatch_journal::at!())?;
     let waiting = open.is_some_and(|episode| {
         matches!(
             episode.state,
@@ -6142,7 +6152,10 @@ fn waits_to_go_on(service: &Service, store: &Store, terminal: &str, role: &str) 
         )
     });
     let after = crate::tasks::ended::after_stop(service, store, terminal, false);
-    Ok(waiting || after.map_err(store_failure)?.goes_on)
+    Ok(waiting
+        || after
+            .map_err(crate::store::dispatch_journal::at!())?
+            .goes_on)
 }
 
 pub(super) fn role_terminal(store: &Store, role: &AdapterRole) -> Result<TerminalRecord> {

@@ -376,7 +376,7 @@ pub(crate) fn started_by(principal: &Principal) -> ControlStartedBy {
 fn active_role(store: &Store, id: &str) -> Result<Option<AdapterRole>, Error<ErrorCode>> {
     Ok(store
         .role(id)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .filter(|role| role.removed_at.is_none()))
 }
 

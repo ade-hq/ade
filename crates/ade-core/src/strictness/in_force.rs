@@ -350,7 +350,7 @@ impl Steps {
 
 pub(crate) fn in_force(store: &Store, task: &TaskRecord) -> Result<InForce, TaskFault> {
     judge(store, task)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .ok_or_else(internal)
 }
 

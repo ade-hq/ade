@@ -142,7 +142,7 @@ fn candidates(
     authors: &[TaskVendor],
 ) -> Result<Vec<Candidate>, TaskFault> {
     let project = &task.summary.project_id;
-    let accounts = accounts(store, project).map_err(|_| internal())?;
+    let accounts = accounts(store, project).map_err(crate::store::dispatch_journal::at!())?;
     let makers = if strictness::another_maker(store, task)? {
         strictness::by_account(store, project, &accounts)
     } else {
@@ -374,7 +374,8 @@ fn unmeasured_bound(
     if !gate::unmeasured(&account.account) {
         return Ok(None);
     }
-    let bound = gate::project_limit(store, account, project).map_err(|_| internal())?;
+    let bound = gate::project_limit(store, account, project)
+        .map_err(crate::store::dispatch_journal::at!())?;
     Ok(bound.map(|kind| match kind {
         GateKind::OverflowMaximum => TaskSameMakerPoolItemReason::OverflowMaximumUnknown,
         _ => TaskSameMakerPoolItemReason::ShareUnknown,
