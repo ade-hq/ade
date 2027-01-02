@@ -231,6 +231,17 @@ impl VllmServing {
         settings: &VllmSettings,
         use_staged: bool,
     ) -> Result<(), ServingError> {
+        let kept = (self.kept_free)();
+        self.start_keeping(settings, use_staged, kept).await
+    }
+
+    /// `start_selected` with the values the command read once (local-engines.md 11.4).
+    async fn start_keeping(
+        &mut self,
+        settings: &VllmSettings,
+        use_staged: bool,
+        kept: KeptFree,
+    ) -> Result<(), ServingError> {
         settings.saved_profile()?;
         if matches!(self.process(), ProcessState::Running { .. }) {
             return Err(Failure::Busy.into());
@@ -242,9 +253,10 @@ impl VllmServing {
             if inventory.active.is_none() {
                 return Err(Failure::PackageMissing.into());
             }
-            return self.launch(settings, StartPackage::Active).await;
+            return self.launch(settings, StartPackage::Active, kept).await;
         }
-        self.launch_or_restore(settings, StartPackage::Staged).await
+        self.launch_or_restore(settings, StartPackage::Staged, kept)
+            .await
     }
 
     /// Stop the server and start the previous build with these settings. It becomes active only
@@ -256,10 +268,13 @@ impl VllmServing {
         if self.store.inventory(RUNTIME)?.previous.is_none() {
             return Err(Failure::PackageMissing.into());
         }
-        self.check_total_memory(settings).await?;
+        // One reading for the whole command, so the check before the stop and the launch after it
+        // keep the same values (local-engines.md 11.4).
+        let kept = (self.kept_free)();
+        self.check_total_memory(settings, kept).await?;
         self.stop()?;
         self.settle().await?;
-        self.launch_or_restore(settings, StartPackage::Previous)
+        self.launch_or_restore(settings, StartPackage::Previous, kept)
             .await
     }
 
@@ -278,12 +293,15 @@ impl VllmServing {
         use_staged: bool,
     ) -> Result<(), ServingError> {
         settings.saved_profile()?;
-        self.check_total_memory(settings).await?;
+        // One reading for the whole command, so the check before the stop, the launch after it and
+        // the return of the previous settings keep the same values (local-engines.md 11.4).
+        let kept = (self.kept_free)();
+        self.check_total_memory(settings, kept).await?;
         // An unreadable profile has nothing to bring back.
         let saved = self.saved_profile().ok().flatten();
         let previous = self.launch.as_ref().map(|launch| launch.settings.clone());
         self.stop()?;
-        let result = self.start_selected(settings, use_staged).await;
+        let result = self.start_keeping(settings, use_staged, kept).await;
         if result.is_err() {
             // A staged build that fails brings the active build back with the rejected settings
             // (local-engines.md 5.1). The owner needs the reason for them, not these second
@@ -291,7 +309,7 @@ impl VllmServing {
             let _ = self.stop();
             let _ = self.restore_profile(saved.as_ref());
             if let Some(previous) = previous {
-                let _ = self.launch(&previous, StartPackage::Active).await;
+                let _ = self.launch(&previous, StartPackage::Active, kept).await;
             }
         }
         result
@@ -376,14 +394,18 @@ impl VllmServing {
 
     /// Refuses what no stop can make fit: the free memory counts only once the running server has
     /// given its own back (local-engines.md 5.1).
-    async fn check_total_memory(&self, settings: &VllmSettings) -> Result<(), ServingError> {
+    async fn check_total_memory(
+        &self,
+        settings: &VllmSettings,
+        kept: KeptFree,
+    ) -> Result<(), ServingError> {
         match settings.needed_per_card()? {
             None => Ok(()),
             Some(needed) => check_total_keeping(
                 &settings.requested.devices,
                 &(self.cards)().await,
                 needed,
-                (self.kept_free)(),
+                kept,
             ),
         }
     }
@@ -407,12 +429,11 @@ impl VllmServing {
     async fn launch_memory(
         &self,
         settings: &VllmSettings,
+        kept: KeptFree,
     ) -> Result<Option<MemoryShare>, ServingError> {
         let Some(needed) = settings.needed_per_card()? else {
             return Ok(None);
         };
-        // Read once for the launch: a change holds from the next one (local-engines.md 11.4).
-        let kept = (self.kept_free)();
         let (mut largest, mut unchanged) = (None, 0);
         loop {
             let cards = (self.cards)().await;
@@ -477,11 +498,12 @@ impl VllmServing {
         &mut self,
         settings: &VllmSettings,
         which: StartPackage,
+        kept: KeptFree,
     ) -> Result<(), ServingError> {
-        let result = self.launch(settings, which).await;
+        let result = self.launch(settings, which, kept).await;
         if result.is_err() {
             // The active build keeps serving; the caller gets the first failure.
-            let _ = self.launch(settings, StartPackage::Active).await;
+            let _ = self.launch(settings, StartPackage::Active, kept).await;
         }
         result
     }
@@ -490,9 +512,10 @@ impl VllmServing {
         &mut self,
         settings: &VllmSettings,
         which: StartPackage,
+        kept: KeptFree,
     ) -> Result<(), ServingError> {
         let saved_profile = settings.saved_profile()?;
-        let memory = self.launch_memory(settings).await?;
+        let memory = self.launch_memory(settings, kept).await?;
         let state = self.store.directory(RUNTIME)?.join(STATE);
         let runtime = state.join(format!("{RUNTIME_PREFIX}{}", Uuid::now_v7().simple()));
         let sockets = self.sockets_folder()?;

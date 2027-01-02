@@ -460,6 +460,11 @@ impl Fixture {
         self.serving.cards = Arc::new(move || Box::pin(std::future::ready(read())));
     }
 
+    /// Replaces the two settings of local-engines.md 11.4 with what `read` gives at each reading.
+    fn read_kept_free(&mut self, read: impl Fn() -> KeptFree + Send + Sync + 'static) {
+        self.serving.kept_free = Arc::new(read);
+    }
+
     fn slot(&self) -> PathBuf {
         self.serving.store.directory(RUNTIME).unwrap()
     }
@@ -1104,4 +1109,73 @@ async fn a_real_vllm_on_the_cpu_answers_once_through_the_adapter_and_stops() {
         .unwrap();
     assert!(left.exact.is_empty() && left.related.is_empty(), "{left:?}");
     assert!(!sockets.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn apply_and_rollback_read_the_kept_free_values_once_for_the_check_and_the_launch() {
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    fixture.serving.stop().unwrap();
+    // The second build leaves a previous one for the rollback.
+    fixture.install(SECOND).await;
+    fixture.serving.start(&settings).await.unwrap();
+    // Every reading after the first of a command says more than the card holds, as if the person
+    // raised the value while the command runs: only a second reading could refuse the launch.
+    let readings = Arc::new(AtomicUsize::new(0));
+    let counted = readings.clone();
+    fixture.read_kept_free(move || {
+        if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+            KeptFree::default()
+        } else {
+            KeptFree {
+                with_screen: 64 * GIB,
+                without_screen: 64 * GIB,
+            }
+        }
+    });
+
+    let changed = fixture.card_settings("changed", LARGE_CARD);
+    fixture.serving.apply(&changed).await.unwrap();
+    assert_eq!(fixture.serving.launch.as_ref().unwrap().settings, changed);
+    assert_eq!(readings.load(Ordering::Relaxed), 1);
+
+    readings.store(0, Ordering::Relaxed);
+    fixture.serving.rollback(&settings).await.unwrap();
+    assert_eq!(fixture.running().as_deref(), Some(FIRST));
+    assert_eq!(readings.load(Ordering::Relaxed), 1);
+    fixture.serving.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_start_takes_the_saved_kept_free_value() {
+    use crate::settings::{GPU_KEPT_FREE_WITH_SCREEN, PREFERENCES_FILE};
+
+    let mut fixture = Fixture::new();
+    fixture.install(FIRST).await;
+    fixture.read_cards(|| vec![card(LARGE_CARD, 24 * GIB, 20 * GIB)]);
+    let settings = fixture.card_settings("model", LARGE_CARD);
+    fixture.serving.start(&settings).await.unwrap();
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    // The default keeps 4 GiB free on a card that may have a screen.
+    assert!(args.contains("--gpu-memory-utilization 0.6458 "), "{args}");
+
+    let state = fixture.serving.paths.dirs().state.clone();
+    fs::create_dir_all(&state).unwrap();
+    let saved = json!({ GPU_KEPT_FREE_WITH_SCREEN: 0 });
+    fs::write(state.join(PREFERENCES_FILE), saved.to_string()).unwrap();
+    // The running server keeps its share (local-engines.md 11.4).
+    assert!(matches!(
+        fixture.serving.process(),
+        ProcessState::Running { .. }
+    ));
+    fixture.serving.stop().unwrap();
+
+    fixture.serving.start(&settings).await.unwrap();
+    let args = fs::read_to_string(fixture.runtime().join("args")).unwrap();
+    // (20 GiB free - 0.5 GiB before the snapshot) / 24 GiB, with nothing kept free.
+    assert!(args.contains("--gpu-memory-utilization 0.8125 "), "{args}");
+    fixture.serving.stop().unwrap();
 }

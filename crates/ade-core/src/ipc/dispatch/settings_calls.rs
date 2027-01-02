@@ -4,8 +4,8 @@ use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
     settings::{
         CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE,
-        DOCUMENT_LANGUAGE_INHERIT, Definition, PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope,
-        definition,
+        DOCUMENT_LANGUAGE_INHERIT, Definition, GPU_KEPT_FREE_WITH_SCREEN,
+        GPU_KEPT_FREE_WITHOUT_SCREEN, PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope, definition,
     },
     supervisor::{
         Service,
@@ -214,7 +214,13 @@ impl Service {
                     configured,
                 ))
             }
-            CLEANUP_MODE | CLEANUP_DAYS | CLEANUP_PROJECT_MODE => {
+            // The kept-free values live with the other preferences, where launches read them
+            // (local-engines.md 11.4).
+            CLEANUP_MODE
+            | CLEANUP_DAYS
+            | CLEANUP_PROJECT_MODE
+            | GPU_KEPT_FREE_WITH_SCREEN
+            | GPU_KEPT_FREE_WITHOUT_SCREEN => {
                 let saved = self.ui_preference(&setting.id, project, change)?;
                 let configured = saved.is_some();
                 Ok((saved.unwrap_or_else(|| setting.default.clone()), configured))
