@@ -1182,6 +1182,11 @@ test(
     await page.goto(
       `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
     );
+    const details = page
+      .locator(".terminal-head")
+      .getByRole("button", { name: "Об агенте", exact: true });
+    await expect(details).toBeVisible();
+    await details.click();
     const facts = page.locator(".terminal-head .role-control");
     await expect(
       facts.getByText("Контекст 37 %", { exact: true }),
@@ -2318,16 +2323,32 @@ for (const width of [390, 1440]) {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     const menu = header.getByRole("group", { name: "Ещё действия" });
+    if (width === 390) {
+      const details = header.getByRole("button", {
+        name: "Об агенте",
+        exact: true,
+      });
+      await expect(details).toBeVisible();
+      await details.click();
+      await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
+      await expect(
+        header.getByText("Токены за запуск", { exact: true }),
+      ).toBeVisible();
+      await expect(header.getByText("12 500", { exact: true })).toBeVisible();
+      await details.click();
+    }
     // ADE-73: the header shows one action; the others are under «⋯».
     await header.getByRole("button", { name: "Ещё действия" }).click();
     await expect(
       menu.getByRole("button", { name: "Перезапустить ту же сессию" }),
     ).toHaveCount(0);
-    await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
-    await expect(
-      header.getByText("Токены за запуск", { exact: true }),
-    ).toBeVisible();
-    await expect(header.getByText("12 500", { exact: true })).toBeVisible();
+    if (width !== 390) {
+      await expect(header.getByText("Рабочий аккаунт")).toBeVisible();
+      await expect(
+        header.getByText("Токены за запуск", { exact: true }),
+      ).toBeVisible();
+      await expect(header.getByText("12 500", { exact: true })).toBeVisible();
+    }
     await expect(
       header.getByRole("button", {
         name: "Заменить агента, модель или аккаунт…",
@@ -2749,32 +2770,10 @@ test.describe("role menu during a state change", () => {
             () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
           );
 
-        if (width === 390 && terminals) {
-          const detailsToggle = header.locator(
-            ".role-details > .more-menu-toggle",
-          );
-          await expect(detailsToggle).toBeVisible();
-          await expect(detailsToggle).toHaveAccessibleName(
-            "Об агенте, Работает",
-          );
-          await expect(
-            detailsToggle.locator(".role-details-state-dot"),
-          ).toHaveAttribute("data-state", "running");
-          await expect(
-            header.locator(".role-details .more-menu-list"),
-          ).toHaveAttribute("hidden", "");
-          const visibleState = header.locator(".role-tab-state:visible");
-          await expect(visibleState).toHaveCount(0);
-          await detailsToggle.click();
-          await expect(visibleState).toHaveCount(1);
-          await expect(visibleState).toHaveAttribute("data-state", "running");
-          await detailsToggle.click();
-        } else {
-          await expect(header.locator(".role-tab-state")).toHaveAttribute(
-            "data-state",
-            "running",
-          );
-        }
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          "running",
+        );
         await page.evaluate(() => document.fonts.ready);
         await more.click();
         if (scenario.before === working) {
@@ -3263,9 +3262,18 @@ test.describe("starting a stopped role", () => {
         .toEqual([
           { role_id: roleId, expect_generation: 1, session: "resume" },
         ]);
-      await expect(header.getByRole("button").first()).toHaveAccessibleName(
-        "Остановить",
-      );
+      if (width === 390) {
+        await expect(
+          header.locator(".role-details > .more-menu-toggle"),
+        ).toHaveAccessibleName("Об агенте, Работает");
+        await expect(
+          header.locator(".role-tab-lead").getByRole("button").first(),
+        ).toHaveAccessibleName("Остановить");
+      } else {
+        await expect(header.getByRole("button").first()).toHaveAccessibleName(
+          "Остановить",
+        );
+      }
     });
 
     test(`a stopped role at its account's limit says when it resets and offers «Заменить агента, модель или аккаунт…» at ${width}px`, async ({
@@ -3285,12 +3293,28 @@ test.describe("starting a stopped role", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
-      await expect(
-        page.locator(".stopped-role .role-tab-limit > p"),
-      ).toHaveText(line);
-      await expect(
-        header.getByText("Достигнут", { exact: true }),
-      ).toBeVisible();
+      const warning = page.locator(".stopped-role .role-tab-limit > p");
+      await expect(warning).toBeVisible();
+      await expect(warning).toHaveText(line);
+      if (width === 390) {
+        const details = header.getByRole("button", {
+          name: "Об агенте",
+          exact: true,
+        });
+        await expect(details).toBeVisible();
+        await expect(
+          header.getByText("Достигнут", { exact: true }),
+        ).toBeHidden();
+        await details.click();
+        await expect(
+          header.getByText("Достигнут", { exact: true }),
+        ).toBeVisible();
+        await details.click();
+      } else {
+        await expect(
+          header.getByText("Достигнут", { exact: true }),
+        ).toBeVisible();
+      }
       // «Запустить» stays first and available, described by the fact alone:
       // with usage credits the account may still work (review 2, B1).
       const start = page.locator(".stopped-role").getByRole("button", {
@@ -8115,17 +8139,34 @@ for (const language of ["ru", "en"] as const) {
           });
           if (width > 390)
             await expect(page.locator(".shell > .rail")).toBeVisible();
+          const sandboxMark = page.locator(
+            ".role-tab-header .worktree-sandbox-mark",
+          );
+          const detailsToggle = page.locator(
+            ".role-tab-header .role-details > .more-menu-toggle",
+          );
+          if (width === 390) {
+            await expect(detailsToggle).toBeVisible();
+            await expect(detailsToggle).toHaveAccessibleName(
+              ru ? "Об агенте, Работает" : "About the agent, Running",
+            );
+            await expect(sandboxMark).toBeHidden();
+            await detailsToggle.click();
+          }
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBeLessThanOrEqual(width);
-          await expect(
-            page.locator(".role-tab-header .worktree-sandbox-mark"),
-          ).toBeInViewport();
+          await expect(sandboxMark).toHaveText(mark);
+          await expect(sandboxMark).toBeInViewport();
           await expectColumns(page);
           await shot(page, {
             path: info.outputPath(`ade-324-mark-${language}-${width}.png`),
             animations: "disabled",
           });
+          if (width === 390) {
+            await detailsToggle.click();
+            await expect(sandboxMark).toBeHidden();
+          }
         }
       }
     });
