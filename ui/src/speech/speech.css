@@ -15,9 +15,39 @@
 }
 
 .speech-controls select {
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   font: inherit;
   color: var(--text);
-  background: var(--surface);
+  background: var(--canvas);
+}
+
+.speech-reply-action {
+  position: relative;
+  align-self: stretch;
+  inline-size: var(--touch-target);
+}
+
+.speech-reply-action > button {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-color: transparent;
+}
+
+.speech-reply-controls {
+  margin-block-start: var(--space-2);
+}
+
+.speech-shared-size {
+  margin-block: var(--space-2);
+  font-size: var(--text-sm);
 }
 
 .speech-terms {
@@ -28,4 +58,8 @@
 
 .speech-terms input {
   flex-shrink: 0;
+}
+
+.speech-licence {
+  white-space: nowrap;
 }

@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { CoreClient } from "../ipc/client";
 import type { Speech_state } from "../ipc/wire.generated";
 import { pollRead } from "../usage/refresh";
@@ -46,6 +46,11 @@ export function SpeechSettings(props: { client: CoreClient }) {
   const [accepted, setAccepted] = createSignal<string>();
   const [working, setWorking] = createSignal(false);
   const [failure, setFailure] = createSignal(false);
+  const [deleting, setDeleting] = createSignal<Voice>();
+  const deleteTitle = createUniqueId();
+  const deleteQuestion = createUniqueId();
+  let dialog: HTMLDialogElement | undefined;
+  let cancel: HTMLButtonElement | undefined;
   let action = 0;
   onSettled(() =>
     pollRead(
@@ -96,6 +101,17 @@ export function SpeechSettings(props: { client: CoreClient }) {
         row.status === "failed" ||
         row.status === "cancelled",
     );
+  const sharedVoice = () => {
+    const rows = state()?.rows;
+    const russian = rows?.find((row) => row.language === "ru");
+    const english = rows?.find((row) => row.language === "en");
+    return russian?.voice === english?.voice ? russian : undefined;
+  };
+  function askDelete(voice: Voice) {
+    setDeleting(voice);
+    dialog?.showModal();
+    cancel?.focus({ preventScroll: true });
+  }
 
   return (
     <>
@@ -117,6 +133,7 @@ export function SpeechSettings(props: { client: CoreClient }) {
             <span>
               {text.acceptLicence}{" "}
               <a
+                class="speech-licence"
                 href={row().licence_url}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -140,6 +157,13 @@ export function SpeechSettings(props: { client: CoreClient }) {
       >
         {(current) => (
           <div class="settings-group">
+            <Show when={sharedVoice()?.download_bytes}>
+              {(bytes) => (
+                <p class="muted speech-shared-size">
+                  {text.sharedSize(downloadSize(bytes()))}
+                </p>
+              )}
+            </Show>
             <For each={["ru", "en"] as const}>
               {(language) => {
                 const row = () =>
@@ -154,7 +178,7 @@ export function SpeechSettings(props: { client: CoreClient }) {
                           </strong>
                           <span>{text.model}</span>
                           <span class="muted">
-                            {voice().download_bytes
+                            {!sharedVoice() && voice().download_bytes
                               ? `${downloadSize(voice().download_bytes)} · `
                               : ""}
                             {description(voice())}
@@ -173,10 +197,12 @@ export function SpeechSettings(props: { client: CoreClient }) {
                         </div>
                         <div class="speech-controls">
                           <Listen
-                            client={props.client}
-                            identity={`preview:${language}`}
-                            args={{
-                              preview: { voice: voice().voice, language },
+                            playback={{
+                              client: props.client,
+                              identity: `preview:${language}`,
+                              args: {
+                                preview: { voice: voice().voice, language },
+                              },
                             }}
                           />
                           <Show when={downloading(voice())}>
@@ -194,9 +220,7 @@ export function SpeechSettings(props: { client: CoreClient }) {
                             <button
                               class="button"
                               disabled={working()}
-                              onClick={() =>
-                                void change("speech.delete", voice())
-                              }
+                              onClick={() => askDelete(voice())}
                             >
                               {text.deleteVoice}
                             </button>
@@ -225,6 +249,43 @@ export function SpeechSettings(props: { client: CoreClient }) {
           </div>
         )}
       </Show>
+      <dialog
+        ref={(element) => (dialog = element)}
+        class="core-dialog"
+        aria-labelledby={deleteTitle}
+        aria-describedby={deleteQuestion}
+        onClose={() => setDeleting(undefined)}
+      >
+        <h2 id={deleteTitle}>{text.deleteVoice}</h2>
+        <p id={deleteQuestion}>
+          {deleting()?.voice === sharedVoice()?.voice
+            ? text.deleteSharedQuestion
+            : text.deleteQuestion}
+        </p>
+        <div class="core-form-actions">
+          <button
+            ref={(element) => (cancel = element)}
+            type="button"
+            class="quiet"
+            onClick={() => dialog?.close()}
+          >
+            {strings.terminal.role.cancel}
+          </button>
+          <button
+            type="button"
+            class="danger"
+            disabled={working()}
+            onClick={() => {
+              const target = deleting();
+              if (!target) return;
+              dialog?.close();
+              void change("speech.delete", target);
+            }}
+          >
+            {text.deleteVoice}
+          </button>
+        </div>
+      </dialog>
     </>
   );
 }

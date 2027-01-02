@@ -82,6 +82,14 @@ export function BellIcon() {
   );
 }
 
+export function SpeakerIcon() {
+  return (
+    <Icon>
+      <path d="M3 9v6h4l5 4V5L7 9H3ZM15 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10" />
+    </Icon>
+  );
+}
+
 export function MenuIcon() {
   return (
     <Icon>

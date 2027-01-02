@@ -23,7 +23,7 @@ import type {
 import { appName } from "../i18n/app-name";
 import { Markdown } from "../output/Markdown";
 import { ChevronRight } from "../shell/icons";
-import { Listen } from "../speech/Listen";
+import { Listen, type SpeechPlayback } from "../speech/Listen";
 import { language, strings } from "../strings";
 import { createPhone } from "../team/TaskParts";
 import { createDialogue } from "./reader";
@@ -93,6 +93,18 @@ export function DialoguePane(props: {
   });
   const { feed } = dialogue;
   const rows = createMemo(() => noticeRows(feed.blocks()));
+  const speech = (block: Block): SpeechPlayback | undefined => {
+    const client = props.client();
+    const reply = dialogue.replies().get(block.key);
+    if (!client || !reply || props.visible === false) return;
+    return {
+      client,
+      identity: reply.reply_id,
+      get args() {
+        return { reply, language: language() };
+      },
+    };
+  };
   const codexSetup = () => {
     const current = dialogue.state();
     return current.phase === "unavailable" ? current.codexSetup : undefined;
@@ -347,26 +359,8 @@ export function DialoguePane(props: {
                             block={block}
                             phone={phone()}
                             row={rows().get(block)}
+                            speech={speech(block)}
                           />
-                          <Show
-                            when={props.visible !== false && props.client()}
-                            keyed
-                          >
-                            {(client) => (
-                              <Show when={dialogue.replies().get(block.key)}>
-                                {(reply) => (
-                                  <Listen
-                                    client={client}
-                                    identity={reply().reply_id}
-                                    args={{
-                                      reply: reply(),
-                                      language: language(),
-                                    }}
-                                  />
-                                )}
-                              </Show>
-                            )}
-                          </Show>
                         </li>
                       </Show>
                     )}
@@ -612,55 +606,68 @@ function author(message: MessageBlock) {
   }
 }
 
-function BlockView(props: { block: Block; phone: boolean; row?: NoticeRow }) {
+function BlockView(props: {
+  block: Block;
+  phone: boolean;
+  row?: NoticeRow;
+  speech?: SpeechPlayback;
+}) {
   const block = props.block;
   return (
     <Switch>
       <Match when={block.kind === "message" && block}>
         {(message) => (
-          <article
-            class="dialogue-message"
-            data-role={message().role}
-            aria-label={author(message())}
-          >
-            <header>
-              <strong>{author(message())}</strong>
-              <time>{clock(message().at)}</time>
-            </header>
-            <Show
-              when={message().role === "assistant"}
-              fallback={
+          <Listen
+            playback={props.speech}
+            renderReply={(action) => (
+              <article
+                class="dialogue-message"
+                data-role={message().role}
+                aria-label={author(message())}
+              >
+                <header>
+                  <strong>{author(message())}</strong>
+                  <span class="dialogue-message-meta">
+                    <time>{clock(message().at)}</time>
+                    {action}
+                  </span>
+                </header>
                 <Show
-                  when={message().pastes}
-                  fallback={<p>{message().text}</p>}
+                  when={message().role === "assistant"}
+                  fallback={
+                    <Show
+                      when={message().pastes}
+                      fallback={<p>{message().text}</p>}
+                    >
+                      {(pastes) => (
+                        <For each={pasteParts(message().text, pastes())}>
+                          {(part) =>
+                            part.pasted ? (
+                              <blockquote class="dialogue-paste">
+                                {part.text}
+                              </blockquote>
+                            ) : (
+                              <p>{part.text}</p>
+                            )
+                          }
+                        </For>
+                      )}
+                    </Show>
+                  }
                 >
-                  {(pastes) => (
-                    <For each={pasteParts(message().text, pastes())}>
-                      {(part) =>
-                        part.pasted ? (
-                          <blockquote class="dialogue-paste">
-                            {part.text}
-                          </blockquote>
-                        ) : (
-                          <p>{part.text}</p>
-                        )
-                      }
-                    </For>
-                  )}
+                  <Markdown
+                    body={message().text}
+                    truncated={message().truncated}
+                    phone={props.phone}
+                    heading={6}
+                  />
                 </Show>
-              }
-            >
-              <Markdown
-                body={message().text}
-                truncated={message().truncated}
-                phone={props.phone}
-                heading={6}
-              />
-            </Show>
-            <Show when={message().truncated}>
-              <p class="muted">{text.truncated}</p>
-            </Show>
-          </article>
+                <Show when={message().truncated}>
+                  <p class="muted">{text.truncated}</p>
+                </Show>
+              </article>
+            )}
+          />
         )}
       </Match>
       <Match when={block.kind === "tool" && block}>

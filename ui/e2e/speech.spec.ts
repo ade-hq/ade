@@ -535,15 +535,15 @@ for (const locale of ["en", "ru"] as const) {
       await page.evaluate(() =>
         Reflect.get(window, "speechFixture").complete(),
       );
-      await expect(third.getByRole("status")).toContainText(
-        word("Playback finished", "Воспроизведение завершено"),
-      );
+      await expect(third.locator(".speech-reply-controls")).toHaveCount(0);
+      await expect(third.getByRole("button", { name: stop })).toHaveCount(0);
+      await expect(third.getByRole("button", { name: listen })).toBeVisible();
       await capture("done");
       await first.getByRole("button", { name: listen }).click();
       await first.getByRole("button", { name: stop }).click();
-      await expect(first.getByRole("status")).toContainText(
-        word("Playback stopped", "Воспроизведение остановлено"),
-      );
+      await expect(first.locator(".speech-reply-controls")).toHaveCount(0);
+      await expect(first.getByRole("button", { name: stop })).toHaveCount(0);
+      await expect(first.getByRole("button", { name: listen })).toBeVisible();
       await capture("stopped");
       const beforeFailure = await media(page, "requests");
       await second.getByRole("button", { name: listen }).click();

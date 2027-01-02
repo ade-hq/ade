@@ -94,7 +94,9 @@ test("a paired phone stops a reply and loses playback after revoke", async ({
     animations: "disabled",
   });
   await stop.click();
-  await expect(list.getByRole("status")).toHaveText("Playback stopped.");
+  await expect(list.locator(".speech-reply-controls")).toHaveCount(0);
+  await expect(stop).toHaveCount(0);
+  await expect(listen).toBeVisible();
   const html = page.locator("html");
   const prior = Number(await html.getAttribute("data-speech-played"));
   await html.evaluate((root) => root.setAttribute("data-speech-hold-end", ""));

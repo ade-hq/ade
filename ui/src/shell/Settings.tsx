@@ -67,6 +67,7 @@ import {
   BellIcon,
   LayersIcon,
   ShieldIcon,
+  SpeakerIcon,
   TerminalIcon,
   UsersIcon,
 } from "./icons";
@@ -100,7 +101,7 @@ const icons: Record<SettingsSection, () => JSX.Element> = {
   [pickPolicySetting]: LayersIcon,
   catalogue: LayersIcon,
   notifications: BellIcon,
-  speech: BellIcon,
+  speech: SpeakerIcon,
   access: ShieldIcon,
   cli: TerminalIcon,
   folder: FolderIcon,
