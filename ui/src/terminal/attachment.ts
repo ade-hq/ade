@@ -62,6 +62,7 @@ export class TerminalAttachment {
   private opening?: AbortController;
   private recovered = false;
   private readonly writer = new InputWriter();
+  private readonly cancelPendingInsert = deferred<undefined>();
   private pendingInput?: ReturnType<
     typeof deferred<InputTarget | undefined>
   > & {
@@ -455,6 +456,7 @@ export class TerminalAttachment {
   dispose() {
     this.resume = undefined;
     this.display = nowhere;
+    this.cancelPendingInsert.resolve(undefined);
     this.cancelUnattached();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bound = new Promise<void>((done) => {
@@ -468,6 +470,7 @@ export class TerminalAttachment {
 
   /** Complete input already accepted for this view before reusing its display. */
   async finish() {
+    this.cancelPendingInsert.resolve(undefined);
     this.cancelUnattached();
     await this.writer.drained();
     await this.detach();
@@ -524,9 +527,14 @@ export class TerminalAttachment {
     const target = this.writable();
     const revision = this.revision;
     return this.writer.afterInput(async () => {
-      // A repair may still be applying its snapshot. Wait for this attachment
-      // only, in the same queue as typed input.
-      const ready = pending && (await pending.promise);
+      // A retiring view must release an unsent insert without canceling
+      // accepted keys that still need the same snapshot.
+      const ready =
+        pending &&
+        (await Promise.race([
+          this.cancelPendingInsert.promise,
+          pending.promise,
+        ]));
       const active = this.writable();
       if (
         !current() ||
