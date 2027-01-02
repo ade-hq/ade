@@ -32,6 +32,7 @@ jobs:
           cargo clippy --locked -p ade-core --features test-loopback --test ade_1266_launch_proofs -- -D warnings
 
   proof:
+    if: github.repository == 'ade-hq/ade'
     needs: compile
     name: ${{matrix.client}} terminal
     runs-on: ubuntu-24.04

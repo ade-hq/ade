@@ -1,6 +1,6 @@
 //! Linux terminal only. The real core owns the PTY, accounts, generations and hook admission.
 //! The fixture launcher adds the candidate option immediately before the pinned client starts.
-#![cfg(all(feature = "test-loopback", target_os = "linux"))]
+#![cfg(feature = "test-loopback")]
 
 use std::{
     fs,
