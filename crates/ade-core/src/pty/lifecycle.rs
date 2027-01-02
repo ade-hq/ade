@@ -18,6 +18,8 @@ pub(crate) mod roles;
 mod worktree_sandbox;
 pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
+#[cfg(test)]
+pub(crate) use queued_dispatch::fail_dispatch_launch;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(super) use roles::First;
 pub(crate) use roles::codex_task_start::{

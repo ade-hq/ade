@@ -127,6 +127,36 @@ pub(crate) async fn watch(service: Weak<Service>) {
     }
 }
 
+#[cfg(test)]
+type LaunchFaults = std::sync::Mutex<
+    HashMap<String, (bool, std::sync::mpsc::Sender<Arc<crate::pty::tests_hook::Gate>>)>,
+>;
+
+#[cfg(test)]
+static LAUNCH_FAULTS: std::sync::LazyLock<LaunchFaults> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+pub(crate) fn fail_dispatch_launch(
+    op: Uuid,
+    after_admission: bool,
+) -> std::sync::mpsc::Receiver<Arc<crate::pty::tests_hook::Gate>> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let previous = LAUNCH_FAULTS
+        .lock()
+        .expect("launch faults poisoned")
+        .insert(op.to_string(), (after_admission, send));
+    assert!(previous.is_none());
+    receive
+}
+
+#[cfg(test)]
+fn launch_fault() -> super::Failure {
+    store_failure(crate::store::StoreError::Io(std::io::Error::from(
+        std::io::ErrorKind::PermissionDenied,
+    )))
+}
+
 impl Manager {
     #[cfg(test)]
     pub(crate) fn park_before_dispatch_pass(
@@ -1001,6 +1031,22 @@ impl Manager {
         }
         #[cfg(test)]
         self.pass_gate(&source.id);
+        #[cfg(test)]
+        let fault = {
+            let fault = LAUNCH_FAULTS
+                .lock()
+                .expect("launch faults poisoned")
+                .remove(&entry.view.op_id);
+            fault.map(|(after, send)| {
+                let gate = self.park_after_dispatch_pass(&entry.view.op_id);
+                let _ = send.send(gate);
+                after
+            })
+        };
+        #[cfg(test)]
+        if fault == Some(false) {
+            return Err(launch_fault());
+        }
         self.launch_role(
             service,
             shared,
@@ -1009,6 +1055,10 @@ impl Manager {
             (launch, turn),
             false,
         )?;
+        #[cfg(test)]
+        if fault == Some(true) {
+            return Err(launch_fault());
+        }
         Ok(())
     }
 

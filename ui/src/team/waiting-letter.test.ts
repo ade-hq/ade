@@ -200,3 +200,23 @@ test("a letter at the start bound or the project's threshold says so in English"
     strings.waiting.letter.unaskable("Work"),
   );
 });
+
+test("a queued internal failure says adehq will try again in both languages", () => {
+  const dispatch = {
+    state: "queued" as const,
+    reason: "approval_pending" as const,
+    error: { ...refusal({ internal_failures: 1 }), code: "internal" as const },
+  };
+  inLanguage("ru");
+  expect(waitingLetter(dispatch)).toBe(
+    "Агента не удалось запустить из-за внутренней ошибки adehq. Попробуем ещё раз.",
+  );
+  inLanguage("en");
+  expect(waitingLetter(dispatch)).toBe(
+    "An internal error in adehq kept the agent from starting. We will try again.",
+  );
+  expect(waitingLetter({ ...dispatch, state: "refused" })).toBeUndefined();
+  expect(
+    waitingLetter({ ...dispatch, reason: "stopped_by_person" }),
+  ).toBeUndefined();
+});
