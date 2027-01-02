@@ -24,7 +24,10 @@ use crate::{
     lan::records,
     store::{Store, TerminalRecord},
     supervisor::{Service, now, timestamp},
-    tasks::ended::AfterStop,
+    tasks::{
+        ended::AfterStop,
+        mail::{self, UnreadRecipient},
+    },
     wire::{
         agents::{AccountClient, AdapterReportSource, AdapterState, ReportArgs},
         control::ControlSet,
@@ -72,6 +75,16 @@ impl Drop for InstalledHook {
     }
 }
 
+/// The id and the reason of a wait, and why the agent did not go on.
+type Shown = (
+    String,
+    WaitReason,
+    (
+        Option<RestartObstacle>,
+        Option<crate::wire::accounts::PaidElsewhere>,
+    ),
+);
+
 struct Activity {
     episode: Episode,
     head: u64,
@@ -85,7 +98,7 @@ struct Activity {
     /// The waits already told: one can go and come back, as a limit does while its tab is read.
     told: BTreeSet<String>,
     /// The wait the tab was last published with.
-    shown: Option<(String, WaitReason, Option<RestartObstacle>)>,
+    shown: Option<Shown>,
     next_look: Instant,
     /// OpenCode sends no reports: its last turn's start and end, as the state shows them.
     seen_turn: (Option<i64>, Option<i64>),
@@ -133,16 +146,15 @@ impl Agent {
         spec: &mut LaunchSpec,
         head: u64,
         (role_tab, dialogue): (bool, bool),
+        legacy_title: Option<String>,
     ) -> Option<Self> {
         let client = AccountClient::from_program(Path::new(&spec.program)).filter(|client| {
             role_tab || matches!(client, AccountClient::ClaudeCode | AccountClient::Codex)
         })?;
         let project_id = row.project_id.clone()?;
-        let name = row
-            .title_user
-            .as_deref()
-            .unwrap_or(client_name(client))
-            .into();
+        let name = legacy_title
+            .or_else(|| row.title_user.clone())
+            .unwrap_or_else(|| client_name(client).to_owned());
         let terminal = row.id.clone();
         let hook = (!role_tab)
             .then(|| install_hook(service, spec, client))
@@ -232,6 +244,8 @@ impl Agent {
             reason: asked.reason(),
             since: timestamp(at),
             obstacle: None,
+            paid_elsewhere: None,
+            by_room: false,
         };
         self.tell(service, &wait);
     }
@@ -241,14 +255,21 @@ impl Agent {
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.told.insert(wait.id.clone())
         };
-        if new {
-            service.notifications.wait_began(
-                service,
-                wait,
-                (&self.project_name, &self.name),
-                &self.terminal,
-            );
+        if !new {
+            return;
         }
+        let who = (self.project_name.as_str(), self.name.as_str());
+        if wait.reason == WaitReason::PayerChanged {
+            if wait.paid_elsewhere.is_none() {
+                // A silent client is told of once for its account (`Manager::tells_of_silence`).
+                return;
+            }
+            let tab = (self.terminal.as_str(), self.project_id.as_str());
+            return service.notifications.payer_changed(service, who, tab);
+        }
+        service
+            .notifications
+            .wait_began(service, wait, who, &self.terminal);
     }
 
     fn adapter(&self, store: &Store) -> Option<Generation> {
@@ -270,7 +291,7 @@ impl Agent {
             return;
         };
         let asked = service.pty.asked(&self.terminal, self.generation);
-        let (adapter, wait, wait_looked, silent) = {
+        let (adapter, wait, wait_looked, shown, silent) = {
             let mut store = shared.lock().expect("store poisoned");
             let Some(adapter) = self.adapter(&store) else {
                 return;
@@ -284,30 +305,67 @@ impl Agent {
                 prompted: adapter.prompt_passed(),
                 asked,
             };
-            let Ok(wait) = waits::read(&store, &tab, now()) else {
+            let at = now();
+            let Ok(reading) = waits::read_with_mail(&store, &tab, at, Some(&adapter)) else {
                 return;
             };
             let looked =
                 service
                     .pty
-                    .look_for_wait(service, &mut store, &self.terminal, &adapter, now());
-            // Its notice has a time of its own.
-            let silent = wait.as_ref().is_some_and(|wait| {
-                wait.reason == WaitReason::Unread
-                    && !service.pty.tells_unread(
-                        &mut store,
-                        &self.terminal,
-                        self.generation,
-                        wait,
-                        now(),
-                    )
-            });
-            (adapter, wait, looked, silent)
+                    .look_for_wait(service, &mut store, &self.terminal, &adapter, at);
+            let (shown, silent) =
+                if let Some(reading) = &reading
+                    && reading.wait.reason == WaitReason::Unread
+                {
+                    // Only a person ends it where the payer keeps the letters from the agent.
+                    let recipient = match &reading.wait.paid_elsewhere {
+                        Some(_) => Ok(UnreadRecipient::Owner),
+                        None => mail::unread_recipient(&store, &adapter, &reading.queued, at),
+                    };
+                    if let Ok(recipient) = recipient {
+                        let shown = matches!(recipient, UnreadRecipient::Owner);
+                        // Its notice has a time of its own.
+                        let tells = service.pty.tells_unread(
+                            service,
+                            &mut store,
+                            (&self.terminal, &adapter),
+                            reading,
+                            recipient,
+                            at,
+                        );
+                        (shown, !tells)
+                    } else {
+                        (false, true)
+                    }
+                } else if let Some(reading) = &reading
+                    && reading.wait.id.starts_with(waits::UNDATED_LIMIT_WAIT)
+                {
+                    // The account handoff covers other undated waits. Claim the ordinary notice
+                    // under the same store lock so the handoff never counts this stop twice.
+                    let tells = reading.immediate_undated_notice.as_ref().is_some_and(
+                        |(account, limit)| {
+                            store
+                                .claim_immediate_undated_notice(account, &self.terminal, limit, at)
+                                .unwrap_or(false)
+                        },
+                    );
+                    (true, !tells)
+                } else {
+                    (reading.is_some(), false)
+                };
+            (
+                adapter,
+                reading.map(|reading| reading.wait),
+                looked,
+                shown,
+                silent,
+            )
         };
         let changed = {
-            let id = wait
-                .as_ref()
-                .map(|wait| (wait.id.clone(), wait.reason, wait.obstacle));
+            let id = wait.as_ref().filter(|_| shown).map(|wait| {
+                let why = (wait.obstacle, wait.paid_elsewhere.clone());
+                (wait.id.clone(), wait.reason, why)
+            });
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.shown != id && {
                 activity.shown = id;

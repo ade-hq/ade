@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
+mod claude_introduction;
 mod claude_models;
 mod claude_question;
 mod failed_answers;
@@ -1362,7 +1363,7 @@ fn removal_rejects_a_live_binding_and_clears_project_and_role_preferences() {
     assert_eq!(event["name"], "account.project.updated");
     assert_eq!(
         event["data"]["settings"],
-        json!({"project_id":project,"auto_move":false,"allowed":[]})
+        json!({"project_id":project,"auto_move":true,"allowed":[]})
     );
     let count: (i64, i64) = db
         .query_row(
@@ -1609,6 +1610,12 @@ fn admitted_claude_statuslines_publish_account_verdicts() {
     ];
     let mut duration = 20;
     let actual = cases.each_ref().map(|(case, windows, _)| {
+        if *case == "missing percent" {
+            // Each parser shape is independent of the preceding full window.
+            fx.db()
+                .execute("DELETE FROM account_readings WHERE account_id = ?1", [id])
+                .unwrap();
+        }
         session.payload["cost"]["total_api_duration_ms"] = json!(duration);
         duration += 1;
         session.payload["rate_limits"] = windows.clone();
@@ -2155,6 +2162,7 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
     let platform = &fx.core.client;
     let row = AccountRecord {
         account,
+        charges: Default::default(),
         limit_failure: None,
         canonical: platform.paths.canonicalize(&home).unwrap(),
         file_id: platform.paths.file_id(&home).unwrap(),
@@ -2262,6 +2270,8 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                 .unwrap();
             } else if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["mcp", "serve"] {
+                crate::claude_answers::answer(&ctx);
             } else {
                 assert_eq!(
                     args,
@@ -3060,7 +3070,7 @@ fn project_settings_keep_order_share_and_caps_across_core_restart() {
     let empty = json!({"project_id":project,"auto_move":false,"allowed":[]});
     assert_eq!(
         ok(fx.read("account.project.get", get.clone()))["settings"],
-        empty
+        json!({"project_id":project,"auto_move":true,"allowed":[]})
     );
     let settings = json!({
         "project_id":project,
@@ -4372,6 +4382,114 @@ fn remove_link(link: &Path) -> std::io::Result<()> {
     } else {
         fs::remove_file(link)
     }
+}
+
+#[test]
+fn old_account_editors_change_only_the_project_action_at_the_effective_percentage() {
+    let mut fx = Fixture::new();
+    let account = fx.register("codex", &fx.dir(".codex"));
+    let (project, _) = project_and_role(&fx.db());
+    let project_arg = json!({"project_id": project});
+
+    let connect = |fx: &Fixture, features: Value| {
+        let mut greeting = hello();
+        greeting["features"] = features;
+        let mut control = fx.core.connect();
+        fx.core.write(&mut *control, &greeting);
+        let welcome = fx.core.read(&mut *control);
+        assert_eq!(welcome["t"], "welcome", "{welcome}");
+        control
+    };
+    let mut modern = connect(
+        &fx,
+        json!(["accounts", "account_plan", "account_limit_policy"]),
+    );
+    let default = ok(fx
+        .core
+        .request(&mut *modern, 11, "account.limit_policy.get", json!({})));
+    let common = json!({"used_percent": 87, "action": "move"});
+    ok(fx.core.request(
+        &mut *modern,
+        12,
+        "account.limit_policy.set",
+        json!({
+            "expected_revision": default["revision"], "policy": common
+        }),
+    ));
+
+    let initial = ok(fx.read("account.project.get", project_arg.clone()))["settings"].clone();
+    ok(fx.read("account.project.set", initial.clone()));
+    let inherited = ok(fx.core.request(
+        &mut *modern,
+        13,
+        "account.limit_policy.get",
+        project_arg.clone(),
+    ));
+    assert_eq!(inherited["effective"], common);
+    assert!(inherited["override"].is_null(), "{inherited}");
+
+    let mut settings = initial;
+    settings["auto_move"] = json!(false);
+    settings["allowed"] = json!([{
+        "account_id": account["id"], "client": "codex", "spend_cap": null
+    }]);
+    let refused = fx
+        .core
+        .request(&mut *modern, 14, "account.project.set", settings.clone());
+    assert_eq!(refused["error"]["details"]["pointer"], "/args/auto_move");
+    assert_eq!(
+        ok(fx.read("account.project.set", settings.clone()))["settings"],
+        settings
+    );
+    let waiting = ok(fx.core.request(
+        &mut *modern,
+        15,
+        "account.limit_policy.get",
+        project_arg.clone(),
+    ));
+    assert_eq!(
+        waiting["effective"],
+        json!({"used_percent": 87, "action": "wait_for_reset"})
+    );
+    assert_eq!(waiting["override"], waiting["effective"]);
+
+    let mut legacy_plan = connect(&fx, json!(["accounts", "account_plan"]));
+    let current = ok(fx.core.request(
+        &mut *legacy_plan,
+        16,
+        "account.plan.get",
+        project_arg.clone(),
+    ));
+    let mut plan = current["plan"].clone();
+    plan["auto_move"] = json!(true);
+    let change = json!({"project_id": project, "revision": current["revision"], "plan": plan});
+    let refused = fx
+        .core
+        .request(&mut *modern, 17, "account.plan.set", change.clone());
+    assert_eq!(
+        refused["error"]["details"]["pointer"],
+        "/args/plan/auto_move"
+    );
+    let saved = ok(fx
+        .core
+        .request(&mut *legacy_plan, 18, "account.plan.set", change.clone()));
+    assert_eq!(saved["plan"]["auto_move"], true, "{saved}");
+    let mut stale = change;
+    stale["plan"]["auto_move"] = json!(false);
+    let refused = fx
+        .core
+        .request(&mut *legacy_plan, 19, "account.plan.set", stale);
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "account_plan_changed",
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["details"]["revision"], saved["revision"]);
+    let moving = ok(fx
+        .core
+        .request(&mut *modern, 20, "account.limit_policy.get", project_arg));
+    assert_eq!(moving["effective"], common);
+    assert_eq!(moving["override"], common);
 }
 
 #[test]

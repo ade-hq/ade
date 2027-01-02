@@ -15,13 +15,15 @@ pub use super::qwen::Effect as QwenEffect;
 
 pub use launch::{LaunchAccount, LaunchPlan, LaunchRequest, MIN_VERSION};
 pub mod compaction;
-pub(crate) use carried_limit::CarriedLimit;
+pub(crate) mod memory;
+pub(crate) use carried_limit::{CarriedLimit, LeftLimit};
 #[cfg(test)]
 pub(in crate::agents) use launch::layers_in;
 pub(crate) use launch::{
-    Layer, forbids_bypass, forbids_full_access, launch_home, random_uuid, settings_layers,
-    version_at_least,
+    LOCAL_SETTINGS, Layer, forbids_bypass, forbids_full_access, launch_home, local_settings_root,
+    random_uuid, settings_layers, version_at_least,
 };
+pub use memory::PROJECT_FOLDERS;
 pub use usage::{Transcript, UsageRecord};
 
 use std::{
@@ -37,8 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use self::limit_stop::LimitStop;
 pub(crate) use self::limit_stop::{LimitRefusal, used_up_until};
+use self::limit_stop::{LimitStop, TurnAfterLimit, VendorQuotaTurn};
 use super::{
     continuation::Cut,
     managed::Permission,
@@ -224,10 +226,28 @@ fn default_move_confirm_ms() -> u64 {
     MOVE_CONFIRM_MS
 }
 
+/// A verified native prompt observed under the input fence before a vendor gate stop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VendorPromptAtStop {
+    pub(crate) session_id: String,
+    pub(crate) resets_at: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
+    /// The most recent vendor-limit stop, from the client or the core, even after this generation ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_gate_stopped_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_prompt_at_stop: Option<VendorPromptAtStop>,
+    /// The full sample a person confirmed for this launch. Another session's status line cannot revoke it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) vendor_quota_confirmed_at: Option<i64>,
+    /// Only the latest own turn and any status line that arrived before its Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vendor_quota_turn: Option<VendorQuotaTurn>,
     /// A managed limit stop's one pending failback under the departure plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failback_plan: Option<crate::store::account_plan::AccountPlanRevision>,
@@ -238,6 +258,10 @@ pub struct Generation {
     /// A person stopped this generation while it ran or was on its way to another account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stopped_by_person: bool,
+    /// The core brought this session back with its window, and no person has put it to work since
+    /// (accounts.md 5.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) brought_back: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +275,12 @@ pub struct Generation {
     pub confirmation: Option<Confirmation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear_transcript_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ownership_copied_from: Option<String>,
+    // None until the copied session reports its own later prompt. A Stop
+    // confirms rest, without acknowledging the message that triggered the copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_turn_finished: Option<bool>,
     /// Qwen Code: the prompt whose `StopFailure` was a `billing_error` and whose HTTP status
     /// the session file has not yet confirmed (adapters.md 6.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,7 +291,7 @@ pub struct Generation {
     pub(crate) success_prompt: Option<String>,
     /// Account effects of the last report, taken by the core in the same call chain.
     #[serde(skip)]
-    pub(crate) effects: Vec<QwenEffect>,
+    pub(crate) effects: Vec<(QwenEffect, i64)>,
     pub(crate) home: PathBuf,
     /// The launch's saved registration, resolved by ID when the generation is loaded.
     #[serde(skip)]
@@ -282,6 +312,12 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     leased_sessions: BTreeSet<String>,
     prompt_passed: bool,
+    /// Mail queued when this generation's launch prompt asked the role to read its inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) launch_mail: Vec<String>,
+    /// Set with the end of a generation stopped to resume it with queued mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mail_resume_refusal: Option<crate::wire::terminals::MailResumeRefusal>,
     /// A new session that began with a message ended before the client's first report, and nobody
     /// had typed. The tab shows it as a note. It is kept beside the notes, because an older core
     /// cannot read a stored note that it does not know, and then lists no terminal at all.
@@ -316,6 +352,8 @@ pub struct Generation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) failed_turn: Option<FailedTurn>,
     last_status: Option<(Option<String>, Option<u64>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_model: Option<String>,
     /// Antigravity CLI: when the quota bucket that is used up resets, from the last status line
     /// (adapters.md 6.5), in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -338,15 +376,35 @@ pub struct Generation {
     /// `StopFailure` of the same turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit_refusal: Option<LimitRefusal>,
+    /// Claude Code: the turn that has begun since the limit in the binding, while nothing shows yet
+    /// that the model has answered it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_after_limit: Option<TurnAfterLimit>,
+    /// Claude Code: the latest reset that this session has told and gone on before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    over_before: Option<i64>,
     /// What the core cut when it ended this generation for another account.
     #[serde(default, skip_serializing_if = "Cut::nothing")]
     pub(crate) cut: Cut,
-    /// Claude Code: the limit that this launch still stands at, from the generation before it.
+    /// The limit that this launch still stands at, from the generation before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) carried_limit: Option<CarriedLimit>,
+    /// The last stop of this generation that it has left (`left_limit`). Absent in a state that an
+    /// older core stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_limit: Option<LeftLimit>,
+    /// A room answer or a person's start without a reader released the prior undated stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) released_undated_resume: bool,
+    /// A manual resume started the process while its previously undated stop still held mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pressed_with_held_dispatch: bool,
     /// The state the generation ended in; `None` when an older core ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_in: Option<AdapterState>,
+    /// When adehq saw the limit that the generation ended at: its `state_since` until the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_at_limit_since: Option<i64>,
     /// What a recovery's launch chose about the line that tells the agent to go on
     /// (recovery.md, going on with the work); `None` for every other launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,9 +447,14 @@ impl Generation {
         Self {
             binding,
             generation,
+            vendor_gate_stopped_at: None,
+            vendor_prompt_at_stop: None,
+            vendor_quota_confirmed_at: None,
+            vendor_quota_turn: None,
             failback_plan: None,
             removed_from_plan: false,
             stopped_by_person: false,
+            brought_back: false,
             confirmation: None,
             compaction_hooks: false,
             compaction_observed_at: None,
@@ -399,6 +462,8 @@ impl Generation {
             compaction_half: None,
             context_used_percent: None,
             clear_transcript_path: None,
+            ownership_copied_from: None,
+            copy_turn_finished: None,
             quota_prompt: None,
             success_prompt: None,
             effects: Vec::new(),
@@ -412,6 +477,8 @@ impl Generation {
             usage_incomplete: false,
             leased_sessions: BTreeSet::new(),
             prompt_passed: false,
+            launch_mail: Vec::new(),
+            mail_resume_refusal: None,
             ended_unreported: false,
             reports_enabled: false,
             clear_pending: false,
@@ -425,14 +492,21 @@ impl Generation {
             overloads: Vec::new(),
             failed_turn: None,
             last_status: None,
+            observed_model: None,
             quota_reset: None,
             limit_input: None,
             quota_mark: None,
             limit_stop: None,
             limit_refusal: None,
+            turn_after_limit: None,
+            over_before: None,
             cut: Cut::default(),
             carried_limit: None,
+            left_limit: None,
+            released_undated_resume: false,
+            pressed_with_held_dispatch: false,
             ended_in: None,
+            ended_at_limit_since: None,
             continuation: None,
             session_model: None,
             model_before: None,
@@ -521,6 +595,11 @@ impl Generation {
             .map(|end| end.at)
     }
 
+    /// When the last turn that ended by itself did; a later one that was cut does not hide it.
+    pub(crate) fn ended_well_at(&self) -> Option<i64> {
+        self.turn.done_at
+    }
+
     /// Whether the client reported a message or a turn of this generation. Codex reports its
     /// start only with the first message.
     pub(crate) fn began_turn(&self) -> bool {
@@ -533,8 +612,49 @@ impl Generation {
     }
 
     pub fn confirmed_idle(&self, last_write: Option<i64>) -> bool {
-        self.binding.idle_confirmed_at.is_some()
+        (!self.ownership_delivery_unconfirmed() || self.copy_turn_finished == Some(true))
+            && self.binding.idle_confirmed_at.is_some()
             && last_write.is_none_or(|at| self.last_input == Some(at))
+    }
+
+    pub(crate) fn observe_copy_turn(&mut self, report: &ReportArgs) {
+        if !self.ownership_delivery_unconfirmed()
+            || self.ownership_copied_from.is_none()
+            || report.source != AdapterReportSource::ClaudeHook
+            || self.binding.session.verification != AdapterVerification::Verified
+            || report.payload["session_id"].as_str() != self.binding.session.id.as_deref()
+        {
+            return;
+        }
+        match report.event.as_deref() {
+            Some("UserPromptSubmit") if !super::client_began(report) => {
+                self.copy_turn_finished = Some(false)
+            }
+            Some("Stop" | "StopFailure") if self.copy_turn_finished == Some(false) => {
+                self.copy_turn_finished = Some(true)
+            }
+            Some("Interrupt") => self.copy_turn_finished = None,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn ownership_copy_delivery(&self, previous: &str) -> Option<bool> {
+        (self.ownership_copied_from.as_deref() == Some(previous))
+            .then(|| !self.ownership_delivery_unconfirmed())
+    }
+
+    pub(crate) fn ownership_delivery_unconfirmed(&self) -> bool {
+        self.binding
+            .notes
+            .contains(&AdapterNote::OwnershipDeliveryUnconfirmed)
+    }
+
+    pub(crate) fn mark_ownership_delivery_unconfirmed(&mut self) {
+        if !self.ownership_delivery_unconfirmed() {
+            self.binding
+                .notes
+                .push(AdapterNote::OwnershipDeliveryUnconfirmed);
+        }
     }
 
     /// Qwen Code: notes the tab's last input at the `StopFailure` that may make the limit. The
@@ -566,11 +686,29 @@ impl Generation {
 
     /// True when the report can also feed this generation's notification episode.
     pub fn report(&mut self, report: &ReportArgs, at: i64) -> bool {
+        self.report_with_qwen_success(report, at, None)
+    }
+
+    pub(crate) fn report_with_qwen_success(
+        &mut self,
+        report: &ReportArgs,
+        at: i64,
+        qwen_success: Option<i64>,
+    ) -> bool {
+        self.profile.current() && self.report_after_profile_check(report, at, qwen_success)
+    }
+
+    /// Applies a report after the caller verified the same profile outside the store lock.
+    pub(crate) fn report_after_profile_check(
+        &mut self,
+        report: &ReportArgs,
+        at: i64,
+        qwen_success: Option<i64>,
+    ) -> bool {
         if !self.reports_enabled
             || report.generation != self.generation
             || report.source.client() != self.binding.client
             || self.binding.state == AdapterState::Ended
-            || !self.profile.current()
         {
             return false;
         }
@@ -596,6 +734,9 @@ impl Generation {
                 self.limit_refusal = None;
             }
         }
+        if hook && self.binding.client == AccountClient::ClaudeCode {
+            self.answered_after_limit(report, at);
+        }
         // Before the truncated reports are dropped: a long last message cuts
         // a `Stop` down to its name, and the turn is over all the same.
         if hook && event == Some("Stop") {
@@ -603,8 +744,13 @@ impl Generation {
             if report.truncated
                 && self.binding.session.verification == AdapterVerification::Verified
             {
-                self.turn
-                    .ended(at, TurnOutcome::Done, None, Named::default());
+                self.turn.ended_by_client(
+                    at,
+                    TurnOutcome::Done,
+                    None,
+                    Named::default(),
+                    self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+                );
             }
         }
         if self.binding.client == AccountClient::Antigravity {
@@ -673,7 +819,7 @@ impl Generation {
                             self.bind(id, AdapterBoundBy::Transition, at);
                             self.clear_transcript_path = transcript_path(report);
                             self.last_status = None;
-                            self.binding.limit = None;
+                            self.clears_limit();
                             self.binding.last_error = None;
                             self.turn.began();
                             self.state(AdapterState::WaitingInput, at);
@@ -708,7 +854,7 @@ impl Generation {
             }
         }
         if hook && self.binding.client == AccountClient::QwenCode {
-            self.qwen_hook(event, report, at);
+            self.qwen_hook(event, report, at, qwen_success);
         } else if hook {
             self.hook(event, kind, report, at);
         } else {
@@ -773,7 +919,7 @@ impl Generation {
             Some("Notification") => match kind {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => WaitingApproval,
                 Some("quota_auto_resume_fired") => {
-                    self.binding.limit = None;
+                    self.clears_limit();
                     self.notice_limit = None;
                     Running
                 }
@@ -811,6 +957,14 @@ impl Generation {
                 .and_then(|window| window["used_percentage"].as_f64())
                 .filter(|percent| (0.0..=100.0).contains(percent))
                 .map(|percent| percent.round() as u8);
+            if self.binding.session.verification == AdapterVerification::Verified
+                && let Some(model) = body
+                    .get("model")
+                    .and_then(|value| value["id"].as_str())
+                    .and_then(crate::accounts::model_id)
+            {
+                self.observed_model = Some(model);
+            }
         }
         let fields = (
             body.get("prompt_id")
@@ -858,21 +1012,37 @@ impl Generation {
 
     /// The reset of the usage limit that this generation stands at, while it lies ahead. A limit
     /// told without one, and the limit of one model, name none.
-    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
+    pub(crate) fn stands_until(&self, at: i64) -> Option<i64> {
         let limit = self.binding.limit.as_ref();
         let limit = limit.filter(|limit| limit.kind == AdapterLimitKind::UsageLimit)?;
         let reset = crate::wire::accounts::parse_limit_timestamp(limit.resets_at.as_deref()?)?;
         Some(reset).filter(|reset| *reset > at)
     }
 
+    /// The latest reset that this generation has told of its account's limits, while it lies ahead.
+    /// It does not say that the agent stands at a limit until then: the agent can have gone on, or
+    /// have met another limit since that ended sooner. The account's reading can rest on what the
+    /// session told, and the gates must not stop an agent by its own word.
+    pub(crate) fn limit_reset(&self, at: i64) -> Option<i64> {
+        let over = self.over_before.filter(|reset| *reset > at);
+        self.stands_until(at).max(over)
+    }
+
     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
         let resets_at = Some(timestamp(resets_at));
+        let stop_at =
+            self.limit_stop.as_ref().map(|stop| stop.at).or_else(|| {
+                crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since)
+            });
         // Only now is it known whether a turn of the client's own failed at another limit.
         if let Some((_, reset)) = self.notice_limit.take()
             && reset != resets_at
         {
             self.binding.state_since = timestamp(at);
         }
+        // The binding's limit is cleared on finish, but questions already underway still
+        // need the time of this stop.
+        self.vendor_gate_stopped_at = stop_at.max(self.vendor_gate_stopped_at);
         self.binding.limit = Some(AdapterLimit {
             kind: AdapterLimitKind::UsageLimit,
             resets_at,
@@ -881,19 +1051,27 @@ impl Generation {
     }
 
     pub fn end(&mut self, at: i64) {
-        self.finish(at, true);
+        self.finish(at, true, false);
+    }
+
+    /// A silent mail stop closed the writer before the person sent input.
+    pub(crate) fn end_silent_codex_mail(&mut self, at: i64) {
+        self.finish(at, true, true);
     }
 
     /// The end of a launch whose process never started: its message reached nobody.
     pub(crate) fn end_unstarted(&mut self, at: i64) {
-        self.finish(at, false);
+        self.finish(at, false, false);
     }
 
-    fn finish(&mut self, at: i64, started: bool) {
+    fn finish(&mut self, at: i64, started: bool, silent_codex_mail: bool) {
         if self.binding.state == AdapterState::Ended {
             return;
         }
         self.ended_in = Some(self.binding.state);
+        self.ended_at_limit_since = (self.binding.state == AdapterState::AtLimit)
+            .then(|| crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since))
+            .flatten();
         // A Codex resume that ended before the expected id was reported (homes.md 3.3).
         let codex_resume = self.binding.client == AccountClient::Codex
             && self.binding.session_mode == AdapterSessionMode::Resume
@@ -905,7 +1083,12 @@ impl Generation {
             ))
             && self.confirmation.is_none()
         {
-            let input_seen = self.last_input.is_some();
+            let untouched = silent_codex_mail
+                && codex_resume
+                && !self.prompt_passed()
+                && !self.began_turn()
+                && self.turn.end.is_none();
+            let input_seen = self.last_input.is_some() && !untouched;
             self.confirmation = Some(Confirmation::Ended {
                 generation: self.generation,
                 input_seen,
@@ -938,10 +1121,13 @@ impl Generation {
     }
 
     pub(super) fn bind(&mut self, id: &str, by: AdapterBoundBy, at: i64) {
+        self.ownership_copied_from = None;
+        self.copy_turn_finished = None;
         self.compaction_observed_at = None;
         self.compaction_reread = None;
         self.compaction_half = None;
         self.context_used_percent = None;
+        self.observed_model = None;
         self.leased_sessions.insert(id.into());
         self.binding.session = AdapterSession {
             id: Some(id.into()),
@@ -960,11 +1146,44 @@ impl Generation {
         });
     }
 
+    pub(crate) fn adopt_ownership_copy(
+        &mut self,
+        previous: &str,
+        report: &ReportArgs,
+        path: PathBuf,
+        at: i64,
+    ) -> bool {
+        if !self.reports_enabled
+            || report.truncated
+            || report.generation != self.generation
+            || self.binding.client != AccountClient::ClaudeCode
+            || self.binding.state == AdapterState::Ended
+            || self.binding.session_mode != AdapterSessionMode::Resume
+            || self.binding.session.verification != AdapterVerification::Verified
+            || self.binding.session.id.as_deref() != Some(previous)
+            || !self.profile.current()
+        {
+            return false;
+        }
+        let Some(id) = report.payload.get("session_id").and_then(Value::as_str) else {
+            return false;
+        };
+        self.bind(id, AdapterBoundBy::Transition, at);
+        self.clear_transcript_path = Some(path);
+        self.ownership_copied_from = Some(previous.into());
+        self.last_status = None;
+        self.binding.limit = None;
+        self.binding.last_error = None;
+        self.state(AdapterState::Running, at);
+        true
+    }
+
     pub(super) fn unverify(&mut self, at: i64) {
+        self.observed_model = None;
         self.binding.session.verification = AdapterVerification::Unverified;
         self.binding.session.resumable = false;
         self.binding.idle_confirmed_at = None;
-        self.binding.limit = None;
+        self.clears_limit();
         self.turn = Turn::default();
         self.binding.notes.retain(|note| {
             !matches!(
@@ -1006,6 +1225,12 @@ impl Generation {
     pub(super) fn state(&mut self, state: AdapterState, at: i64) {
         if matches!(state, AdapterState::Running | AdapterState::WaitingApproval) {
             self.turn.began();
+        }
+        match state {
+            AdapterState::AtLimit => self.left_limit = None,
+            // `ended_in` keeps a stop at which the generation ends.
+            AdapterState::Ended => {}
+            _ => self.leaves_limit(),
         }
         if self.binding.state != state {
             self.binding.state = state;

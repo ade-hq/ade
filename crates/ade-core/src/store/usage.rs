@@ -403,7 +403,7 @@ impl Store {
     pub(crate) fn usage_role_names(&self) -> Result<Vec<RoleName>, StoreError> {
         read_many(
             &self.connection,
-            "SELECT id, key, title, project_id, removed_at FROM roles",
+            "SELECT id, key, COALESCE(legacy_title, title) AS title, project_id, removed_at FROM roles",
             [],
             |row| {
                 Ok(RoleName {

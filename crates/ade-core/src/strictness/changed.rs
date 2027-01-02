@@ -30,14 +30,7 @@ pub(crate) struct Heard {
 
 impl Heard {
     fn of(task: Option<String>, judged: &InForce) -> Self {
-        let step = judged.step.as_ref().map(|step| {
-            // No line names the rounds.
-            let values = StrictnessValues {
-                rounds: 0,
-                ..step.values
-            };
-            (step.step, values)
-        });
+        let step = judged.step.as_ref().map(|step| (step.step, step.values));
         Self {
             task,
             step,
@@ -123,7 +116,12 @@ fn moves_steps_of<'a>(change: &Change<'a>) -> Option<&'a str> {
         Change::UpdateTask(task, entry) => {
             let mut fields = entry.data.fields.iter().flatten();
             fields
-                .any(|field| matches!(field.as_str(), "target" | "kind" | "parent_id"))
+                .any(|field| {
+                    matches!(
+                        field.as_str(),
+                        "target" | "kind" | "parent_id" | "max_review_rounds" | "strictness"
+                    )
+                })
                 .then_some(task.summary.project_id.as_str())
         }
         _ => None,
@@ -145,16 +143,75 @@ fn at_work(store: &Store, project: &str) -> Result<Option<AtWork>, StoreError> {
     let Some(steps) = Steps::load(store, project)? else {
         return Ok(None);
     };
+    work_by_role(store, project, &steps, &Default::default()).map(Some)
+}
+
+fn work_by_role(
+    store: &Store,
+    project: &str,
+    steps: &Steps,
+    drained: &std::collections::HashSet<&str>,
+) -> Result<AtWork, StoreError> {
     let mut roles = Vec::new();
     for role in store.roles(Some(project), false)? {
-        if let Some((terminal, _)) = store.live_generation(&role.id)? {
-            let row = store.terminal(&terminal)?;
+        let live = store
+            .live_generation(&role.id)?
+            .map(|(terminal, _)| terminal);
+        let terminal = live.as_deref().or_else(|| {
+            role.terminal_id
+                .as_deref()
+                .filter(|terminal| drained.contains(terminal))
+        });
+        if let Some(terminal) = terminal {
+            let row = store.terminal(terminal)?;
             let worktree = row.and_then(|row| row.worktree_id);
-            let work = work(store, &steps, &role, worktree.as_deref())?;
+            let work = work(store, steps, &role, worktree.as_deref())?;
             roles.push((role.id, work));
         }
     }
-    Ok(Some(roles))
+    Ok(roles)
+}
+
+/// Queue the upgrade notice before recovery resumes these roles. The normal unread
+/// notice is replaced in place if a startup was interrupted before recording completion.
+pub(crate) fn presets_upgraded(
+    store: &Store,
+    paths: &dyn ade_platform::Paths,
+    at: Millis,
+) -> Result<(), StoreError> {
+    use crate::lan::records;
+    let path = paths.dirs().state.join("strictness-presets-v2.json");
+    let installation = store.installation_id().to_string();
+    if records::read::<String>(&path)
+        .map_err(|_| StoreError::InvalidData("strictness upgrade marker"))?
+        .as_deref()
+        == Some(installation.as_str())
+    {
+        return Ok(());
+    }
+    let drains = store.drains()?;
+    let drained = drains
+        .keys()
+        .map(|(terminal, _)| terminal.as_str())
+        .collect();
+    for project in store.projects(false)? {
+        let Some(previous) = Steps::load(store, &project.id)? else {
+            continue;
+        };
+        let previous = previous.previous_presets();
+        let roles = work_by_role(store, &project.id, &previous, &drained)?;
+        let Some(now) = Steps::load(store, &project.id)? else {
+            continue;
+        };
+        Before {
+            project: &project.id,
+            pressed: None,
+            roles,
+        }
+        .tell_roles(store, work_by_role(store, &project.id, &now, &drained)?, at)?;
+    }
+    records::save_json(paths, &path, &installation)
+        .map_err(|_| StoreError::InvalidData("write strictness upgrade marker"))
 }
 
 /// The folder first, then the tasks.
@@ -195,7 +252,12 @@ fn work(
     for (id, purpose) in held {
         let task = store.task(&TaskRef::Id { task_id: id })?;
         let task = task.ok_or(StoreError::InvalidData("the task of an assignment"))?;
-        let of_task = steps.of(store, &task)?;
+        let mut of_task = steps.of(store, &task)?;
+        if let Some(max) = task.max_review_rounds
+            && let Some(step) = &mut of_task.step
+        {
+            step.values.rounds = max;
+        }
         let summary = task.summary;
         let reader = told::task_reader(purpose);
         all.push(judged(
@@ -212,7 +274,11 @@ impl Before<'_> {
     /// Stores the notice of each role whose own step is another one now, in the transaction of the
     /// change. An unread one speaks only of the work that the role has now.
     pub(crate) fn tell(&self, store: &Store, at: Millis) -> Result<(), StoreError> {
-        for (role, now) in at_work(store, self.project)?.unwrap_or_default() {
+        self.tell_roles(store, at_work(store, self.project)?.unwrap_or_default(), at)
+    }
+
+    fn tell_roles(&self, store: &Store, roles: AtWork, at: Millis) -> Result<(), StoreError> {
+        for (role, now) in roles {
             let earlier = self.roles.iter().find(|(id, _)| *id == role);
             let earlier = earlier.map_or(&[][..], |(_, work)| work.as_slice());
             let stays = |now: &Work| {
@@ -268,6 +334,13 @@ impl Before<'_> {
             });
             if let Some(lines) = lines {
                 part = format!("{part}\n{lines}");
+            }
+            let old_rounds = last.step.map(|(_, values)| values.rounds);
+            let new_rounds = work.heard.step.map(|(_, values)| values.rounds);
+            if old_rounds != new_rounds
+                && let Some(max) = new_rounds
+            {
+                part.push_str(&format!("\nThis work has up to {max} review rounds."));
             }
             let about = work.key.as_deref().unwrap_or(text::WITHOUT_A_TASK);
             match parts.iter_mut().find(|(_, same)| *same == part) {

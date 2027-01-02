@@ -3,7 +3,6 @@
 //! agent again, so each is told from here.
 use super::*;
 use crate::{
-    accounts::gate::managed,
     store::{EndReason, Episode, GenerationRecord, account_plan::AccountPlanMode},
     supervisor::{duty, now},
     wire::{
@@ -304,7 +303,16 @@ pub(crate) fn own_stop(
                 if recovery.is_some_and(|episode| episode.generation != own.ended.n) {
                     write(service, store, &task, assignment, Some(stop.record(at)))?;
                 } else {
-                    tell(service, store, task, &assignments, assignment, &stop, at)?;
+                    let told = Told {
+                        ended: stop.record(at),
+                        since: stop.since,
+                        overloaded: stop.overloaded,
+                        cause: None,
+                        failed_start: None,
+                        move_refusal: None,
+                        with_core: own.with_core,
+                    };
+                    tell_record(service, store, task, &assignments, assignment, told, at)?;
                 }
             }
         }
@@ -497,7 +505,7 @@ fn left_the_plan(store: &Store, episode: &Episode) -> Result<bool, StoreError> {
     };
     let saved = store.project_account_plan(&episode.project_id)?;
     Ok(saved.mode == AccountPlanMode::Managed
-        && managed::entry(&saved.plan, &account.account_id).is_none())
+        && store.outside_plan(&saved.plan, &episode.role_id, &account.account_id)?)
 }
 
 /// Whether the recovery of the agent which ended as generation `n` waits for a sign-in: no time is
@@ -633,6 +641,8 @@ pub(crate) struct AfterStop {
     pub(crate) no_account: bool,
     pub(crate) goes_on: bool,
     pub(crate) until: Option<Timestamp>,
+    /// The client of another account that did not say who is signed in there.
+    pub(crate) unanswered: Option<AccountClient>,
 }
 
 /// Whether no start of this client can be made now: its program is not found. There is nothing to
@@ -667,11 +677,12 @@ pub(crate) fn after_stop(
         .as_ref()
         .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);
     if block.is_some() || (none_free && full) {
-        let way = WayOn::of(store, &role, terminal, block.as_ref())?;
+        let way = WayOn::of(store, &role, terminal, block.as_ref(), now())?;
         return Ok(AfterStop {
             no_account: true,
             goes_on: way.goes_on,
             until: way.until,
+            unanswered: way.unanswered,
         });
     }
     // While the recovery waits for a sign-in no return is promised, as in the record.
@@ -686,6 +697,7 @@ pub(crate) fn after_stop(
         no_account: false,
         goes_on,
         until: own.and_then(|own| own.until),
+        unanswered: None,
     })
 }
 
@@ -699,14 +711,23 @@ pub(crate) fn untold(service: &Service, store: &mut Store) -> bool {
         .map_err(|_| internal())
         .and_then(|tabs| {
             tabs.iter().try_for_each(|terminal| {
-                let moved = lost_in_a_move(store, terminal).map_err(|_| internal())?;
-                own_stop(service, store, terminal, moved)
+                tell_untold(service, store, terminal).map_err(|_| internal())
             })
         });
     if told.is_err() {
         service.trace("tasks.own_stop_failed");
     }
     told.is_ok()
+}
+
+pub(crate) fn tell_untold(
+    service: &Service,
+    store: &mut Store,
+    terminal: &str,
+) -> Result<(), StoreError> {
+    let moved = lost_in_a_move(store, terminal)?;
+    own_stop(service, store, terminal, moved)
+        .map_err(|_| StoreError::InvalidData("task stop notice failed"))
 }
 
 /// Whether the agent ended within a move or a handover of the core's own that has failed, as

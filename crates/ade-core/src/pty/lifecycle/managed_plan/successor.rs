@@ -121,6 +121,21 @@ fn by_table(role: &AdapterRole, kind: Kind, client: Option<AccountClient>) -> Re
     }
 }
 
+/// The same request among the accounts of one client. A role without a pair of its own asks the
+/// kind's table within that client.
+pub(in crate::pty::lifecycle) fn within_client(
+    mut request: Request,
+    role: &AdapterRole,
+    kind: Kind,
+    client: AccountClient,
+) -> Request {
+    match &mut request.intent {
+        Intent::Successor(successor) => successor.client = Some(client),
+        intent => *intent = by_table(role, kind, Some(client)).intent,
+    }
+    request
+}
+
 /// The client that a person chose for the role, whatever client it runs on now (pick.md, "The
 /// client a person chose").
 pub(in crate::pty::lifecycle) fn chosen_client(
@@ -197,19 +212,19 @@ pub(in crate::pty::lifecycle) fn failback(
 
 /// Whether the model a failback would return to is overloaded. The return is worth no failed turn,
 /// so it keeps its one chance until the block ends.
-pub(in crate::pty::lifecycle) fn failback_waits(
+pub(in crate::pty::lifecycle) fn failback_overloaded_until(
     store: &Store,
     plan: &EffectiveAccountPlan,
     role: &AdapterRole,
     account_id: &str,
     left: (&str, u64),
-) -> Result<bool> {
+) -> Result<Option<i64>> {
     let back = failback(store, plan, role, kind(role), account_id, left)?;
     let pair = (back.as_ref()).and_then(|(request, _)| request.pairs().first());
-    Ok(match pair {
-        Some(pair) => overloaded_until(store, pair)?.is_some(),
-        None => false,
-    })
+    match pair {
+        Some(pair) => overloaded_until(store, pair),
+        None => Ok(None),
+    }
 }
 
 /// When the model of the role's session may have capacity again, while it is blocked. Without a

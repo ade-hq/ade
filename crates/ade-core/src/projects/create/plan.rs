@@ -73,7 +73,7 @@ impl Input {
             } => {
                 let (record, admitted) = {
                     let store = lock(context.store)?;
-                    let record = store
+                    let mut record = store
                         .creation(creation_id)
                         .map_err(store_error)?
                         .filter(|record| record.dismissed_at.is_none())
@@ -85,6 +85,16 @@ impl Input {
                             )
                         })?;
                     let admitted = admitted_starts(&store, &record)?;
+                    // A saved role that the person removed or started is asked nothing.
+                    let now: Vec<String> = (record.plan.roles.iter())
+                        .filter(|role| role.start == CreateStart::Now)
+                        .map(|role| role.key.clone())
+                        .collect();
+                    for key in &now {
+                        store
+                            .settle_unneeded_start(&mut record, key)
+                            .map_err(store_error)?;
+                    }
                     (record, admitted)
                 };
                 Self::continuing(
@@ -170,11 +180,13 @@ impl Input {
     }
 }
 
-/// Whether the start of role `key` happened: the journal says it is done, or a generation exists
-/// for its child operation. `entered` alone is not enough, and a refusal before admission leaves
-/// no generation, so such a start is made again on the approved account (projects.md 7.2).
+/// Whether no start of role `key` is to be made: the journal says it is done or its role removed,
+/// or a generation exists for its child operation. `entered` alone is not enough, and a refusal
+/// before admission leaves no generation, so such a start is made again on the approved account
+/// (projects.md 7.2).
 fn started(record: &CreationRecord, admitted: &BTreeSet<String>, key: &str) -> bool {
-    record.steps.done(&format!("start:{key}")) || admitted.contains(key)
+    let substep = format!("start:{key}");
+    record.steps.done(&substep) || record.steps.removed.contains(&substep) || admitted.contains(key)
 }
 
 fn admitted_starts(store: &Store, record: &CreationRecord) -> Result<BTreeSet<String>, Error> {
@@ -189,7 +201,7 @@ fn admitted_starts(store: &Store, record: &CreationRecord) -> Result<BTreeSet<St
     Ok(keys)
 }
 
-fn invalid(pointer: &str, reason: &str) -> Error {
+pub(super) fn invalid(pointer: &str, reason: &str) -> Error {
     error(
         "invalid_argument",
         "Invalid project argument",
@@ -486,6 +498,19 @@ pub(crate) fn build(
         (Some(_), CreationKind::Folder) => evidence_branch(&evidence),
         _ => branch,
     };
+    // A pre-existing target (including an empty folder) gets the same
+    // read-only discovery as an added checkout.
+    let memory_files = if let Some(record) = record {
+        record.plan.memory_files.clone()
+    } else if kind == CreationKind::New
+        && key_ok
+        && args.set_up_memory
+        && evidence.found == PlanFound::None
+    {
+        super::memory::plan(&valid_roles)
+    } else {
+        Vec::new()
+    };
     Ok(CreatePlan {
         creation_id: record.map(|record| record.id.clone()),
         root: root_path,
@@ -502,6 +527,7 @@ pub(crate) fn build(
         agent_mode: args.agent_mode,
         roles,
         writes,
+        memory_files,
         problems,
     })
 }
@@ -1172,8 +1198,9 @@ fn plan_roles(
     Ok(roles)
 }
 
-/// The account a start will use: the given one, else the one `account.resolve` names now. A
-/// refusal the start itself would make is a problem (projects.md 2.2 check 3).
+/// The account a start will use: the given one, else one by the list that the new project will get,
+/// else the one `account.resolve` names now. A refusal the start itself would make is a problem
+/// (projects.md 2.2 check 3).
 fn resolve(
     service: &Service,
     role: &CreateRole,
@@ -1183,17 +1210,24 @@ fn resolve(
 ) -> Option<String> {
     // Read-only (projects.md 2.1): the gates are read as the store holds them and never refreshed
     // here; an unknown ceiling is read by the launch.
-    let resolved = service
-        .resolve_account_gated(
-            &ResolveArgs {
-                client: role.client,
-                account_id: role.account_id.clone(),
-                role_id: None,
-                project_id: project_id.map(str::to_owned),
-            },
-            crate::accounts::gate::Gates::Skipped,
-            false,
-        )
+    let account_id = if role.account_id.is_none() && project_id.is_none() {
+        listed_account(service, role)
+    } else {
+        Ok(role.account_id.clone())
+    };
+    let resolved = account_id
+        .and_then(|account_id| {
+            service.resolve_account_gated(
+                &ResolveArgs {
+                    client: role.client,
+                    account_id,
+                    role_id: None,
+                    project_id: project_id.map(str::to_owned),
+                },
+                crate::accounts::gate::Gates::Skipped,
+                false,
+            )
+        })
         .and_then(|resolved| {
             service
                 .plan_start_gates(&resolved.binding.account_id, project_id)
@@ -1221,6 +1255,21 @@ fn resolve(
             role.account_id.clone()
         }
     }
+}
+
+/// The account by the list that the new project will get. `None`: it will get none, and the
+/// program's default account serves it.
+fn listed_account(
+    service: &Service,
+    role: &CreateRole,
+) -> Result<Option<String>, crate::wire::common::Error<ErrorCode>> {
+    let db = service.store_handle().ok_or_else(crate::ipc::internal)?;
+    let plan = db.lock().expect("store poisoned").new_project_plan();
+    let Some(plan) = plan.map_err(|_| crate::ipc::internal())? else {
+        return Ok(None);
+    };
+    let home = service.platform.paths.home();
+    crate::pty::lifecycle::managed_plan::first_account(service, &db, plan, role, home).map(Some)
 }
 
 fn client_details(client: AccountClient) -> JsonObject {
@@ -1324,7 +1373,11 @@ fn writes(
             Some(&role.key),
         );
     }
-    for role in roles.iter().filter(|role| role.start == CreateStart::Now) {
+    for role in roles.iter().filter(|role| {
+        let substep = format!("start:{}", role.key);
+        role.start == CreateStart::Now
+            && !journal.is_some_and(|journal| journal.removed.contains(&substep))
+    }) {
         push(
             CreationStepName::Start,
             PlanWriteKind::Start,

@@ -54,16 +54,16 @@ test("the line has its time in front, and the day when it was not today", () => 
   const ru = catalogs.ru.control.role;
   const en = catalogs.en.control.role;
   expect(ru.rereadMissed(today)).toBe(
-    "В 14:20 после сжатия контекста агент не получил свои файлы. Проверьте, что они на месте, и попросите агента их прочитать.",
+    "В 14:20 после пересказа разговора агент не получил выбранные файлы. Проверьте, что они на месте, и попросите агента их прочитать.",
   );
   expect(en.rereadMissed(today)).toBe(
-    "At 14:20, after its context was compacted, the agent did not get its files back. Check that they are in place, then ask the agent to read them.",
+    "At 14:20, after the conversation was summarized, the agent did not get the selected files. Check that they are in place, then ask the agent to read them.",
   );
   const before = at(23, 23, 50);
   expect(ru.rereadPartial(before, ru.compactionSettings)).toBe(
-    "23 дек., 23:50 после сжатия контекста агент получил файлы не целиком: какого-то нет на месте или все не поместились. Проверьте их в меню роли, «Перечитывание после сжатия».",
+    "23 дек., 23:50 после пересказа разговора агент получил выбранные файлы не полностью. Какой-то файл не удалось открыть или часть текста не поместилась. Проверьте файлы в меню роли «Память после длинного разговора».",
   );
   expect(en.rereadPartial(before, en.compactionSettings)).toBe(
-    "Dec 23, 23:50, after its context was compacted, the agent got its files back only in part: one is missing or they did not all fit. Check them in the role's menu, “Compaction reread settings”.",
+    "Dec 23, 23:50, after the conversation was summarized, the agent received only part of the selected material. A file could not be opened or some text did not fit. Check the files under “Memory after a long conversation” in the role’s menu.",
   );
 });

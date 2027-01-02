@@ -8,26 +8,14 @@ name: real claude
 # is made in the run, trusted by this machine only and kept nowhere. The network is used for the
 # downloads and the build; the cases themselves run in a network namespace that has only loopback,
 # inside a delegated unit of the user's systemd, where the core can prove that a process tree is
-# gone. Not part of the merge gate.
+# gone. The merge guard checks this workflow beside the full gate.
 #
 # It must run at each change of what the core asks Claude Code, of how it moves an agent from its
-# limit, and of the versions below (accounts.md 1.5 and 5.2). Only a push to real/<branch> that
-# changes one of the files below starts it; how to make that push is in codex-real.yml.
+# limit, and of the versions below (accounts.md 1.5 and 5.2). Compare the whole branch with main,
+# including earlier commits when the last push changed only tests or documentation.
 on:
   push:
-    branches: ["real/**"]
-    paths:
-      - crates/ade-core/src/accounts/claude_question.rs
-      - crates/ade-core/src/accounts/model_catalog/claude_list.rs
-      - crates/ade-core/src/accounts/claude_usage.rs
-      - crates/ade-core/src/accounts/sign_in.rs
-      - crates/ade-core/src/accounts/whole_run.rs
-      - crates/ade-core/src/agents/claude.rs
-      - crates/ade-core/src/agents/claude/limit_stop.rs
-      - crates/ade-core/src/pty/lifecycle/moves.rs
-      - crates/ade-core/tests/claude_real.rs
-      - crates/ade-core/tests/fixtures/real_client.rs
-      - .github/workflows/claude-real.yml
+    branches: ["real/**", "full/**"]
 
 permissions:
   contents: read
@@ -41,9 +29,42 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  plan:
+    name: Claude Code paths
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.paths.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        run: |
+          # Skip only on a successful comparison. No merge base or a Git error means run.
+          needed=true
+          if git diff --quiet --no-renames refs/remotes/origin/main...HEAD -- \
+            crates/ade-core/src/accounts/ crates/ade-core/src/accounts.rs \
+            crates/ade-core/src/agents/claude/ crates/ade-core/src/agents/claude.rs \
+            crates/ade-core/src/pty/lifecycle/moves.rs crates/ade-core/src/pty/lifecycle/moves/ \
+            crates/ade-core/src/pty/lifecycle/handovers.rs \
+            crates/ade-core/runtime/claude-managed-version.txt \
+            crates/ade-core/tests/claude_real.rs crates/ade-core/tests/fixtures/real_client.rs \
+            .github/workflows/claude-real.yml; then
+            needed=false
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+      - name: Claude Code not needed
+        if: steps.paths.outputs.needed == 'false'
+        run: echo "No Claude Code paths changed since the branch left main."
+
   real-claude:
     name: Claude Code ${{ matrix.version }}
-    if: github.repository == 'ade-hq/ade'
+    needs: plan
+    if: github.repository == 'ade-hq/ade' && needs.plan.outputs.needed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:

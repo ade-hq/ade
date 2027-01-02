@@ -614,3 +614,231 @@ async fn a_letter_that_fails_by_itself_does_not_hold_back_the_next() {
     let letters = team.told(2).await;
     assert!(letters[1].contains("agent.start (first)"), "{letters:?}");
 }
+
+/// Six ticks of the mail fall due in it.
+const TICKS_FALL_DUE: Duration = Duration::from_secs(3);
+
+/// A tab looks at its agent every 250 ms.
+const FOUR_LOOKS: Duration = Duration::from_secs(1);
+
+/// How long a press may take while another program holds the database. Three writes can each wait
+/// for that program before the answer, 250 ms at a time: the mail pass that has the core's store,
+/// one pass of a tab that owes a write, and the press's own letter. The bound is four times those
+/// 750 ms, for a machine that does not run the core's threads at once.
+const PRESS_BOUND: Duration = Duration::from_secs(3);
+
+/// When the core has traced this, oldest first.
+fn traces(core: &Core, marker: &str) -> Vec<Duration> {
+    let trace = core.trace.0.lock().unwrap();
+    let is_it = |stage: &Stage| matches!(stage, Stage::Core(seen) if *seen == marker);
+    let seen = trace.iter().filter(|event| is_it(&event.stage));
+    seen.map(|event| event.at).collect()
+}
+
+impl Team {
+    /// The tab owes the database nothing: it has stored how far it read, and nobody has written for
+    /// four of its looks. That is enough, since a look writes only what has changed. The end of the
+    /// transcript is no sign of it: the fixture's second line names no usage, so the reader stops
+    /// before it for good.
+    async fn tab_is_through(&self) {
+        let length = fs::metadata(transcript(&self.launch)).unwrap().len();
+        let cursor = "SELECT read_bytes FROM adapter_cursors WHERE terminal_id = ?1";
+        let id = self.pm["terminal"]["id"].as_str();
+        let db = self.core.db();
+        let until = Instant::now() + BOUND;
+        let (mut last, mut since) = (None, Instant::now());
+        loop {
+            let read: rusqlite::Result<i64> = db.query_row(cursor, [id], |row| row.get(0));
+            // It changes with each commit of another connection.
+            let version: i64 = db
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+                .unwrap();
+            if last.replace(version) != Some(version) {
+                since = Instant::now();
+            }
+            let quiet = since.elapsed();
+            if quiet >= FOUR_LOOKS && read.as_ref().is_ok_and(|read| *read > 0) {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the tab stored {read:?} of {length} bytes, and nobody wrote for {quiet:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Both letters were still owed, and come once each, in the order of their requests.
+    async fn told_both_once(&self) {
+        self.told(2).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let letters = self.told(2).await;
+        assert!(letters[0].contains("agent.start (first)"), "{letters:?}");
+        assert!(letters[1].contains("agent.start (second)"), "{letters:?}");
+    }
+}
+
+/// Event: another program holds the database for seconds, and a person presses a button.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_store_gathers_no_mail_passes_before_a_press() {
+    let mut team = Team::new().await;
+    let (first, one) = team.asks("first").await;
+    let (second, two) = team.asks("second").await;
+    cut_off(&team.core, second).await;
+    cut_off(&team.core, first).await;
+    team.tab_is_through().await;
+    let held = holds(&team.core);
+    let decided = team.decides(&one, "approve").await;
+    assert!(decided.get("letter").is_none(), "{decided}");
+    let service = team.core.service();
+    let shared = service.store_handle().unwrap();
+
+    // The case has the core's store in the place of a pass that waits for the other program, and
+    // counts the passes that queued up behind it. They are told apart from later ones because the
+    // letter is refused at once: each needs no more than a moment.
+    let before = {
+        let _store = shared.lock().unwrap();
+        thread::sleep(TICKS_FALL_DUE);
+        held.execute_batch(
+            "CREATE TRIGGER refused BEFORE INSERT ON messages WHEN NEW.text LIKE '%(first)%'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;
+             COMMIT;",
+        )
+        .unwrap();
+        traced(&team.core, "approval.letter_failed")
+    };
+    wait("the pass that stood before the store", || {
+        (traced(&team.core, "approval.letter_failed") > before).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let tries = traces(&team.core, "approval.letter_failed").split_off(before);
+    let at_once = |at: &&Duration| **at - tries[0] < Duration::from_millis(250);
+    let at_once = tries.iter().filter(at_once).count();
+    // The one that waited, and the tick that can fall due beside it.
+    assert!(at_once <= 2, "{at_once} passes stood before the store");
+
+    // The other program has the database again, and the press meets the passes that fell due.
+    held.execute_batch("BEGIN IMMEDIATE; DROP TRIGGER refused;")
+        .unwrap();
+    let (locked, has_it) = tokio::sync::oneshot::channel();
+    let pass = tokio::task::spawn_blocking(move || {
+        let _store = shared.lock().unwrap();
+        locked.send(()).unwrap();
+        thread::sleep(TICKS_FALL_DUE);
+        Instant::now()
+    });
+    has_it.await.unwrap();
+    let decided = team.decides(&two, "approve").await;
+    let took = Instant::now().saturating_duration_since(pass.await.unwrap());
+    assert!(took < PRESS_BOUND, "the press took {took:?}");
+    assert!(decided.get("letter").is_none(), "{decided}");
+    team.silent().await;
+
+    held.execute_batch("COMMIT;").unwrap();
+    team.told_both_once().await;
+}
+
+/// Event: the same, as the person feels it. Only the other program holds the database here, the
+/// case takes no lock of the core, and the clock runs from before the press to its answer. This
+/// holds the bound of the answer; that passes do not queue up is held by the case above and by the
+/// one of the timer, since a fast machine can answer in time in spite of a queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
+    let mut team = Team::new().await;
+    let (first, one) = team.asks("first").await;
+    let (second, two) = team.asks("second").await;
+    cut_off(&team.core, second).await;
+    cut_off(&team.core, first).await;
+    team.tab_is_through().await;
+    let held = holds(&team.core);
+    // Its letter is owed from here on, so each pass of the mail waits for the other program.
+    team.decides(&one, "approve").await;
+    tokio::time::sleep(TICKS_FALL_DUE).await;
+    let pressed = Instant::now();
+    let decided = team.decides(&two, "approve").await;
+    let took = pressed.elapsed();
+    assert!(took < PRESS_BOUND, "the press took {took:?}");
+    assert!(decided.get("letter").is_none(), "{decided}");
+    team.silent().await;
+
+    held.execute_batch("ROLLBACK;").unwrap();
+    team.told_both_once().await;
+}
+
+/// The answers whose usage the store has counted, oldest first.
+fn counted(core: &Core) -> Vec<String> {
+    let db = core.db();
+    let mut records = db
+        .prepare("SELECT record_id FROM usage_records ORDER BY rowid")
+        .unwrap();
+    let ids = records.query_map([], |row| row.get(0)).unwrap();
+    ids.collect::<Result<_, _>>().unwrap()
+}
+
+/// Event: another program holds the database for seconds while an agent works, and a person
+/// presses a button.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_that_a_held_store_refused_pauses_and_loses_nothing() {
+    let mut team = Team::new().await;
+    let (command, approval) = team.asks("lead").await;
+    cut_off(&team.core, command).await;
+    let record = transcript(&team.launch);
+    let answers = |ids: &[&str]| {
+        let mut lines = String::new();
+        for id in ids {
+            let answer = json!({"type":"assistant","timestamp":timestamp(now()),
+                "sessionId":team.launch.session,"uuid":Uuid::now_v7(),
+                "message":{"role":"assistant","id":id,"model":"claude-opus-5-6",
+                    "content":[{"type":"text","text":"Done."}],
+                    "usage":{"input_tokens":3,"output_tokens":4}}});
+            lines += &format!("{answer}\n");
+        }
+        lines
+    };
+    // The reader stops at the fixture's answer, which names no usage. One that does takes its place,
+    // so that the tab reads what comes after it.
+    let text = fs::read_to_string(&record).unwrap();
+    let request = text.lines().next().unwrap();
+    fs::write(&record, format!("{request}\n{}", answers(&["answer"]))).unwrap();
+    wait("the first answer to be counted", || {
+        (counted(&team.core) == ["answer"]).then_some(())
+    })
+    .await;
+    team.tab_is_through().await;
+    let held = holds(&team.core);
+    let mut record = fs::OpenOptions::new().append(true).open(record).unwrap();
+    let more = answers(&["answer-one", "answer-two"]);
+    std::io::Write::write_all(&mut record, more.as_bytes()).unwrap();
+
+    let refused = wait("the tab to be refused three times", || {
+        let refused = traces(&team.core, "adapter.update_failed");
+        (refused.len() >= 3).then_some(refused)
+    })
+    .await;
+    for pair in refused.windows(2) {
+        let pause = pair[1] - pair[0];
+        assert!(pause >= Duration::from_secs(1), "tried after {pause:?}");
+    }
+    assert_eq!(counted(&team.core), ["answer"]);
+    let pressed = Instant::now();
+    let decided = team.decides(&approval, "approve").await;
+    let took = pressed.elapsed();
+    assert!(took < PRESS_BOUND, "the press took {took:?}");
+    assert!(decided.get("letter").is_none(), "{decided}");
+
+    // The letter and what the tab read are still owed, each once and in order.
+    held.execute_batch("ROLLBACK;").unwrap();
+    team.told(1).await;
+    team.tab_is_through().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    team.told(1).await;
+    assert_eq!(counted(&team.core), ["answer", "answer-one", "answer-two"]);
+    let sum = "SELECT sum(input_tokens), sum(output_tokens) FROM usage_buckets";
+    let sum: (i64, i64) = team
+        .core
+        .db()
+        .query_row(sum, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    assert_eq!(sum, (9, 12));
+}

@@ -8,6 +8,8 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_ConfirmFullLimit,
+  Common_ConfirmUnknownLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -16,15 +18,19 @@ import type {
   Common_ControlApprovalLetter,
   Common_ControlConsent,
   Common_ControlSession,
+  Common_PaidElsewhere,
   Common_Project,
   Common_RoleProfileInput,
   Common_RoleRecovery,
   Common_TaskDetail,
   Common_TaskEvent,
+  Common_LettersHeld,
   Common_TaskMail,
+  Common_TaskMailKept,
   Common_TaskMergeCheck,
   Common_Terminal,
   Common_Worktree,
+  Owner_pages_decision,
   Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
@@ -339,7 +345,7 @@ export function serverApproval() {
 export function eachReason(): Record<
   Exclude<
     Common_ControlApproval["reasons"][number],
-    "strictness" | "local_server"
+    "strictness" | "local_server" | "payer_unknown"
   >,
   Common_ControlApproval
 > {
@@ -580,8 +586,26 @@ export type WaitingFixture = {
   later?: readonly Common_TaskMail[];
   /** The core takes the owner's answer only once `waitingCore(page, "release")` says so. */
   holdAnswer?: boolean;
+  /** The owner's answer is stored and waits, for this reason (tasks.md 3.3). */
+  answerWaits?: {
+    kept: Common_TaskMailKept;
+    /** Left out for an agent that was only brought back with its window. */
+    letters_held?: Common_LettersHeld;
+    /** It reaches the agent before the window has the reply. */
+    given?: boolean;
+    /**
+     * The reply comes only once `waitingCore(page, "release")` says so, also the
+     * one to a note that answers nothing.
+     */
+    late?: boolean;
+  };
   /** The messages of tasks, newest first; without them a thread is empty. */
   thread?: Common_TaskMail[];
+  roleMail?: {
+    pageSize: number;
+    holdBefore?: string;
+    updates: Common_TaskMail[];
+  };
   /**
    * `settle` also puts the other role's answer into the thread, which shows
    * that a task was read again. Without it the question only closes, as at the
@@ -616,14 +640,48 @@ export type WholeInput = {
 
 /** What a test does in the page's core, as another window or the core would. */
 type WaitingAction =
-  "answer" | "ask" | "next" | "recover" | "release" | "settle";
+  | "answer"
+  | "ask"
+  | "deliver"
+  | "mail"
+  | "next"
+  | "recover"
+  | "release"
+  | "settle";
 type WaitingProbe = (action: WaitingAction, id?: string) => void;
-type TerminalProbe = (terminal: Common_Terminal) => void;
+type TerminalProbe = (
+  terminal: Common_Terminal,
+  preview?: Result<"account.plan.preview">,
+) => void;
 type ProjectProbe = (project: Common_Project) => void;
 type ClientsProbe = (clients: Common_AccountClientInfo[]) => void;
 type AccountProbe = (account: Common_Account) => void;
+/**
+ * One event of a role that joins the team or leaves it. The core sends a new tab
+ * before its role, and takes a role away before its tab.
+ */
+type TeamChange =
+  | { terminal: Common_Terminal }
+  | { role: Common_AdapterRole }
+  | { roleGone: string }
+  | { terminalGone: string };
+type TeamProbe = (change: TeamChange) => void;
+
+/**
+ * What the core does with a held `role.set_profile`: it saves, or refuses it because another program
+ * holds its store, or tells the page of the role as it is and goes on holding.
+ */
+type HeldEnd = "save" | "locked" | "read";
 
 export type ControlSetup = {
+  unreadWait?: "unread_wait" | "unread_wait_routing";
+  /** Whether the core offers the refusal lines in terminal and role reads. */
+  refusedStarts?: boolean;
+  /**
+   * The core takes `agent.go_on`, and records it and `agent.stop`. `late`: it refuses the first press
+   * only once the second one is there, and answers that one no more.
+   */
+  lettersHeld?: true | "refuses" | "late";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -658,6 +716,15 @@ export type ControlSetup = {
   letters?: Partial<Record<string, Common_ControlApprovalLetter>>;
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
+  decisions?: Owner_pages_decision[];
+  /** A proposed and a saved preview, with an optional failure on the first confirmation. */
+  memory?: {
+    before: Result<"project.memory_preview">;
+    after: Result<"project.memory_preview">;
+    rejectFirst?: true;
+    persistConfirmation?: true;
+    registered?: Common_Project;
+  };
   /** The answer to `project.ci`; without it the core refuses the request. */
   ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
@@ -672,7 +739,14 @@ export type ControlSetup = {
   phone?: boolean;
   /** The roles and tabs of this core, in place of the shared ones. */
   roles?: Common_AdapterRole[];
+  heldWork?: Result<"role.list">["held_work"];
+  recordTerminalLists?: boolean;
   terminals?: Common_Terminal[];
+  /**
+   * `account.resolve` answers as the core does without a role or a project
+   * preference: the client's default account, else `no_account`.
+   */
+  resolveNoAccount?: true;
   /**
    * What `agent.start` and `agent.relaunch` answer, in order. Without it the
    * bridge refuses both. The requests are recorded with the control ones.
@@ -685,10 +759,41 @@ export type ControlSetup = {
     | "spawn_failed"
     | "package_unavailable"
     | "wait_over"
+    | "draft_possible"
     | "local_server"
     | "no_account"
     | { held: string; account: string }
+    | { chooseFullAccountAt: string; withoutPlan?: true }
   )[];
+  /** Hold relaunch requests until the case lets the core answer. */
+  holdRelaunch?: true;
+  /** Deliver the first half of an accepted mailbox restart and hold the other. */
+  mailRelaunchOrder?: "event-first" | "reply-first" | "settled-first";
+  /** A saved full Claude window requires the same reading to be confirmed. */
+  fullLimit?: {
+    account: string;
+    readAt: string;
+    resetsAt?: string;
+    mayChargeExtra?: boolean;
+    paidElsewhere?: Common_PaidElsewhere;
+    staleUndated?: true;
+    fresh?: true;
+    chargeAfterFirstYes?: true;
+    legacy?: true;
+    reason?: "restore_limit";
+    refusesResolve?: true;
+    noDefault?: true;
+  };
+  unknownLimit?: {
+    account: string;
+    name: string;
+    offerId: string;
+    mayChargeExtra: boolean;
+    paidElsewhere?: Common_PaidElsewhere;
+    nextOfferId?: string;
+  };
+  /** Hold the role snapshot until the case lets the core answer. */
+  holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
   handoverFiles?: Common_AdapterHandoverFile[];
   /** The turn a tab in «Писать в диалоге» shows; `null` for none. */
@@ -743,6 +848,8 @@ export type ControlSetup = {
     move: Common_AccountMove;
     preview: Result<"account.plan.preview">;
   };
+  /** An in-progress move, with a record of the account reads around it. */
+  accountMove?: Common_AccountMove;
 };
 
 type PaletteSearchEntry = {
@@ -902,6 +1009,29 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  let holdRoleList = setup.holdRoleList;
+  const heldLists: (() => void)[] = [];
+  if (holdRoleList)
+    Object.assign(window, {
+      ADE_RELEASE_ROLE_LIST: (release: boolean) => {
+        const count = heldLists.length;
+        if (release) {
+          holdRoleList = false;
+          for (const answer of heldLists.splice(0)) answer();
+        }
+        return count;
+      },
+    });
+  const heldRelaunches: (() => void)[] = [];
+  let latePress: number | undefined;
+  if (setup.holdRelaunch || setup.mailRelaunchOrder)
+    Object.assign(window, {
+      ADE_RELEASE_RELAUNCH: (release: boolean) => {
+        const count = heldRelaunches.length;
+        if (release) heldRelaunches.shift()?.();
+        return count;
+      },
+    });
   // Apart from `requests`: a page asks it on its own, and cases count those.
   const planQuestions: Record<string, unknown>[] = [];
   let detections = 0;
@@ -955,6 +1085,7 @@ function controlBridge(setup: BridgeSetup) {
     code: string,
     details: object = {},
     admitted = false,
+    retryable = false,
   ) =>
     send({
       t: "res",
@@ -964,7 +1095,7 @@ function controlBridge(setup: BridgeSetup) {
       error: {
         code,
         message: `fixture: ${code}`,
-        retryable: false,
+        retryable,
         admitted,
         details,
       },
@@ -983,14 +1114,14 @@ function controlBridge(setup: BridgeSetup) {
     else delete role.profile;
     publish("role.updated", { role });
   };
-  let heldLanguage: (() => void) | undefined;
+  let heldLanguage: ((end: HeldEnd) => void) | undefined;
   if (setup.holdLanguage)
     Object.assign(window, {
-      ADE_CONTROL_RELEASE_LANGUAGE: () => {
-        const save = heldLanguage;
-        heldLanguage = undefined;
-        save?.();
-        return save !== undefined;
+      ADE_CONTROL_RELEASE_LANGUAGE: (end: HeldEnd) => {
+        const held = heldLanguage;
+        if (end !== "read") heldLanguage = undefined;
+        held?.(end);
+        return held !== undefined;
       },
     });
   const searchTexts = setup.paletteSearchTexts;
@@ -1078,7 +1209,16 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.fullLimit && !setup.fullLimit.legacy
+      ? ["confirm_full_limit"]
+      : []),
+    ...(setup.unknownLimit ? ["confirm_unknown_limit"] : []),
+    ...(setup.unreadWait ? ["unread_wait"] : []),
+    ...(setup.refusedStarts ? ["refused_starts"] : []),
+    ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
+    ...(setup.memory ? ["project_memory_discovery"] : []),
+    ...(setup.lettersHeld ? ["letters_held"] : []),
     ...(setup.ownerPages || waiting ? ["owner_pages"] : []),
     ...(waiting ? ["tasks"] : []),
     ...(waiting?.notDone ? ["not_done"] : []),
@@ -1091,6 +1231,37 @@ function controlBridge(setup: BridgeSetup) {
       ? ["project_branches", "strictness"]
       : []),
   ];
+
+  /** The owner's answer that waited is with the agent now (tasks.md 3.3). */
+  function deliverAnswer(id: string) {
+    const proposal = waiting?.proposals.find((item) => item.id === id);
+    const question = waiting?.questions.find((item) => item.id === id);
+    const mail = question ?? waiting?.questions[0];
+    if (!mail) return;
+    const round = proposal?.current_round;
+    publish("mail.updated", {
+      message: {
+        ...mail,
+        id: `${id.slice(0, -1)}f`,
+        project_id: (proposal ?? mail).project_id,
+        from: { kind: "owner" },
+        to: proposal?.asked_by ?? mail.from,
+        kind: "answer",
+        reply_to: question ? id : null,
+        delivery: { ...mail.delivery, state: "delivered" },
+        ...(round?.verdict
+          ? {
+              proposal_verdict: {
+                proposal_id: id,
+                round: round.number,
+                revision: round.verdict.revision,
+                option_id: round.verdict.option_id,
+              },
+            }
+          : {}),
+      },
+    });
+  }
 
   /** The owner's verdict or answer, recorded and published. */
   function settleWaiting(id: string, option?: string, words = "") {
@@ -1108,7 +1279,9 @@ function controlBridge(setup: BridgeSetup) {
         project_id: proposal.project_id,
         section: "proposals",
       });
-      return { proposal };
+      const { given, late: _late, ...waits } = waiting?.answerWaits ?? {};
+      if (given) deliverAnswer(id);
+      return { proposal, ...waits };
     }
     const question = waiting?.questions.find((item) => item.id === id);
     if (!question) return null;
@@ -1123,8 +1296,15 @@ function controlBridge(setup: BridgeSetup) {
       reply_to: id,
       sent_at: new Date().toISOString(),
     };
+    const waits = waiting?.answerWaits;
+    // The question can be read already, the answer to it is not.
+    if (waits) message.delivery = { ...question.delivery, state: "queued" };
     publish("mail.updated", { message });
-    return { message };
+    if (!waits) return { message };
+    if (waits.given) deliverAnswer(id);
+    const { kept, letters_held } = waits;
+    const delivery = { ...message.delivery, reach: "on_read", kept };
+    return { message: { ...message, delivery }, letters_held };
   }
 
   /** The answered request leaves the tab's queue, and its agent works on. */
@@ -1214,14 +1394,50 @@ function controlBridge(setup: BridgeSetup) {
           };
           return () => undefined;
         }
+        // A note of the owner to an agent answers nothing.
+        if (waiting.answerWaits?.late && target === undefined) {
+          const message = { ...waiting.questions[0], ...args, reply_to: null };
+          waiting.held = () => reply(id, { message });
+          return () => undefined;
+        }
         const settled = settleWaiting(
           String(target),
           args.option_id as string | undefined,
           String(words),
         );
+        if (settled && waiting.answerWaits?.late) {
+          waiting.held = () => reply(id, settled);
+          return () => undefined;
+        }
         return () => (settled ? reply(id, settled) : refuse(id, "not_found"));
       }
-      case "mail.list":
+      case "mail.list": {
+        const holder = args.holder as
+          { kind?: string; role_id?: string } | undefined;
+        if (waiting.roleMail && holder?.kind === "role") {
+          requests.push({ op, args });
+          const before =
+            typeof args.before === "string" ? args.before : undefined;
+          const limit = Math.min(Number(args.limit), waiting.roleMail.pageSize);
+          const matching = ofProject(waiting.thread ?? []).filter(
+            ({ id, from, to }) =>
+              (!before || id < before) &&
+              ((from.kind === "role" && from.role_id === holder.role_id) ||
+                (to.kind === "role" && to.role_id === holder.role_id)),
+          );
+          const messages = matching.slice(0, limit);
+          const send = () =>
+            reply(id, {
+              messages,
+              next: matching.length > limit ? messages.at(-1)?.id : null,
+            });
+          if (before && before === waiting.roleMail.holdBefore) {
+            delete waiting.roleMail.holdBefore;
+            waiting.held = send;
+            return () => undefined;
+          }
+          return send;
+        }
         return () =>
           reply(id, {
             messages: args.to_owner
@@ -1237,6 +1453,7 @@ function controlBridge(setup: BridgeSetup) {
                   ),
             next: null,
           });
+      }
       case "dialogue.turn": {
         const action = args.action as {
           kind: string;
@@ -1345,12 +1562,22 @@ function controlBridge(setup: BridgeSetup) {
       const held = waiting?.held;
       if (waiting) waiting.held = undefined;
       held?.();
+    } else if (action === "deliver") {
+      deliverAnswer(id);
     } else if (action === "ask") {
       const mail = waiting?.later?.find((item) => item.id === id);
       if (!waiting || !mail) return;
       // The core lists the newest first.
       waiting.questions = [mail, ...waiting.questions];
       publish("mail.updated", { message: mail });
+    } else if (action === "mail") {
+      const message = waiting?.roleMail?.updates.find((item) => item.id === id);
+      if (!waiting || !message || !waiting.thread) return;
+      waiting.thread = [
+        message,
+        ...waiting.thread.filter((item) => item.id !== id),
+      ].sort((a, b) => b.id.localeCompare(a.id));
+      publish("mail.updated", { message });
     } else if (action === "settle") {
       // Another role answered or read what had gone up to the owner. The core
       // publishes that message, and nothing from or to the owner.
@@ -1391,13 +1618,44 @@ function controlBridge(setup: BridgeSetup) {
     }
   };
   Object.assign(window, { ADE_CONTROL_WAITING: probe });
-  const publishTab: TerminalProbe = (published) => {
+  const publishTab: TerminalProbe = (published, preview) => {
     const terminal = withWait(published);
+    if (preview && terminal.agent)
+      setup.planPreviews = {
+        ...setup.planPreviews,
+        [terminal.agent.role_id]: preview,
+      };
     const at = setup.terminals.findIndex((item) => item.id === terminal.id);
     setup.terminals[at] = terminal;
     publish("terminal.updated", { terminal });
   };
   Object.assign(window, { ADE_CONTROL_TERMINAL: publishTab });
+  const changeTeam: TeamProbe = (change) => {
+    if ("terminal" in change) {
+      setup.terminals.push(change.terminal);
+      publish("terminal.added", { terminal: change.terminal });
+    } else if ("role" in change) {
+      setup.roles.push(change.role);
+      publish("role.added", { role: change.role });
+    } else if ("roleGone" in change) {
+      const at = setup.roles.findIndex(({ id }) => id === change.roleGone);
+      setup.roles.splice(at, 1);
+      publish("role.removed", { role_id: change.roleGone });
+    } else {
+      const at = setup.terminals.findIndex(
+        ({ id }) => id === change.terminalGone,
+      );
+      setup.terminals.splice(at, 1);
+      publish("terminal.removed", { terminal_id: change.terminalGone });
+    }
+  };
+  Object.assign(window, { ADE_CONTROL_TEAM: changeTeam });
+  const publishRole = (role: Common_AdapterRole) => {
+    const at = roles.findIndex((item) => item.id === role.id);
+    roles[at] = role;
+    publish("role.updated", { role });
+  };
+  Object.assign(window, { ADE_CONTROL_ROLE: publishRole });
   const publishProjectRow: ProjectProbe = (project) => {
     const at = projects.findIndex((item) => item.id === project.id);
     projects[at] = project;
@@ -1413,6 +1671,13 @@ function controlBridge(setup: BridgeSetup) {
     publish("account.added", { account });
   };
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
+  const updateAccount: AccountProbe = (account) => {
+    setup.accounts = setup.accounts?.map((item) =>
+      item.id === account.id ? account : item,
+    );
+    publish("account.updated", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_UPDATE_ACCOUNT: updateAccount });
 
   let initialBranchReadHeld = false;
   let branchSubscription: number | undefined;
@@ -1450,7 +1715,42 @@ function controlBridge(setup: BridgeSetup) {
       },
     });
 
+  const memoryStorage = "ade.test.memory-confirmed";
+  let confirmedMemory = setup.memory?.persistConfirmation
+    ? sessionStorage.getItem(memoryStorage) === "yes"
+    : false;
+  let firstMemoryConfirmation = true;
   function answer(id: number, op: string, args: Record<string, unknown>) {
+    if (op === "project.register" && setup.memory?.registered) {
+      requests.push({ op, args });
+      projects.push(setup.memory.registered);
+      return reply(id, {
+        project: setup.memory.registered,
+        outcome: "registered",
+      });
+    }
+    if (
+      setup.memory &&
+      (op === "project.memory_preview" || op === "project.memory_confirm")
+    ) {
+      requests.push({ op, args });
+      if (op === "project.memory_preview") {
+        return reply(
+          id,
+          confirmedMemory ? setup.memory.after : setup.memory.before,
+        );
+      }
+      if (firstMemoryConfirmation && setup.memory.rejectFirst) {
+        firstMemoryConfirmation = false;
+        return refuse(id, "invalid_argument", {
+          reason: "memory_selection_changed",
+        });
+      }
+      confirmedMemory = true;
+      if (setup.memory.persistConfirmation)
+        sessionStorage.setItem(memoryStorage, "yes");
+      return reply(id, {});
+    }
     if (setup.branchPicker) {
       const fixture = setup.branchPicker;
       switch (op) {
@@ -1581,6 +1881,7 @@ function controlBridge(setup: BridgeSetup) {
       op === "role.set_profile" ||
       op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
+      op === "account.read_limits" ||
       op === "project.set_agent_mode" ||
       (op === "settings.set" &&
         (args.id === "terminal_history_lines" ||
@@ -1595,11 +1896,36 @@ function controlBridge(setup: BridgeSetup) {
       !(op === "settings.set" && args.id === "new_roles_permission")
     )
       return refuse(id, "permission_denied", { op, reason: "owner_only" });
+    if (
+      waiting?.roleMail &&
+      ["event.wait", "mail.inbox", "mail.ack"].includes(op)
+    )
+      requests.push({ op, args });
     const listed = answerWaiting(id, op, args);
     if (listed) return listed();
+    if (
+      setup.accountMove &&
+      [
+        "account.list",
+        "account.plan.get",
+        "account.project.get",
+        "account.move.get",
+      ].includes(op)
+    )
+      requests.push({ op, args });
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
+      case "decision.list":
+        if (!setup.decisions) break;
+        return reply(id, {
+          decisions: setup.decisions.filter(
+            (row) =>
+              row.project_id === args.project_id &&
+              row.withdrawn === (args.view === "withdrawn"),
+          ),
+          next_cursor: null,
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,
@@ -1616,11 +1942,78 @@ function controlBridge(setup: BridgeSetup) {
       case "events.unsubscribe":
         return reply(id, {});
       case "terminal.list":
+        if (setup.recordTerminalLists) requests.push({ op, args });
         return reply(id, { terminals: setup.terminals });
+      case "agent.go_on": {
+        if (!setup.lettersHeld) break;
+        requests.push({ op, args });
+        if (setup.lettersHeld === "refuses")
+          return refuse(id, "conflict", { reason: "payer_changed" });
+        if (setup.lettersHeld === "late") {
+          if (latePress === undefined) latePress = id;
+          else refuse(latePress, "conflict", { reason: "payer_changed" });
+          return;
+        }
+        const { letters_held: _, ...rest } = setup.terminals.find(
+          (item) => item.id === args.terminal_id,
+        )!;
+        publishTab(rest);
+        return reply(id, {});
+      }
+      case "agent.stop":
+        if (!setup.lettersHeld) break;
+        requests.push({ op, args });
+        return reply(id, {});
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
+      case "account.resolve":
+        if (setup.resolveNoAccount) {
+          // accounts/mod.rs: the client's default, or `no_account` with the client and, when it
+          // has accounts that nobody made the default, `no_default`.
+          const own = (setup.accounts ?? []).filter(
+            (item) => item.client === args.client,
+          );
+          const chosen = own.find((item) => item.is_default);
+          if (chosen)
+            return reply(id, {
+              account: chosen,
+              binding: {
+                account_id: chosen.id,
+                client: chosen.client,
+                resolved_by: "client_default",
+              },
+            });
+          return refuse(id, "no_account", {
+            client: args.client,
+            ...(own.length ? { reason: "no_default" } : {}),
+          });
+        }
+        if (!setup.fullLimit?.refusesResolve) break;
+        if (setup.fullLimit.noDefault)
+          return refuse(id, "no_account", {
+            client: args.client,
+            reason: "no_default",
+            account_id: setup.fullLimit.account,
+            confirm_full_limit: { read_at: setup.fullLimit.readAt },
+          });
+        return refuse(id, "account_unusable", {
+          account_id: setup.fullLimit.account,
+          reason: "vendor_limit_reached",
+          resets_at: setup.fullLimit.resetsAt,
+          confirm_full_limit: { read_at: setup.fullLimit.readAt },
+        });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.move.preview":
+        if (!setup.accountMove) break;
+        return reply(id, { billing_route_verified: true });
+      case "account.move":
+        if (args.terminal_id !== setup.accountMove?.terminal_id) break;
+        requests.push({ op, args });
+        return reply(id, { move: setup.accountMove });
+      case "account.move.get":
+        if (args.move_id !== setup.accountMove?.move_id) break;
+        return reply(id, { move: setup.accountMove });
       case "agent.local_models":
         if (!setup.localModels) break;
         // The server is still being asked.
@@ -1703,6 +2096,9 @@ function controlBridge(setup: BridgeSetup) {
       }
       case "role.list":
         return reply(id, {
+          held_work: setup.heldWork?.filter(
+            (item) => !args.project_id || item.project_id === args.project_id,
+          ),
           roles: roles.filter(
             (item) => !args.project_id || item.project_id === args.project_id,
           ),
@@ -1765,10 +2161,112 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
+        if (setup.fullLimit) {
+          const { account, readAt, resetsAt, chargeAfterFirstYes } =
+            setup.fullLimit;
+          const confirmation = args.confirm_full_limit as
+            Common_ConfirmFullLimit | undefined;
+          if (
+            op === "agent.start" &&
+            setup.fullLimit.noDefault &&
+            !args.account_id
+          )
+            return refuse(id, "no_account", {
+              client: args.client,
+              reason: "no_default",
+              ...(confirmation
+                ? {}
+                : {
+                    account_id: account,
+                    confirm_full_limit: { read_at: readAt },
+                  }),
+            });
+          const mayChargeExtra =
+            setup.fullLimit.mayChargeExtra ||
+            (chargeAfterFirstYes && confirmation?.read_at === readAt);
+          if (
+            confirmation?.read_at !== readAt ||
+            (mayChargeExtra && !confirmation.confirm_extra_charge)
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              reason: setup.fullLimit.reason ?? "vendor_limit_reached",
+              resets_at: resetsAt,
+              confirm_full_limit: {
+                read_at: readAt,
+                ...(args.session === "resume" &&
+                  setup.fullLimit.paidElsewhere && {
+                    paid_elsewhere: setup.fullLimit.paidElsewhere,
+                  }),
+                ...(setup.fullLimit.fresh ? { fresh: true } : {}),
+                ...(setup.fullLimit.staleUndated
+                  ? { stale_undated: true }
+                  : {}),
+                ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
+            });
+        }
+        if (setup.unknownLimit) {
+          const { account, name, offerId, mayChargeExtra } = setup.unknownLimit;
+          const confirm = args.confirm_unknown_limit as
+            Common_ConfirmUnknownLimit | undefined;
+          if (
+            confirm?.offer_id !== offerId ||
+            args.expect_account_id !== account ||
+            Boolean(confirm.confirm_extra_charge) !== mayChargeExtra
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              client: setup.accounts?.find(({ id }) => id === account)?.client,
+              reason: "vendor_limit_unknown",
+              confirm_unknown_limit: {
+                offer_id: offerId,
+                ...(args.session === "resume" &&
+                  setup.unknownLimit.paidElsewhere && {
+                    paid_elsewhere: setup.unknownLimit.paidElsewhere,
+                  }),
+                account_name: name,
+                may_charge_extra: mayChargeExtra,
+              },
+            });
+          const current = setup.terminals.find(
+            (tab) => tab.agent?.role_id === args.role_id,
+          );
+          const currentAccount = current?.accounts?.find(
+            (binding) => binding.client === current?.agent?.session.client,
+          )?.account_id;
+          if (
+            current &&
+            current.generation !== args.expect_generation &&
+            currentAccount &&
+            currentAccount !== account
+          ) {
+            setup.unknownLimit = undefined;
+            return refuse(id, "conflict", {
+              reason: "account_changed",
+              expected_account_id: account,
+              account_id: currentAccount,
+              current: current.generation,
+            });
+          }
+          if (setup.unknownLimit.nextOfferId) {
+            setup.unknownLimit.offerId = setup.unknownLimit.nextOfferId;
+            delete setup.unknownLimit.nextOfferId;
+            return refuse(id, "conflict", {
+              reason: "unknown_limit_offer_changed",
+            });
+          }
+        }
         const launch = setup.launches.shift();
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
           return refuse(id, "no_account", { client: args.client });
+        if (typeof launch === "object" && "chooseFullAccountAt" in launch)
+          return refuse(id, "no_account", {
+            reason: launch.withoutPlan ? "no_default" : "vendor_limit_reached",
+            retry_at: launch.chooseFullAccountAt,
+            choose_full_account: true,
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,
@@ -1781,6 +2279,14 @@ function controlBridge(setup: BridgeSetup) {
             what: "local_role",
             reason: "local_server",
           });
+        if (launch === "draft_possible")
+          return refuse(
+            id,
+            "not_idle",
+            { reason: "draft_possible" },
+            false,
+            true,
+          );
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
         if (launch !== "started" && launch !== "spawn_failed")
@@ -1814,6 +2320,23 @@ function controlBridge(setup: BridgeSetup) {
             }
           : roles.find((item) => item.id === args.role_id);
         if (!role) return refuse(id, "not_found");
+        if (
+          setup.mailRelaunchOrder === "settled-first" &&
+          args.read_mail &&
+          before?.waits
+        ) {
+          // The last letter is taken before the stop. The reply carries the
+          // original generation and the clearing event follows it.
+          const terminal = { ...before };
+          delete terminal.waits;
+          delete terminal.unread_mail;
+          delete terminal.unread_mail_count;
+          delete terminal.unread_mail_from_owner;
+          delete terminal.read_waiting_mail;
+          setup.terminals[setup.terminals.indexOf(before)] = terminal;
+          heldRelaunches.push(() => publish("terminal.updated", { terminal }));
+          return reply(id, { role, terminal });
+        }
         if (start && setup.available) {
           const key = start.role.key;
           const existing = roles.find(
@@ -1848,6 +2371,8 @@ function controlBridge(setup: BridgeSetup) {
           exit: null,
           generation: before ? before.generation + 1 : 1,
           waits: undefined,
+          // The core says it of a stopped tab only (tasks.md 2.8).
+          handed_in: undefined,
           unread_mail: before?.unread_mail,
           unread_mail_count: before?.unread_mail_count,
           agent: {
@@ -1888,6 +2413,22 @@ function controlBridge(setup: BridgeSetup) {
           publish("role.updated", { role });
           publish("terminal.updated", { terminal });
           return refuse(id, "spawn_failed", { platform_code: "os" }, true);
+        }
+        if (setup.mailRelaunchOrder && args.read_mail && before?.waits) {
+          delete terminal.deaf;
+          delete terminal.read_waiting_mail;
+          terminal.waits = {
+            ...before.waits,
+            id: "unread:" + String(terminal.generation) + ":1796718390000",
+          };
+          const update = () => publish("terminal.updated", { terminal });
+          const accept = () => reply(id, { role, terminal });
+          if (setup.mailRelaunchOrder === "event-first") {
+            heldRelaunches.push(accept);
+            return update();
+          }
+          heldRelaunches.push(update);
+          return accept();
         }
         publish("terminal.updated", { terminal });
         return reply(id, { role, terminal });
@@ -1994,12 +2535,21 @@ function controlBridge(setup: BridgeSetup) {
       case "role.set_profile": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found) return refuse(id, "not_found");
-        const save = () => {
+        const end = (how: HeldEnd) => {
+          if (how === "read") return publish("role.updated", { role: found });
+          if (how === "locked")
+            return refuse(
+              id,
+              "store_unavailable",
+              { state: "locked" },
+              false,
+              true,
+            );
           saveProfile(found, args as Common_RoleProfileInput);
           reply(id, { role: found });
         };
-        if (setup.holdLanguage) heldLanguage = save;
-        else save();
+        if (setup.holdLanguage) heldLanguage = end;
+        else end("save");
         return;
       }
       case "role.apply_permission_default": {
@@ -2026,7 +2576,19 @@ function controlBridge(setup: BridgeSetup) {
       case "role.set_control": {
         const found = roles.find((item) => item.id === args.role_id);
         if (!found?.control) return refuse(id, "not_found");
-        found.control = { ...found.control, set: args.set as never };
+        found.control = {
+          ...found.control,
+          ...(args.set === undefined ? {} : { set: args.set as never }),
+          ...(typeof args.idle_compaction === "boolean"
+            ? { idle_compaction: args.idle_compaction }
+            : {}),
+          ...(typeof args.restart_path === "string"
+            ? { restart_path: args.restart_path }
+            : {}),
+          ...(typeof args.corrections_path === "string"
+            ? { corrections_path: args.corrections_path }
+            : {}),
+        };
         publish("role.updated", { role: found });
         return reply(id, { role: found });
       }
@@ -2185,6 +2747,18 @@ function controlBridge(setup: BridgeSetup) {
                   },
                 ],
               });
+            if (holdRoleList && frame.t === "req" && frame.op === "role.list") {
+              heldLists.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
+            if (
+              setup.holdRelaunch &&
+              frame.t === "req" &&
+              frame.op === "agent.relaunch"
+            ) {
+              heldRelaunches.push(() => answer(frame.id, frame.op, frame.args));
+              return null;
+            }
             if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
           }
@@ -2205,7 +2779,9 @@ export async function addControlCore(page: Page, setup: ControlSetup) {
     projects: setup.waiting?.projects ?? [teamProject, singleProject],
     terminals: setup.waiting?.terminals ?? setup.terminals ?? terminals,
     roles: setup.roles ?? roles,
-    phoneOps,
+    phoneOps: setup.refusedStarts
+      ? [...phoneOps, "agent.refused_start.get", "agent.refused_start.dismiss"]
+      : phoneOps,
     accounts: (setup.accounts ?? accounts).map((item) => {
       const overage = setup.overage?.[item.id];
       const limits = setup.limits?.[item.id];
@@ -2228,12 +2804,40 @@ export function controlPaletteSearch(page: Page, release = false) {
   );
 }
 
-/** Lets the held `role.set_profile` save and answer; false when none is held. */
-export function releaseLanguage(page: Page) {
-  return page.evaluate(() =>
-    (
-      window as unknown as { ADE_CONTROL_RELEASE_LANGUAGE: () => boolean }
-    ).ADE_CONTROL_RELEASE_LANGUAGE(),
+export function heldRelaunches(page: Page, release = false) {
+  return page.evaluate(
+    (shouldRelease) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_RELAUNCH: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_RELAUNCH(shouldRelease),
+    release,
+  );
+}
+
+export function heldRoleLists(page: Page, release = false) {
+  return page.evaluate(
+    (release) =>
+      (
+        window as unknown as {
+          ADE_RELEASE_ROLE_LIST: (release: boolean) => number;
+        }
+      ).ADE_RELEASE_ROLE_LIST(release),
+    release,
+  );
+}
+
+/** Lets the held `role.set_profile` go on, or shows the role meanwhile; false when none is held. */
+export function releaseLanguage(page: Page, end: HeldEnd = "save") {
+  return page.evaluate(
+    (end) =>
+      (
+        window as unknown as {
+          ADE_CONTROL_RELEASE_LANGUAGE: (end: HeldEnd) => boolean;
+        }
+      ).ADE_CONTROL_RELEASE_LANGUAGE(end),
+    end,
   );
 }
 
@@ -2262,13 +2866,28 @@ export async function waitingCore(
 }
 
 /** The core publishes a tab as it is now: restarted, lost, another state. */
-export function publishTerminal(page: Page, terminal: Common_Terminal) {
+export function publishTerminal(
+  page: Page,
+  terminal: Common_Terminal,
+  preview?: Result<"account.plan.preview">,
+) {
   return page.evaluate(
-    (terminal) =>
+    ({ terminal, preview }) =>
       (
         window as unknown as { ADE_CONTROL_TERMINAL: TerminalProbe }
-      ).ADE_CONTROL_TERMINAL(terminal),
-    terminal,
+      ).ADE_CONTROL_TERMINAL(terminal, preview),
+    { terminal, preview },
+  );
+}
+
+/** The core publishes one step of a role that joins the team or leaves it. */
+export function changeTeam(page: Page, change: TeamChange) {
+  return page.evaluate(
+    (change) =>
+      (window as unknown as { ADE_CONTROL_TEAM: TeamProbe }).ADE_CONTROL_TEAM(
+        change,
+      ),
+    change,
   );
 }
 
@@ -2314,6 +2933,17 @@ export function addAccount(page: Page, account: Common_Account) {
   );
 }
 
+/** The core publishes a fresh reading for an existing account. */
+export function updateAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_UPDATE_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_UPDATE_ACCOUNT(account),
+    account,
+  );
+}
+
 /** What the page asked `account.plan.preview`, in order. */
 export function planQuestions(page: Page): Promise<Record<string, unknown>[]> {
   return page.evaluate(
@@ -2337,5 +2967,18 @@ export function controlRequests(
           ADE_CONTROL_REQUESTS: { op: string; args: Record<string, unknown> }[];
         }
       ).ADE_CONTROL_REQUESTS,
+  );
+}
+
+/** The core publishes this role's new state without changing its terminal. */
+export function publishRole(page: Page, role: Common_AdapterRole) {
+  return page.evaluate(
+    (role) =>
+      (
+        window as unknown as {
+          ADE_CONTROL_ROLE: (role: Common_AdapterRole) => void;
+        }
+      ).ADE_CONTROL_ROLE(role),
+    role,
   );
 }

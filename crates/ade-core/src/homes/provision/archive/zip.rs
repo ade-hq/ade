@@ -457,3 +457,5 @@ pub(crate) fn extract_zip<R: Read + Seek>(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::homes::provision) use tests::stored_zip;

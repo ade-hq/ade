@@ -64,7 +64,7 @@ fn populated_v9_migrates_without_changing_existing_entities() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(38));
+    assert_eq!(status.schema_version, Some(51));
     let backup = Connection::open(Path::new(&status.last_backup.unwrap())).unwrap();
     let after = Connection::open(&database).unwrap();
     for (table, query, expected) in records {
@@ -121,6 +121,19 @@ fn populated_v9_migrates_without_changing_existing_entities() {
             vec![Value::Integer(35), Value::Integer(36)],
             vec![Value::Integer(36), Value::Integer(37)],
             vec![Value::Integer(37), Value::Integer(38)],
+            vec![Value::Integer(38), Value::Integer(39)],
+            vec![Value::Integer(39), Value::Integer(40)],
+            vec![Value::Integer(40), Value::Integer(41)],
+            vec![Value::Integer(41), Value::Integer(42)],
+            vec![Value::Integer(42), Value::Integer(43)],
+            vec![Value::Integer(43), Value::Integer(44)],
+            vec![Value::Integer(44), Value::Integer(45)],
+            vec![Value::Integer(45), Value::Integer(46)],
+            vec![Value::Integer(46), Value::Integer(47)],
+            vec![Value::Integer(47), Value::Integer(48)],
+            vec![Value::Integer(48), Value::Integer(49)],
+            vec![Value::Integer(49), Value::Integer(50)],
+            vec![Value::Integer(50), Value::Integer(51)],
         ]
     );
 }
@@ -161,7 +174,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(38));
+    assert_eq!(status.schema_version, Some(51));
     let current = Connection::open(db).unwrap();
     let backup_name_for = |version| -> String {
         current
@@ -296,9 +309,74 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
                 Value::Integer(37)
             ],
             vec![
-                Value::Text(latest_name.into()),
+                Value::Text(backup_name_for(37)),
                 Value::Integer(37),
                 Value::Integer(38)
+            ],
+            vec![
+                Value::Text(backup_name_for(38)),
+                Value::Integer(38),
+                Value::Integer(39)
+            ],
+            vec![
+                Value::Text(backup_name_for(39)),
+                Value::Integer(39),
+                Value::Integer(40)
+            ],
+            vec![
+                Value::Text(backup_name_for(40)),
+                Value::Integer(40),
+                Value::Integer(41)
+            ],
+            vec![
+                Value::Text(backup_name_for(41)),
+                Value::Integer(41),
+                Value::Integer(42)
+            ],
+            vec![
+                Value::Text(backup_name_for(42)),
+                Value::Integer(42),
+                Value::Integer(43)
+            ],
+            vec![
+                Value::Text(backup_name_for(43)),
+                Value::Integer(43),
+                Value::Integer(44)
+            ],
+            vec![
+                Value::Text(backup_name_for(44)),
+                Value::Integer(44),
+                Value::Integer(45)
+            ],
+            vec![
+                Value::Text(backup_name_for(45)),
+                Value::Integer(45),
+                Value::Integer(46)
+            ],
+            vec![
+                Value::Text(backup_name_for(46)),
+                Value::Integer(46),
+                Value::Integer(47)
+            ],
+            vec![
+                Value::Text(backup_name_for(47)),
+                Value::Integer(47),
+                Value::Integer(48)
+            ],
+            vec![
+                Value::Text(backup_name_for(48)),
+                Value::Integer(48),
+                Value::Integer(49)
+            ],
+            vec![
+                Value::Text(backup_name_for(49)),
+                Value::Integer(49),
+                Value::Integer(50)
+            ],
+            vec![
+                Value::Text(latest_name.into()),
+                Value::Integer(50),
+                Value::Integer(51)
             ],
         ]
     );
@@ -324,6 +402,7 @@ fn populated_v15_keeps_tasks_execution_state_and_journal_with_a_verified_backup(
         }
         if query.contains("FROM task_assignments") {
             for row in &mut now {
+                assert_eq!(row.pop(), Some(Value::Null), "{query} review_slot");
                 assert_eq!(row.pop(), Some(Value::Null), "{query} strictness");
             }
         }
@@ -549,7 +628,7 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(38));
+    assert_eq!(status.schema_version, Some(51));
     let after = Connection::open(database).unwrap();
     let v11_backup: String = after
         .query_row(
@@ -598,6 +677,19 @@ fn populated_v11_keeps_all_rows_including_usage_and_task_history() {
             vec![Value::Integer(35), Value::Integer(36)],
             vec![Value::Integer(36), Value::Integer(37)],
             vec![Value::Integer(37), Value::Integer(38)],
+            vec![Value::Integer(38), Value::Integer(39)],
+            vec![Value::Integer(39), Value::Integer(40)],
+            vec![Value::Integer(40), Value::Integer(41)],
+            vec![Value::Integer(41), Value::Integer(42)],
+            vec![Value::Integer(42), Value::Integer(43)],
+            vec![Value::Integer(43), Value::Integer(44)],
+            vec![Value::Integer(44), Value::Integer(45)],
+            vec![Value::Integer(45), Value::Integer(46)],
+            vec![Value::Integer(46), Value::Integer(47)],
+            vec![Value::Integer(47), Value::Integer(48)],
+            vec![Value::Integer(48), Value::Integer(49)],
+            vec![Value::Integer(49), Value::Integer(50)],
+            vec![Value::Integer(50), Value::Integer(51)],
         ]
     );
     assert!(rows(&after, "PRAGMA foreign_key_check").is_empty());

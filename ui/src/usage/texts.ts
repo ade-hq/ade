@@ -7,6 +7,7 @@ import type {
   Common_UsageLimitWindow,
   Common_UsagePaceReason,
 } from "../ipc/wire.generated";
+import { quotaRemaining } from "../i18n/quota";
 import { modelName } from "../clients/model-name";
 import { strings } from "../strings";
 import type {
@@ -89,7 +90,7 @@ export const windowGroup = (name: string): string | undefined =>
   limits.groups[name.split(".")[0] ?? ""];
 
 /** «30 дней», «12 часов»: a length without a word of its own. */
-function windowLength(minutes: number): string {
+export function windowLength(minutes: number): string {
   const [value, unit] =
     minutes % 1_440 === 0
       ? [minutes / 1_440, "day"]
@@ -216,6 +217,11 @@ export function readingText(
   };
 }
 
+/** A reported window stands through a read, including reset or unknown values. */
+export function hasLimitWindows(reading: Reading): boolean {
+  return "windows" in reading && reading.windows.length > 0;
+}
+
 /** The reasons that stop every start in their window. */
 const stops: readonly Common_UsagePaceReason["reason"][] = [
   "no_room",
@@ -243,7 +249,7 @@ export function roomText(
     );
   if (stopped) return limits.pace.noRoom;
   return limits.pace.room(
-    room < 1 ? `< ${strings.percentOf(1)}` : strings.percentOf(room),
+    strings.quota.amount(room, "short") ?? `< ${strings.percentOf(1)}`,
   );
 }
 
@@ -256,23 +262,51 @@ export function paceText(
   const { pace } = limits;
   const shown = windows.find((window) => window.name === reason.window);
   const name = shown ? windowName(shown, windows) : limits.names.other;
-  const used = strings.percentOf(reason.used_percent);
+  const remaining = quotaRemaining(reason.used_percent);
+  const left = strings.quota.left(remaining);
   const until = pace.until(reason.until);
   switch (reason.reason) {
     case "claude_week_spare":
-      return pace.claude_week_spare(used, until);
+      return pace.claude_week_spare(left, until);
     case "weekly_pace":
       return reason.runs_out_at && reason.until
         ? pace.weekly_pace(reason.runs_out_at, reason.until)
         : null;
-    default:
-      return pace[reason.reason](
+    default: {
+      const code =
+        remaining === 0 &&
+        (reason.reason === "reserve_reached" ||
+          reason.reason === "new_worker_room")
+          ? "no_room"
+          : reason.reason;
+      return pace[code](
         name,
-        used,
+        left,
         until,
         reason.some_models ? pace.onTheseModels : pace.here,
       );
+    }
   }
+}
+
+/** The label of the window selected by the share gate. */
+export function shareWindowName(
+  name: string | null,
+  reading?: Reading,
+): string | null {
+  if (name === null) return null;
+  const windows = reading && "windows" in reading ? reading.windows : [];
+  const window = windows.find((item) => item.name === name);
+  if (window) return windowName(window, windows);
+  const group = windowGroup(name);
+  const label = /^(seven_day|secondary)(?:[._]|$)|\.(secondary|weekly)$/u.test(
+    name,
+  )
+    ? limits.classes.week
+    : /^(five_hour|primary)(?:[._]|$)|\.(primary|session)$/u.test(name)
+      ? limits.classes.five_hour
+      : null;
+  return label && group ? `${label} (${group})` : label;
 }
 
 /** The subscription's ceiling, or a project's limit of it, with when it lifts.
@@ -289,8 +323,7 @@ export function shareText(
     return kind === "ceiling" ? limits.ceilingZero : limits.shareZero;
   const qwenQuota =
     account.client === "qwen_code" && "windows" in account.reading;
-  const percent =
-    gate.percent === null ? null : strings.percentOf(gate.percent);
+  const used = gate.percent === null ? null : strings.quota.used(gate.percent);
   const state = (): string => {
     switch (share.basis) {
       case "reached":
@@ -301,10 +334,7 @@ export function shareText(
       // The account's window is spent, the project's part of it is what counts.
       // falls through
       case "observed":
-        if (percent === null) return limits.unknown;
-        return kind === "ceiling"
-          ? limits.now(percent)
-          : limits.counted(percent);
+        return used ?? limits.unknown;
       case "no_current_window":
         return kind === "ceiling" ? limits.noCurrentWindow : limits.shareReset;
       default:
@@ -328,6 +358,25 @@ export function shareText(
   return gate.state === "at"
     ? limits.shareReached(of, said)
     : limits.share(of, said);
+}
+
+/** A measured project share uses the same attribution text as Overview. */
+export function projectShareText(
+  share: Common_UsageLimitShare,
+  account: LimitsAccount,
+): string | null {
+  const { gate, limit_percent: limit } = share;
+  if (
+    share.basis === "observed" &&
+    gate.state === "under" &&
+    gate.percent !== null
+  )
+    return strings.quota.projectUsed(
+      gate.percent,
+      limit,
+      shareWindowName(gate.window, account.reading),
+    );
+  return shareText("share", share, account);
 }
 
 // ------------------------------------------------------ «Расход», «Модели»

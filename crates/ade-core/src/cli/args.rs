@@ -22,10 +22,13 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   pick history [--task ID] [--role ID] [--after SEQ] [--limit N]
   project run show | clear | set --label TEXT --command COMMAND [--cwd main|worktree]
   role list | show ROLE
+  role start ROLE --as lead [--task KEY --for lead]
+    Ask the owner to make an idle or stopped worker the lead and resume its conversation.
   role start KEY [--as SET] [--title TEXT] (--worktree WORKTREE | --main)
     [--client CLIENT] [--account LABEL_OR_ID] [--model MODEL] [--effort EFFORT] [--sandbox off|worktree]
     [--dialogue] [--brief FILE]
-    [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY]]
+    [--task KEY --for work|review [--continues ROLE --cause CAUSE] [--same-maker WHY] [--review-part ID [--review-plan FILE]]]
+    For a review, use --task KEY --for review. The reviewer set is automatic.
     The project's account plan gives the client, the account and the model. Add --client in a
     project without a plan, when a person named the client, and always beside --account or --model:
     the role then starts on it or is refused. Without --client an agent's start stays on the client
@@ -44,7 +47,9 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   terminal wait TAB... [--until CONDITION[,CONDITION...]] [--after TIME] [--timeout SECONDS]
   dialogue ROLE [--limit N]
   worktree list
-  worktree create TASK [--branch NAME | --existing-branch NAME] [--base REF]
+  worktree create KEY [--branch NAME | --existing-branch NAME] [--base REF]
+    Uses the lowercase key as the folder name and adds a number if it is taken.
+    With --op-id, it tries only the original name.
   worktree remove WORKTREE [--delete-branch] [--accept-ignored DIGEST] [--external]
   worktree cleanup [--remove WORKTREE...] | log [--limit N]
     Cleanup lists the task folders that can go and why the others stay. It removes only the
@@ -70,10 +75,10 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   task comment KEY --body FILE | archive KEY
     Board fields for create/update: [--board-status STATUS] [--position N]
       [--assignees LIST|none] [--labels JSON_ARRAY] [--sprint UUID|none]
-  strictness get | set STEP --branch BRANCH --why WORDS
-    How strictly agents work, for the project and its branches. A PM proposes the step that the
-    person named for a branch, with their words, and the person confirms it. STEP is draft, fast,
-    usual, careful, maximum, or none to take the branch's step away.
+  strictness get | set STEP (--branch BRANCH | --task KEY) --why WORDS
+    How strictly agents work, for the project, its branches and its tasks. A PM proposes the step
+    that the person named for a branch or an open task, with their words, and the person confirms
+    it. STEP is draft, fast, usual, careful, maximum, or none to take that step away.
   sprint list [--before UUID] [--limit N] | show UUID
   sprint create --name NAME --start YYYY-MM-DD --end YYYY-MM-DD [--goal TEXT]
   sprint update UUID [--name NAME] [--start YYYY-MM-DD] [--end YYYY-MM-DD] [--goal TEXT|--clear-goal]
@@ -81,7 +86,7 @@ Usage: ade [--json] [--session NAME] [--project KEY] COMMAND
   sprint preview UUID --to UUID|backlog
   sprint complete UUID --to UUID|backlog --preview TOKEN
   task dispatch [KEY] --to ROLE|session:NAME --for lead|work|review [--note TEXT]
-    [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY]
+    [--continues ROLE --cause limit|exited|replaced] [--same-maker WHY] [--review-part ID [--review-plan FILE]]
   task return [KEY] --ready|--blocked|--declined --summary TEXT [--head COMMIT] [--report FILE]
     --ready also takes --all-done, or --not-done \"WHAT: WHY\" for each thing left out
   task reassign --from ROLE|session:NAME --to ROLE|session:NAME [KEY...]

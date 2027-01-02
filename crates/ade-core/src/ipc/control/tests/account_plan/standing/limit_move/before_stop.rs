@@ -5,6 +5,8 @@ use super::super::super::keep_model::{CLAUDE, OPUS, SOL, policy, window_ends};
 use super::*;
 use crate::{pick::after_choice, pty::tests_hook::Gate};
 
+mod unasked;
+
 /// The fixture's Claude Code. Nobody is signed in on one account, or the client says nothing.
 #[derive(Default)]
 struct Asked {
@@ -32,6 +34,7 @@ impl Asked {
                                             "configDirectory": home});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => {
                         double.asked.fetch_add(1, Ordering::AcqRel);
                         while double.silent.load(Ordering::Acquire) {
@@ -130,8 +133,12 @@ async fn rests_at_its_limit(core: &Core, pair: &Pair, role: &mut Role) {
     })
     .await;
     wait("the account's own reading of it", || {
-        let windows = stored(core, &pair.first)["windows"].clone();
-        let mut windows = windows.as_array()?.iter();
+        // The client's own answer can take its place within milliseconds, so the one before counts.
+        let reading = stored(core, &pair.first);
+        let before = reading["history"].as_array().into_iter().flatten();
+        let mut windows = (before.chain([&reading]))
+            .filter_map(|reading| reading["windows"].as_array())
+            .flatten();
         windows
             .any(|window| window["used_percent"].as_f64() >= Some(100.0))
             .then_some(())
@@ -171,6 +178,11 @@ async fn refused(refusal: Refusal, reason: &str) {
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         let accounts = [(&pair.first, None), (&other, None), (&pair.second, None)];
         plan(&core, &pair.project, &accounts, &[], true);
+        let mut approved = vec![&pair.first, &pair.second];
+        if kind == AccountClient::ClaudeCode {
+            approved.push(&other);
+        }
+        approve_claude_copy(&core, &pair.project, &approved);
         if kind == AccountClient::ClaudeCode {
             cannot_resume(&other, &role.launch);
         }
@@ -463,7 +475,7 @@ async fn a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_agai
         window_ends(&core, &away.first, &away.started, 1);
         // The numbers of a session there, which say nothing of the sign-in.
         let source = "UPDATE account_readings
-                      SET reading = json_set(reading, '$.source', 'claude_statusline')
+                      SET reading = json_remove(json_set(reading, '$.source', 'claude_statusline'), '$.asked_at')
                       WHERE account_id = ?1";
         assert_eq!(core.db().execute(source, [&away.first.id]).unwrap(), 1);
     });

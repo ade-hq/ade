@@ -8,7 +8,7 @@ use crate::{
     store::Store,
     supervisor::{Service, now},
     wire::{
-        accounts::AccountKind,
+        accounts::{AccountKind, Payer},
         common::{Error, ErrorCode, Principal},
         control::{ControlOverage, OverageListArgs, OverageResult, OverageSetArgs},
     },
@@ -56,7 +56,7 @@ pub(crate) fn set(
         .account(&args.account_id)
         .map_err(|_| internal())?
         .ok_or_else(|| not_found("account", &args.account_id))?;
-    if account.account.kind != AccountKind::Subscription {
+    if account.account.kind != AccountKind::Subscription || account.account.payer() == Payer::Key {
         return Err(invalid_account("not_a_subscription"));
     }
     let overage = args
@@ -85,29 +85,37 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
     )
 }
 
-/// The current account kind and policy decide whether the owner must be asked. ADE does not
-/// know the cost of a client that the plan may not choose by itself or what is left, whatever kind
-/// its account was stored with.
+/// Whether the project's consent to work past the plan of this account counts now.
+pub(crate) fn in_force(
+    store: &Store,
+    project: &str,
+    account: &str,
+) -> Result<bool, crate::store::StoreError> {
+    let consents = store.control_consents(project)?;
+    Ok((consents.iter()).any(|consent| consent.account_id == account && consent.in_force))
+}
+
+/// The current account kind, its client's last answer and policy decide whether the owner must be
+/// asked. ADE does not know the cost of a client that the plan may not choose by itself or what is
+/// left, whatever kind its account was stored with.
 pub(crate) fn launch_reasons(
     store: &Store,
     project: &str,
     account: &crate::store::AccountRecord,
 ) -> Result<Vec<crate::wire::control::ControlApprovalReason>, Error<ErrorCode>> {
-    use crate::wire::{accounts::AccountOverage, control::ControlApprovalReason};
+    use crate::wire::control::ControlApprovalReason;
     let client = account.account.client.definition();
-    if account.account.kind != AccountKind::Subscription || !client.capabilities.plan_may_choose {
+    if account.account.kind != AccountKind::Subscription
+        || account.account.payer() == Payer::Key
+        || !client.capabilities.plan_may_choose
+    {
         return Ok(vec![ControlApprovalReason::ApiAccount]);
     }
     let mut reasons = Vec::new();
-    if account.account.overage != AccountOverage::None {
-        let allowed = store
-            .control_consents(project)
-            .map_err(|_| internal())?
-            .iter()
-            .any(|consent| consent.account_id == account.account.id && consent.in_force);
-        if !allowed {
-            reasons.push(ControlApprovalReason::OverageAccount);
-        }
+    if account.may_charge(now())
+        && !in_force(store, project, &account.account.id).map_err(|_| internal())?
+    {
+        reasons.push(ControlApprovalReason::OverageAccount);
     }
     // A limit of the project does not hold a start on an account whose use cannot be measured, so
     // the person is asked before an agent's start (accounts.md 4.4). Both reasons stand on one

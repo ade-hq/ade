@@ -15,7 +15,7 @@ fn recorded_balance_and_full_reset_expiry_survive_normalization() {
     assert_eq!(reading.windows.len(), 1);
     assert_eq!(
         serde_json::to_value(reading.credits.unwrap()).unwrap(),
-        json!({"balance": 635.711103, "unlimited": false})
+        json!({"balance": 635.711103, "unlimited": false, "has_credits": true})
     );
     assert_eq!(
         serde_json::to_value(reading.reset_grants.unwrap()).unwrap(),

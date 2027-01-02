@@ -19,6 +19,7 @@ import type {
   Common_AdapterHandoverFile,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import {
   dismissHandover,
@@ -63,6 +64,7 @@ export function HandoverStatus(props: {
   handover: Common_AdapterHandover;
   terminal: Common_Terminal;
   controls: ProjectTerminalActions;
+  showLanguage: boolean;
   /** Why the old session cannot be continued, if it cannot. */
   resumeReason: () => string | undefined;
   onResume: () => void;
@@ -227,6 +229,7 @@ export function HandoverStatus(props: {
           handover().to.client,
           props.controls.savedProfile(roleId()),
           handover().to.profile,
+          props.showLanguage,
         ),
       );
       const shown = notice();
@@ -323,6 +326,7 @@ export function HandoverStatus(props: {
                 <button
                   type="button"
                   class="primary"
+                  ref={requireFreshEnter}
                   onClick={() => props.onResume()}
                 >
                   {strings.terminal.role.resume}
@@ -365,6 +369,7 @@ export function HandoverStatus(props: {
                         type="button"
                         class="primary"
                         disabled={working() || read().state !== "ready"}
+                        ref={requireFreshEnter}
                         onClick={() => confirm("start")}
                       >
                         {text.confirm.start(clientName())}

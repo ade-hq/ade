@@ -1,3 +1,4 @@
+import { createStartLimits } from "../usage/start-limits";
 import {
   Show,
   createEffect,
@@ -23,18 +24,23 @@ import type {
   Common_AccountClient,
   Common_AdapterRole,
 } from "../ipc/wire.generated";
+import { RoleFieldRow } from "./RoleFieldRow";
 import { LocalServerField } from "./LocalServerField";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
+import { createMinuteClock } from "../team/stop";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { shownRoleTitle } from "../team/role-titles";
+import { availableRoleName } from "../team/team-source";
 import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
 import { clientNames } from "../terminal/agents";
 import { ClientSetup } from "../wizard/ClientSetup";
 import {
   problemText,
+  roleTitle,
   setupLabel,
   setupNeed,
   signedIn,
@@ -45,7 +51,7 @@ import {
   WorktreeSandboxField,
   ClientStays,
 } from "./RoleControl";
-import { shownLanguage } from "./answer-language";
+import { shownLanguage, speaksWithOwner } from "./answer-language";
 import {
   profilePatch,
   shownPermission,
@@ -54,9 +60,15 @@ import {
 import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  antigravityCloudWarning,
   accountName,
   accountOptions,
+  describeAccountLimit,
+  details as refusalDetails,
+  limitDetails,
+  previewAccountHint,
   accountsOf,
+  chargeCheckHint,
   changedOn,
   clientAtLimit,
   createClientPick,
@@ -65,13 +77,25 @@ import {
   createUnnamedPress,
   isPaused,
   planClient,
+  chargedHint,
   planItem,
   planPick,
+  planModelName,
   shownAccount,
   unnamedReason,
+  usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
-import type { ErrorTexts } from "./errors";
+import {
+  createLegacyResolution,
+  DEFAULT_ACCOUNT_WAIT_MS,
+} from "./legacy-launch";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+} from "./launch-charge-check";
+import { reasonText, type ErrorTexts } from "./errors";
 import {
   availableTeam,
   keyAfterRefusal,
@@ -82,8 +106,14 @@ import {
   teamAround,
 } from "./sent-role";
 import { askedModel, lacksModel } from "./waiting-launch";
+import { canCheckFullPlan } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
-import { createAnswerView, PressNote, Progress } from "./parts";
+import {
+  ChooseLaunchAccount,
+  createAnswerView,
+  PressNote,
+  Progress,
+} from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import {
   accountChoice,
@@ -132,6 +162,8 @@ export function CoreRoleForm(props: {
   controls: ProjectTerminalActions;
   defaults?: RoleLaunchDefaults;
   single?: boolean;
+  /** The sandbox project starts nobody on an account, so no launch order is read for it. */
+  sandbox?: true;
   /** The surrounding roster shows the project's operation state. */
   hideOperation?: boolean;
   /** Kept by the page around the form; without it the choices go with the form. */
@@ -147,7 +179,11 @@ export function CoreRoleForm(props: {
   const clientId = createUniqueId();
   const clientStaysId = createUniqueId();
   const accountId = createUniqueId();
+  const chooseAccountId = createUniqueId();
   const planPickId = createUniqueId();
+  const chargedId = createUniqueId();
+  const unchosenId = createUniqueId();
+  const pausedAccountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
   /** ADE-620: the client the person picked. Without a pick a plan gives the client. */
@@ -214,14 +250,24 @@ export function CoreRoleForm(props: {
   const teamChoice = createMemo(() =>
     roles() ? roleChoice(team(), draft.area[0](), draft.kind[0]()) : undefined,
   );
+  const showLanguage = () =>
+    props.single ||
+    speaksWithOwner(
+      teamChoice()?.kind,
+      managed() && writesInDialogue(startClient()),
+    );
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](strings.control.sets.pm);
+      draft.name[1](availableRoleName("PM", team().map(shownRoleTitle)));
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
+  const chargeProgress = createChargeProgress(
+    props.controls.awaitsCore,
+    props.controls.trackChargeCheck,
+  );
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
   const [asked, setAsked] = createSignal(0);
   const { mode: planMode, atLimit } = usePlanRead({
@@ -278,8 +324,10 @@ export function CoreRoleForm(props: {
     props.defaults,
     props.defaults ? undefined : draft.named,
   );
+  const limitNow = createMinuteClock(() => !local() && !resume());
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
+    checkCharges: () => !local() && !resume(),
     args: () =>
       !local() && planned() && !resume()
         ? {
@@ -294,6 +342,10 @@ export function CoreRoleForm(props: {
       props.controls.operationError(),
       asked(),
     ],
+  });
+  createEarlyChargeCheck(props.controls.accounts, () => {
+    const account = local() || resume() ? undefined : selectedAccount();
+    return account ? [account] : undefined;
   });
   /** The first item has no account yet, so the form starts nothing on it. */
   const naming = () =>
@@ -310,7 +362,12 @@ export function CoreRoleForm(props: {
     );
   const nameOf = (id: string) => accountName(props.controls.accounts(), id);
   const firstAccount = () => {
-    if (!planned()) return text.launchOrder;
+    if (!planned()) {
+      const order = shownLaunchOrder();
+      return order
+        ? strings.terminal.single.launchOrderAccount(order.account.label)
+        : text.launchOrder;
+    }
     const now = changed();
     return now
       ? strings.core.launchAccount.byPlan(nameOf(now))
@@ -323,13 +380,28 @@ export function CoreRoleForm(props: {
   // The press sends the account the form showed; the core refuses a changed one.
   const shownAccounts = press.hold(accounts);
   const shownPlanAccount = press.hold(planAccount);
+  const chargeHint = press.hold(() =>
+    planned() && !local() && !resume() && !selectedAccount() && !busy()
+      ? chargeCheckHint(launch.preview())
+      : undefined,
+  );
+  const chargesToCheck = press.hold(() =>
+    !local() && !resume() && planned() && !selectedAccount()
+      ? pressChargeAccount(
+          launch.preview(),
+          props.controls.accounts()?.list(),
+          picked(),
+        )
+      : undefined,
+  );
   const shownPaused = press.hold(() => isPaused(launch.preview()));
   const unnamed = createUnnamedPress(
     () =>
       planMode() !== "none" &&
       !resume() &&
       !selectedAccount() &&
-      !planAccount(),
+      !planAccount() &&
+      !chargesToCheck(),
   );
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !naming()
@@ -340,6 +412,14 @@ export function CoreRoleForm(props: {
   const byPlan = press.hold(
     () => !local() && planned() && !resume() && !selectedAccount(),
   );
+  /** Only the person starts on these accounts, so the field asks for one. */
+  const charged = press.hold(() =>
+    byPlan() && !planAccount() ? chargedHint(launch.preview()) : undefined,
+  );
+  const [unchosen, setUnchosen] = createSignal(false);
+  createEffect(charged, (line) => {
+    if (!line) setUnchosen(false);
+  });
   /** The client a press starts, which the rest of the form follows. */
   const startClient = press.hold(() =>
     local()
@@ -351,8 +431,94 @@ export function CoreRoleForm(props: {
             planAccount(),
             props.controls.accounts()?.list(),
           )) ||
+        chargesToCheck()?.client ||
         client(),
   );
+  /** Without a plan and without a picked account the core's launch order names the account. */
+  const legacyRequest = () =>
+    !props.sandbox &&
+    props.controls.accounts() &&
+    !local() &&
+    !resume() &&
+    !selectedAccount() &&
+    planMode() === "none"
+      ? { client: startClient(), project_id: props.controls.projectId() }
+      : undefined;
+  const launchOrder = createLegacyResolution({
+    actions: props.controls.accounts,
+    waitMs: DEFAULT_ACCOUNT_WAIT_MS,
+    request: legacyRequest,
+    session: () => "new",
+    refusal: props.controls.operationError,
+    retry: () => undefined,
+    version: () =>
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+  });
+  // The press sends this account as its expectation; the core refuses another one.
+  const shownLaunchOrder = press.hold(() => launchOrder.shown()?.resolution);
+  const orderKey = () => {
+    const request = legacyRequest();
+    return request && `${request.client} ${request.project_id}`;
+  };
+  /** The launch order a press asked about, since it named no account. */
+  const [orderAsked, setOrderAsked] = createSignal<string>();
+  createEffect(shownLaunchOrder, (order) => {
+    if (order) setOrderAsked(undefined);
+  });
+  const askedOrder = () =>
+    orderAsked() !== undefined &&
+    orderAsked() === orderKey() &&
+    !shownLaunchOrder();
+  const checkingLaunchAccount = () => askedOrder() && launchOrder.waiting();
+  /** The check named nobody and there is an account to name: the person names it in the field. */
+  const chooseLaunchAccount = () =>
+    askedOrder() && !launchOrder.waiting() && !lacking();
+  /** The check found no account of the client: what a refused start would have said. */
+  const orderLacks = (): Record<string, unknown> | undefined => {
+    if (!askedOrder() || launchOrder.waiting()) return undefined;
+    const refusal = launchOrder.refused();
+    if (
+      refusal instanceof CoreError &&
+      refusal.payload.code === "no_account" &&
+      !Array.isArray(refusal.payload.details.candidates)
+    )
+      // Accounts without a default are there to choose: the refusal is said as an alert.
+      return refusal.payload.details.reason === "no_default"
+        ? undefined
+        : refusal.payload.details;
+    // No answer and nothing in the field to choose either.
+    return accounts().length ? undefined : { client: startClient() };
+  };
+  const launchOrderAdvice = () => {
+    const refusal = chooseLaunchAccount() ? launchOrder.refused() : undefined;
+    return refusal instanceof CoreError
+      ? reasonText(refusal.code, refusal.payload.details)
+      : undefined;
+  };
+  const [accountListOpen, setAccountListOpen] = createSignal(false);
+  const quotaAccountId = () =>
+    selectedAccount() || launch.preview()?.next?.account_id;
+  const visibleQuota = createStartLimits(
+    () => (!local() && !resume() ? props.controls.projectId() : null),
+    () =>
+      accountListOpen()
+        ? accounts().map(({ id }) => id)
+        : [quotaAccountId() ?? ""],
+  );
+  const describedAccounts = () => accounts().map(visibleQuota.account);
+  const googleCloudWarning = press.hold(() => {
+    if (local()) return;
+    const id = resume()
+      ? props.defaults?.account_id
+      : selectedAccount() ||
+        shownPlanAccount() ||
+        launchOrder.shown()?.resolution.account.id;
+    const account = props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+    return antigravityCloudWarning(account);
+  });
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -461,6 +627,7 @@ export function CoreRoleForm(props: {
     if (local()) return undefined;
     const details =
       refusedForAccount() ??
+      orderLacks() ??
       (!props.single && unnamed.waiting() && !naming() && picked()
         ? { client: picked() }
         : undefined);
@@ -480,6 +647,7 @@ export function CoreRoleForm(props: {
   const [settingUp, setSettingUp] = createSignal<ReturnType<typeof lacking>>();
   const addId = createUniqueId();
   const setupId = createUniqueId();
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   function closeSetup() {
     setSettingUp(undefined);
     onSettled(() =>
@@ -493,6 +661,7 @@ export function CoreRoleForm(props: {
       const open = settingUp();
       return (
         !!open &&
+        !defaultOffer() &&
         !!props.controls
           .accounts()
           ?.list()
@@ -523,36 +692,73 @@ export function CoreRoleForm(props: {
         labelledBy={title}
         team={teamAround(sentKey(), roles() ?? [], props.controls.terminals())}
         busy={busy()}
-        fixedName={props.single ? strings.terminal.role.title : undefined}
-        submitLabel={submitLabel()}
+        fixedName={props.single ? roleTitle("agent") : undefined}
+        submitLabel={
+          chargeProgress.active()
+            ? strings.core.launchAccount.checkingCharges
+            : checkingLaunchAccount()
+              ? strings.accounts.plan.checking
+              : submitLabel()
+        }
         submitDisabled={
           sandboxBlocked() ||
           gone() ||
           naming() ||
+          launchOrder.loading() ||
+          checkingLaunchAccount() ||
+          chooseLaunchAccount() ||
           (local() ? !destination() : modelAsked()?.missing) ||
           (introduces() && roleControl() && !roles())
         }
-        submitDescribedBy={modelAsked()?.empty ? modelWhyId : undefined}
+        submitDescribedBy={
+          [
+            modelAsked()?.empty ? modelWhyId : undefined,
+            chooseLaunchAccount() ? chooseAccountId : undefined,
+          ]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
+          if (busy()) return;
           const source = resume();
           if (source && !confirmed()) return;
           if (local() && !destination()) return;
           // A pause that came during the press is drawn after it.
           if (!local() && isPaused(launch.preview()) && !shownPaused()) return;
           const id = selectedAccount(shownAccounts());
-          const expected = shownPlanAccount();
+          const order = legacyRequest();
+          // An answer that came during the press is known at its release, so the press is not
+          // lost: it starts on the account the core names now, and the core refuses another.
+          const expected =
+            shownPlanAccount() ??
+            (order
+              ? launchOrder.shown()?.resolution.binding.account_id
+              : undefined);
+          // ADE-1096: the launch order still names no account, so this press only asks the core.
+          if (order && !expected) {
+            if (!chooseLaunchAccount()) {
+              setOrderAsked(orderKey());
+              launchOrder.readAgain();
+            }
+            return;
+          }
           // The plan may give an account by now, with a client nobody saw: this press only asks.
           if (
             !local() &&
             !source &&
             !id &&
             planMode() !== "none" &&
-            !expected
+            !expected &&
+            !chargesToCheck() &&
+            !canCheckFullPlan(props.controls.client(), launch.preview())
           ) {
             setAsked((times) => times + 1);
-            unnamed.made();
+            if (charged()) {
+              setUnchosen(true);
+              document.getElementById(accountId)?.focus();
+            } else unnamed.made();
             return;
           }
           const chosenModel =
@@ -573,6 +779,7 @@ export function CoreRoleForm(props: {
           // Keep the sent key on a lost reply. A replacement takes it only after removal.
           if (!instead) setSentKey(key);
           answer.pressed();
+          chargeProgress.begin(Boolean(chargesToCheck()));
           props.controls.mutateRole(
             "agent.start",
             {
@@ -585,7 +792,7 @@ export function CoreRoleForm(props: {
                 : {}),
               ...(sandbox() ? { sandbox: mode() } : {}),
               ...profilePatch(startClient(), saved(), {
-                language: language(),
+                language: showLanguage() ? language() : undefined,
                 permission: permission(),
               }),
               ...(source
@@ -623,6 +830,14 @@ export function CoreRoleForm(props: {
                     props.controls.startRefusal(key),
                   ),
                 );
+              // The core started nobody on another account: the form reads the order anew.
+              if (
+                order &&
+                refusalDetails(
+                  props.controls.startRefusal(props.single ? "agent" : key),
+                ).reason === "account_changed"
+              )
+                launchOrder.readAgain();
             },
             false,
             instead
@@ -667,10 +882,14 @@ export function CoreRoleForm(props: {
             <p id={confirmStopHintId}>{live.confirmStopHint}</p>
           </div>
         </Show>
-        <div class="single-agent-fields">
+        <div class="single-agent-fields role-fields">
           <Show when={!resume() && (choice.local() || choice.localPending())}>
             <SettingsSwitch
-              class={choice.local() ? undefined : "local-pending"}
+              class={
+                choice.local()
+                  ? "role-model-server"
+                  : "role-model-server local-pending"
+              }
               label={text.local.source}
               checked={local()}
               onChange={(enabled) => {
@@ -694,95 +913,172 @@ export function CoreRoleForm(props: {
             </Show>
           </Show>
           <Show when={!resume() && !local()}>
-            <div class="single-agent-field">
-              <label for={clientId}>{text.client}</label>
-              <Dropdown
-                id={clientId}
-                label={text.client}
-                describedBy={clientLine() ? clientStaysId : undefined}
-                value={onPlan() ? "" : client()}
+            <RoleFieldRow>
+              <div class="single-agent-field">
+                <label for={clientId}>{text.client}</label>
+                <Dropdown
+                  id={clientId}
+                  label={text.client}
+                  describedBy={clientLine() ? clientStaysId : undefined}
+                  value={onPlan() ? "" : client()}
+                  disabled={busy()}
+                  options={[
+                    ...(planned()
+                      ? [{ value: "" as const, label: text.clientByPlan }]
+                      : []),
+                    ...choice
+                      .options(client(), !props.single)
+                      .map((option) => ({
+                        ...option,
+                        label: clientNames[option.value],
+                      })),
+                  ]}
+                  onChange={(value) => {
+                    setPicked(value || undefined);
+                    setSettingUp(undefined);
+                    unnamed.forget();
+                    setAccount(undefined);
+                    named.clear();
+                  }}
+                />
+              </div>
+              <ClientStays id={clientStaysId} line={clientLine()} />
+              <div class="single-agent-field">
+                <label for={accountId}>{text.account}</label>
+                <Dropdown
+                  id={accountId}
+                  class="start-account"
+                  fullValueTitle
+                  showSelectedDescription
+                  describeSelectedOption={(id) =>
+                    !id ||
+                    describeAccountLimit(
+                      pickedAccount(describedAccounts()),
+                      { client: client(), model: named.model() },
+                      limitNow(),
+                    )
+                  }
+                  label={text.account}
+                  describedBy={
+                    [
+                      unoffered()?.why ? goneAccountId : undefined,
+                      !unoffered() && planLine() ? planPickId : undefined,
+                      selectedAccount() && shownPaused()
+                        ? pausedAccountId
+                        : undefined,
+                      charged() && unchosen() ? unchosenId : undefined,
+                      charged() ? chargedId : undefined,
+                      chooseLaunchAccount() ? chooseAccountId : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
+                  value={unoffered()?.id ?? selectedAccount()}
+                  invalid={!!charged() && unchosen()}
+                  disabled={busy()}
+                  options={[
+                    {
+                      value: "",
+                      label: firstAccount(),
+                      ...limitDetails(
+                        changed()
+                          ? undefined
+                          : previewAccountHint(
+                              launch.preview(),
+                              describedAccounts(),
+                              limitNow(),
+                            ),
+                      ),
+                      disabled: !!charged(),
+                    },
+                    ...accountOptions(
+                      describedAccounts(),
+                      planGivesClient(),
+                      { client: client(), model: named.model() },
+                      limitNow(),
+                    ),
+                    ...goneOption(unoffered()),
+                  ]}
+                  onOpen={() => setAccountListOpen(true)}
+                  onClose={() => setAccountListOpen(false)}
+                  onChange={(id) => setAccount(accountChoice(accounts(), id))}
+                />
+                <Show when={visibleQuota.note(quotaAccountId())}>
+                  {(line) => <small class="handover-why">{line()}</small>}
+                </Show>
+                <Show when={unoffered()?.why}>
+                  {(why) => (
+                    <small id={goneAccountId} class="handover-why">
+                      {why()}
+                    </small>
+                  )}
+                </Show>
+                <Show when={!unoffered() && planLine()}>
+                  {(line) => (
+                    <small id={planPickId} class="handover-why">
+                      {line()}
+                    </small>
+                  )}
+                </Show>
+                <Show when={charged()}>
+                  {(line) => (
+                    <small id={chargedId} class="handover-why">
+                      {line()}
+                    </small>
+                  )}
+                </Show>
+                <Show when={charged() && unchosen()}>
+                  <p id={unchosenId} class="role-error" role="alert">
+                    {strings.accounts.extraCharges.unchosen}
+                  </p>
+                </Show>
+                {/* The plan's item says it itself. */}
+                <Show when={selectedAccount() && shownPaused()}>
+                  <small id={pausedAccountId} class="handover-why">
+                    {strings.accounts.plan.paused}
+                  </small>
+                </Show>
+              </div>
+            </RoleFieldRow>
+            <RoleFieldRow>
+              <ModelPicker
+                roleLayout
+                launchOrder={usesAccountLaunchOrder(accounts(), {
+                  mode: planMode(),
+                  account: unoffered()?.id ?? selectedAccount(),
+                })}
+                live={options}
+                model={named.model()}
+                effort={named.effort()}
                 disabled={busy()}
-                options={[
-                  ...(planned()
-                    ? [{ value: "" as const, label: text.clientByPlan }]
-                    : []),
-                  ...choice.options(client(), !props.single).map((option) => ({
-                    ...option,
-                    label: clientNames[option.value],
-                  })),
-                ]}
-                onChange={(value) => {
-                  setPicked(value || undefined);
-                  setSettingUp(undefined);
-                  unnamed.forget();
-                  setAccount(undefined);
-                  named.clear();
-                }}
-              />
-            </div>
-            <ClientStays id={clientStaysId} line={clientLine()} />
-            <div class="single-agent-field">
-              <label for={accountId}>{text.account}</label>
-              <Dropdown
-                id={accountId}
-                class="start-account"
-                label={text.account}
-                describedBy={
-                  unoffered()?.why
-                    ? goneAccountId
-                    : !unoffered() && planLine()
-                      ? planPickId
+                planned={byPlan() && !modelAsked()?.asked}
+                plan={
+                  byPlan() && !modelAsked()?.asked
+                    ? {
+                        name: planModelName(
+                          launch.currentPreview()?.next,
+                          options.options()?.models,
+                          planAccount(),
+                        ),
+                      }
+                    : resume() || planMode() === "loading"
+                      ? {}
                       : undefined
                 }
-                value={unoffered()?.id ?? selectedAccount()}
-                disabled={busy()}
-                options={[
-                  { value: "", label: firstAccount() },
-                  ...accountOptions(accounts(), planGivesClient()),
-                  ...goneOption(unoffered()),
-                ]}
-                onChange={(id) => setAccount(accountChoice(accounts(), id))}
+                typedHint={
+                  modelAsked()?.asked
+                    ? strings.modelPicker.identifierForm
+                    : undefined
+                }
+                onModel={named.setModel}
+                onEffort={named.setEffort}
               />
-              <Show when={unoffered()?.why}>
-                {(why) => (
-                  <small id={goneAccountId} class="handover-why">
-                    {why()}
-                  </small>
-                )}
-              </Show>
-              <Show when={!unoffered() && planLine()}>
-                {(line) => (
-                  <small id={planPickId} class="handover-why">
-                    {line()}
-                  </small>
-                )}
-              </Show>
-              {/* The plan's item says it itself. */}
-              <Show when={selectedAccount() && shownPaused()}>
-                <small class="handover-why">
-                  {strings.accounts.plan.paused}
-                </small>
-              </Show>
-            </div>
-            <ModelPicker
-              live={options}
-              model={named.model()}
-              effort={named.effort()}
-              disabled={busy()}
-              planned={byPlan() && !modelAsked()?.asked}
-              typedHint={
-                modelAsked()?.asked
-                  ? strings.modelPicker.identifierForm
-                  : undefined
-              }
-              onModel={named.setModel}
-              onEffort={named.setEffort}
-            />
+            </RoleFieldRow>
           </Show>
           <Show when={!local()}>
             <HooksQuestion live={options} />
           </Show>
-          <div class="worktree-sandbox-row">
+          <RoleFieldRow class="role-profile-row worktree-sandbox-row">
             <WorktreeSandboxField
               value={mode()}
               busy={busy()}
@@ -791,41 +1087,9 @@ export function CoreRoleForm(props: {
               fixedCheckout={Boolean(resume())}
               change={setSandbox}
             />
-            <Show
-              when={
-                mode() === "worktree" &&
-                !resume() &&
-                props.controls.worktreeSandbox()?.available
-              }
-            >
-              <div class="single-agent-field">
-                <label for={folderId}>{strings.terminal.checkout}</label>
-                <Dropdown
-                  id={folderId}
-                  label={strings.terminal.checkout}
-                  describedBy={goneFolder() ? goneFolderId : undefined}
-                  value={folder()}
-                  disabled={busy()}
-                  options={[
-                    { value: "", label: strings.terminal.mainCheckout },
-                    ...props.controls
-                      .worktrees()
-                      .map((tree) => ({ value: tree.id, label: tree.path })),
-                    ...goneOption(goneFolder()),
-                  ]}
-                  onChange={(id) =>
-                    setFolder(folderChoice(props.controls.worktrees(), id))
-                  }
-                />
-                <Show when={goneFolder()}>
-                  <small id={goneFolderId} class="handover-why">
-                    {strings.team.task.folderDeleted}
-                  </small>
-                </Show>
-              </div>
-            </Show>
             <RoleProfileFields
               client={startClient()}
+              showLanguage={showLanguage()}
               language={shownLanguage(
                 startClient(),
                 saved().language,
@@ -841,9 +1105,52 @@ export function CoreRoleForm(props: {
               clientPrompts={clientPrompts()}
               warningId={warningId}
               changeLanguage={setLanguage}
-              changePermission={setPermission}
+              changePermission={(value) => {
+                setPermission(value);
+                if (value === "full")
+                  onSettled(() =>
+                    document.getElementById(warningId)?.scrollIntoView({
+                      block: "nearest",
+                      inline: "nearest",
+                    }),
+                  );
+              }}
             />
-          </div>
+          </RoleFieldRow>
+          <Show
+            when={
+              mode() === "worktree" &&
+              !resume() &&
+              props.controls.worktreeSandbox()?.available
+            }
+          >
+            <div class="single-agent-field role-checkout-field">
+              <label for={folderId}>{strings.terminal.checkout}</label>
+              <Dropdown
+                id={folderId}
+                label={strings.terminal.checkout}
+                describedBy={goneFolder() ? goneFolderId : undefined}
+                value={folder()}
+                disabled={busy()}
+                options={[
+                  { value: "", label: strings.terminal.mainCheckout },
+                  ...props.controls
+                    .worktrees()
+                    .map((tree) => ({ value: tree.id, label: tree.path })),
+                  ...goneOption(goneFolder()),
+                ]}
+                onChange={(id) =>
+                  setFolder(folderChoice(props.controls.worktrees(), id))
+                }
+              />
+              <Show when={goneFolder()}>
+                <small id={goneFolderId} class="handover-why">
+                  {strings.team.task.folderDeleted}
+                </small>
+              </Show>
+            </div>
+          </Show>
+
           <PermissionWarning
             id={warningId}
             client={startClient()}
@@ -859,7 +1166,7 @@ export function CoreRoleForm(props: {
             <SettingsSwitch
               class="single-agent-managed"
               label={strings.terminal.dialogue.composer.enable}
-              hint={strings.terminal.dialogue.composer.enableHint}
+              hint={strings.terminal.dialogue.composer.enableRoleHint}
               checked={managed()}
               onChange={setManaged}
               disabled={busy()}
@@ -886,6 +1193,18 @@ export function CoreRoleForm(props: {
             />
           </Show>
         </div>
+        <Show when={chargeHint()}>
+          {(line) => <p class="muted">{line()}</p>}
+        </Show>
+        <Show when={googleCloudWarning()}>
+          {(line) => <p class="role-launch-cost">{line()}</p>}
+        </Show>
+        <ChooseLaunchAccount
+          id={chooseAccountId}
+          fieldId={accountId}
+          show={chooseLaunchAccount()}
+          advice={launchOrderAdvice()}
+        />
       </RoleForm>
       <Show when={modelAsked()?.empty}>
         <p id={modelWhyId} class="muted">
@@ -941,6 +1260,7 @@ export function CoreRoleForm(props: {
             client={client}
             actions={props.controls.accounts()}
             onClose={closeSetup}
+            onDefaultOffer={setDefaultOffer}
             savedRole
           />
         )}
@@ -950,12 +1270,15 @@ export function CoreRoleForm(props: {
         <Show
           when={
             props.controls.action.running() &&
-            !props.controls.managedPreparing()
+            !props.controls.checkingCharges() &&
+            !props.controls.managedPreparing() &&
+            !props.controls.awaitingFullLimit()
           }
         >
           <Progress
             action={props.controls.action}
             what={strings.team.roster.live.starting}
+            late={props.controls.startLate()}
           />
         </Show>
         <Show when={!lacking() && props.controls.operationError()}>
@@ -968,7 +1291,13 @@ export function CoreRoleForm(props: {
               <Show
                 when={resume() && adoptionReason(error())}
                 fallback={
-                  <StartError controls={props.controls} error={error()} />
+                  <StartError
+                    controls={props.controls}
+                    error={error()}
+                    openAccountPicker={() =>
+                      document.getElementById(accountId)?.click()
+                    }
+                  />
                 }
               >
                 {(message) => (

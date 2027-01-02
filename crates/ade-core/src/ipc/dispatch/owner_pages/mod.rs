@@ -192,7 +192,7 @@ impl<'a> Entry<'a> {
         let role = checked(store.role(role_id))?
             .filter(|r| r.project_id == self.project)
             .ok_or_else(|| grants::denied(self.caller.seat(), self.op, "outside_scope"))?;
-        Ok(json!({"role_id":role.id,"label":role.title}))
+        Ok(json!({"role_id":role.id,"label":role.shown_title()}))
     }
 
     fn proposal(&self, store: &Store, id: &str) -> Result<Value> {
@@ -486,7 +486,11 @@ impl<'a> Entry<'a> {
             json!({"proposal":proposal}),
             "proposals",
         )?;
-        if committed && mail.is_some() {
+        if committed && let Some(mail) = &mail {
+            if let (Some(shown), TaskMailbox::Role { role_id }) = (&args.held_shown, &mail.to) {
+                let pty = &self.service.pty;
+                pty.answered_at_silence(store, role_id, &mail.id, shown.clone());
+            }
             crate::tasks::mail::flush(self.service, store);
         }
         Ok(reply)

@@ -23,19 +23,36 @@
   min-inline-size: 0;
 }
 
-/* «Модель» and «Усилие» each take the row, so a named default such as
-   «По умолчанию · GPT-6.2 Sol» shows whole at every width (ADE-191). */
-.handover-model {
-  display: grid;
-  gap: var(--space-3);
+@container (min-width: 24rem) {
+  .role-field-row.handover-model:has(> .model-effort-field) {
+    grid-template-columns: minmax(0, 2fr) minmax(min(36%, 8.5rem), 1fr);
+  }
+
+  .handover-model .model-effort-picker .dropdown-button {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
 }
 
-/* A choice longer than its field wraps inside the field, never ends in «…». */
-.handover-panel .dropdown-value {
-  overflow: visible;
+.handover-panel :is(.dropdown-value, .dropdown-option-label) {
+  overflow-x: auto;
   text-overflow: clip;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
+}
+
+.handover-panel > .legacy-account-hint {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.handover-panel > .legacy-account-hint p {
+  margin: 0;
+  font-size: inherit;
 }
 
 .handover-choice {
@@ -334,15 +351,34 @@
 
 .role-options-popover > .handover-panel {
   flex: 1 1 auto;
-  grid-template-rows: auto minmax(0, 1fr) fit-content(45%);
+  grid-template-rows:
+    auto minmax(0, 1fr) var(--handover-refusal-row,) var(
+      --handover-account-row,
+    )
+    var(--handover-cost-row,) fit-content(45%);
   min-block-size: 0;
   gap: 0;
   background: var(--surface-raised);
 }
 
-/* The refusal has its own row above the buttons, so the fields scroll and it does not. */
 .role-options-popover > .handover-panel:has(> .handover-refusal) {
-  grid-template-rows: auto minmax(0, 1fr) fit-content(40%) fit-content(45%);
+  --handover-refusal-row: fit-content(40%);
+}
+
+.role-options-popover > .handover-panel:has(> .legacy-account-hint) {
+  --handover-account-row: auto;
+}
+
+.role-options-popover > .handover-panel:has(> .role-launch-cost) {
+  --handover-cost-row: auto;
+}
+
+.handover-panel > .role-launch-cost {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-block-start: 1px solid var(--glass-edge);
+  background: var(--surface);
+  font-size: var(--text-sm);
 }
 
 .handover-panel > .handover-refusal {

@@ -4,8 +4,12 @@ use std::{fmt::Display, sync::Arc};
 
 use chrono::{DateTime, Datelike, Local, TimeZone};
 
-use super::{Language, Notifications};
-use crate::{supervisor::Service, tasks::ended::AfterStop, wire::accounts::LimitGateKind};
+use super::{Language, Notifications, client_name};
+use crate::{
+    supervisor::Service,
+    tasks::ended::AfterStop,
+    wire::accounts::{AccountClient, ClientVersion, LimitGateKind},
+};
 
 /// Why the core stopped an agent.
 pub(crate) enum Stopped<'a> {
@@ -19,11 +23,101 @@ pub(crate) enum Stopped<'a> {
     WithCommand(&'a Stopped<'a>),
     /// The same, where nothing waited for the command since one more turn could cost money.
     WithCommandAtCost(&'a Stopped<'a>),
+    /// The same, where adehq could not check whether another turn was free.
+    WithCommandWithUnknownCost(&'a Stopped<'a>),
+}
+
+/// What keeps an account from the agent until the person acts, with the account's name.
+pub(crate) enum NotMoved<'a> {
+    /// The client has named a key there.
+    Key(AccountClient, Option<&'a str>),
+    /// The installed version of Claude Code does not tell the limits.
+    Version(ClientVersion, Option<&'a str>),
 }
 
 impl Notifications {
+    /// The notice opens the agent's tab, where the person can stop it now.
+    pub(crate) fn return_stop_wait(
+        &self,
+        service: &Arc<Service>,
+        task: &str,
+        role: &str,
+        (terminal, project): (&str, &str),
+    ) {
+        let language = Language::chosen(service);
+        let (_, label) = super::Asks::TurnEnded.words(language);
+        self.deliver_labelled(
+            service,
+            (role.to_owned(), return_stop_words(task, role, language)),
+            service.remote.terminal_link(terminal, project),
+            label,
+            Some(crate::remote::terminal_address(terminal, project)),
+        );
+    }
+
+    /// Told once for each agent and account. Opens the agent's tab.
+    pub(crate) fn not_moved(
+        &self,
+        service: &Arc<Service>,
+        why: &NotMoved<'_>,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        service.trace(match why {
+            NotMoved::Key(..) => "notifications.key_named",
+            NotMoved::Version(..) => "notifications.client_version",
+        });
+        let language = Language::chosen(service);
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {agent}"), why.text(language)),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
+    /// Told once, when the core has asked for the last time (accounts.md 5.3). Opens the agent's tab.
+    pub(crate) fn sign_in_unanswered(
+        &self,
+        service: &Arc<Service>,
+        client: AccountClient,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        service.trace("notifications.sign_in_unanswered");
+        let language = Language::chosen(service);
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {agent}"), not_moved(client, language)),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
+    /// Told once, when the core has looked for the last time at an account whose limits nobody knows
+    /// (accounts.md 5.3). Opens the agent's tab.
+    pub(crate) fn limits_unknown(
+        &self,
+        service: &Arc<Service>,
+        account: Option<&str>,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        service.trace("notifications.limits_unknown");
+        let language = Language::chosen(service);
+        self.deliver(
+            service,
+            language,
+            (
+                format!("{project} · {agent}"),
+                limits_unknown(account, language),
+            ),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
     /// The notice opens the agent's tab.
-    pub(super) fn agent_stopped(
+    pub(crate) fn agent_stopped(
         &self,
         service: &Arc<Service>,
         (project, agent): (&str, &str),
@@ -42,6 +136,101 @@ impl Notifications {
     }
 }
 
+pub(crate) fn return_stop_words(task: &str, role: &str, language: Language) -> String {
+    match language {
+        Language::English => {
+            format!("Task {task} has been waiting for more than two minutes for “{role}” to stop.")
+        }
+        Language::Russian => {
+            format!("Задача {task} ждёт больше двух минут: агент «{role}» ещё не остановлен.")
+        }
+    }
+}
+
+/// The questions to a silent client are over, and only the person brings the agent back.
+pub(super) fn not_moved(client: AccountClient, language: Language) -> String {
+    let program = client_name(client);
+    match language {
+        Language::English => format!(
+            "The agent did not move to another account: {program} did not say who is signed in \
+             there. Start the agent yourself."
+        ),
+        Language::Russian => format!(
+            "Агент не перешёл на другой аккаунт: {program} не ответил, кто в него вошёл. \
+             Запустите агента сами."
+        ),
+    }
+}
+
+/// Nobody knows the limits of the account that could take the agent, and only the person brings it
+/// back. The agent's tab says the same.
+pub(super) fn limits_unknown(account: Option<&str>, language: Language) -> String {
+    match language {
+        Language::English => format!(
+            "adehq will not go on by itself: the limits of {} are unknown. Start the agent yourself.",
+            account.map_or("another account".into(), |name| format!("“{name}”"))
+        ),
+        Language::Russian => format!(
+            "adehq не продолжит сам: лимиты {} неизвестны. Запустите агента сами.",
+            account.map_or("другого аккаунта".into(), |name| format!(
+                "аккаунта «{name}»"
+            ))
+        ),
+    }
+}
+
+impl NotMoved<'_> {
+    pub(super) fn text(&self, language: Language) -> String {
+        let (Self::Key(_, label) | Self::Version(_, label)) = self;
+        let english = matches!(language, Language::English);
+        let account = match label {
+            Some(label) if english => format!("the account “{label}”"),
+            Some(label) => format!("аккаунт «{label}»"),
+            None if english => "another account".into(),
+            None => "другой аккаунт".into(),
+        };
+        let why: String = match (self, language) {
+            (Self::Key(client, _), Language::English) => format!(
+                "{} runs on an API key there, and the key would pay. If that suits you, start the \
+                 agent yourself.",
+                client_name(*client)
+            ),
+            (Self::Key(client, _), Language::Russian) => format!(
+                "{} там работает по ключу API, и платить будет ключ. Если это вам подходит, \
+                 запустите агента сами.",
+                client_name(*client)
+            ),
+            (Self::Version(ClientVersion::TooOld, _), Language::English) => {
+                "the installed version of Claude Code does not tell how much of its limit is left. \
+                 Update Claude Code to 2.1.318 or later, and adehq will check this account by itself."
+                    .into()
+            }
+            (Self::Version(ClientVersion::TooOld, _), Language::Russian) => {
+                "установленная версия Claude Code не сообщает, сколько лимита на нём осталось. \
+                 Обновите Claude Code до 2.1.318 или новее, и adehq проверит этот аккаунт сам."
+                    .into()
+            }
+            (Self::Version(ClientVersion::Blocked, _), Language::English) => {
+                "with the installed version of Claude Code adehq cannot tell how much of its limit \
+                 is left. If you need it now, start the agent yourself. Once the next version is \
+                 installed, adehq will check this account by itself."
+                    .into()
+            }
+            (Self::Version(ClientVersion::Blocked, _), Language::Russian) => {
+                "с установленной версией Claude Code adehq не может узнать, сколько лимита на нём \
+                 осталось. Если нужно, запустите агента сами. После установки следующей версии \
+                 Claude Code adehq проверит этот аккаунт сам."
+                    .into()
+            }
+        };
+        if english {
+            format!("The agent did not move to {account}: {why}")
+        } else {
+            format!("Агент не перешёл на {account}: {why}")
+        }
+    }
+}
+
 impl Stopped<'_> {
     /// `now` has the time zone that the person reads the time in.
     pub(crate) fn text<Tz: TimeZone>(
@@ -57,7 +246,19 @@ impl Stopped<'_> {
             .until
             .as_deref()
             .and_then(|until| clock(until, now, language));
+        let silent = after.unanswered.map_or("", client_name);
         let (english, russian): (String, String) = match at {
+            Some((at, today)) if after.goes_on && !silent.is_empty() => {
+                let (on, v) = if today { ("at", "в ") } else { ("on", "") };
+                (
+                    format!(
+                        "{silent} did not say who is signed in. adehq will ask again {on} {at}."
+                    ),
+                    format!(
+                        "{silent} не ответил, кто вошёл в аккаунт. adehq спросит ещё раз {v}{at}."
+                    ),
+                )
+            }
             // An overloaded model gives one more try, also after the account left the plan.
             Some((at, _)) if after.no_account && after.goes_on => (
                 format!("adehq will try again after {at}."),
@@ -112,6 +313,11 @@ impl Stopped<'_> {
                                on this account could cost money";
                 return format!("{}. {command}", why.english());
             }
+            Self::WithCommandWithUnknownCost(why) => {
+                let command = "Its background command had not finished and was ended: it could not be \
+                               checked whether one more turn on this account would cost money";
+                return format!("{}. {command}", why.english());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("{label} reached its {limit}% ceiling")
             }
@@ -120,6 +326,12 @@ impl Stopped<'_> {
             }
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
                 format!("{label} exceeded the {limit}% overflow maximum")
+            }
+            Self::Gate(Gate::ProjectThreshold, used, label) => {
+                format!("{label} reached the project's threshold, {used}%")
+            }
+            Self::Gate(Gate::StartBound, used, label) => {
+                format!("{label} is almost at its limit, {used}%")
             }
             Self::Gate(Gate::VendorLimit, _, label) => format!("{label} reached its vendor limit"),
             Self::Removed(Some(label)) => format!("{label} left the project account plan"),
@@ -144,6 +356,11 @@ impl Stopped<'_> {
                                на этом аккаунте может стоить денег";
                 return format!("{}. {command}", why.russian());
             }
+            Self::WithCommandWithUnknownCost(why) => {
+                let command = "Его фоновая команда не успела закончиться и прервана: не удалось \
+                               проверить, возможна ли доплата за ещё один ход на этом аккаунте";
+                return format!("{}. {command}", why.russian());
+            }
             Self::Gate(Gate::Ceiling, limit, label) => {
                 format!("на аккаунте {label} достигнут потолок {limit}\u{a0}%")
             }
@@ -152,6 +369,12 @@ impl Stopped<'_> {
             }
             Self::Gate(Gate::OverflowMaximum, limit, label) => {
                 format!("на резервном аккаунте {label} превышен порог {limit}\u{a0}%")
+            }
+            Self::Gate(Gate::ProjectThreshold, used, label) => {
+                format!("аккаунт {label} дошёл до порога проекта, {used}\u{a0}%")
+            }
+            Self::Gate(Gate::StartBound, used, label) => {
+                format!("лимит аккаунта {label} почти исчерпан, {used}\u{a0}%")
             }
             Self::Gate(Gate::VendorLimit, _, label) => {
                 format!("лимит аккаунта {label} исчерпан")

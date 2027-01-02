@@ -407,3 +407,28 @@ fn cost_on_a_large_store() {
     }
     let _ = writeln!(std::io::stderr(), "{report}");
 }
+
+#[test]
+fn searches_saved_and_shown_role_titles_and_shows_the_mail_sender() {
+    let core = seeded(|db| {
+        project(db, "lotos", "Лотос", "team");
+        role(db, "old-lead", "lotos", "captain", "Лид");
+        db.execute(
+            "UPDATE roles SET legacy_title = 'Lead 2' WHERE id = 'old-lead'",
+            [],
+        )
+        .unwrap();
+        mail(db, "note", "lotos", Some("old-lead"), "Review tomorrow", 1);
+    });
+    let mut stream = core.connect(&["agents", "tasks"]);
+    for query in ["Lead 2", "лид", "captain"] {
+        let response = core.search(&mut *stream, json!({"text": query, "kinds": ["role"]}));
+        let result = ok(&response);
+        assert_eq!(ids(result, "role"), ["old-lead"], "{query}: {result}");
+        assert_eq!(result["hits"][0]["title"], "Lead 2", "{query}: {result}");
+    }
+    let response = core.search(&mut *stream, json!({"text": "tomorrow", "kinds": ["mail"]}));
+    let result = ok(&response);
+    assert_eq!(ids(result, "mail"), ["note"]);
+    assert_eq!(result["hits"][0]["detail"], "Lead 2");
+}

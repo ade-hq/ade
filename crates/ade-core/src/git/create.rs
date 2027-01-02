@@ -254,7 +254,9 @@ pub(crate) fn create_worktree_with_approval(
     };
     operation.set_phase(context, "adding")?;
     let listed = read_git_worktrees(context.runner, cwd).map_err(admitted)?;
-    settle_create(context, &project, &mut operation, &listed, cause, false)
+    let result = settle_create(context, &project, &mut operation, &listed, cause, false)?;
+    crate::projects::create::fault::point("worktree_create_before_answer");
+    Ok(result)
 }
 
 pub(super) fn settle_create(

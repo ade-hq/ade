@@ -88,6 +88,10 @@ impl Claude {
                 return;
             }
             ["auth", "login"] => return,
+            ["mcp", "serve"] => {
+                claude_answers::answer(ctx);
+                return;
+            }
             ["auth", "status"] | ["--safe-mode", "auth", "status"] => "status",
             [.., "--input-format", "stream-json"] => "question",
             _ => panic!("unexpected Claude arguments: {words:?}"),
@@ -844,6 +848,53 @@ fn an_orderly_stop_waits_for_a_client_that_is_held() {
     ends.join().unwrap();
 }
 
+#[test]
+fn ade_971_core_reports_readiness_before_the_held_client_ends() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // The Claude limits question exercised here is enabled on Unix.
+        return;
+    }
+    let (mut fx, claude, id) = account(Some("max")).expect("the Claude fixture is available");
+    claude.change(|script| {
+        script.stays = true;
+        script.age_ms = 30_000;
+    });
+    assert!(!limits(&mut fx, &id).is_null());
+    let lifetime = fx.core.client.lifetime.clone();
+    let old = lifetime.running().unwrap().unwrap().process;
+    let stopping = {
+        let lifetime = lifetime.clone();
+        thread::spawn(move || lifetime.stop(Duration::from_secs(20)))
+    };
+    assert_eq!(fx.core.read(&mut *fx.control)["code"], "shutting_down");
+    let until = Instant::now() + Duration::from_secs(5);
+    let ready = loop {
+        let record = lifetime.running().unwrap().expect("holder is alive");
+        assert_eq!(record.process, old);
+        if let Some(ready) = record.shutdown_ready {
+            break ready;
+        }
+        if Instant::now() >= until {
+            claude.change(|script| script.stays = false);
+            stopping.join().unwrap().unwrap();
+            panic!("the core never reported shutdown readiness");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(ready.held_client.as_deref(), Some("claude_code"));
+    assert_eq!(claude.log().last(), Some(&"question"));
+    assert!(matches!(
+        fx.machine.another_instance().lifetime.acquire_instance(),
+        Err(ade_platform::PlatformError::AlreadyRunning { .. })
+    ));
+    claude.change(|script| script.stays = false);
+    assert_eq!(
+        stopping.join().unwrap().unwrap(),
+        ade_platform::Stopped::Graceful
+    );
+    assert_eq!(claude.log().last(), Some(&"ended"));
+}
+
 /// A version with no limits question exercises the status command on every platform.
 fn status_client(fx: &Fixture, status: impl Fn(&ProcCtx) + Send + Sync + 'static) {
     fx.machine.register_program(
@@ -853,6 +904,8 @@ fn status_client(fx: &Fixture, status: impl Fn(&ProcCtx) + Send + Sync + 'static
                 ctx.write_out(b"2.1.300 (Claude Code)\n").unwrap();
             } else if args == ["auth", "login"] {
                 ctx.exit(0);
+            } else if args == ["mcp", "serve"] {
+                claude_answers::answer(&ctx);
             } else {
                 assert_eq!(args, ["auth", "status"]);
                 status(&ctx);

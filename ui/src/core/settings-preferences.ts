@@ -5,6 +5,7 @@ import { setDeveloperMode } from "../shell/developer";
 import { setThemeChoice } from "../shell/themes";
 import { setLanguage } from "../strings";
 import { setOptionAsMeta, setScreenReaderMode } from "../terminal/preferences";
+import { createPacer } from "../usage/refresh";
 
 const apply = {
   language(value: unknown) {
@@ -43,7 +44,9 @@ function missingOnOlderCore(id: Preference, error: unknown): boolean {
 /** The core's answer for one preference; none from a core that lacks it. */
 export async function readPreference(client: CoreClient, id: Preference) {
   try {
-    return await client.request("settings.get", { id });
+    return await client.request("settings.get", { id }, undefined, {
+      background: true,
+    });
   } catch (error) {
     if (missingOnOlderCore(id, error)) return undefined;
     throw error;
@@ -84,44 +87,32 @@ export async function savePreference(
 export function syncPreferences(core: CoreActions | undefined) {
   onSettled(() => {
     let active = true;
-    let refreshing = false;
-    async function refresh() {
+    const reads = createPacer(0, async () => {
       const client = core?.terminalClient();
-      if (
-        !client ||
-        client.welcome.principal.kind !== "owner" ||
-        refreshing ||
-        writing
-      )
+      if (!client || client.welcome.principal.kind !== "owner" || writing)
         return;
       const started = revision;
-      refreshing = true;
-      try {
-        await Promise.all(
-          ids.map(async (id) => {
-            const result = await readPreference(client, id);
-            if (
-              result &&
-              active &&
-              started === revision &&
-              core?.terminalClient() === client &&
-              // The theme's copy follows a reset too, or the next start
-              // would show the choice that was reset (ADE-204).
-              (result.configured || id === "theme")
-            )
-              apply[id](result.value);
-          }),
-        );
-      } catch {
-        // Older cores and offline windows keep the saved device preferences.
-      } finally {
-        refreshing = false;
-      }
-    }
-    void refresh();
-    const timer = setInterval(() => void refresh(), 2000);
+      await Promise.allSettled(
+        ids.map(async (id) => {
+          const result = await readPreference(client, id);
+          if (
+            result &&
+            active &&
+            started === revision &&
+            core?.terminalClient() === client &&
+            // The theme's copy follows a reset too, or the next start
+            // would show the choice that was reset (ADE-204).
+            (result.configured || id === "theme")
+          )
+            apply[id](result.value);
+        }),
+      );
+    });
+    void reads.poke();
+    const timer = setInterval(() => void reads.poke(), 2000);
     return () => {
       active = false;
+      reads.stop();
       clearInterval(timer);
     };
   });

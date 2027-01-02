@@ -61,16 +61,26 @@ impl Generation {
             }
             _ => return,
         };
-        self.turn.ended(at, outcome, code, named);
+        self.turn.ended_by_client(
+            at,
+            outcome,
+            code,
+            named,
+            self.binding.limit.is_some() || self.binding.state == AdapterState::AtLimit,
+        );
         self.turn.kept_wait = event == Some("Stop") && open_wait::named(body);
     }
 
-    /// The last chance to read the turn's end, as the generation ends: the client can have written
-    /// it to its record after the core's last look. That can be long ago when the core was not
-    /// running, so no time bounds this one read.
+    #[cfg(test)]
     pub(crate) fn read_turn_end(&mut self) {
+        self.read_turn_end_through(i64::MAX);
+    }
+
+    /// The last chance to read the turn's end and limit after the core's last look. A Codex
+    /// rollout can outlive the generation, so `through` bounds the evidence it can use.
+    pub(crate) fn read_turn_end_through(&mut self, through: i64) {
         if self.profile.current() {
-            codex_binding::read_turn(self);
+            codex_binding::read_turn(self, through);
             self.read_refusal();
             self.read_overload();
         }

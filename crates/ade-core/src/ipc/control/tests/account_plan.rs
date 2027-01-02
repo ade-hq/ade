@@ -1,44 +1,71 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod adopted_codex_recovery;
+mod all_accounts;
 mod answer_letters;
 mod choice;
 mod client_prompts;
 mod codex_rights;
+mod codex_task_hook_wait;
+mod dispatch_wake;
+mod extra_usage;
+mod failback_reset;
 mod failed_answers;
 mod forbidden;
+mod held_conversation;
 mod history;
 mod holds;
 mod introduction;
 mod keep_model;
 mod kept_client;
 mod kept_reserve;
+mod last_look;
+mod late_codex_native;
+mod late_or_never;
 mod mail_wake;
 mod model_rows;
+mod move_steps;
 mod named_model;
+mod never_numbered;
+mod new_project;
 mod new_roles;
 mod old_numbers;
 mod open_code;
 mod open_code_start;
 mod open_wait;
 mod overloaded;
+mod paid_sign_in;
 mod past_sessions;
 mod paused;
+mod payer_files;
 mod permission;
 mod picked_client;
 mod private_server;
+mod reading_questions;
+mod recovery_letters;
+mod refused_writes;
 mod role_profile;
 mod room_wakes;
+mod shared_codex_home;
 mod slowdown;
 mod standing;
 mod team_dialogue;
 mod unknown_cost;
+mod unknown_limit;
 mod unread_wait;
+mod unseen_payer;
+mod viewed_tab;
 mod who_chose;
 mod window_close;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    panic::Location,
+    sync::{
+        TryLockError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -48,15 +75,16 @@ use crate::{
     pty::GateScope,
     store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
     supervisor::timestamp,
-    wire::accounts::{AccountClient, AccountProjectEntry, MoveState},
+    wire::accounts::{AccountClient, AccountProjectEntry, MoveState, parse_limit_timestamp},
 };
 
 use super::*;
 
 const FIVE_HOURS: i64 = 5 * 60 * 60 * 1000;
 
-struct Account {
-    id: String,
+#[derive(Clone)]
+pub(super) struct Account {
+    pub(super) id: String,
     home: PathBuf,
     client: AccountClient,
 }
@@ -103,11 +131,22 @@ impl Account {
         }
     }
 
+    #[track_caller]
     fn reading(&self, core: &Core, percent: u8, reset: i64) {
         self.reading_at(core, percent, reset, now());
     }
 
+    #[track_caller]
     fn reading_at(&self, core: &Core, percent: u8, reset: i64, at: i64) {
+        under_lock(core, || self.write_reading(core, percent, reset, at));
+    }
+
+    /// For a caller that holds the store's lock itself.
+    fn write_reading(&self, core: &Core, percent: u8, reset: i64, at: i64) {
+        self.write_reading_to(&core.db(), percent, reset, at);
+    }
+
+    fn write_reading_to(&self, db: &Connection, percent: u8, reset: i64, at: i64) {
         let source = if self.client == AccountClient::Codex {
             "codex_app_server"
         } else {
@@ -120,12 +159,12 @@ impl Account {
         };
         let full = percent >= 100;
         let reading = json!({
-            "source": source, "read_at": timestamp(at),
+            "source": source, "read_at": timestamp(at), "asked_at": at,
             "verdict": if full { "full" } else { "room" },
             "windows": [{"name":window, "used_percent":percent, "resets_at":timestamp(reset),
                          "window_minutes":300, "reached":full}],
         });
-        core.db().execute(
+        db.execute(
             "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
             params![self.id, reading.to_string(), at],
@@ -149,6 +188,55 @@ impl Account {
     }
 }
 
+const STORE_BOUND: Duration = Duration::from_secs(20);
+
+/// Changes the store under the core's own lock. The core reads a generation, an account or a
+/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
+/// One inside another belongs to the outer hold. A caller that has locked the store in another way
+/// would wait for itself, so the wait is bounded and names it.
+#[track_caller]
+fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
+    thread_local!(static HELD: Cell<bool> = const { Cell::new(false) });
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            HELD.set(false);
+        }
+    }
+    if HELD.get() {
+        return write();
+    }
+    let store = core.service().store_handle().unwrap();
+    let (caller, bound) = (Location::caller(), Instant::now() + STORE_BOUND);
+    let _held = loop {
+        match store.try_lock() {
+            Ok(held) => break held,
+            Err(TryLockError::WouldBlock) => {
+                assert!(Instant::now() < bound, "the store stays locked at {caller}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TryLockError::Poisoned(_)) => panic!("store poisoned at {caller}"),
+        }
+    };
+    HELD.set(true);
+    let _release = Release;
+    write()
+}
+
+fn set_project_threshold(core: &Core, project_id: &str, used_percent: u8) {
+    let handle = core.service().store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let project = Some(project_id);
+    let saved = store.limit_policy(project).unwrap();
+    let policy = crate::store::limit_policy::LimitPolicy {
+        used_percent,
+        ..saved.effective
+    };
+    store
+        .set_limit_policy(project, saved.revision, Some(policy))
+        .unwrap();
+}
+
 fn plan(
     core: &Core,
     project: &str,
@@ -164,6 +252,7 @@ fn plan(
         project,
         revision,
         AccountPlan {
+            accounts: None,
             auto_move,
             allowed: primary
                 .iter()
@@ -188,6 +277,34 @@ fn plan(
         },
     )
     .unwrap();
+}
+
+/// Seed the person's approval in these synthetic scenes before the event that can move the role.
+pub(super) fn approve_claude_copy(core: &Core, project: &str, accounts: &[&Account]) {
+    let mut db = core.db();
+    let transaction = db.transaction().unwrap();
+    for account in accounts {
+        transaction
+            .execute(
+                "INSERT INTO project_claude_copy_accounts (project_id, account_id) VALUES (?1, ?2)",
+                params![project, account.id],
+            )
+            .unwrap();
+    }
+    transaction.commit().unwrap();
+}
+
+/// Keep the current action while giving a 99% fixture the vendor's full window.
+fn project_threshold_at_vendor_limit(core: &Core, project: &str) {
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let mut store = handle.lock().unwrap();
+    let saved = store.limit_policy(Some(project)).unwrap();
+    let mut policy = saved.effective;
+    policy.used_percent = 100;
+    store
+        .set_limit_policy(Some(project), saved.revision, Some(policy))
+        .unwrap();
 }
 
 async fn start(owner: &mut Client, project: &str, key: &str) -> Value {
@@ -224,10 +341,15 @@ fn assert_model(launch: &Launch, model: &str) {
     );
 }
 
+/// A start that does not come within the bound fails the case. What the core decided is printed
+/// then, and whether the start came late or never.
 fn last_launch(core: &Core) -> Launch {
-    core.launches
-        .recv_timeout(BOUND)
-        .expect("the selected Claude generation started")
+    let began = now();
+    let launch = core.launches.recv_timeout(BOUND);
+    if launch.is_err() {
+        late_or_never::print(core, began);
+    }
+    launch.expect("the selected Claude generation started")
 }
 
 fn assert_no_launch(core: &Core) {
@@ -268,6 +390,42 @@ fn fake_codex_with_hooks(
 /// In the account's folder: this Codex ends before it says anything about its settings.
 const SAYS_NOTHING: &str = "codex-says-nothing";
 
+/// In the account's folder: this Codex ends before it says anything about its limits.
+const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
+
+/// In the account's folder: this Codex ends before it names the payer.
+const TELLS_NO_PAYER: &str = "codex-tells-no-payer";
+
+/// An override for the stand-in's answer to account/rateLimits/read.
+const CODEX_LIMIT_ANSWER: &str = "codex-limit-answer.json";
+
+/// An override for the stand-in's answer to account/read.
+const CODEX_ACCOUNT_ANSWER: &str = "codex-account-answer.json";
+
+/// In the account's folder: who this Codex says is signed in, instead of ChatGPT.
+const SIGNED_IN_WITH: &str = "codex-signed-in-with";
+
+/// Such a name in that file: nobody is signed in, or another provider works without an account.
+const NOBODY: &str = "nobody";
+const ANOTHER_PROVIDER: &str = "another provider";
+
+/// What `account/read` answers.
+fn codex_account(ctx: &ProcCtx) -> Value {
+    let home = ctx.environment().get(OsStr::new("CODEX_HOME"));
+    if let Some(answer) =
+        home.and_then(|home| fs::read(Path::new(home).join(CODEX_ACCOUNT_ANSWER)).ok())
+    {
+        return serde_json::from_slice(&answer).unwrap();
+    }
+    let named = home.and_then(|home| fs::read_to_string(Path::new(home).join(SIGNED_IN_WITH)).ok());
+    let account = match named.as_deref() {
+        Some(NOBODY | ANOTHER_PROVIDER) => Value::Null,
+        Some(method) => json!({"type": method}),
+        None => json!({"type": "chatgpt", "planType": "plus"}),
+    };
+    json!({"requiresOpenaiAuth": named.as_deref() != Some(ANOTHER_PROVIDER), "account": account})
+}
+
 /// What `config/read` answers: the settings of the account's folder.
 fn codex_settings(ctx: &ProcCtx) -> Option<Value> {
     let home = ctx
@@ -290,49 +448,127 @@ fn fake_codex_with(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_at_version(core, "0.177.0", on_request, on_launch)
+}
+
+fn fake_codex_at_version(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, version, on_request, on_launch, || 20)
+}
+
+fn fake_codex_with_limit(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, "0.177.0", on_request, on_launch, used_percent)
+}
+
+fn fake_codex_with_version_and_limit(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_limit_reply(core, version, on_request, on_launch, move || {
+        json!({"rateLimits":{"limitId":"codex","primary":{
+            "usedPercent":used_percent(),"windowDurationMins":300,"resetsAt":now()/1000+3600,
+        }}})
+    })
+}
+
+fn fake_codex_with_limit_reply(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    limits: impl Fn() -> Value + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
     fs::write(&program, "fixture Codex executable").unwrap();
     let (send, receive) = mpsc::channel();
-    core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
-        if args == ["--version"] {
-            ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
-        } else if args.last().is_some_and(|last| last == "app-server") {
-            let mut buffer = Vec::new();
-            while let Some(request) = protocol_line(&ctx, &mut buffer) {
-                let method = request["method"].as_str().unwrap_or_default();
-                on_request(&ctx, method);
-                let result = match method {
-                    "initialize" => json!({"userAgent":"fixture"}),
-                    "account/read" => json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","planType":"plus"}}),
-                    "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
-                        "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
-                    }}}),
-                    "config/read" => match codex_settings(&ctx) {
-                        Some(settings) => settings,
-                        None => return,
-                    },
-                    _ => continue,
-                };
-                if ctx.write_out(format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes()).is_err() {
-                    return;
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(format!("codex-cli {version}\n").as_bytes())
+                    .unwrap();
+            } else if args.last().is_some_and(|last| last == "app-server") {
+                let mut buffer = Vec::new();
+                while let Some(request) = protocol_line(&ctx, &mut buffer) {
+                    let method = request["method"].as_str().unwrap_or_default();
+                    on_request(&ctx, method);
+                    let result = match method {
+                        "initialize" => json!({"userAgent":"fixture"}),
+                        "account/read"
+                            if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
+                                |home| Path::new(home).join(TELLS_NO_PAYER).exists(),
+                            ) =>
+                        {
+                            return;
+                        }
+                        "account/read" => codex_account(&ctx),
+                        "account/rateLimits/read"
+                            if ctx.environment().get(OsStr::new("CODEX_HOME")).is_some_and(
+                                |home| Path::new(home).join(TELLS_NO_LIMITS).exists(),
+                            ) =>
+                        {
+                            return;
+                        }
+                        "account/rateLimits/read" => ctx
+                            .environment()
+                            .get(OsStr::new("CODEX_HOME"))
+                            .and_then(|home| {
+                                fs::read(Path::new(home).join(CODEX_LIMIT_ANSWER)).ok()
+                            })
+                            .map_or_else(&limits, |answer| {
+                                serde_json::from_slice(&answer).unwrap()
+                            }),
+                        "config/read" => match codex_settings(&ctx) {
+                            Some(settings) => settings,
+                            None => return,
+                        },
+                        _ => continue,
+                    };
+                    if ctx
+                        .write_out(
+                            format!("{}\n", json!({"id":request["id"],"result":result})).as_bytes(),
+                        )
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            } else {
+                let resume = args.windows(2).find(|pair| pair[0] == "resume");
+                let session =
+                    resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
+                on_launch(ctx.pid(), resume.is_some());
+                send.send(Launch {
+                    pid: ctx.pid(),
+                    env: ctx.environment().clone(),
+                    args,
+                    session,
+                    input_bytes: Default::default(),
+                })
+                .unwrap();
+                loop {
+                    match ctx.next_event(true, BOUND) {
+                        Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
+                        _ => return,
+                    }
                 }
             }
-        } else {
-            let resume = args.windows(2).find(|pair| pair[0] == "resume");
-            let session =
-                resume.map_or_else(|| Uuid::now_v7().to_string(), |pair| pair[1].clone());
-            on_launch(ctx.pid(), resume.is_some());
-            send.send(Launch {pid:ctx.pid(), env:ctx.environment().clone(), args, session, input_bytes:Default::default()}).unwrap();
-            loop {
-                match ctx.next_event(true, BOUND) {
-                    Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) => {}
-                    _ => return,
-                }
-            }
-        }
-    }));
+        }),
+    );
     receive
 }
 
@@ -367,7 +603,40 @@ fn transcript(launch: &Launch) -> PathBuf {
     path
 }
 
-async fn verified_claude(core: &Core, terminal: &Value, launch: &Launch, resume: bool) -> Client {
+// Supply the two pieces of organization proof only in scenes that opt in.
+const CLAUDE_ORGANIZATION_FIXTURE: &str = "claude-organization-fixture";
+
+fn claude_copy_organizations(launch: &Launch, target: &Account, source: Uuid, destination: Uuid) {
+    use std::io::Write;
+
+    let owner = json!({"type": "session-owner", "organizationUuid": source});
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(transcript(launch))
+        .unwrap();
+    writeln!(file, "{owner}").unwrap();
+    fs::write(
+        target.home.join(CLAUDE_ORGANIZATION_FIXTURE),
+        destination.to_string(),
+    )
+    .unwrap();
+}
+
+pub(super) fn add_claude_organization(status: &mut Value, home: Option<&Path>) {
+    if let Some(organization) =
+        home.and_then(|path| fs::read_to_string(path.join(CLAUDE_ORGANIZATION_FIXTURE)).ok())
+    {
+        status["email"] = json!("claude-fixture@example.invalid");
+        status["orgId"] = json!(organization);
+    }
+}
+
+pub(super) async fn verified_claude(
+    core: &Core,
+    terminal: &Value,
+    launch: &Launch,
+    resume: bool,
+) -> Client {
     let (mut peer, _) = core.hello(launch.pid, None, FEATURES).await;
     let envelope = json!({"terminal": terminal});
     let mut proof = report(&envelope, &launch.session, &transcript(launch));
@@ -395,7 +664,7 @@ fn adapter(core: &Core, terminal: &Value) -> Option<Value> {
     Some(serde_json::from_str(&state).unwrap())
 }
 
-async fn wait<T>(message: &str, mut state: impl FnMut() -> Option<T>) -> T {
+async fn wait<T>(message: impl std::fmt::Display, mut state: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + BOUND;
     loop {
         if let Some(value) = state() {
@@ -1035,13 +1304,132 @@ async fn exhausted_plan_refuses_without_starting_a_metered_process() {
     );
 }
 
-struct Pair {
-    project: String,
-    first: Account,
-    second: Account,
+pub(super) struct Pair {
+    pub(super) project: String,
+    pub(super) first: Account,
+    pub(super) second: Account,
 }
 
 pub(super) const SAFE_CLAUDE_MANAGED_SETTINGS: &str = r#"{"disableAllHooks":false}"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_without_a_saved_model_uses_the_destination_catalogue() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let model = "claude-opus-5-6";
+    {
+        let service = core.service();
+        let handle = service.store_handle().unwrap();
+        let row = handle
+            .lock()
+            .unwrap()
+            .account(&pair.second.id)
+            .unwrap()
+            .unwrap();
+        let directory = service.platform.paths.dirs().cache.join("model-lists");
+        fs::create_dir_all(&directory).unwrap();
+        let list = json!({
+            "home": row.file_id,
+            "path": row.canonical.as_path(),
+            "read_at": now(),
+            "default": model,
+            "models": [{
+                "id": "opus",
+                "resolved_id": model,
+                "display_name": "Opus",
+                "efforts": ["low", "medium", "high", "xhigh"],
+                "output_micros_per_mtok": null
+            }]
+        });
+        fs::write(
+            directory.join(format!("{}.json", pair.second.id)),
+            list.to_string(),
+        )
+        .unwrap();
+    }
+    core.restart();
+    owner = core.owner().await;
+    core.service().pty.test_queue_turn_gates();
+    let (mut catalog, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let response = catalog
+        .req(
+            "account.model_options",
+            json!({
+                "client": "claude_code", "account_id": pair.second.id, "project_id": pair.project
+            }),
+        )
+        .await;
+    let options = ok(&response);
+    // Windows cannot ask Claude for its models. Even a saved list must stay unused there.
+    let policy = crate::pick::ActivePolicy::release();
+    let expected = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        assert_eq!(options["catalog"]["source"], "documented");
+        assert_eq!(options["catalog"]["refreshable"], false);
+        assert_eq!(options["models"][0]["id"], "opus");
+        assert!(options["models"][0]["resolved_id"].is_null());
+        policy.kinds[&crate::pick::Kind::Standing]
+            .iter()
+            .find(|entry| entry.client == AccountClient::ClaudeCode)
+            .unwrap()
+            .model
+            .as_str()
+    } else {
+        assert_eq!(options["catalog"]["source"], "vendor_client");
+        assert_eq!(options["models"][0]["resolved_id"], model);
+        model
+    };
+
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "role": {"key": "pm", "title": "PM"},
+                "client": "claude_code", "account_id": pair.first.id,
+                "cwd": {"kind": "project"}, "control": {"set": "pm"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let started = ok(&started);
+    let role = started["role"]["id"].as_str().unwrap();
+    assert!(started["role"]["model"].is_null());
+    let source = last_launch(&core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &source, false).await;
+    idle(&core, &mut peer, terminal, &source).await;
+    let org = Uuid::now_v7();
+    claude_copy_organizations(&source, &pair.second, org, org);
+    let handle = core.service().store_handle().unwrap();
+    handle
+        .lock()
+        .unwrap()
+        .apply(&[Change::ClearRoleAccounts(role)])
+        .unwrap();
+    pair.first.reading(&core, 100, now() + 3_600_000);
+
+    let args = json!({
+        "role_id": role, "expect_generation": 1, "session": "resume",
+        "expect_account_id": pair.second.id, "model": null, "grace_ms": 0
+    });
+    let pressed =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.second, &source);
+    let next = json!({"id": terminal["id"], "generation": 2});
+    let _peer = verified_claude(&core, &next, &resumed, true).await;
+    ok(&pressed.await.unwrap());
+    assert_model(&resumed, expected);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_claude_start_keeps_policy_models_and_checks_each_account() {
@@ -1194,11 +1582,11 @@ async fn unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_i
     let account =
         Account::register(&core, &mut owner, "unanswered", AccountClient::Codex, false).await;
     let project = core.project("unknown-sign-in");
-    // A custom SQLite home prevents billing verification. Without a configured catalogue,
+    // A provider cannot use an account variable as its key. Without a configured catalogue,
     // Codex also needs a known sign-in to read the account's own model list.
     fs::write(
         account.home.join("config.toml"),
-        "sqlite_home = 'alternate'\n",
+        "[model_providers.fixture]\nname = 'Fixture'\nbase_url = 'https://billing-fixture.invalid/v1'\nwire_api = 'responses'\nenv_key = 'CODEX_HOME'\n",
     )
     .unwrap();
     core.db()
@@ -1260,7 +1648,7 @@ fn assert_first_account_reason<'a>(
 }
 
 impl Pair {
-    async fn claude(core: &Core, owner: &mut Client, prefer_second: bool) -> Self {
+    pub(super) async fn claude(core: &Core, owner: &mut Client, prefer_second: bool) -> Self {
         let project = core.project("team");
         let first = Account::register(core, owner, "first", AccountClient::ClaudeCode, false).await;
         let second =
@@ -1294,7 +1682,7 @@ fn kept_on_server(core: &Core, started: &Value, local: &Value) {
     assert_eq!(changed.unwrap(), 1);
 }
 
-fn assert_home(launch: &Launch, account: &Account) {
+pub(super) fn assert_home(launch: &Launch, account: &Account) {
     assert_eq!(
         launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")),
         Some(account.home.as_os_str())
@@ -1418,6 +1806,7 @@ async fn reached_gate_moves_the_verified_session_once() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, launch, _peer) = move_at_gate(&core, &mut owner, &pair, now() + 3_600_000).await;
     let terminal = &first["terminal"];
     assert_home(&launch, &pair.second);
@@ -1445,6 +1834,7 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
         .await;
     let peer = verified_claude(&core, &started["terminal"], &source, false).await;
     reboot_policy(&mut owner, &started).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     drop(peer);
     core.restart();
@@ -1457,6 +1847,249 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
     assert_no_launch(&core);
 }
 
+/// recovery.md, account eligibility: a recovery passes over an account that the role left at a
+/// limit, also one that the plan prefers and that shows room again within a quarter of an hour of
+/// the leave. It goes on the account that has room and was not left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_passes_over_the_account_left_on_a_limit_for_another_with_room() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(&core, 40, now() + 3_600_000);
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (started, source, peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    reboot_policy(&mut owner, &started).await;
+    pair.first.reading(&core, 5, reset);
+    pair.second.reading(&core, 100, now() + 7_200_000);
+    drop(peer);
+    approve_claude_copy(&core, &pair.project, &[&third]);
+    core.restart();
+    let successor = last_launch(&core);
+    assert_resume(&successor, &third, &source);
+    let terminal = json!({"id":started["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &terminal, &successor, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+    assert_no_launch(&core);
+}
+
+/// The reset that the role's first account was left on.
+fn departure_reset(core: &Core, account: &Account) -> i64 {
+    let left = "SELECT until FROM account_departures WHERE account_id = ?1";
+    (core.db())
+        .query_row(left, params![account.id], |row| row.get(0))
+        .unwrap()
+}
+
+/// Restarts adehq while the role works on the second account of the pair, then at its limit until
+/// `own`, the first account left until its reset and showing room again. What the open episode
+/// then waits for: the time, the account and the start of a count towards its end.
+async fn waits_with_the_left_account(
+    core: &mut Core,
+    pair: &Pair,
+    moved: (Value, Client),
+    own: i64,
+) -> (Option<i64>, Option<String>, Option<i64>) {
+    let (started, peer) = moved;
+    let mut owner = core.owner().await;
+    reboot_policy(&mut owner, &started).await;
+    pair.second.reading(core, 100, own);
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    loop {
+        let listed = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let roles = ok(&listed)["roles"].as_array().unwrap();
+        let role = (roles.iter())
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        if role["recovery"]["waiting"] == "limit" {
+            break;
+        }
+        assert_no_launch(core);
+        assert!(Instant::now() < until, "waiting for the recovery: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_no_launch(core);
+    let waits = "SELECT wait_due_at, account_id, wait_started_at FROM recovery_episodes
+                 WHERE closed_at IS NULL";
+    (core.db())
+        .query_row(waits, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+}
+
+/// A core whose recovery looks again at once, with a role moved off its first account at a limit
+/// that is announced to end at `reset`.
+async fn moved_off_the_first(
+    reset: i64,
+    approve_copy_to_second: bool,
+) -> (Core, Pair, Value, Client) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 10\nrecovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    if approve_copy_to_second {
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    }
+    let (started, _, peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    pair.first.reading(&core, 5, reset);
+    (core, pair, started, peer)
+}
+
+/// recovery.md, account eligibility: where the account left on a limit is the only other one, the
+/// recovery waits for its reset, although the session's own account opens later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_whose_only_other_account_was_left_waits_for_that_reset() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
+    let moved = (started, peer);
+    let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
+    let left = departure_reset(&core, &pair.first);
+    // No start of a count towards an end: the wait is a dated one.
+    assert_eq!(waits, (Some(left), Some(pair.first.id.clone()), None));
+}
+
+/// Nothing can start on a left account that nobody is signed in to: its reset is no hour to wait
+/// for, and the recovery waits for its own account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_does_not_wait_for_a_left_account_that_nobody_is_signed_in_to() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
+    let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+               WHERE id = ?1";
+    assert_eq!(core.db().execute(out, params![pair.first.id]).unwrap(), 1);
+    let own = now() + 7_200_000;
+    let moved = (started, peer);
+    let (due, account, _) = waits_with_the_left_account(&mut core, &pair, moved, own).await;
+    assert_eq!(account, Some(pair.second.id.clone()));
+    assert!(due.is_some_and(|due| due > departure_reset(&core, &pair.first)));
+}
+
+/// Extra charges are on for the left account: adehq never takes it by itself, so its reset is no
+/// hour to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_does_not_wait_for_a_left_account_whose_extra_charges_are_on() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
+    let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+    assert_eq!(core.db().execute(paid, params![pair.first.id]).unwrap(), 1);
+    let own = now() + 7_200_000;
+    let moved = (started, peer);
+    let (due, account, _) = waits_with_the_left_account(&mut core, &pair, moved, own).await;
+    assert_eq!(account, Some(pair.second.id.clone()));
+    assert!(due.is_some_and(|due| due > departure_reset(&core, &pair.first)));
+}
+
+/// The session's own account cannot take it any more and the only other one was left on a limit:
+/// the recovery does not end, it waits for that account's reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_its_own_account_would_end_waits_for_the_left_one() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
+    let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+               WHERE id = ?1";
+    assert_eq!(core.db().execute(out, params![pair.second.id]).unwrap(), 1);
+    let moved = (started, peer);
+    let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
+    let left = departure_reset(&core, &pair.first);
+    assert_eq!(waits, (Some(left), Some(pair.first.id.clone()), None));
+}
+
+/// A hold on the left account that lasts past its reset is what the recovery waits for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_waits_past_the_reset_for_the_end_of_a_hold_on_the_left_account() {
+    let reset = now() + 1_800_000;
+    let (mut core, pair, started, peer) =
+        moved_off_the_first(reset, /* approve_copy_to_second */ true).await;
+    let held = holds::hold(&core, &pair.project, &pair.first).await;
+    let moved = (started, peer);
+    let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
+    let until = parse_limit_timestamp(held["until"].as_str().unwrap()).unwrap();
+    assert!(until > departure_reset(&core, &pair.first));
+    assert_eq!(waits, (Some(until), Some(pair.first.id.clone()), None));
+}
+
+/// recovery.md, account eligibility: adehq is restarted while an agent runs on an account that has
+/// never given a number. Nothing is started on it again: the recovery waits for a reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_starts_nobody_on_an_account_that_never_gave_a_number() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 10\nrecovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    // The numbers that the registration gave are gone, from adehq and from the client's own file.
+    let gone = "DELETE FROM account_readings WHERE account_id = ?1";
+    core.db().execute(gone, params![pair.first.id]).unwrap();
+    let file = pair.first.home.join(".claude.json");
+    let kept = fs::read(&file).map_or_else(
+        |_| json!({}),
+        |text| serde_json::from_slice::<Value>(&text).unwrap(),
+    );
+    let mut kept = kept;
+    kept["cachedUsageUtilization"] = json!({});
+    fs::write(&file, kept.to_string()).unwrap();
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    let waits = loop {
+        let listed = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let roles = ok(&listed)["roles"].as_array().unwrap();
+        let role = (roles.iter())
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        if let Some(waits) = role["recovery"]["waiting"].as_str() {
+            break waits.to_owned();
+        }
+        assert_no_launch(&core);
+        assert!(Instant::now() < until, "waiting for the recovery: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(waits, "reading");
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+}
+
 /// The first message a launch carries.
 fn first_message(launch: &Launch) -> Option<&str> {
     let at = launch.args.iter().position(|arg| arg == "--")?;
@@ -1464,10 +2097,10 @@ fn first_message(launch: &Launch) -> Option<&str> {
 }
 
 /// The line that tells a role brought back after a restart to go on.
-fn restart_line(core: &Core) -> String {
+fn restart_line(_core: &Core) -> String {
     crate::agents::continuation::line(
         crate::wire::agents::RecoveryCause::Reboot,
-        crate::notifications::Language::chosen(&core.service()),
+        crate::notifications::Language::English,
     )
 }
 
@@ -1489,6 +2122,7 @@ async fn a_reboot_successor_tells_the_same_session_to_go_on_once() {
         .await;
     let peer = verified_claude(&core, &started["terminal"], &source, false).await;
     reboot_policy(&mut owner, &started).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     drop(peer);
     core.restart();
@@ -1564,6 +2198,31 @@ struct RebootCodexProcesses {
 }
 
 impl RebootCodexProcesses {
+    // A real observer must see the exact executable and start stamp even when
+    // the scene deliberately leaves a launched tab pending before its hook.
+    fn observe(core: &Core) -> Arc<Self> {
+        let processes = Arc::new(Self {
+            machine: core.machine.clone(),
+            program: core.root.path().canonicalize().unwrap().join("bin/codex"),
+            interactive: Mutex::default(),
+        });
+        core.service().set_test_codex_processes(processes.clone());
+        processes
+    }
+
+    fn on_launch(self: &Arc<Self>) -> impl Fn(u32, bool) + Send + Sync + 'static {
+        let processes = Arc::downgrade(self);
+        move |pid, _| {
+            let processes = processes.upgrade().unwrap();
+            let stamp = processes.live_stamp(pid).unwrap();
+            processes
+                .interactive
+                .lock()
+                .unwrap()
+                .insert(pid, stamp.start);
+        }
+    }
+
     fn live_stamp(&self, pid: u32) -> Option<ProcessStamp> {
         let identity = self.machine.identity_of(pid)?;
         Some(ProcessStamp {
@@ -1796,6 +2455,7 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
     reset_window(&core, &pair.first, reset).await;
@@ -1805,6 +2465,7 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
             .recv_timeout(Duration::from_millis(250))
             .is_err()
     );
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
     // The idle report can trigger failback before the test observes the old
     // generation's idle state. Verify the resumed process and settled move.
     report_idle(&mut peer, &current, &second).await;
@@ -1823,6 +2484,220 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
         (move_states(&core, &terminal) == ["done", "done"]).then_some(())
     })
     .await;
+}
+
+/// As if the role had left the account `by` earlier.
+fn left_ago(core: &Core, account: &Account, by: i64) {
+    let moved =
+        "UPDATE account_moves SET finished_at = finished_at - ?1 WHERE from_account_id = ?2";
+    let ended = "UPDATE generations SET ended_at = ended_at - ?1
+                 WHERE json_extract(launch, '$.account_id') = ?2";
+    let mut changed = 0;
+    for statement in [moved, ended] {
+        changed += core
+            .db()
+            .execute(statement, params![by, account.id])
+            .unwrap();
+    }
+    assert!(changed > 0, "the role never left this account");
+}
+
+/// Before the announced reset the account that was left takes the agent back only on its own
+/// reading, made a quarter of an hour or more after the leave and well under the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an_hour_on() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.first]);
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    let stays = |why: &str| {
+        let launch = core.launches.recv_timeout(Duration::from_millis(500));
+        assert!(launch.is_err(), "{why}");
+    };
+    pair.first.reading(&core, 20, reset);
+    idle(&core, &mut peer, &current, &second).await;
+    observe_clear(&core, &pair).await;
+    stays("room right after the leave");
+    left_ago(&core, &pair.first, 16 * 60_000);
+    pair.first.reading(&core, 85, reset);
+    observe_clear(&core, &pair).await;
+    stays("room with nothing to spare");
+    pair.first.reading(&core, 20, reset);
+    check_gates(&core, &pair.project);
+    let resumed = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the idle failback started on the early reset");
+    assert_resume(&resumed, &pair.first, &second);
+    let terminal = json!({"id":first["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &terminal, &resumed, true).await;
+    wait("the failback to settle", || {
+        (move_states(&core, &terminal) == ["done", "done"]).then_some(())
+    })
+    .await;
+    let mut picker = directory_test_picker(&core).await;
+    let asked = json!({"project_id":pair.project, "role_id":first["role"]["id"]});
+    let preview = picker.req("account.plan.preview", asked).await;
+    let outcome = &ok(&preview)["outcome"];
+    assert_eq!(outcome["early_return"], true, "{preview}");
+}
+
+/// From here on the client answers the question about the limits of the account in `folder` with
+/// `five_hour`, its used percent and reset, or not at all. Who is signed in it still says.
+fn answers_about(core: &Core, folder: &Path, five_hour: Option<(u64, i64)>) {
+    let program = core.root.path().canonicalize().unwrap().join("bin/claude");
+    core.machine
+        .move_program(&program, program.with_extension("saved"));
+    fs::write(&program, "").unwrap();
+    let folder = folder.canonicalize().unwrap();
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            let home = home.map(PathBuf::from);
+            let asked_of_it = home
+                .as_ref()
+                .is_some_and(|home| home.canonicalize().unwrap() == folder);
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if claude_answers::asked(&args) {
+                if !asked_of_it {
+                    claude_answers::numbers(&ctx);
+                } else if let Some(five_hour) = five_hour {
+                    let limits = claude_answers::Limits {
+                        given: now(),
+                        five_hour,
+                        seven_day: None,
+                    };
+                    claude_answers::answer_with(&ctx, limits);
+                }
+            } else {
+                assert_eq!(args, ["auth", "status"]);
+                let status = json!({"authMethod":"claude.ai", "configDirectory":home});
+                ctx.write_out(status.to_string().as_bytes()).unwrap();
+            }
+        }),
+    );
+}
+
+/// Puts `account` at `percent` as read two minutes ago: older than the reading interval, so that
+/// a press asks again, and young enough to count as current.
+fn read_two_minutes_ago(core: &Core, account: &Account, percent: u8, reset: i64) {
+    account.reading_at(core, percent, reset, now() - 120_000);
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let row = store.lock().unwrap().account(&account.id).unwrap().unwrap();
+    assert!(service.own_answer(row.account.limits.as_ref()).is_some());
+}
+
+/// Brings the moved session to the limit prompt of its account, the one state a person's move is
+/// admitted in. adehq does not move by itself from here on, so the press is the next move.
+async fn stands_at_limit(
+    core: &Core,
+    pair: &Pair,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    reset: i64,
+) {
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(core, &pair.project, &accounts, &[], false);
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":launch.session});
+    hook(peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    // Without a prompt id the line is no new answer: the account's reading keeps its room, and no
+    // gate ends the session before the press.
+    let window = json!({"used_percentage":100, "resets_at":reset / 1000});
+    let payload = json!({"session_id":launch.session, "rate_limits":{"five_hour":window}});
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len()
+    }}))
+    .await;
+    wait("the window at its limit", || {
+        (adapter(core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    idle(core, peer, terminal, launch).await;
+}
+
+/// The person's move to the account that the role left is refused, and says what came of asking.
+async fn refused_as_left(owner: &mut Client, terminal: &Value, to: &Account, asked: &str) {
+    let args = json!({"terminal_id":terminal["id"], "expect_generation":terminal["generation"],
+        "to_account_id":to.id});
+    let refused = owner.mutation("account.move", args, Uuid::now_v7()).await;
+    let skipped = &refused["error"]["details"]["skipped"];
+    assert_eq!(skipped["reason"], "left_on_limit", "{refused}");
+    assert_eq!(skipped["asked"], asked, "{refused}");
+    assert!(skipped["until"].is_string(), "{refused}");
+}
+
+/// Room that was read before the role left says nothing of an early reset, also where it was read
+/// within the reading interval of the press: the move by hand is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_move_does_not_go_by_room_that_was_read_before_the_leave() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    let before = now();
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
+    answers_about(&core, &pair.first.home, None);
+    pair.first.reading_at(&core, 50, reset, before);
+    refused_as_left(&mut owner, &current, &pair.first, "no_answer").await;
+}
+
+/// Room that was read after the leave, but not for this press: with the account silent at the
+/// press, the move by hand is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_move_does_not_go_by_room_that_the_press_did_not_get() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
+    answers_about(&core, &pair.first.home, None);
+    left_ago(&core, &pair.first, 3 * 60_000);
+    read_two_minutes_ago(&core, &pair.first, 50, reset);
+    refused_as_left(&mut owner, &current, &pair.first, "no_answer").await;
+}
+
+/// The account answers the press in full and shows no room: the refusal says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_move_to_an_account_that_still_shows_no_room_says_that_it_was_checked() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
+    answers_about(&core, &pair.first.home, Some((100, reset)));
+    // What is kept shows room, so only the answer to the press can say that there is none.
+    read_two_minutes_ago(&core, &pair.first, 50, reset);
+    // Claude Code cannot be asked about its limits on Windows until ADE-473, so the press gets no
+    // answer there.
+    let asked = match ade_platform::host_os() {
+        ade_platform::HostOs::Windows => "no_answer",
+        _ => "no_room",
+    };
+    refused_as_left(&mut owner, &current, &pair.first, asked).await;
 }
 
 fn pending_failback(core: &Core, started: &Value) -> bool {
@@ -1858,6 +2733,7 @@ async fn reordering_after_the_departure_does_not_create_a_failback() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, true).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let terminal = json!({"id":first["terminal"]["id"], "generation":2});
     reset_window(&core, &pair.first, reset).await;
@@ -1887,6 +2763,7 @@ async fn a_failed_failback_preflight_is_not_retried_on_idle_ticks() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let terminal = json!({"id":first["terminal"]["id"], "generation":2});
     let destination = pair
@@ -1931,6 +2808,7 @@ async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let reset = now() + 5_000;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let terminal = json!({"id":first["terminal"]["id"], "generation":2});
     wait("the recorded window reset", || {
@@ -1949,7 +2827,15 @@ async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
     assert!(terminal_generation(&core, &terminal, 2).is_some());
 }
 
-fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
+pub(super) fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
+    pack_git_on_check(core, allow, || {})
+}
+
+fn pack_git_on_check(
+    core: &Core,
+    allow: bool,
+    on_check: impl Fn() + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
     let checks = Arc::new(AtomicUsize::new(0));
     let observed = checks.clone();
     let project = core.root.path().canonicalize().unwrap().join("team");
@@ -1963,6 +2849,7 @@ fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
                 Some("origin") => "https://github.com/example/team.git\n".into(),
                 _ if args.iter().any(|arg| arg == "check-ignore") => {
                     observed.fetch_add(1, Ordering::AcqRel);
+                    on_check();
                     ctx.exit(if allow { 0 } else { 1 });
                     return;
                 }
@@ -1980,20 +2867,34 @@ fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
 }
 
 async fn prove_codex(core: &Core, terminal: &Value, launch: &Launch, resume: bool) {
-    let host = ProcessStamp {
-        pid: launch.pid,
-        start: 1,
-    };
     // The fake process can announce its launch before the core installs the
     // running generation. The hook's parent is observed after that boundary.
     let id = terminal["id"].as_str().unwrap();
     let generation = terminal["generation"].as_u64().unwrap();
-    wait("the running Codex generation", || {
+    let stage = Cell::new("running terminal in store");
+    let message =
+        std::fmt::from_fn(|f| write!(f, "Codex generation {generation}: missing {}", stage.get()));
+    let host = wait(message, || {
+        stage.set("running terminal in store");
         terminal_generation(core, terminal, generation)?;
-        core.service()
+        stage.set("live session or vacant native host slot");
+        let service = core.service();
+        if let Some(processes) = service.test_codex_processes() {
+            let host = ProcessStamp {
+                pid: launch.pid,
+                start: processes.start_time(launch.pid)?,
+            };
+            return (service.pty.test_prompt_codex_host(id) == Some(Recorded::Native(host)))
+                .then_some(host);
+        }
+        let host = ProcessStamp {
+            pid: launch.pid,
+            start: 1,
+        };
+        service
             .pty
             .test_set_prompt_codex_host(id, Recorded::Native(host))
-            .then_some(())
+            .then_some(host)
     })
     .await;
     report_codex(core, terminal, launch, host, resume).await;
@@ -2007,10 +2908,7 @@ async fn report_codex(
     resume: bool,
 ) {
     let (client, server) = tokio::io::duplex(65_536);
-    let mut peer = Client {
-        stream: client,
-        id: 0,
-    };
+    let mut peer = Client::new(client);
     let connection = tokio::spawn(ipc::connection(
         core.service(),
         Local::new(server),
@@ -2092,10 +2990,11 @@ async fn codex_notify(owner: &mut Client, terminal: &Value, thread: &str) -> Val
 
 fn codex_native_event(core: &Core, terminal: &Value, launch: &Launch, event: &str, payload: Value) {
     use crate::{agents::ReportOutcome, wire::agents::ReportArgs};
-    let host = ProcessStamp {
-        pid: launch.pid,
-        start: 1,
+    let id = terminal["id"].as_str().unwrap();
+    let Some(Recorded::Native(host)) = core.service().pty.test_prompt_codex_host(id) else {
+        panic!("missing authenticated Codex host");
     };
+    assert_eq!(host.pid, launch.pid);
     let report: ReportArgs = serde_json::from_value(json!({
         "terminal_id":terminal["id"], "generation":terminal["generation"],
         "source":"codex_hook", "event":event, "payload":payload,
@@ -2215,7 +3114,11 @@ async fn codex_notify_uses_the_current_verified_thread_and_rechecks_return_stop(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_codex_resume_requires_its_expected_thread_without_promoting_the_turn() {
     let core = Core::start(FakeContainment::Cgroup);
-    let launches = fake_codex(&core);
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = Account::create_codex(&mut owner, "codex-one").await;
@@ -2717,6 +3620,7 @@ async fn a_target_gated_after_move_admission_creates_no_successor_process() {
     let mut peer = verified_claude(&core, terminal, &first, false).await;
     idle(&core, &mut peer, terminal, &first).await;
     let service = core.service();
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     let launch_lock = service.before_launch(&pair.second.id);
     {
         let hold = launch_lock.lock().unwrap();
@@ -2849,6 +3753,7 @@ async fn restarting_before_successor_proof_settles_the_move_once() {
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &source, false).await;
     idle(&core, &mut peer, terminal, &source).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     pair.first.reading(&core, 100, now() + 3_600_000);
     check_gates(&core, &pair.project);
     let pending = last_launch(&core);
@@ -3042,4 +3947,141 @@ async fn a_plan_edit_during_billing_preflight_refuses_before_admission() {
         .query_row("SELECT COUNT(*) FROM generations", [], |row| row.get(0))
         .unwrap();
     assert_eq!(generations, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_launch_confirms_on_counted_usage_but_a_resume_cannot_use_old_tokens() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    prove_codex(&core, &started["terminal"], &first, false).await;
+
+    let append_usage = |response, tokens| {
+        let row = json!({
+            "type": "token_usage_record",
+            "payload": {
+                "thread_id": first.session,
+                "response_id": response,
+                "model": "gpt-6.2-sol",
+                "usage": {
+                    "input_tokens": tokens, "cached_input_tokens": 0,
+                    "output_tokens": 0, "reasoning_output_tokens": 0,
+                }
+            }
+        });
+        append_launch_record(&account, &first, row);
+    };
+    append_usage("response-first", 5);
+    let launch = wait_for_launch_evidence(&mut owner, &started["terminal"]).await;
+    assert_eq!(launch["evidence"], "usage");
+
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+    let mut args = stop(&started);
+    args["session"] = json!("resume");
+    args["prompt"] = json!("Fixture resumed brief");
+    let response = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = &ok(&response)["terminal"];
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(terminal["generation"], 2);
+    assert_eq!(resumed.session, first.session);
+    prove_codex(&core, terminal, &resumed, true).await;
+
+    append_usage("response-zero", 0);
+    let response = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+                "until": ["brief_running"], "wait_ms": 1000,
+            }),
+        )
+        .await;
+    let outcome = ok(&response);
+    assert_eq!(outcome["met"], json!([]));
+    assert_eq!(outcome["tabs"][0]["launch"]["state"], "unverified");
+    assert_eq!(outcome["tabs"][0]["launch"]["reason"], "no_source");
+
+    append_usage("response-resumed", 3);
+    let launch = wait_for_launch_evidence(&mut owner, terminal).await;
+    assert_eq!(launch["evidence"], "usage");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_launch_confirms_on_its_own_turn_start_before_the_first_answer() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    append_launch_record(
+        &account,
+        &first,
+        json!({
+            "timestamp": "2026-01-01T00:00:00.000Z", "type":"event_msg",
+            "payload":{"type":"task_started","turn_id":"older"},
+        }),
+    );
+    prove_codex(&core, terminal, &first, false).await;
+
+    let response = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+                "until": ["brief_running"], "wait_ms": 1000,
+            }),
+        )
+        .await;
+    let outcome = ok(&response);
+    assert_eq!(outcome["met"], json!([]));
+    assert_eq!(outcome["tabs"][0]["launch"]["reason"], "no_source");
+
+    append_launch_record(
+        &account,
+        &first,
+        json!({
+            "timestamp": timestamp(now()),
+            "type":"event_msg", "payload":{"type":"task_started","turn_id":"first"},
+        }),
+    );
+    let launch = wait_for_launch_evidence(&mut owner, terminal).await;
+    assert_eq!(launch["evidence"], "turn_start");
+}
+
+fn append_launch_record(account: &Account, launch: &Launch, record: Value) {
+    use std::io::Write as _;
+    let path = account.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        launch.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{record}").unwrap();
+}
+
+async fn wait_for_launch_evidence(owner: &mut Client, terminal: &Value) -> Value {
+    let response = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch": [{"terminal_id":terminal["id"], "generation":terminal["generation"]}],
+                "until": ["brief_running"], "wait_ms": 4000,
+            }),
+        )
+        .await;
+    let outcome = ok(&response);
+    assert_eq!(outcome["met"][0]["condition"], "brief_running", "{outcome}");
+    outcome["tabs"][0]["launch"].clone()
 }

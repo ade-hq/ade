@@ -8,10 +8,10 @@
 
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use ade_platform::{Stage, TraceEvent, TraceSink};
+use ade_platform::{Stage, TraceEvent, TraceSink, fake::ProcCtx};
 
 use super::*;
 
@@ -147,6 +147,19 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Room as the account itself told it, asked for after everything before this.
+    fn answered_room(&self, account: &Value) {
+        self.room(account);
+        self.db()
+            .execute(
+                "UPDATE account_readings SET reading = json_set(reading,
+                   '$.source', 'claude_usage_control', '$.asked_at', read_at)
+                 WHERE account_id = ?1",
+                [account.as_str().unwrap()],
+            )
+            .unwrap();
+    }
+
     /// A Claude Code hook from the role's tab.
     fn hook(&mut self, result: &Value, event: &str, payload: Value) {
         let terminal = &result["terminal"];
@@ -189,6 +202,16 @@ impl Fixture {
 
     /// `crashing_claude`, and the arguments of every session it starts.
     fn recorded_claude(&self, crash: Arc<AtomicBool>, bad_resume: Arc<AtomicBool>) -> Launches {
+        self.answering_claude(crash, bad_resume, crate::claude_answers::answer)
+    }
+
+    /// `recorded_claude` whose client says `answer` of its limits.
+    fn answering_claude(
+        &self,
+        crash: Arc<AtomicBool>,
+        bad_resume: Arc<AtomicBool>,
+        answer: impl Fn(&ProcCtx) + Send + Sync + 'static,
+    ) -> Launches {
         let launches = Launches::default();
         let seen = launches.clone();
         let status_home = self.account_home.clone();
@@ -205,7 +228,7 @@ impl Fixture {
                     return;
                 }
                 if crate::claude_answers::asked(&args) {
-                    crate::claude_answers::answer(&process);
+                    answer(&process);
                     return;
                 }
                 seen.0.lock().unwrap().push(args.clone());
@@ -623,10 +646,36 @@ fn an_older_store_migrates_with_every_role_off() {
     fixture.room(&account);
     // The store as the release before recovery left it: schema 19, no recovery tables.
     fixture.core.stop(&mut *fixture.connection);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_dispatch_queue"), 0);
+    assert_eq!(fixture.count("SELECT COUNT(*) FROM task_return_stops"), 0);
     fixture
         .db()
         .execute_batch(
-            "ALTER TABLE roles DROP COLUMN local;
+            "ALTER TABLE task_assignments DROP COLUMN review_slot;
+             DROP TRIGGER codex_task_starts_remove_project;
+             DROP TRIGGER codex_task_starts_remove_role;
+             DROP TABLE codex_task_starts;
+             DROP TABLE project_memory_sources;
+             DROP TABLE gate_continuations;
+             DROP TABLE project_threshold_stops;
+             DROP TABLE project_limit_policy;
+             DROP TABLE default_limit_policy;
+             DROP TABLE codex_reset_attempts;
+             DROP TRIGGER role_start_refusals_project_removed;
+             DROP TRIGGER role_start_refusals_role_removed;
+             DROP TRIGGER role_start_refusals_account_removed;
+             DROP TRIGGER role_start_refusals_generation_started;
+             DROP TABLE role_start_refusals;
+             DROP TRIGGER clear_person_stop_on_role_removal;
+             DROP TABLE role_person_stops;
+             DROP TABLE task_dispatch_queue;
+             DROP TABLE task_return_stops;
+             DROP TRIGGER revoke_claude_copy_on_account_change;
+             DROP TRIGGER revoke_claude_copy_on_project_removal;
+             DROP TABLE project_claude_copy_accounts;
+             ALTER TABLE project_account_settings DROP COLUMN all_accounts;
+             ALTER TABLE roles DROP COLUMN legacy_title;
+             ALTER TABLE roles DROP COLUMN local;
              ALTER TABLE usage_buckets DROP COLUMN local_engine;
              DROP TABLE branch_strictness;
              ALTER TABLE task_assignments DROP COLUMN strictness;
@@ -667,13 +716,20 @@ fn an_older_store_migrates_with_every_role_off() {
              DROP TABLE recovery_drains; DROP TABLE role_recovery;
              DROP INDEX accounts_live_home;
              ALTER TABLE accounts DROP COLUMN profile_retired;
+             ALTER TABLE accounts DROP COLUMN codex_top_up;
+             ALTER TABLE accounts DROP COLUMN extra_charge_contradicted;
+             ALTER TABLE accounts DROP COLUMN extra_charge_evidence;
              CREATE UNIQUE INDEX accounts_live_home ON accounts(client, home_canonical) WHERE removed_at IS NULL;
              PRAGMA user_version = 19;",
         )
         .unwrap();
+    fixture
+        .db()
+        .execute_batch(include_str!("../../../src/store/schema-v19.sql"))
+        .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 38);
+    assert_eq!(fixture.count("PRAGMA user_version"), 51);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 
@@ -1287,6 +1343,11 @@ struct GoingOn {
 
 impl GoingOn {
     fn new() -> Self {
+        Self::answering(crate::claude_answers::answer)
+    }
+
+    /// The same with a client that says `answer` of its limits.
+    fn answering(answer: impl Fn(&ProcCtx) + Send + Sync + 'static) -> Self {
         let (mut fixture, _) = recovering(FakeContainment::Cgroup);
         // The person chose Russian in Settings, whatever the machine speaks.
         fs::write(
@@ -1295,7 +1356,8 @@ impl GoingOn {
         )
         .unwrap();
         let crash = Arc::new(AtomicBool::new(false));
-        let launches = fixture.recorded_claude(crash.clone(), Arc::new(AtomicBool::new(false)));
+        let launches =
+            fixture.answering_claude(crash.clone(), Arc::new(AtomicBool::new(false)), answer);
         let account = fixture.plan_account();
         let first = fixture.start();
         fixture.verify(&first, "startup");
@@ -1382,7 +1444,7 @@ impl GoingOn {
     /// The resumed session gets exactly this line, and never a second one.
     fn goes_on(mut self, cause: &str) {
         let line = format!(
-            "adehq: сессия прервалась и теперь возобновлена. Причина: {cause}. Перечитай свои правила и продолжай начатую задачу. Если незаконченного не было, скажи об этом и остановись."
+            "adehq: the session was interrupted and is now resumed. Cause: {cause}. Read your rules again and go on with the task you had begun. If nothing was unfinished, say so and stop."
         );
         self.fixture.tab_at(2);
         assert_eq!(self.told(1), [Some(line.clone())]);
@@ -1411,7 +1473,7 @@ fn a_role_brought_back_after_a_reboot_is_told_once_to_go_on() {
     case.submits(1, "Fix the build");
     let first = case.first.clone();
     case.fixture.recover(&first, true, || {});
-    case.goes_on("перезапуск компьютера или adehq");
+    case.goes_on("a restart of the computer or adehq");
 }
 
 #[test]
@@ -1419,7 +1481,7 @@ fn a_role_brought_back_after_a_crash_is_told_once_to_go_on() {
     let mut case = GoingOn::new();
     case.submits(1, "Fix the build");
     case.crash.store(true, Ordering::Release);
-    case.goes_on("сбой");
+    case.goes_on("a crash");
 }
 
 #[test]
@@ -1427,9 +1489,116 @@ fn a_role_brought_back_after_a_limit_is_told_once_to_go_on() {
     let mut case = GoingOn::new();
     let first = case.first.clone();
     let limit = case.fixture.at_limit(&first);
-    case.fixture.room(&case.account);
+    case.fixture.answered_room(&case.account);
     case.fixture.power_loss_at_limit(&first, &limit);
-    case.goes_on("лимит");
+    case.goes_on("a limit");
+}
+
+/// The agent stops at its limit during a turn, its session still tells of room, and then the
+/// computer or the client alone ends. `stopped` is set in between: the stop stands, and nothing
+/// has ended yet.
+fn ends_at_its_limit(case: &mut GoingOn, power_loss: bool, stopped: &AtomicBool) {
+    case.submits(1, "Fix the build");
+    let first = case.first.clone();
+    let limit = case.fixture.at_limit(&first);
+    stopped.store(true, Ordering::Release);
+    case.fixture.room(&case.account);
+    if power_loss {
+        case.fixture.power_loss_at_limit(&first, &limit);
+    } else {
+        case.crash.store(true, Ordering::Release);
+    }
+}
+
+/// Answers with the used percent of the five hours, or with no numbers, and says that nothing is
+/// charged beyond the plan. `asked` runs when the question comes, and not for an introduction.
+fn answers_with_charges(ctx: &ProcCtx, used: Option<u64>, asked: impl FnOnce()) {
+    use crate::claude_answers::{Limits, keep, reply, request};
+
+    let Some(request) = request(ctx) else {
+        return;
+    };
+    asked();
+    let mut limits = Limits::recorded(chrono::Utc::now().timestamp_millis());
+    limits.five_hour.0 = used.unwrap_or(0);
+    let (mut answer, kept) = limits.told();
+    let told = &mut answer["response"]["response"]["rate_limits"];
+    if used.is_some() {
+        told["extra_usage"] = json!({"is_enabled":false,"monthly_limit":null,"used_credits":null,
+            "utilization":null});
+        keep(ctx, kept);
+    } else {
+        *told = Value::Null;
+    }
+    reply(ctx, &request, answer);
+}
+
+/// A client that says `used` once `stopped` is set, and room before, and the questions that it
+/// has got since then.
+fn asked_after_the_stop(used: Option<u64>) -> (GoingOn, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (after, count) = (stopped.clone(), asked.clone());
+    let case = GoingOn::answering(move |ctx| {
+        if after.load(Ordering::Acquire) {
+            answers_with_charges(ctx, used, || {
+                count.fetch_add(1, Ordering::AcqRel);
+            });
+        } else {
+            answers_with_charges(ctx, Some(4), || {});
+        }
+    });
+    (case, stopped, asked)
+}
+
+/// recovery.md, "Room": the numbers of a session prove no room after a stop that names no reset.
+/// Nobody has told of extra charges on this account yet, so the recovery asks it about them, and
+/// the numbers of that answer prove the room.
+#[test]
+fn a_stop_without_a_reset_is_asked_about_at_once() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return; // Nobody asks Claude Code there.
+    }
+    for power_loss in [true, false] {
+        let (mut case, stopped, asked) = asked_after_the_stop(Some(4));
+        ends_at_its_limit(&mut case, power_loss, &stopped);
+        case.told(1);
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(
+            questions, 1,
+            "asked after the stop, power loss {power_loss}"
+        );
+        case.goes_on("a limit");
+    }
+}
+
+#[test]
+fn an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again_at_once() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return; // Nobody asks Claude Code there.
+    }
+    for (used, waiting) in [(Some(100), "limit"), (None, "reading")] {
+        let (mut case, stopped, asked) = asked_after_the_stop(used);
+        ends_at_its_limit(&mut case, true, &stopped);
+        let role = case.role.clone();
+        poll("the question", || {
+            (asked.load(Ordering::Acquire) > 0).then_some(())
+        });
+        poll(&format!("a wait after {used:?}"), || {
+            let view = case.fixture.role_view(&role);
+            (view["recovery"]["waiting"] == waiting).then_some(())
+        });
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(questions, 1, "asked after the stop, {used:?}");
+        // An edit of the account wakes the wait before its time.
+        let edit = json!({"account_id":case.account,"label":"Edited"});
+        ok(case.fixture.read("account.update", edit));
+        std::thread::sleep(Duration::from_millis(2500));
+        let questions = asked.load(Ordering::Acquire);
+        assert_eq!(questions, 1, "asked again after the edit, {used:?}");
+        assert_eq!(case.fixture.listed()[0]["generation"], 1, "after {used:?}");
+        assert!(case.launches.resumed(&case.session).is_empty());
+    }
 }
 
 #[test]

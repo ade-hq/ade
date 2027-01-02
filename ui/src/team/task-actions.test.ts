@@ -1,6 +1,8 @@
+import { flush } from "solid-js";
 import { expect, test } from "vitest";
 import { CoreHarness } from "../ipc/fake/harness";
 import { fixtureWelcome } from "../ipc/fake/core";
+import { language, setLanguage } from "../strings";
 import type { Args } from "../ipc/wire";
 import type {
   Common_AdapterRole,
@@ -17,6 +19,7 @@ import {
   permitsTaskAction,
 } from "./task-actions";
 import { createTaskJournalActions } from "./task-actions-core";
+import { dispatchError, dispatchUnread } from "./task-actions-copy";
 
 const at = "2026-01-01T00:00:00.000Z";
 const projectId = "project";
@@ -144,6 +147,18 @@ const denied: Wire["error"] = {
   admitted: false,
   details: {},
 };
+
+test("dispatch shows the general refusal for an unfamiliar idle reason", () => {
+  const message = dispatchError({
+    ...denied,
+    code: "not_idle",
+    message: "The agent did not confirm idle",
+    details: { reason: "a_future_idle_reason" },
+  });
+  expect(message, "dispatch did not show the general idle refusal").toBe(
+    "The agent could not take the task. Check its tab and dispatch the task again.",
+  );
+});
 
 async function setup(
   dispatch: "immediate" | "queued" | "denied" | "lost" = "immediate",
@@ -488,4 +503,70 @@ test("all exact members need proof, and approval returns the core receipt withou
     kind: "accepted",
     result: { receipt },
   });
+});
+
+test("an accepted unread dispatch names the agent and points to its existing restart action", () => {
+  const previous = language();
+  const unread = {
+    role: "worker",
+    title: "Worker",
+    resume: true,
+    resume_by_owner: false,
+  };
+  try {
+    setLanguage("en");
+    flush();
+    expect(dispatchUnread(unread)).toBe(
+      "Task assigned, but Worker will not read it on its own. In the agent’s tab, press ‘Restart the same session’ to start the task.",
+    );
+    expect(
+      dispatchUnread({ ...unread, resume: false, resume_by_owner: true }),
+    ).toContain("Ask the owner to restart the agent in the same session.");
+    expect(dispatchUnread({ ...unread, resume: false })).toContain(
+      "Check the agent’s tab before restarting.",
+    );
+    setLanguage("ru");
+    flush();
+    expect(dispatchUnread(unread)).toBe(
+      "Задача назначена, но агент Worker сам её не прочитает. Во вкладке агента нажмите «Перезапустить ту же сессию», чтобы он начал задачу.",
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});
+
+test("a task whose agent waits for its payer says why and offers no restart", () => {
+  const previous = language();
+  const unread = {
+    role: "worker",
+    title: "Worker",
+    resume: false,
+    resume_by_owner: false,
+  };
+  const said = {
+    en: {
+      key: "Task assigned, but Worker will not read it on its own. Its work may be billed to an API key, not to the subscription. Decide in the agent’s tab whether it goes on.",
+      unknown:
+        "Task assigned, but Worker will not read it on its own. It is not known who pays for its work. Decide in the agent’s tab whether it goes on.",
+      asking: "It waits: adehq is asking who pays for the agent’s work.",
+    },
+    ru: {
+      key: "Задача назначена, но агент Worker сам её не прочитает. Его работа может оплачиваться по ключу API, а не по подписке. Решите во вкладке агента, продолжать ли ему.",
+      unknown:
+        "Задача назначена, но агент Worker сам её не прочитает. Неизвестно, кто оплачивает его работу. Решите во вкладке агента, продолжать ли ему.",
+      asking: "Задача ждёт: adehq выясняет, кто оплачивает работу агента.",
+    },
+  } as const;
+  try {
+    for (const lang of ["en", "ru"] as const) {
+      setLanguage(lang);
+      flush();
+      for (const kept of ["key", "unknown", "asking"] as const)
+        expect(dispatchUnread({ ...unread, kept })).toBe(said[lang][kept]);
+    }
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
 });

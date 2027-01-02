@@ -30,6 +30,28 @@
     }
   },
   {
+    "id": "document_language",
+    "section": "general",
+    "scope": "app",
+    "kind": "choice",
+    "default": "en",
+    "allowed": null,
+    "label": {
+      "en": "Internal document language",
+      "ru": "Язык внутренних документов"
+    },
+    "description": {
+      "en": "Agents write in it what they read themselves: plans, briefs to each other, handover notes, reports to the lead. An agent answers you in the language chosen in its own settings.",
+      "ru": "На нём агенты пишут то, что читают сами: планы, задания друг другу, записки для передачи, отчёты лиду. Вам агент отвечает на языке, который выбран в его настройках."
+    },
+    "effect": {
+      "en": "Applies the next time an agent starts.",
+      "ru": "Применится при следующем запуске агента."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
     "id": "theme",
     "section": "general",
     "scope": "app",
@@ -793,20 +815,20 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Spending past the plan",
-      "ru": "Траты сверх плана"
+      "en": "Paid work after the limit",
+      "ru": "Платная работа после лимита"
     },
     "description": {
-      "en": "Allow or revoke this project's use of a subscription after the included limit is exhausted.",
-      "ru": "Разрешает проекту использовать подписку после исчерпания включённого лимита или отзывает это разрешение."
+      "en": "When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it. These are the accounts you have allowed to do this in this project.",
+      "ru": "Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата. Здесь аккаунты, на которых вы разрешили это в проекте."
     },
     "effect": {
-      "en": "The owner's consent can allow additional account charges.",
-      "ru": "Согласие владельца может привести к дополнительным расходам по аккаунту."
+      "en": "Paid work after the limit may incur extra charges on the account.",
+      "ru": "Платная работа после лимита может привести к доплате по аккаунту."
     },
     "restart_required": false,
     "guard": "owner_only",
-    "managed_in": "Project Settings > Spending past the plan"
+    "managed_in": "Project Settings > Paid work after the limit"
   },
   {
     "id": "project_catalogue",
@@ -839,16 +861,16 @@
     "default": [],
     "allowed": null,
     "label": {
-      "en": "Compaction rule files",
-      "ru": "Файлы правил после сжатия"
+      "en": "Additional rule files",
+      "ru": "Файлы дополнительных правил"
     },
     "description": {
-      "en": "One supplemental rule file per line, in the order to reread them.",
-      "ru": "По одному файлу дополнительных правил на строку, в порядке перечитывания."
+      "en": "Enter one path per line, in the order the agent should receive the files.",
+      "ru": "Укажите по одному пути на строку в том порядке, в котором агенту нужны файлы."
     },
     "effect": {
-      "en": "Applies at the next compaction hook.",
-      "ru": "Применяется при следующем вызове хука сжатия."
+      "en": "Applies after the next summary for Claude Code roles with memory on.",
+      "ru": "Действует после следующего пересказа разговора у ролей Claude Code с включённой памятью."
     },
     "restart_required": false,
     "guard": "owner_only"
@@ -861,16 +883,16 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Compaction decisions file",
-      "ru": "Файл решений после сжатия"
+      "en": "Latest decisions file",
+      "ru": "Файл последних решений"
     },
     "description": {
-      "en": "File with the latest decisions. adehq reads it from the end.",
-      "ru": "Файл с последними решениями. adehq читает его с конца."
+      "en": "Enter a .md file. adehq takes the latest decisions from the end of the file.",
+      "ru": "Укажите файл .md. adehq берёт последние решения из конца файла."
     },
     "effect": {
-      "en": "Applies at the next compaction hook.",
-      "ru": "Применяется при следующем вызове хука сжатия."
+      "en": "Applies after the next summary for Claude Code roles with memory on.",
+      "ru": "Действует после следующего пересказа разговора у ролей Claude Code с включённой памятью."
     },
     "restart_required": false,
     "guard": "owner_only"
@@ -883,16 +905,16 @@
     "default": null,
     "allowed": null,
     "label": {
-      "en": "Compaction records directory",
-      "ru": "Папка записей для перечитывания"
+      "en": "Team records folder if it’s outside the project",
+      "ru": "Папка с записями команды, если она лежит вне проекта"
     },
     "description": {
       "en": "Approve an absolute records directory outside the checkout. Use absolute paths for files there.",
       "ru": "Разрешить абсолютный путь к папке записей вне рабочей копии. Указывайте абсолютные пути к файлам в ней."
     },
     "effect": {
-      "en": "Applies at the next compaction hook.",
-      "ru": "Применяется при следующем вызове хука сжатия."
+      "en": "Applies after the next summary for Claude Code roles with memory on.",
+      "ru": "Действует после следующего пересказа разговора у ролей Claude Code с включённой памятью."
     },
     "restart_required": false,
     "guard": "owner_only"
@@ -922,6 +944,28 @@
     "restart_required": false,
     "guard": "owner_only",
     "managed_in": "Project Settings > Terminals"
+  },
+  {
+    "id": "project_document_language",
+    "section": "project",
+    "scope": "project",
+    "kind": "choice",
+    "default": "inherit",
+    "allowed": null,
+    "label": {
+      "en": "Internal document language",
+      "ru": "Язык внутренних документов"
+    },
+    "description": {
+      "en": "Agents write in it what they read themselves: plans, briefs to each other, handover notes, reports to the lead. An agent answers you in the language chosen in its own settings.",
+      "ru": "На нём агенты пишут то, что читают сами: планы, задания друг другу, записки для передачи, отчёты лиду. Вам агент отвечает на языке, который выбран в его настройках."
+    },
+    "effect": {
+      "en": "Applies the next time an agent starts.",
+      "ru": "Применится при следующем запуске агента."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
   },
   {
     "id": "worktree_cleanup_project",

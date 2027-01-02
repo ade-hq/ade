@@ -43,7 +43,162 @@ pub struct Batch {
     pub more: bool,
 }
 
+// Only complete, individually bounded records can establish ownership or delivery.
+// A long transcript can have its first derived-from row after all the copied turns.
+fn ownership_rows(path: &Path) -> Option<impl Iterator<Item = Option<Value>>> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    Some(std::iter::from_fn(move || {
+        line.clear();
+        match reader
+            .by_ref()
+            .take(MAX_RECORD_BYTES + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) => None,
+            Ok(n) if n as u64 <= MAX_RECORD_BYTES && line.ends_with(b"\n") => {
+                Some(serde_json::from_slice(&line).ok())
+            }
+            _ => Some(None),
+        }
+    }))
+}
+
 impl Generation {
+    pub(crate) fn ownership_organization(&self) -> Option<Uuid> {
+        let transcript = self.transcript().ok()??;
+        let mut organization = None;
+        for row in ownership_rows(&transcript.path)? {
+            let row = row?;
+            if row.get("type").and_then(Value::as_str) != Some("session-owner") {
+                continue;
+            }
+            let current = Uuid::parse_str(row.get("organizationUuid")?.as_str()?).ok()?;
+            if organization.is_some_and(|previous| previous != current) {
+                return None;
+            }
+            organization = Some(current);
+        }
+        organization
+    }
+
+    /// Check a claimed ownership copy in the same transcript directory as the
+    /// resumed conversation. A report by itself cannot change the binding.
+    pub(crate) fn ownership_copy(
+        &self,
+        report: &crate::wire::agents::ReportArgs,
+    ) -> Option<(PathBuf, Uuid)> {
+        let original = self.transcript().ok()??;
+        let previous = original.path.canonicalize().ok()?;
+        let id = report.payload.get("session_id")?.as_str()?;
+        if id == original.session_id || Uuid::parse_str(id).is_err() {
+            return None;
+        }
+        let reported = super::transcript_path(report)?;
+        let path = previous.with_file_name(format!("{id}.jsonl"));
+        if !reported.is_absolute() || reported.canonicalize().ok()? != path || !path.is_file() {
+            return None;
+        }
+        let organization = Self::copy_organization(&path, &original.session_id)?;
+        Some((path, organization))
+    }
+
+    pub(crate) fn copy_organization(path: &Path, previous: &str) -> Option<Uuid> {
+        let mut rows = ownership_rows(path)?;
+        let owner = rows.next()??;
+        if owner.get("type")?.as_str()? != "session-owner" {
+            return None;
+        }
+        let organization = Uuid::parse_str(owner.get("organizationUuid")?.as_str()?).ok()?;
+        for row in rows {
+            let row = row?;
+            if row.get("type").and_then(Value::as_str) != Some("derived-from")
+                || row.get("v").and_then(Value::as_u64) != Some(1)
+            {
+                continue;
+            }
+            let Some(parents) = row.get("sessions").and_then(Value::as_object) else {
+                continue;
+            };
+            if parents.values().any(|parent| {
+                parent.get("type").and_then(Value::as_str) == Some("claude_code_session")
+                    && parent.get("id").and_then(Value::as_str) == Some(previous)
+                    && matches!(
+                        parent.get("via").and_then(Value::as_str),
+                        Some("branch" | "fork")
+                    )
+            }) {
+                return Some(organization);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn copy_last_message_time(path: &Path) -> Option<String> {
+        let mut file = File::open(path).ok()?;
+        let start = file.metadata().ok()?.len().saturating_sub(MAX_RECORD_BYTES);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut reader = BufReader::new(file.take(MAX_RECORD_BYTES));
+        let mut line = String::new();
+        if start != 0 {
+            reader.read_line(&mut line).ok()?;
+        }
+        let mut last = None;
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).ok()? == 0 {
+                break;
+            }
+            let row: Value = serde_json::from_str(&line).ok()?;
+            if row["isSidechain"] == true
+                || row["isMeta"] == true
+                || !matches!(row["type"].as_str(), Some("user" | "assistant"))
+            {
+                continue;
+            }
+            let Some(time) = row["timestamp"]
+                .as_str()
+                .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+            else {
+                continue;
+            };
+            last = Some(last.map_or(time, |last| std::cmp::max(last, time)));
+        }
+        last.map(|time| time.to_rfc3339())
+    }
+
+    /// Copied rows carry forkedFrom. Only one new user row can acknowledge the
+    /// message that reached the account question.
+    pub(crate) fn ownership_message_delivered(path: &Path, prompt: &str) -> Option<bool> {
+        let mut completed = 0;
+        for row in ownership_rows(path)? {
+            let row = row?;
+            if row["type"] != "user"
+                || row.get("forkedFrom").is_some()
+                || row["message"]["role"] != "user"
+            {
+                continue;
+            }
+            let content = &row["message"]["content"];
+            let text = content.as_str().or_else(|| {
+                let [block] = content.as_array()?.as_slice() else {
+                    return None;
+                };
+                (block["type"] == "text")
+                    .then(|| block["text"].as_str())
+                    .flatten()
+            });
+            if text == Some(prompt) {
+                completed += 1;
+                if completed > 1 {
+                    return Some(false);
+                }
+            }
+        }
+        Some(completed == 1)
+    }
+
     /// Whether the Resume preflight, which looks under the generation's home, finds this file.
     /// A Qwen session the CLI keeps elsewhere (a runtime directory ADE cannot see, adapters.md
     /// 4.4) is still read for usage, but is not marked resumable.
@@ -422,6 +577,9 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
     if !row.is_object() {
         return Err(());
     }
+    if row.get("forkedFrom").is_some() {
+        return Ok(None);
+    }
     if row["type"] == "system" && row["subtype"] == "compact_boundary" {
         return Ok(Some(Row::Compaction));
     }
@@ -465,4 +623,91 @@ fn decode(line: &[u8], launch_model: Option<&str>, at: i64) -> Result<Option<Row
         at: millis,
         tokens,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_long_copy_keeps_its_owner_and_its_new_message() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.jsonl");
+        let org = Uuid::now_v7();
+        let previous = Uuid::now_v7().to_string();
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"session-owner","organizationUuid":org})
+        )
+        .unwrap();
+        let history =
+            json!({"type":"user","forkedFrom":{"sessionId":previous},"text":"x".repeat(30000)})
+                .to_string();
+        for _ in 0..300 {
+            writeln!(file, "{history}").unwrap();
+        }
+        assert!(file.metadata().unwrap().len() > MAX_RECORD_BYTES);
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"derived-from","v":1,"sessions":{"0":{
+            "type":"claude_code_session","id":previous,"via":"branch"}}})
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"user","message":{"role":"user","content":"Continue"}})
+        )
+        .unwrap();
+        drop(file);
+        assert_eq!(Generation::copy_organization(&path, &previous), Some(org));
+        assert_eq!(
+            Generation::ownership_message_delivered(&path, "Continue"),
+            Some(true)
+        );
+        fs::write(&path, vec![b'x'; MAX_RECORD_BYTES as usize + 1]).unwrap();
+        assert_eq!(
+            Generation::ownership_message_delivered(&path, "Continue"),
+            None
+        );
+    }
+
+    #[test]
+    fn only_new_turns_on_the_copy_count_for_usage_and_compaction() {
+        let mut answer = json!({"type":"assistant","message":{"id":"new","model":"opus","usage":{"input_tokens":7,"output_tokens":9}}});
+        let mut boundary = json!({"type":"system","subtype":"compact_boundary"});
+        let read = |value: &Value| decode(value.to_string().as_bytes(), None, 0).unwrap();
+        assert!(matches!(read(&answer), Some(Row::Usage(_))));
+        assert!(matches!(read(&boundary), Some(Row::Compaction)));
+        for row in [&mut answer, &mut boundary] {
+            row["forkedFrom"] = json!({"sessionId":"previous"});
+            assert!(read(row).is_none());
+        }
+    }
+
+    #[test]
+    fn a_copy_receipt_needs_exactly_one_new_user_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.jsonl");
+        let message = "Please check the punctuation in the draft.";
+        let row = json!({"type":"user", "message":{"role":"user","content":message}});
+        let mut fork = row.clone();
+        fork["forkedFrom"] = json!({"sessionId":"a-fixture-parent"});
+        for (rows, delivered) in [
+            (format!("{fork}\n"), false),
+            (format!("{fork}\n{row}\n"), true),
+            (format!("{fork}\n{row}\n{row}\n"), false),
+        ] {
+            fs::write(&path, rows).unwrap();
+            assert_eq!(
+                Generation::ownership_message_delivered(&path, message),
+                Some(delivered)
+            );
+        }
+    }
 }

@@ -1,6 +1,105 @@
 {
   "cases": [
     {
+      "name": "reject a null project in a limit policy read",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_request",
+      "why": "omit project_id to read the common policy",
+      "message": {
+        "t": "req",
+        "id": 811,
+        "op": "account.limit_policy.get",
+        "args": {
+          "project_id": null
+        }
+      }
+    },
+    {
+      "name": "reject clearing the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "why": "only a project override can be cleared",
+      "message": {
+        "t": "req",
+        "id": 813,
+        "op": "account.limit_policy.set",
+        "args": {
+          "expected_revision": 2,
+          "policy": null
+        }
+      }
+    },
+    {
+      "name": "reject a second revision precondition on a project limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "why": "only expected_revision is accepted",
+      "message": {
+        "t": "req",
+        "id": 814,
+        "op": "account.limit_policy.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "expected_revision": 1,
+          "policy": null,
+          "expected_default_revision": 2
+        }
+      }
+    },
+    {
+      "name": "reject a project threshold over one hundred",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "why": "the percentage is at most 100",
+      "message": {
+        "t": "req",
+        "id": 814,
+        "op": "account.limit_policy.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "expected_revision": 1,
+          "policy": {
+            "used_percent": 101,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "reject a limit policy read without its default revision",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_response",
+      "why": "the result includes both revisions",
+      "message": {
+        "t": "res",
+        "id": 812,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 0,
+          "override": null,
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "reject a saved limit policy without its effective value",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "why": "the result includes the effective policy",
+      "message": {
+        "t": "res",
+        "id": 814,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 1,
+          "default_revision": 3,
+          "override": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
       "name": "reject a five-hour quota above 100",
       "ref": "accounts.schema.json#/$defs/import_preview_request",
       "message": {
@@ -68,6 +167,25 @@
             }
           ],
           "limits": []
+        }
+      }
+    },
+    {
+      "name": "a plan takes all accounts or a list, nothing else",
+      "ref": "accounts.schema.json#/$defs/plan_set_request",
+      "message": {
+        "t": "req",
+        "id": 803,
+        "op": "account.plan.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "revision": 5,
+          "plan": {
+            "accounts": "every",
+            "auto_move": true,
+            "allowed": [],
+            "overflow": []
+          }
         }
       }
     },
@@ -1287,6 +1405,74 @@
         "ev": 1,
         "ok": true,
         "result": { "state": "closed" }
+      }
+    },
+    {
+      "name": "unknown account pace",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "sometimes"
+        }
+      }
+    },
+    {
+      "name": "account pace takes no operation id",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "full"
+        },
+        "op_id": "019c0000-0000-7000-8000-000000000001"
+      }
+    },
+    {
+      "name": "account pace cannot supply its own weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "full",
+          "until": "2026-12-31T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "full account pace requires the weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "pace": "full"
+        }
+      }
+    },
+    {
+      "name": "slowed account pace has no weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "pace": "slowed",
+          "until": "2026-12-31T12:00:00.000Z"
+        }
       }
     },
     {

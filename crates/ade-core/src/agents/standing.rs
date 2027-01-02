@@ -1,6 +1,7 @@
 //! When a role that stands at its limit is known to have room again
 //! (docs/contracts/recovery.md, a role that stands at its limit). A reading proves it, never the
-//! clock. Nothing here is stored: no standing role outlives the core.
+//! clock. Nothing here is stored: no standing role outlives the core. Whether adehq went on for
+//! room before comes from the recovery history.
 
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
@@ -11,7 +12,7 @@ use crate::{
     store::HistoryRow,
     wire::{
         accounts::{
-            AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict,
+            AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict, PaidElsewhere,
             parse_limit_timestamp,
         },
         terminals::RestartObstacle,
@@ -32,7 +33,6 @@ const GIVE_UP_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) struct Standings {
     pub roles: Mutex<HashMap<String, Standing>>,
     pub lines: Mutex<Vec<Line>>,
-    pub looking: Mutex<()>,
     /// No ended agent waits for the reset of its limit. Unknown at the start and after each end.
     pub none_ended: std::sync::atomic::AtomicBool,
     /// The finished passes, so that a test knows when what it wrote has been looked at.
@@ -76,6 +76,8 @@ pub(crate) enum Outcome {
     Waits,
     /// The same while its account is on hold: the line is decided on again once that is over.
     Held,
+    /// The same while its client does not say who is signed in: it is asked again (`retry_at`).
+    Unanswered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,9 +108,9 @@ impl Window {
     /// have shown it, or it has a reset of its own that is later than the awaited one. It is
     /// later than the reading as well: vendors give the time of one reset with other fractions
     /// of a second. A window that nobody has used since its reset has no date, so it is gone too.
-    fn over(&self, reading: &AccountLimitReading, read_at: i64) -> bool {
-        let newer = |reset: i64| reset > self.resets_at && reset > read_at;
-        read_at >= self.resets_at
+    fn over(&self, reading: &AccountLimitReading, evidence_at: i64, sample: i64) -> bool {
+        let newer = |reset: i64| reset > self.resets_at && reset > sample;
+        evidence_at >= self.resets_at
             && match reading
                 .windows
                 .iter()
@@ -158,13 +160,19 @@ impl Awaited {
 
     /// These used-up windows of a newer reading, with those of `old` that it does not prove over.
     /// The status line of another session on the account knows nothing of one model's window.
-    fn beside(mut self, old: &Self, reading: &AccountLimitReading, read_at: i64) -> Self {
+    fn beside(
+        mut self,
+        old: &Self,
+        reading: &AccountLimitReading,
+        evidence_at: i64,
+        sample: i64,
+    ) -> Self {
         for window in &old.windows {
             let known = self
                 .windows
                 .iter()
                 .any(|new| new.is(&window.name, window.model.as_deref()));
-            if !known && !window.over(reading, read_at) {
+            if !known && !window.over(reading, evidence_at, sample) {
                 self.resets_at = self.resets_at.max(window.resets_at);
                 self.windows.push(window.clone());
             }
@@ -175,7 +183,7 @@ impl Awaited {
     /// Whether the reading is newer than the reset and shows room. A new time of reading proves
     /// nothing by itself, since a reader can repeat figures it has kept: each awaited window has
     /// to be over.
-    fn over(&self, reading: &AccountLimitReading) -> bool {
+    fn over(&self, reading: &AccountLimitReading, evidence_at: i64) -> bool {
         let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
             return false;
         };
@@ -184,7 +192,8 @@ impl Awaited {
             let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
             self.windows.is_empty() && reset.is_some_and(|reset| reset <= read_at)
         };
-        read_at >= self.resets_at
+        let can_prove = !self.windows.is_empty() || evidence_at >= self.resets_at;
+        can_prove
             && reading.verdict != LimitVerdict::Unknown
             && reading
                 .windows
@@ -193,18 +202,84 @@ impl Awaited {
             && self
                 .windows
                 .iter()
-                .all(|awaited| awaited.over(reading, read_at))
+                .all(|awaited| awaited.over(reading, evidence_at, read_at))
     }
+}
+
+fn used_up(window: &AccountLimitWindow) -> bool {
+    let used = window.used_percent.as_ref().and_then(|used| used.as_f64());
+    window.reached || used.is_some_and(|used| used >= 100.0)
+}
+
+/// The latest reset of the used-up windows; `None` where one of them has no date.
+fn used_up_reset(reading: &AccountLimitReading) -> Option<i64> {
+    let full = reading.windows.iter().filter(|window| used_up(window));
+    let resets = full.map(|window| parse_limit_timestamp(window.resets_at.as_deref()?));
+    resets.collect::<Option<Vec<_>>>()?.into_iter().max()
+}
+
+/// Whether the reading is whole and no window of it is used up. A window whose own reset has
+/// passed makes it a copy that the reader kept, which shows nothing.
+pub(crate) fn shows_room(reading: &AccountLimitReading, read_at: i64) -> bool {
+    !reading.incomplete
+        && !reading.windows.is_empty()
+        && reading.windows.iter().all(|window| {
+            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            window.used_percent.is_some()
+                && !used_up(window)
+                && reset.is_none_or(|reset| reset > read_at)
+        })
+}
+
+/// The numbers came from a session of the account and not as the answer to a question.
+pub(crate) fn told_by_session(reading: &AccountLimitReading) -> bool {
+    matches!(
+        reading.source,
+        LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
+    )
+}
+
+/// An undated stop needs a new answer from the account's reader.
+pub(crate) fn room_after_stop(
+    reading: &AccountLimitReading,
+    evidence_at: Option<i64>,
+    since: i64,
+) -> bool {
+    evidence_at.is_some_and(|at| at > since)
+        && reading.verdict != LimitVerdict::Unknown
+        && !told_by_session(reading)
+        && parse_limit_timestamp(&reading.read_at).is_some_and(|sample| shows_room(reading, sample))
 }
 
 /// Whether the reading proves that the reset at `resets_at` has come, where nobody knows any more
 /// which windows were used up.
-pub(crate) fn proves_reset(reading: &AccountLimitReading, resets_at: i64) -> bool {
+pub(crate) fn proves_reset(
+    reading: &AccountLimitReading,
+    answer_at: Option<i64>,
+    resets_at: i64,
+) -> bool {
     let awaited = Awaited {
         windows: Vec::new(),
         resets_at,
     };
-    awaited.over(reading)
+    answer_at.is_some_and(|answer_at| awaited.over(reading, answer_at))
+}
+
+/// The dated limit from a reading taken since the session reached its limit.
+pub(crate) fn read_reset(reading: &AccountLimitReading, since: i64) -> Option<i64> {
+    let at = parse_limit_timestamp(&reading.read_at)?;
+    (at >= since).then_some(())?;
+    // A Codex quota reply can report 100% without naming a reached limit.
+    Awaited::of(reading)
+        .map(|awaited| awaited.resets_at)
+        .or_else(|| used_up_reset(reading))
+        .filter(|reset| *reset > at)
+}
+
+/// A full Claude window can date a later stop while its reset is still ahead of both.
+pub(crate) fn claude_read_reset(reading: &AccountLimitReading, since: i64) -> Option<i64> {
+    let at = parse_limit_timestamp(&reading.read_at)?;
+    used_up_reset(reading).filter(|reset| *reset > at.max(since))
 }
 
 /// One role at one limit.
@@ -223,6 +298,15 @@ pub(crate) struct Standing {
     nothing_awaited: bool,
     /// When the reading that shows room was taken.
     proved_at: Option<i64>,
+    /// When the account's own answer showed room and that alone ended the limit, with no awaited
+    /// reset over.
+    room_at: Option<i64>,
+    /// When the account's own answer last showed a window used up.
+    full_at: Option<i64>,
+    /// The reset of the window that showed used up after a refused go: asked about from then on.
+    full_until: Option<i64>,
+    /// adehq went on for room before, and no turn has ended well since.
+    pub spent: bool,
     due: i64,
     asked: usize,
     asked_since: Option<i64>,
@@ -233,7 +317,9 @@ pub(crate) struct Standing {
     pub submissions: u64,
     /// Why the core does not restart it, asked again at every look.
     pub obstacle: Option<RestartObstacle>,
-    /// When a refused restart is tried again.
+    /// What pays there in place of the plan, where that kept the agent from going on.
+    pub paid_elsewhere: Option<PaidElsewhere>,
+    /// When a refused restart is tried again, or a silent client is asked again.
     pub retry_at: Option<i64>,
     /// The core is restarting it now.
     pub restarting: bool,
@@ -249,6 +335,10 @@ impl Standing {
             awaited: None,
             nothing_awaited: false,
             proved_at: None,
+            room_at: None,
+            full_at: None,
+            full_until: None,
+            spent: false,
             due: since,
             asked: 0,
             asked_since: None,
@@ -256,6 +346,7 @@ impl Standing {
             outcome: None,
             submissions: 0,
             obstacle: None,
+            paid_elsewhere: None,
             retry_at: None,
             restarting: false,
         }
@@ -265,7 +356,7 @@ impl Standing {
     pub(crate) fn carried(generation: u64, limit: &CarriedLimit) -> Self {
         Self {
             limit_of: Some(limit.generation),
-            known_reset: Some(limit.resets_at),
+            known_reset: limit.resets_at,
             ..Self::new(generation, limit.since)
         }
     }
@@ -277,24 +368,79 @@ impl Standing {
         self.retry_at = self.retry_at.map(|at| at - by);
     }
 
+    /// As if the account had last been asked `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age_asks(&mut self, by: i64) {
+        self.due -= by;
+        self.asked_since = self.asked_since.map(|at| at - by);
+    }
+
     pub(crate) fn proved(&self) -> bool {
         self.proved_at.is_some()
     }
 
     /// Takes in the account's stored reading. Says whether the account has to be read now.
-    pub(crate) fn look(&mut self, reading: Option<&AccountLimitReading>, at: i64) -> bool {
-        if self.proved_at.is_some() {
-            return false;
-        }
-        // An older reading knows nothing of this limit.
+    pub(crate) fn observe(
+        &mut self,
+        reading: Option<&AccountLimitReading>,
+        evidence_at: Option<i64>,
+        at: i64,
+    ) -> bool {
         let known = reading
-            .and_then(|reading| Some((reading, parse_limit_timestamp(&reading.read_at)?)))
-            .filter(|(_, read_at)| *read_at >= self.since);
+            .and_then(|reading| {
+                let sample = parse_limit_timestamp(&reading.read_at)?;
+                Some((reading, sample, evidence_at?))
+            })
+            .filter(|(_, _, evidence)| *evidence >= self.since);
+        // A status line has no windows of single models, and an idle session paints it again with
+        // old figures: only the account's own answer says that a window is used up, or none is.
+        let own = known.filter(|(reading, _, _)| {
+            reading.source != LimitSource::ClaudeStatusline
+                && reading.verdict != LimitVerdict::Unknown
+        });
+        let full = own.filter(|(reading, _, _)| reading.windows.iter().any(used_up));
+        let room = own.filter(|(reading, sample, evidence)| {
+            if self.known_reset.is_none() {
+                room_after_stop(reading, Some(*evidence), self.since)
+            } else {
+                shows_room(reading, *sample)
+            }
+        });
+        if self.proved_at.is_some() {
+            // adehq does not go on for this room. A used-up window and room after it are a new end
+            // of the limit.
+            if self.refused_again() {
+                if let Some((reading, _, read_at)) = full {
+                    self.full_at = Some(read_at);
+                    // The room after that window is asked for from its reset on.
+                    let reset = used_up_reset(reading);
+                    // As at the limit, a date that has passed is the old one again: vendors give
+                    // the time of one reset with other fractions of a second.
+                    let passed =
+                        self.full_until.is_some() && reset.is_some_and(|reset| reset <= at);
+                    if reset != self.full_until && !passed {
+                        self.full_until = reset;
+                        self.due = reset.unwrap_or(self.due);
+                        self.asked = 0;
+                        self.asked_since = None;
+                    }
+                } else if let Some((_, _, read_at)) = room
+                    && self.full_at.is_some_and(|full_at| read_at > full_at)
+                {
+                    self.room_at = Some(read_at);
+                    self.outcome = None;
+                }
+            }
+            return self.refused_again() && self.full_until.is_some() && self.may_ask(at);
+        }
+        if let Some((_, _, read_at)) = full {
+            self.full_at = Some(read_at);
+        }
         if self.awaited.is_none()
             && let Some(resets_at) = self.known_reset
         {
             let awaited = known
-                .and_then(|(reading, _)| Awaited::of(reading))
+                .and_then(|(reading, _, _)| Awaited::of(reading))
                 .unwrap_or(Awaited {
                     windows: Vec::new(),
                     resets_at,
@@ -302,17 +448,21 @@ impl Standing {
             self.due = awaited.resets_at;
             self.awaited = Some(awaited);
         }
-        if let Some((reading, read_at)) = known {
-            if self.awaited.as_ref().is_some_and(|one| one.over(reading)) {
+        if let Some((reading, sample, evidence)) = known {
+            if self
+                .awaited
+                .as_ref()
+                .is_some_and(|one| one.over(reading, evidence))
+            {
                 // The minute of an agent that was resumed since begins now.
-                self.proved_at = Some(self.known_reset.map_or(read_at, |_| at));
+                self.proved_at = Some(self.known_reset.map_or(sample, |_| at));
                 return false;
             }
             // The vendor can move a reset, or a longer window can be used up as well. A date
             // that has passed is the old one again.
             let next = match (Awaited::of(reading), &self.awaited) {
                 (Some(next), Some(old)) => (next.resets_at > at)
-                    .then(|| next.beside(old, reading, read_at))
+                    .then(|| next.beside(old, reading, evidence, sample))
                     .filter(|next| next != old),
                 (next, _) => next,
             };
@@ -323,13 +473,34 @@ impl Standing {
                 self.awaited = Some(next);
             }
         }
-        // A status line answers nothing here: it has no windows of single models, and an idle
-        // session paints it again with the figures from before the reset.
-        self.nothing_awaited |= known.is_some_and(|(reading, _)| {
-            reading.source != LimitSource::ClaudeStatusline
-                && reading.verdict != LimitVerdict::Unknown
-        });
+        // Room in the account's own answer ends the limit, whatever was awaited: the window just
+        // reset, the person reset it, or the refusal was a short one.
+        // Where adehq has gone on for room before, a reset that the stop names is awaited still.
+        let named = self.spent && self.awaited.is_some() && self.full_at.is_none();
+        if let Some((_, sample, evidence)) = room.filter(|_| !named) {
+            self.proved_at = Some(self.known_reset.map_or(sample, |_| at));
+            self.room_at = Some(evidence);
+            return false;
+        }
+        // Only a used-up window without a date leaves nothing to ask for. An answer that proves
+        // nothing in another way, a partial or a kept one, is asked for again.
+        self.nothing_awaited |=
+            full.is_some_and(|(reading, _, _)| used_up_reset(reading).is_none());
         !(self.awaited.is_none() && self.nothing_awaited) && self.may_ask(at)
+    }
+
+    /// Room alone ended this limit, adehq went on for room before, and no used-up window has
+    /// shown since: the person keeps the button, and adehq does not go on by itself.
+    pub(crate) fn refused_again(&self) -> bool {
+        self.spent
+            && self
+                .room_at
+                .is_some_and(|room| self.full_at.is_none_or(|full| full >= room))
+    }
+
+    /// Whether room alone ended this limit, with no awaited reset over.
+    pub(crate) fn by_room(&self) -> bool {
+        self.room_at.is_some()
     }
 
     /// Whether the account may be read again now.
@@ -344,6 +515,10 @@ impl Standing {
     /// account is read again only then, with the short delays from the start. Room that came
     /// before that reset leaves nothing to wait for.
     pub(crate) fn answered(&mut self, until: Option<i64>, at: i64) {
+        // After a refused go the times of the asking are those that `look` set, with their end.
+        if self.refused_again() {
+            return;
+        }
         self.asked_since = None;
         if let Some(until) = until {
             self.asked = 0;
@@ -364,7 +539,7 @@ impl Standing {
     /// The reset, once the client has had its time to go on by itself.
     pub(crate) fn over(&self, at: i64) -> Option<i64> {
         let proved_at = self.proved_at?;
-        (at.saturating_sub(proved_at) >= GOES_ON_BOUND).then_some(self.awaited.as_ref()?.resets_at)
+        (at.saturating_sub(proved_at) >= GOES_ON_BOUND).then_some(self.resets_at()?)
     }
 
     /// The second look: whether the role is found standing for the first time. `busy` says that a
@@ -380,15 +555,21 @@ impl Standing {
     /// The hold is over, and the account has no room all the same: a session that went on there
     /// used up the new window. Then the wait begins again with the reset of the newest reading.
     /// Without such a reset there is nothing to await, and the person keeps the wait.
-    pub(crate) fn starts_over(&mut self, reading: Option<&AccountLimitReading>, at: i64) -> bool {
+    pub(crate) fn starts_over(
+        &mut self,
+        reading: Option<&AccountLimitReading>,
+        answer_at: Option<i64>,
+        at: i64,
+    ) -> bool {
         if self.outcome != Some(Outcome::Held) {
             return false;
         }
         let mut again = Self {
             limit_of: self.limit_of,
+            spent: self.spent,
             ..Self::new(self.generation, self.since)
         };
-        again.look(reading, at);
+        again.observe(reading, answer_at, at);
         let awaits = again.awaited.is_some();
         if awaits {
             *self = again;
@@ -401,22 +582,27 @@ impl Standing {
         self.stands_at.and_then(|_| self.resets_at())
     }
 
+    /// The reset that ended the limit or that is awaited. Where room alone ended it, the time of
+    /// the answer that showed it.
     pub(crate) fn resets_at(&self) -> Option<i64> {
-        self.awaited.as_ref().map(|awaited| awaited.resets_at)
+        self.room_at
+            .or_else(|| self.awaited.as_ref().map(|awaited| awaited.resets_at))
     }
 
-    /// The reset and the time of the second look, while nothing has come of it yet or once the
-    /// hold that kept the line back is over. `held` says that the account is on hold now.
-    pub(crate) fn undecided(&self, held: bool) -> Option<(i64, i64)> {
+    /// The reset and the time of the second look, while nothing has come of it yet, once the hold that
+    /// kept the line back is over, or when a silent client is asked again. `held` says that the
+    /// account is on hold now.
+    pub(crate) fn undecided(&self, held: bool, at: i64) -> Option<(i64, i64)> {
         let open = match self.outcome {
             None => true,
             Some(Outcome::Held) => !held,
+            Some(Outcome::Unanswered) => self.retry_at.is_none_or(|retry_at| at >= retry_at),
             Some(Outcome::Told | Outcome::Waits) => false,
         };
         if !open {
             return None;
         }
-        Some((self.awaited.as_ref()?.resets_at, self.stands_at?))
+        Some((self.resets_at()?, self.stands_at?))
     }
 }
 
@@ -453,6 +639,13 @@ mod tests {
         crate::accounts::limits::Policy::default().reading(source, windows, true, read_at)
     }
 
+    impl Standing {
+        fn look(&mut self, reading: Option<&AccountLimitReading>, at: i64) -> bool {
+            let asked_at = reading.and_then(|one| parse_limit_timestamp(&one.read_at));
+            self.observe(reading, asked_at, at)
+        }
+    }
+
     /// The five-hour window as Claude Code's own report has it.
     fn five_hour(read_at: i64, used: u32, resets_at: Option<i64>) -> AccountLimitReading {
         let window = window("five_hour", used, resets_at);
@@ -466,6 +659,27 @@ mod tests {
         standing.asked(LIMIT, MINUTE);
         assert!(!standing.look(Some(&five_hour(LIMIT + 1, 100, Some(RESET))), LIMIT + 1));
         standing
+    }
+
+    #[test]
+    fn a_numeric_full_answer_only_dates_the_stop_with_an_upcoming_reset() {
+        let mut full = window("codex.primary", 100, Some(RESET));
+        full.reached = false;
+        let fresh = reading(CodexAppServer, LIMIT + 1, vec![full.clone()]);
+        assert_eq!(read_reset(&fresh, LIMIT), Some(RESET));
+        let stale = reading(CodexAppServer, RESET + 1, vec![full]);
+        assert_eq!(read_reset(&stale, LIMIT), None);
+    }
+
+    #[test]
+    fn a_fresh_service_sample_cannot_make_an_older_claude_question_prove_the_reset() {
+        let mut standing = standing();
+        let at = RESET + 1000;
+        let room = five_hour(at, 20, Some(RESET + HOUR));
+        assert!(standing.observe(Some(&room), Some(LIMIT - 1), at));
+        assert!(!standing.proved());
+        assert!(!standing.observe(Some(&room), Some(RESET + 1), at));
+        assert!(standing.proved());
     }
 
     #[test]
@@ -544,9 +758,29 @@ mod tests {
     }
 
     #[test]
+    fn a_status_line_missing_the_window_before_its_reset_is_no_proof() {
+        let mut standing = standing();
+        let at = RESET - 1;
+        let line = reading(
+            ClaudeStatusline,
+            at,
+            vec![window("seven_day", 20, Some(WEEK))],
+        );
+        standing.observe(Some(&line), Some(at), at);
+        assert!(
+            !standing.proved(),
+            "the old status line must not end the wait"
+        );
+    }
+
+    #[test]
     fn a_reading_that_failed_or_came_before_the_reset_is_no_proof() {
         let mut standing = standing();
-        let early = five_hour(RESET - 1, 0, None);
+        let early = reading(
+            ClaudeStatusline,
+            RESET - 1,
+            vec![window("five_hour", 0, None)],
+        );
         assert!(!standing.look(Some(&early), RESET - 1));
         // Codex gives an empty reading when it could not answer.
         let empty = reading(CodexAppServer, RESET + 1, vec![]);
@@ -577,14 +811,142 @@ mod tests {
 
     #[test]
     fn a_limit_without_a_used_up_window_or_a_date_has_nothing_to_prove() {
-        for after in [
-            five_hour(LIMIT + 1, 60, Some(RESET)),
-            five_hour(LIMIT + 1, 100, None),
-        ] {
+        let afters = [five_hour(LIMIT + 1, 100, None)];
+        for after in afters {
             let mut standing = Standing::new(1, LIMIT);
             assert!(!standing.look(Some(&after), LIMIT + 1));
             assert!(!standing.look(Some(&after), LIMIT + 30 * HOUR));
             assert_eq!(standing.over(LIMIT + 30 * HOUR), None);
+        }
+    }
+
+    #[test]
+    fn room_in_the_accounts_own_answer_ends_a_limit_that_awaits_nothing() {
+        let mut standing = Standing::new(1, LIMIT);
+        let after = five_hour(LIMIT + 1, 60, Some(RESET));
+        assert!(!standing.look(Some(&after), LIMIT + 1));
+        assert_eq!(standing.over(LIMIT + 1 + GOES_ON_BOUND), Some(LIMIT + 1));
+    }
+
+    /// Before the announced reset only an answer that is whole and shows room ends the limit.
+    #[test]
+    fn room_before_the_awaited_reset_ends_the_limit() {
+        let at = LIMIT + 2;
+        let empty = reading(ClaudeUsageControl, at, vec![]);
+        let mut without_a_figure = window("seven_day", 0, Some(WEEK));
+        without_a_figure.used_percent = None;
+        let partial = vec![window("five_hour", 5, Some(RESET)), without_a_figure];
+        let partial = reading(ClaudeUsageControl, at, partial);
+        let mut cut_short = five_hour(at, 5, Some(RESET));
+        cut_short.incomplete = true;
+        for answer in [empty, partial, cut_short] {
+            let mut standing = standing();
+            standing.look(Some(&answer), at);
+            assert_eq!(standing.over(at + GOES_ON_BOUND), None, "{answer:?}");
+            assert_eq!(standing.resets_at(), Some(RESET), "{answer:?}");
+        }
+        let mut standing = standing();
+        assert!(!standing.look(Some(&five_hour(at, 5, Some(RESET))), at));
+        assert_eq!(standing.over(at + GOES_ON_BOUND), Some(at));
+    }
+
+    /// Room, adehq's go, the refusal, and room again with no used-up window between: one go.
+    #[test]
+    fn room_after_a_go_that_was_refused_is_not_gone_on_for_again() {
+        let mut standing = Standing::new(2, LIMIT);
+        standing.spent = true;
+        for minute in [1, 10] {
+            let at = LIMIT + minute * MINUTE;
+            standing.look(Some(&five_hour(at, 60, Some(RESET))), at);
+            assert!(standing.refused_again(), "after {minute} minutes");
+        }
+        assert_eq!(standing.over(LIMIT + HOUR), Some(LIMIT + MINUTE));
+    }
+
+    #[test]
+    fn an_answer_that_proves_nothing_is_asked_for_again_until_the_end() {
+        let at = LIMIT + 1;
+        // Above the move bound and not used up: one answer is partial, the other one was kept
+        // past its reset.
+        let mut partial = five_hour(at, 95, Some(RESET));
+        partial.incomplete = true;
+        let kept = five_hour(at, 95, Some(LIMIT));
+        for answer in [partial, kept] {
+            let mut standing = Standing::new(1, LIMIT);
+            assert!(standing.look(Some(&answer), at), "{answer:?}");
+            standing.asked(at, MINUTE);
+            assert!(!standing.look(Some(&answer), at + 1), "{answer:?}");
+            assert!(standing.look(Some(&answer), at + MINUTE), "{answer:?}");
+            assert!(!standing.look(Some(&answer), at + 25 * HOUR), "{answer:?}");
+        }
+    }
+
+    /// What a restart says at each look after a refused go neither moves the time of the asking
+    /// nor keeps it going past its end.
+    #[test]
+    fn a_window_used_up_after_a_refused_go_is_asked_about_from_its_reset() {
+        let mut standing = Standing::new(2, LIMIT);
+        standing.spent = true;
+        let at = LIMIT + MINUTE;
+        assert!(!standing.look(Some(&five_hour(at, 60, Some(RESET))), at));
+        assert!(standing.refused_again());
+        let full = five_hour(at + 1, 100, Some(RESET));
+        assert!(!standing.look(Some(&full), at + 1));
+        standing.answered(Some(RESET), at + 1);
+        assert!(!standing.look(Some(&full), RESET - 1));
+        assert!(standing.look(Some(&full), RESET));
+        standing.asked(RESET, MINUTE);
+        standing.answered(None, RESET + 1);
+        assert!(!standing.look(Some(&full), RESET + 1));
+        let repeated = five_hour(at + 3, 100, Some(RESET + 7));
+        assert!(!standing.look(Some(&repeated), RESET + 8));
+        assert!(!standing.look(Some(&repeated), RESET + 25 * HOUR));
+        assert!(standing.look(Some(&full), RESET + MINUTE));
+        assert!(!standing.look(Some(&full), RESET + 25 * HOUR));
+        // Without a date there is nothing to ask for.
+        let undated = five_hour(at + 2, 100, None);
+        assert!(!standing.look(Some(&undated), RESET + 25 * HOUR));
+    }
+
+    /// The session was resumed at a limit whose reset is known. After such a go, room before that
+    /// reset is not gone on for, and the reset is awaited as ever.
+    #[test]
+    fn an_announced_reset_is_awaited_after_a_go_that_was_refused() {
+        let carried = CarriedLimit {
+            generation: 1,
+            since: LIMIT,
+            resets_at: Some(RESET),
+            by_person: false,
+        };
+        let mut standing = Standing::carried(2, &carried);
+        standing.spent = true;
+        standing.look(Some(&five_hour(LIMIT + 1, 60, Some(RESET))), LIMIT + 1);
+        assert_eq!(standing.over(LIMIT + HOUR), None);
+        let at = RESET + 1;
+        standing.look(Some(&five_hour(at, 2, Some(RESET + 5 * HOUR))), at);
+        assert_eq!(standing.over(at + GOES_ON_BOUND), Some(RESET));
+        assert!(!standing.by_room());
+    }
+
+    /// The same, and the account then shows a window used up before it shows room.
+    #[test]
+    fn a_used_up_window_and_later_room_allow_one_go_again() {
+        for room_first in [false, true] {
+            let mut standing = Standing::new(2, LIMIT);
+            standing.spent = true;
+            let mut at = LIMIT;
+            let mut shows = |standing: &mut Standing, used| {
+                at += MINUTE;
+                standing.look(Some(&five_hour(at, used, Some(RESET))), at);
+            };
+            if room_first {
+                shows(&mut standing, 60);
+                assert!(standing.refused_again());
+            }
+            shows(&mut standing, 100);
+            shows(&mut standing, 60);
+            assert!(!standing.refused_again(), "room first: {room_first}");
+            assert!(standing.by_room());
         }
     }
 
@@ -756,11 +1118,49 @@ mod tests {
     fn readings_come_from_the_stored_form() {
         let stored = json!({
             "source": "claude_usage_control", "read_at": timestamp(RESET), "verdict": "room",
+            "asked_at": RESET,
             "windows": [{"name": "five_hour", "used_percent": 0, "resets_at": null,
                          "window_minutes": 300, "reached": false}],
         });
+        let asked_at = stored["asked_at"].as_i64();
         let mut standing = standing();
-        standing.look(Some(&serde_json::from_value(stored).unwrap()), RESET);
+        standing.observe(
+            Some(&serde_json::from_value(stored).unwrap()),
+            asked_at,
+            RESET,
+        );
         assert_eq!(standing.over(RESET + GOES_ON_BOUND), Some(RESET));
+    }
+
+    #[test]
+    fn only_a_question_since_a_named_reset_can_prove_it() {
+        let sample = RESET + 1000;
+        let reply = five_hour(sample, 0, Some(RESET + HOUR));
+        let carried = CarriedLimit {
+            generation: 1,
+            since: LIMIT,
+            resets_at: Some(RESET),
+            by_person: false,
+        };
+        for asked_at in [None, Some(RESET - 1), Some(RESET), Some(RESET + 1)] {
+            let mut one = Standing::carried(2, &carried);
+            one.spent = true;
+            let proved = asked_at.is_some_and(|when| when >= RESET);
+            assert_eq!(
+                one.observe(Some(&reply), asked_at, sample),
+                !proved,
+                "{asked_at:?}"
+            );
+            assert_eq!(one.over(sample + GOES_ON_BOUND), proved.then_some(RESET));
+            assert!(!one.by_room());
+        }
+
+        // A full reading since the stop establishes a new window. The account's own room
+        // can end that limit before the named reset, even after an earlier attempt to go on.
+        let mut known_full = standing();
+        known_full.spent = true;
+        assert!(!known_full.observe(Some(&reply), Some(RESET - 1), sample));
+        assert!(known_full.by_room());
+        assert_eq!(known_full.over(sample + GOES_ON_BOUND), Some(RESET - 1));
     }
 }

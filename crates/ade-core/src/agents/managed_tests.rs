@@ -1715,3 +1715,35 @@ fn a_part_of_an_answer_is_a_sign_of_life_and_the_clients_state_is_not() {
     }
     assert!(runtime.heard() >= Some(before));
 }
+
+/// Event: a lead's brief stood in the queue when the window closed. Where another payer than the plan
+/// is named it waits after the window is opened again, and the person's own does not.
+#[test]
+fn what_others_queued_waits_and_what_the_person_queued_goes_out() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut runtime, output, _frames) = fixture(root.path());
+    let lead = TaskActor::Cli {
+        session: "night-lead".into(),
+    };
+    runtime.queue.initial("a lead's brief", Some(lead));
+    runtime.keep_others(true);
+    runtime.tick(None, false).unwrap();
+    assert!(output.try_recv().is_err(), "the lead's brief went out");
+    assert!(runtime.others_wait() && !runtime.person_wrote());
+
+    runtime.queue.initial("the person's brief", None);
+    runtime.tick(None, false).unwrap();
+    let own = output.try_recv().unwrap();
+    assert_eq!(own["message"]["content"], "the person's brief");
+    assert!(runtime.person_wrote());
+    let passed = json!({"type": "result", "subtype": "success", "session_id": id(9),
+                        "user_message_uuid": own["uuid"]});
+    runtime.frame(&passed).unwrap();
+    runtime.tick(None, false).unwrap();
+    assert!(output.try_recv().is_err());
+
+    runtime.keep_others(false);
+    runtime.tick(None, false).unwrap();
+    let brief = output.try_recv().unwrap();
+    assert_eq!(brief["message"]["content"], "a lead's brief");
+}

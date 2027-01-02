@@ -18,12 +18,13 @@ use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ade_platform::{
-    Paths, PlatformConfig, PlatformError, native_paths, record_desktop_failure, system_language,
+    Paths, PlatformConfig, PlatformError, ProjectOpeningStep, native_paths, record_desktop_failure,
+    record_project_opening_slow, system_language,
 };
 
 /// The first argument of the process that only shows the message; the log's path may follow.
@@ -103,6 +104,162 @@ pub fn core_not_reached(webview: tauri::Webview, reason: String) {
 fn record_core_reason(paths: &dyn Paths, reason: &str) -> Result<PathBuf, PlatformError> {
     record_desktop_failure(paths, &format!("the window has no core: {reason}"))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestOccupant {
+    operation: String,
+    count: u32,
+    oldest_ms: u64,
+}
+
+fn operation_name(operation: &str) -> bool {
+    operation.len() <= 64
+        && operation.contains('.')
+        && operation.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_')
+        })
+}
+
+#[tauri::command(async)]
+pub fn core_request_problem(
+    webview: tauri::Webview,
+    operation: String,
+    kind: String,
+    pending: u32,
+    occupants: Option<Vec<RequestOccupant>>,
+) {
+    if webview.label() != "main"
+        || !operation_name(&operation)
+        || !matches!(
+            kind.as_str(),
+            "before_welcome"
+                | "request_limit"
+                | "request_pressure"
+                | "request_id_in_use"
+                | "request_frame"
+                | "reply_handler"
+                | "core_bye"
+                | "untranslated_core_error"
+        )
+    {
+        return;
+    }
+    if kind == "request_pressure" {
+        let Some(occupants) = occupants else { return };
+        if !(48..=64).contains(&pending)
+            || occupants.len() > pending as usize
+            || occupants
+                .iter()
+                .any(|entry| !operation_name(&entry.operation) || !(1..=64).contains(&entry.count))
+            || occupants.iter().map(|entry| entry.count).sum::<u32>() != pending
+        {
+            return;
+        }
+        static LAST_PRESSURE: Mutex<Option<Instant>> = Mutex::new(None);
+        let Ok(mut last) = LAST_PRESSURE.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(now);
+        let rows = occupants
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{}={} oldest={}ms",
+                    entry.operation, entry.count, entry.oldest_ms
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        save(&format!(
+            "core request pressure (pending={pending}): {rows}"
+        ));
+        return;
+    }
+    save(&format!(
+        "core request {operation}: {kind} (pending={pending})"
+    ));
+}
+
+#[tauri::command(async)]
+pub fn project_opening_slow(
+    webview: tauri::Webview,
+    step: ProjectOpeningStep,
+    step_ms: u64,
+    total_ms: u64,
+) {
+    let window = webview.window();
+    if webview.label() == "main"
+        && matches!(window.is_visible(), Ok(true))
+        && matches!(window.is_minimized(), Ok(false))
+        && let Some(paths) = START.get().and_then(|start| start.paths.as_ref())
+    {
+        let _ = record_project_opening_slow(paths.as_ref(), step, step_ms, total_ms);
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalRenderer {
+    Dom,
+    Webgl,
+}
+
+#[derive(serde::Deserialize)]
+pub enum TerminalRepairResult {
+    #[serde(rename = "repaired")]
+    Repaired,
+    #[serde(rename = "not repaired")]
+    NotRepaired,
+    #[serde(rename = "late size")]
+    LateSize,
+}
+
+#[tauri::command(async)]
+pub fn terminal_view_repair(
+    webview: tauri::Webview,
+    result: TerminalRepairResult,
+    renderer: TerminalRenderer,
+    old_cols: u16,
+    new_cols: u16,
+    elapsed_ms: u64,
+) {
+    if webview.label() != "main" {
+        return;
+    }
+    save(&terminal_view_repair_line(
+        result, renderer, old_cols, new_cols, elapsed_ms,
+    ));
+}
+
+fn terminal_view_repair_line(
+    result: TerminalRepairResult,
+    renderer: TerminalRenderer,
+    old_cols: u16,
+    new_cols: u16,
+    elapsed_ms: u64,
+) -> String {
+    let result = match result {
+        TerminalRepairResult::Repaired => "repaired",
+        TerminalRepairResult::NotRepaired => "not repaired",
+        TerminalRepairResult::LateSize => "late size",
+    };
+    let renderer = match renderer {
+        TerminalRenderer::Dom => "dom",
+        TerminalRenderer::Webgl => "webgl",
+    };
+    format!(
+        "terminal view {result} (renderer={renderer} old_cols={old_cols} new_cols={new_cols} elapsed_ms={elapsed_ms})"
+    )
+}
+
+#[cfg(test)]
+#[path = "failed_start/terminal_repair_tests.rs"]
+mod terminal_repair_tests;
 
 /// The page is in the window: from here a failure is no failed start.
 pub fn opened() {

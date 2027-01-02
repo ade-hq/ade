@@ -399,6 +399,7 @@ fn save_plan(fixture: &Fixture, accounts: &[&str]) {
         five_hour_share_percent: None,
     };
     let plan = AccountPlan {
+        accounts: None,
         auto_move: false,
         allowed: accounts.iter().map(entry).collect(),
         overflow: Vec::new(),

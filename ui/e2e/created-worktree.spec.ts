@@ -249,6 +249,7 @@ test("the form says a worktree is created only until it is removed", async ({
   await expect(row).toBeVisible();
   await captureForm("created");
 
+  await row.locator(".wt-row").click();
   await row
     .getByRole("button", { name: "Удалить worktree fix-login", exact: true })
     .click();

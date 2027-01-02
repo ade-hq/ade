@@ -9,11 +9,13 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum TaskWrite {
+    ReviewSlot(String, Box<crate::tasks::review_parts::Slot>),
     Assign(Box<TaskAssignment>),
     /// The step an assignment was given out under (strictness.md 8).
     Strictness(String, Box<crate::wire::strictness::StrictnessInForce>),
     QueueDispatch(Box<super::dispatch_queue::QueuedDispatch>),
     DispatchLaunchReceipt(String, String),
+    DocumentLanguageFirstTask(String, u64),
     UpdateDispatch(Box<TaskQueuedDispatch>),
     ReassignDispatch(Box<super::dispatch_queue::QueuedDispatch>),
     ReturnStop(String, u64, u64, u64),
@@ -37,6 +39,8 @@ pub struct TaskMutation {
     pub(crate) events: Vec<TaskJournalEntry>,
     pub(crate) notices: Vec<Notice>,
     pub(crate) board_ranks: Vec<(String, u32, Millis)>,
+    /// The recorded explanation for a WorkerEnded event whose move found no account.
+    pub(crate) move_refusal: Option<String>,
 }
 
 #[derive(Debug)]
@@ -52,7 +56,7 @@ pub(crate) struct Notice {
 #[derive(Debug)]
 pub struct PlainNotice {
     pub(crate) project_id: String,
-    pub(crate) task_id: String,
+    pub(crate) task_id: Option<String>,
     pub(crate) at: Millis,
     pub(crate) notice: Notice,
 }
@@ -61,10 +65,10 @@ pub(in crate::store) fn put_plain_notice(
     connection: &Connection,
     plain: &PlainNotice,
 ) -> Result<(), StoreError> {
-    put_notice(
+    insert_notice(
         connection,
         &plain.project_id,
-        &plain.task_id,
+        plain.task_id.as_deref(),
         plain.at,
         None,
         &plain.notice,
@@ -72,6 +76,28 @@ pub(in crate::store) fn put_plain_notice(
 }
 
 pub(in crate::store) fn apply(
+    connection: &Connection,
+    task: &TaskRecord,
+    mutation: &TaskMutation,
+) -> Result<(), StoreError> {
+    put_succession(connection, task)?;
+    put_mutation(connection, task, mutation)
+}
+
+/// Ahead of any change of a task that its caller has just taken over.
+pub(in crate::store) fn put_succession(
+    connection: &Connection,
+    task: &TaskRecord,
+) -> Result<(), StoreError> {
+    let Some(succession) = &task.succession else {
+        return Ok(());
+    };
+    let mut mutation = TaskMutation::default();
+    crate::tasks::chain::succession_rows(&mut mutation, succession)?;
+    put_mutation(connection, task, &mutation)
+}
+
+fn put_mutation(
     connection: &Connection,
     task: &TaskRecord,
     mutation: &TaskMutation,
@@ -87,6 +113,18 @@ pub(in crate::store) fn apply(
             }
             TaskWrite::DispatchLaunchReceipt(dispatch, receipt) => {
                 connection.execute("UPDATE task_dispatch_queue SET launch_op_id = ?2 WHERE op_id = ?1 AND state = 'admitted'", params![dispatch, receipt])?;
+            }
+            TaskWrite::DocumentLanguageFirstTask(terminal, generation) => {
+                connection.execute(
+                    "UPDATE generations
+                     SET launch = json_remove(
+                         json_set(launch, '$.document_language.delivery', 'first_task'),
+                         '$.document_language.snapshot'
+                     )
+                     WHERE terminal_id = ?1 AND n = ?2
+                       AND json_extract(launch, '$.document_language.delivery') = 'pending'",
+                    params![terminal, integer(*generation)?],
+                )?;
             }
             TaskWrite::QueueDispatch(dispatch) => {
                 super::dispatch_queue::insert(connection, dispatch)?
@@ -123,6 +161,12 @@ pub(in crate::store) fn apply(
                     ],
                 )?;
                 attach_active_generation(connection, &assignment.id, role, at)?;
+            }
+            TaskWrite::ReviewSlot(id, slot) => {
+                connection.execute(
+                    "UPDATE task_assignments SET review_slot = ?2 WHERE id = ?1",
+                    params![id, to_json(slot.as_ref())?],
+                )?;
             }
             TaskWrite::Strictness(id, step) => {
                 connection.execute(
@@ -228,6 +272,16 @@ pub(in crate::store) fn apply(
             &task.summary.project_id,
             entry,
         )?;
+        if entry.kind == TaskEventKind::WorkerEnded
+            && let Some(refusal) = &mutation.move_refusal
+        {
+            // Keep the decision with this stop, including stops with no move block. It is
+            // private to the journal and is not part of the task IPC.
+            connection.execute(
+                "UPDATE task_events SET data = json_set(data, '$.move_refusal', ?2) WHERE n = ?1",
+                params![integer(sequence)?, refusal],
+            )?;
+        }
         for notice in mutation
             .notices
             .iter()
@@ -392,6 +446,17 @@ pub(super) fn put_notice(
     connection: &Connection,
     project: &str,
     task: &str,
+    at: Millis,
+    sequence: Option<u64>,
+    notice: &Notice,
+) -> Result<(), StoreError> {
+    insert_notice(connection, project, Some(task), at, sequence, notice)
+}
+
+fn insert_notice(
+    connection: &Connection,
+    project: &str,
+    task: Option<&str>,
     at: Millis,
     sequence: Option<u64>,
     notice: &Notice,
@@ -684,6 +749,7 @@ struct EndedWork {
     key: String,
     purpose: TaskPurpose,
     subject: Option<TaskSubject>,
+    review_slot: Option<crate::tasks::review_parts::Slot>,
     prior: Option<TaskWorkerEnded>,
     role: Option<String>,
     dispatcher: Option<TaskHolder>,
@@ -698,6 +764,7 @@ fn ended_work(row: &Row<'_>) -> Result<EndedWork, StoreError> {
         key: row.get("key")?,
         purpose: from_text(row, "purpose")?,
         subject: optional_json(row, "subject")?,
+        review_slot: optional_json(row, "review_slot")?,
         prior: optional_json(row, "worker_ended")?,
         role: row.get("role")?,
         dispatcher: holder(row.get("parent_role")?, row.get("parent_session")?)
@@ -723,7 +790,7 @@ pub(in crate::store) fn end_generation(
         params![generation.terminal_id, number], |row| Ok(row.get(0)?))?;
     let rows = read_many(
         connection,
-        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.subject, a.by_actor, a.worker_ended,
+        "SELECT a.id, a.task_id, t.project_id, t.key, a.purpose, a.subject, a.review_slot, a.by_actor, a.worker_ended,
                 r.key AS role, p.role_id AS parent_role, p.session AS parent_session
          FROM assignment_generations g JOIN task_assignments a ON a.id = g.assignment_id
          JOIN tasks t ON t.id = a.task_id LEFT JOIN task_assignments p ON p.id = a.parent_id
@@ -780,7 +847,11 @@ pub(in crate::store) fn end_generation(
             }
             let review = if work.purpose == TaskPurpose::Review {
                 notice.subject = work.subject.as_ref().map(subject_ref);
-                Some((review_round(connection, &work.task)?, work.subject.as_ref()))
+                let (round, part) = match &work.review_slot {
+                    Some(slot) => (slot.number, slot.part()),
+                    None => (review_round(connection, &work.task)?, None),
+                };
+                Some((round, work.subject.as_ref(), part))
             } else {
                 None
             };
@@ -790,7 +861,10 @@ pub(in crate::store) fn end_generation(
                 ended: &ended,
                 since: at,
                 overloaded: false,
+                move_refusal: None,
                 review,
+                failed_start: None,
+                with_core: None,
             }
             .text();
             notice.event = TaskNoticeEvent::WorkerStopped;
@@ -839,6 +913,7 @@ fn exited(at: Millis, goes_on: bool) -> TaskWorkerEnded {
         try_failed: None,
         at_limit: None,
         error: None,
+        unanswered: None,
     }
 }
 

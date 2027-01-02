@@ -11,7 +11,9 @@ import {
   overloadEnded,
   stoppedByPlan,
 } from "../core/moves";
+import { payerUnknown } from "../waiting/agent-wait";
 import type { StoreStartup } from "../core/store-diagnostics";
+import type { ShutdownReady } from "../ipc/carriers";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
@@ -36,6 +38,7 @@ import type {
   Common_RolePermission,
   Common_ProjectCreation,
   Common_ProjectCreationRef,
+  Common_person_stopped_work,
   Common_TaskMail,
   Common_Terminal,
   Common_Waits,
@@ -74,6 +77,10 @@ export interface ProjectAgent {
     | "account_held"
     | "model_overloaded"
     | "plan_stop"
+    | "limit_room"
+    | "limit_reset_payer"
+    | "limit_room_payer"
+    | "limit_refused"
     | "hold_ended";
 }
 
@@ -165,7 +172,15 @@ export const runsByHand = (terminal: Common_Terminal): boolean =>
 
 /** The short word for what a tab waits with; a refused move may be a hold or an overloaded model. */
 export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
-  const reason = terminal.waits?.reason;
+  const wait = terminal.waits;
+  const reason = wait?.reason;
+  if (wait?.reason === "limit_reset") {
+    if (wait.obstacle === "limit_refused_again") return "limit_refused";
+    if (payerUnknown(wait))
+      return wait.by_room ? "limit_room_payer" : "limit_reset_payer";
+    // Room ended the limit: nothing was reset there.
+    if (wait.by_room) return "limit_room";
+  }
   if (reason !== "move_blocked") return reason;
   if (holdEnded(terminal) || overloadEnded(terminal)) return "hold_ended";
   if (blockedByOverload(terminal)) return "model_overloaded";
@@ -204,7 +219,10 @@ export function leadingAgent(
  * and nothing of a team. In S2 every project on a real core is in it, except
  * the sandbox, which keeps its five roles. The demo source shows a team.
  */
-export function singleAgentMode(project: Project, core: boolean): boolean {
+export function singleAgentMode(
+  project: Pick<Project, "agent_mode" | "sandbox">,
+  core: boolean,
+): boolean {
   return (
     core && !project.sandbox && (project.agent_mode ?? "single") === "single"
   );
@@ -230,6 +248,8 @@ export interface Worktree {
   state: WorktreeState;
   /** The person asked to keep it (core-ipc 4.4.9). */
   pinned?: boolean;
+  /** When the core first knew the folder; the demo does not say. */
+  created_at?: string;
 }
 
 export interface ProjectsSource {
@@ -285,6 +305,8 @@ export interface ControlActions {
   endSession(name: string): Promise<void>;
   /** A role's set, starter, keep and launch; undefined while not known. */
   role(roleId: string): Common_ControlRole | undefined;
+  /** The live role snapshot has arrived, including roles without a control set. */
+  rolesReady(): boolean;
   /** The key of a role a starter names; undefined for one not known. */
   roleTitle(roleId: string): string | undefined;
   setRoleControl(args: Common_control_role_set_control_args): Promise<void>;
@@ -414,10 +436,16 @@ export type RestartState =
  * rejects with the core's error; `progress` follows the action's operation.
  */
 export interface CoreActions {
+  memoryOffer?():
+    | { projectId: string; preview: Result<"project.memory_preview"> }
+    | undefined;
+  offerMemory?(projectId: string): void;
+  dismissMemoryOffer?(projectId: string): void;
   worktreeSandbox?():
     | import("../ipc/wire.generated").Session_SandboxAvailability["worktree"]
     | undefined;
   connection(): CoreConnection;
+  waitingForPreviousCore(): boolean;
   localModels(): Promise<Result<"local_models.get">>;
   localModelsAction(
     args: Args<"local_models.action">,
@@ -438,9 +466,16 @@ export interface CoreActions {
   setProjectsRoot(path: string): Promise<void>;
   closeBehavior(): Session_CloseBehavior | undefined;
   setCloseBehavior(behavior: Session_CloseBehavior): Promise<void>;
-  readCloseStatus(): Promise<void>;
+  readCloseStatus(background?: boolean, signal?: AbortSignal): Promise<void>;
   runningRoleCount(): number;
-  prepareWindowClose(): Promise<Result<"core.prepare_window_close">>;
+  prepareWindowClose(
+    restore?: boolean,
+  ): Promise<Result<"core.prepare_window_close">>;
+  heldWork?(): readonly Common_person_stopped_work[];
+  projectAgents?(
+    projectId: string,
+    action: "stop_all" | "start_all",
+  ): Promise<Result<"project.agents.stop_all">>;
   cancelWindowClose(): Promise<void>;
   restoreSummary(): readonly Session_RestoreEntry[];
   restoredRoles(): readonly Session_RestoreEntry[];
@@ -463,6 +498,7 @@ export interface CoreActions {
   buildCheck(): BuildCheck | null;
   /** The restart the owner started, kept across the old core's disconnect. */
   restart(): RestartState;
+  shutdownReady(): ShutdownReady | null;
   /** Reads the sibling core and a fresh terminal count, then asks. */
   requestRestart(): Promise<void>;
   /** Stops the core, starts its replacement and waits for its `welcome`. */
@@ -528,7 +564,17 @@ export interface CoreActions {
   /** Counts the snapshots installed afresh after the first. */
   dialogueSnapshots(): number;
   terminal(id: string): Common_Terminal | undefined;
+  rereadTerminal(
+    client: CoreClient,
+    id: string,
+    projectId: string | null,
+  ): Promise<boolean>;
   terminals(projectId: string): Common_Terminal[];
+  /** Whether a role's unread badge describes an idle wait. */
+  unreadMailUsesWait(
+    roleId?: string,
+    state?: Common_Terminal["state"],
+  ): boolean;
   createTerminal(
     input: Args<"terminal.create">,
     track?: (opId: string) => void,
@@ -550,7 +596,10 @@ export interface CoreActions {
   /** The same answer as `CreationActions.roleControl`, on every core. */
   roleControl(): boolean;
   /** The project's roles (adapters.md 8), the waiting ones included. */
-  listRoles(projectId: string): Promise<readonly Common_AdapterRole[]>;
+  listRoles(
+    projectId: string,
+    options?: { background?: boolean; signal?: AbortSignal },
+  ): Promise<readonly Common_AdapterRole[]>;
   liveRoles?(projectId: string): readonly Common_AdapterRole[] | null;
 }
 
@@ -661,8 +710,12 @@ export interface AccountActions {
   update(args: Args<"account.update">): Promise<Common_Account>;
   setDefault(accountId: string): Promise<void>;
   signIn(accountId: string, track?: (opId: string) => void): Promise<string>;
-  /** The account after the check; its time stands still when the client gave no new answer. */
-  checkSignIn(accountId: string): Promise<Common_Account>;
+  /**
+   * The account after the check; its time stands still when the client gave no new answer. With
+   * `settings` nobody was asked because of that file.
+   */
+  checkSignIn(accountId: string): Promise<Result<"account.check_sign_in">>;
+  readLimits(accountId: string): Promise<Result<"account.read_limits">>;
   /** Takes the replaced folder as the account's own, after its sign-in check (accounts.md 1.3). */
   sameAccount(accountId: string): Promise<Common_Account>;
   /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */
@@ -680,6 +733,11 @@ export interface AccountActions {
   ): Promise<Common_AccountInstall>;
   remove(accountId: string, track?: (opId: string) => void): Promise<void>;
   resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
+  /** Only for the passive start list. A press uses resolve even if a preview is pending. */
+  startReads?: {
+    revision(client: Common_AccountClient, projectId?: string): number;
+    resolve(args: Args<"account.resolve">): Promise<Result<"account.resolve">>;
+  };
   modelOptions(
     args: Args<"account.model_options">,
   ): Promise<Result<"account.model_options">>;
@@ -691,7 +749,21 @@ export interface AccountActions {
   refreshModelOptions(
     args: Args<"account.model_options_refresh">,
   ): Promise<Result<"account.model_options_refresh">>;
+  /** Changes when the window shows a new connection, even if the account list is the same. */
+  shownConnection(): unknown;
+  /** Changes when the core observes a client version. */
+  catalogueVersions?(): unknown;
+  limitPolicy?: {
+    available(): boolean;
+    stamp(projectId?: string): number;
+    get(projectId?: string): Promise<Result<"account.limit_policy.get">>;
+    set(
+      args: Args<"account.limit_policy.set">,
+    ): Promise<Result<"account.limit_policy.set">>;
+  };
   planAvailable(): boolean;
+  /** Whether the core knows a project on all connected subscriptions. */
+  planAllAvailable(): boolean;
   getPlan(projectId?: string): Promise<Result<"account.plan.get">>;
   savePlan(args: Args<"account.plan.set">): Promise<Result<"account.plan.set">>;
   previewPlan(

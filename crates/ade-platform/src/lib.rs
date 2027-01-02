@@ -52,15 +52,15 @@ pub use api::shell::*;
 pub use backup::{Published, Verdict, publish_backup};
 pub use build_id::{BUILD_COMMIT, BUILD_RELEASE, build_id};
 pub use desktop::{
-    APP_OUTLIVES_WINDOW, DOCK_BADGE, DesktopLink, EDITOR_SUPPORTED, EditorOption, FilePlace,
-    HeaderDoubleClick, OWN_WINDOW_FRAME, Opening, SchemeUnread, SystemScheme, TRAFFIC_LIGHTS,
-    WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification, editor_options, editor_takes_line,
-    interface_locale, on_full_screen, on_quit_request, open_editor, open_file, place_qwen_window,
-    system_language, system_scheme, webview_profile,
+    APP_OUTLIVES_WINDOW, DOCK_BADGE, DROP_POINT_PHYSICAL, DesktopLink, EDITOR_SUPPORTED,
+    EditorOption, FilePlace, HeaderDoubleClick, OWN_WINDOW_FRAME, Opening, SchemeUnread,
+    SystemScheme, TRAFFIC_LIGHTS, WEBVIEW_MUST_BE_FOUND, WebviewProfile, desktop_notification,
+    editor_options, editor_takes_line, interface_locale, on_full_screen, on_quit_request,
+    open_editor, open_file, place_qwen_window, system_language, system_scheme, webview_profile,
 };
 #[cfg(feature = "window")]
 pub use desktop::{name_windows, on_toolkit_end, system_message};
-pub use desktop_log::record_desktop_failure;
+pub use desktop_log::{ProjectOpeningStep, record_desktop_failure, record_project_opening_slow};
 pub use error::{OsCode, PathRefusal, PlatformError};
 pub use file_revision::{
     FileIdentity, file_identity, file_name_from_git, freed_by_removal, has_single_file_link,
@@ -69,8 +69,8 @@ pub use file_revision::{
 pub use host::{
     CardDriver, CardMemory, GpuMemory, HostOs, InferenceMemory, RocmHost, card_memory,
     copy_executable, covering_mount, host_os, inference_memory, is_runnable_file, link_executable,
-    refresh_copy, replace_process, restrict_to_owner, rocm_host, same_program, short_path,
-    without_console,
+    recorded_home, refresh_copy, replace_process, restrict_to_owner, rocm_host, same_program,
+    short_path, without_console,
 };
 pub use host::{GpuBackend, GpuDevice, gpu_devices};
 pub use portable::paths::{own_exe, own_exe_replaced};

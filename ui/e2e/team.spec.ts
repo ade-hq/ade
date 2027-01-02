@@ -257,8 +257,19 @@ async function tabWalk(page: Page, root: Locator) {
 
 /** Visible controls in `root` smaller than 44 by 44 CSS pixels. */
 function smallControls(root: Locator) {
-  return root.evaluate((element) =>
-    [
+  return root.evaluate(async (element) => {
+    // The pressed tab can still be returning to its full size.
+    const transitions = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.playState === "running",
+      );
+    await Promise.allSettled(
+      transitions.map((animation) => animation.finished),
+    );
+    return [
       ...element.querySelectorAll<HTMLElement>(
         "a[href], button, textarea, label.choice",
       ),
@@ -278,8 +289,8 @@ function smallControls(root: Locator) {
           height: box.height,
         };
       })
-      .filter((control) => control.width < 44 || control.height < 44),
-  );
+      .filter((control) => control.width < 44 || control.height < 44);
+  });
 }
 
 /** Heading levels on the page that skip one, in order. */
@@ -1509,3 +1520,191 @@ for (const { width, height } of [
       );
   });
 }
+
+test.describe("Overview with a full project limits preview", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test(
+    "Usage stays beside the limits and follows Load in keyboard order",
+    {
+      tag: "@chromium",
+    },
+    async ({ page }) => {
+      await openPage(page, "/?project=demo-lotos");
+      const limits = summaryCard(page, "Лимиты проекта");
+      const rows = limits.locator("[data-account]:visible");
+      const load = overview(page).locator('[data-block="load"]');
+      const deploy = overview(page).locator('[data-block="deploy"]');
+      const usage = overview(page).locator('[data-block="spend"]');
+      const usageToggle = usage.getByRole("button", {
+        name: /^Расход/,
+      });
+      const usageLink = usage.getByRole("link", {
+        name: "Весь расход",
+        exact: true,
+      });
+      await expect(rows).toHaveCount(3);
+      await expect(usageLink).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const location = async () => {
+        const above = (await load.boundingBox())!;
+        const box = (await usage.boundingBox())!;
+        return {
+          offset: box.y - above.y - above.height,
+          x: box.x - above.x,
+          width: box.width,
+        };
+      };
+      const folded = await location();
+      expect(folded.x).toBe(0);
+      expect(folded.width).toBe((await load.boundingBox())?.width);
+      expect(folded.offset).toBeCloseTo(12, 0);
+      await limits.getByRole("button", { name: "Показать все (4)" }).click();
+      await expect(rows).toHaveCount(4);
+      expect(await location()).toEqual(folded);
+      await limits
+        .getByRole("button", { name: "Свернуть", exact: true })
+        .click();
+      await expect(rows).toHaveCount(3);
+      expect(await location()).toEqual(folded);
+
+      await load.getByRole("button", { name: /Нагрузка/ }).focus();
+      await page.keyboard.press("Tab");
+      await expect(usageToggle).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(usageLink).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(
+        deploy.getByRole("button", { name: /Деплой/ }),
+      ).toBeFocused();
+
+      await openPage(page, "/?data=worst&project=worst-payments-gateway");
+      await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(0);
+      await expect(usageLink).toBeVisible();
+      const statusLoad = (await load.boundingBox())!;
+      const statusUsage = (await usage.boundingBox())!;
+      expect(statusUsage.x).toBe(statusLoad.x);
+      expect(statusUsage.width).toBe(statusLoad.width);
+      expect(statusUsage.y - statusLoad.y - statusLoad.height).toBeCloseTo(
+        12,
+        0,
+      );
+    },
+  );
+});
+
+test(
+  "the Usage link stays on one line and inside its narrow card at 1200px",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const limits = summaryCard(page, "Лимиты проекта");
+    const usage = overview(page).locator('[data-block="spend"]');
+    const load = overview(page).locator('[data-block="load"]');
+    const link = usage.getByRole("link", { name: "Весь расход", exact: true });
+    await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
+    await expect(link).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(async () => (await usage.boundingBox())?.width)
+      .toBe((await load.boundingBox())?.width);
+    expect(
+      await link.evaluate((anchor) => {
+        const label = Array.from(anchor.childNodes).find(
+          (node) =>
+            node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
+        );
+        if (!label) return false;
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        const bounds = anchor.closest(".ov-card")!.getBoundingClientRect();
+        const lines = text.getClientRects();
+        const [line] = Array.from(lines);
+        return (
+          lines.length === 1 &&
+          line != null &&
+          line.left >= bounds.left &&
+          line.right <= bounds.right
+        );
+      }),
+    ).toBe(true);
+  },
+);
+
+test(
+  "Usage follows Load in the narrow Overview column",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const limits = summaryCard(page, "Лимиты проекта");
+    const load = overview(page).locator('[data-block="load"]');
+    const expense = overview(page).locator('[data-block="spend"]');
+    await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
+    await expect(expense).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(async () => {
+        const [spend, above] = await Promise.all([
+          expense.boundingBox(),
+          load.boundingBox(),
+        ]);
+        return spend && above
+          ? { left: spend.x - above.x, width: spend.width - above.width }
+          : null;
+      })
+      .toEqual({ left: 0, width: 0 });
+    const spend = (await expense.boundingBox())!;
+    const above = (await load.boundingBox())!;
+    expect(spend.y - (above.y + above.height)).toBeCloseTo(12, 0);
+    await load.getByRole("button", { name: /Нагрузка/ }).focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      expense.getByRole("button", { name: /^Расход/ }),
+    ).toBeFocused();
+  },
+);
+
+test(
+  "open Expense fits the narrow Overview column at 1200px",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Chromium and WebKit wrap and measure the Expense text inside their own card containers.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const expense = overview(page).locator('[data-block="spend"]');
+    const toggle = expense.getByRole("button", { name: /^Расход/ });
+    await toggle.press("Enter");
+    const panel = expense.locator(".ov-row-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator(".ov-spend-model")).toHaveCount(3);
+    await panel.locator("summary").click();
+    await page.evaluate(() => document.fonts.ready);
+
+    const content = await expense.evaluate((card) => {
+      const area = card.getBoundingClientRect();
+      const table = card.querySelector(".ov-spend-table");
+      const selectors =
+        ".ov-spend-summary, .usage-kinds dt, .usage-kinds dd, .ov-spend-table th, .ov-spend-table td, .ov-spend-model-name";
+      const clipped = Array.from(card.querySelectorAll<HTMLElement>(selectors))
+        .filter((element) => {
+          if (!element.getClientRects().length) return false;
+          const bounds = element.getBoundingClientRect();
+          if (element.scrollWidth > element.clientWidth + 1) return true;
+          return bounds.left < area.left - 1 || bounds.right > area.right + 1;
+        })
+        .map((element) => element.textContent?.trim());
+      return {
+        columns: table?.querySelectorAll("thead th").length,
+        clipped,
+      };
+    });
+    expect(content).toEqual({ columns: 4, clipped: [] });
+  },
+);

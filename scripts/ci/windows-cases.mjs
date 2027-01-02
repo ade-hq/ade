@@ -4,8 +4,7 @@
 //   node scripts/ci/windows-cases.mjs <log>
 // A case may start its own program again and pass that run's lines on: in a program that was cut
 // they count for the case, so its numbers can be off by such a case.
-// It judges nothing. windows-tests.yml runs every part to its end, and windows-tests.mjs compares
-// the failures with the known ones.
+// The gate uses windows-tests.mjs to compare the failures with the known list.
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { linesOf, outcomesOf, programsOf } from "./windows-report.mjs";

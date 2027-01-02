@@ -7,8 +7,10 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        GenerationState, Millis, Store, TerminalRecord,
-        tasks::{Notice, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, step},
+        GenerationState, Millis, Store, StoreError, TerminalRecord,
+        tasks::{
+            Notice, Succession, TaskJournalEntry, TaskMutation, TaskRecord, TaskWrite, millis, step,
+        },
     },
     strictness::{self, InForce, text},
     supervisor::timestamp,
@@ -35,9 +37,15 @@ pub(crate) fn assignments(
     store: &Store,
     task: &TaskRecord,
 ) -> Result<Vec<TaskAssignment>, TaskFault> {
-    store
+    let mut list = store
         .task_assignments(&task.summary.id)
-        .map_err(|_| internal())
+        .map_err(|_| internal())?;
+    list.extend(
+        task.succession
+            .iter()
+            .map(|succession| succession.assignment.clone()),
+    );
+    Ok(list)
 }
 
 pub(crate) fn planner_in_chain(
@@ -51,9 +59,99 @@ pub(crate) fn planner_in_chain(
         && !store
             .task_has_planning_assignment(&task.summary.id, &holder)
             .map_err(|_| internal())?
+        && !may_succeed(store, caller, &task.summary.id)?
     {
         return Err(not_holder(task));
     }
+    Ok(())
+}
+
+/// A PM may act as the holder of a task on which nobody is left to act (tasks.md 2.2).
+pub(crate) fn may_succeed(store: &Store, caller: &Caller, task: &str) -> Result<bool, TaskFault> {
+    Ok(caller.seat() == Some(ControlSet::Pm)
+        && store.task_has_no_planner(task).map_err(|_| internal())?)
+}
+
+/// Gives such a PM the task's `plan` assignment, ahead of what it does with the open task. On any
+/// other task, and for any other caller, this does nothing.
+pub(crate) fn succeed(
+    store: &Store,
+    caller: &Caller,
+    task: &mut TaskRecord,
+    at: Millis,
+) -> Result<(), TaskFault> {
+    if task.summary.state != TaskState::Open || !may_succeed(store, caller, &task.summary.id)? {
+        return Ok(());
+    }
+    let holder = caller_holder(caller).ok_or_else(internal)?;
+    let succession = succession(store, caller, task, holder, TaskPurpose::Plan, at)?;
+    let held = Some(&succession.assignment);
+    project_holder(task, held, working(store, held)?);
+    task.summary.updated_at = timestamp(at);
+    task.succession = Some(Box::new(succession));
+    Ok(())
+}
+
+/// The planning assignment `to` gets on a task with no planner, and whose it follows.
+fn succession(
+    store: &Store,
+    caller: &Caller,
+    task: &TaskRecord,
+    to: TaskHolder,
+    purpose: TaskPurpose,
+    at: Millis,
+) -> Result<Succession, TaskFault> {
+    let from = assignments(store, task)?
+        .into_iter()
+        .rev()
+        .find(|assignment| planning(assignment.purpose))
+        .ok_or_else(internal)?
+        .holder;
+    let assignment = TaskAssignment {
+        id: Uuid::now_v7().to_string(),
+        task_id: task.summary.id.clone(),
+        parent_id: None,
+        holder: to,
+        purpose,
+        attempt: 1,
+        by: record::actor(caller)?,
+        note: None,
+        subject: None,
+        continues: None,
+        same_maker_id: None,
+        budget_round: None,
+        part: None,
+        state: TaskAssignmentState::Open,
+        end: None,
+        worker_ended: None,
+        worker_warning: None,
+        generations: Vec::new(),
+        started_at: timestamp(at),
+    };
+    Ok(Succession { assignment, from })
+}
+
+/// The new assignment and the journal line that says who took the task over.
+pub(crate) fn succession_rows(
+    mutation: &mut TaskMutation,
+    succession: &Succession,
+) -> Result<(), StoreError> {
+    let assignment = &succession.assignment;
+    mutation
+        .writes
+        .push(TaskWrite::Assign(Box::new(assignment.clone())));
+    mutation.events.push(TaskJournalEntry {
+        kind: TaskEventKind::Reassigned,
+        by: assignment.by.clone(),
+        at: millis(&assignment.started_at)?,
+        data: TaskEventData {
+            assignment_id: Some(assignment.id.clone()),
+            from: Some(succession.from.clone()),
+            to: Some(assignment.holder.clone()),
+            cause: Some(TaskEventDataCause::NoPlanner),
+            ..Default::default()
+        },
+    });
     Ok(())
 }
 
@@ -131,6 +229,27 @@ pub(crate) fn fits(purpose: TaskPurpose, seat: ControlSet, holder: &TaskHolder) 
     }
 }
 
+/// Which round of its purpose an assignment given now would be: one more than those handed in.
+pub(crate) fn attempt(list: &[TaskAssignment], purpose: TaskDispatchPurpose) -> u64 {
+    let purpose = match purpose {
+        TaskDispatchPurpose::Lead => TaskPurpose::Lead,
+        TaskDispatchPurpose::Work => TaskPurpose::Work,
+        TaskDispatchPurpose::Review => TaskPurpose::Review,
+    };
+    list.iter()
+        .filter(|assignment| {
+            assignment.purpose == purpose
+                && assignment.end.as_ref().is_some_and(|end| {
+                    matches!(
+                        end.reason,
+                        TaskAssignmentEndReason::Returned | TaskAssignmentEndReason::Reviewed
+                    )
+                })
+        })
+        .count() as u64
+        + 1
+}
+
 pub(crate) struct Dispatch<'a> {
     pub(crate) caller: &'a Caller,
     pub(crate) op: &'a str,
@@ -140,6 +259,7 @@ pub(crate) struct Dispatch<'a> {
     pub(crate) launch: Option<&'a TerminalRecord>,
     pub(crate) subject: Option<TaskSubject>,
     pub(crate) review_pool: Option<&'a super::independence::Pool>,
+    pub(crate) review_manifest: Option<&'a crate::git::ReviewManifest>,
     /// The checks can be read that the task's step asks for.
     pub(crate) checks: bool,
     pub(crate) at: Millis,
@@ -166,6 +286,7 @@ pub(crate) fn dispatch(
         launch,
         subject,
         review_pool,
+        review_manifest,
         checks,
         at,
     } = request;
@@ -176,6 +297,7 @@ pub(crate) fn dispatch(
     };
     planner_in_chain(store, caller, op, task)?;
     record::require_open(task)?;
+    succeed(store, caller, task, at)?;
     let list = assignments(store, task)?;
     let current = task.summary.holder.as_ref();
     let continued = args
@@ -308,19 +430,7 @@ pub(crate) fn dispatch(
     }
     let by = record::actor(caller)?;
     let id = Uuid::now_v7().to_string();
-    let attempt = list
-        .iter()
-        .filter(|assignment| {
-            assignment.purpose == purpose
-                && assignment.end.as_ref().is_some_and(|end| {
-                    matches!(
-                        end.reason,
-                        TaskAssignmentEndReason::Returned | TaskAssignmentEndReason::Reviewed
-                    )
-                })
-        })
-        .count() as u64
-        + 1;
+    let attempt = attempt(&list, args.purpose);
     let mut assignment = TaskAssignment {
         id: id.clone(),
         task_id: task.summary.id.clone(),
@@ -333,6 +443,8 @@ pub(crate) fn dispatch(
         subject,
         continues: args.continues.clone(),
         same_maker_id: None,
+        budget_round: None,
+        part: None,
         state: TaskAssignmentState::Open,
         end: None,
         worker_ended: None,
@@ -353,7 +465,7 @@ pub(crate) fn dispatch(
             TaskHolder::Cli { session } => session.as_str(),
             TaskHolder::Role { role_id } => role_id.as_str(),
         },
-        |role| role.title.as_str(),
+        |role| role.shown_title(),
     );
     let prior_title = if let Some(old) = continued
         && let TaskHolder::Role { role_id } = &old.holder
@@ -361,30 +473,49 @@ pub(crate) fn dispatch(
         store
             .role(role_id)
             .map_err(|_| internal())?
-            .map(|role| role.title)
+            .map(|role| role.shown_title().to_owned())
     } else {
         None
     };
-    let (review_round, exception) = if purpose == TaskPurpose::Review {
-        reviews::ReviewDispatch {
+    let (slot, exception) = if purpose == TaskPurpose::Review {
+        let slot = super::review_parts::admit(
+            store,
+            task,
+            args,
+            assignment.subject.as_ref().ok_or_else(internal)?,
+            review_manifest,
+            task.max_review_rounds.unwrap_or(policy.max_review_rounds),
+            policy.independence,
+        )?;
+        let exception = reviews::ReviewDispatch {
             to: &to,
             role,
             same_maker: args.same_maker.as_ref(),
             pool: review_pool,
         }
-        .admit(store, caller, task, &policy, &list, at)?
+        .admit(store, caller, task, &policy, &list, at)?;
+        (Some(slot), exception)
     } else {
+        if args.review_plan.is_some() || args.review_part.is_some() {
+            return Err(invalid(
+                "/args/review_part",
+                "Review parts apply to a review",
+            ));
+        }
         if args.same_maker.is_some() {
             return Err(invalid(
                 "/args/same_maker",
                 "A same-maker exception applies to a review",
             ));
         }
-        (0, None)
+        (None, None)
     };
+    assignment.budget_round = slot.as_ref().map(|slot| slot.number);
+    assignment.part = slot.as_ref().and_then(super::review_parts::Slot::part);
+    let review_round = assignment.budget_round.unwrap_or(0);
     assignment.same_maker_id = exception.as_ref().map(|exception| exception.id.clone());
     let words = super::words::in_brief(store, task)?;
-    let prompt = prompt(
+    let mut prompt = prompt(
         task,
         &assignment,
         &policy,
@@ -398,6 +529,21 @@ pub(crate) fn dispatch(
         },
     );
     let mut mutation = TaskMutation::default();
+    if launch.is_none()
+        && let Some(terminal) = &terminal
+        && let Some(pending) = store
+            .document_language_at_launch(&terminal.id, terminal.generation)
+            .map_err(|_| internal())?
+            .and_then(|language| language.snapshot)
+    {
+        let root = project.canonical_path.as_path();
+        let text = pending.instructions((terminal.cwd_canonical.as_path() != root).then_some(root));
+        prompt = format!("{text}\n\n{prompt}");
+        mutation.writes.push(TaskWrite::DocumentLanguageFirstTask(
+            terminal.id.clone(),
+            terminal.generation,
+        ));
+    }
     let cause = args
         .continues
         .as_ref()
@@ -446,6 +592,11 @@ pub(crate) fn dispatch(
         usize::from(takeover.is_some()),
         TaskWrite::Assign(Box::new(assignment)),
     );
+    if let Some(slot) = slot {
+        mutation
+            .writes
+            .push(TaskWrite::ReviewSlot(id.clone(), Box::new(slot)));
+    }
     if let Some(step) = step {
         mutation
             .writes
@@ -539,11 +690,22 @@ fn prompt(
     if let Some(step) = step {
         let _ = writeln!(prompt, "{step}");
     }
+    let part = assignment.part.as_ref().map_or_else(String::new, |part| {
+        let paths = if part.paths.is_empty() {
+            String::new()
+        } else {
+            format!(" Review paths: {}.", part.paths.join(", "))
+        };
+        format!(
+            "Part {} of {}: {}.{paths}\n",
+            part.position, part.total, part.scope
+        )
+    });
     match &assignment.subject {
         Some(TaskSubject::Commit { head, base }) => {
             let _ = writeln!(
                 prompt,
-                "Review commit {head} against {base}.\nThis is round {} of {}.\nSubmit the verdict: ade review submit {key} --head {head} --findings <file> --report <file>, with --approve or --changes",
+                "Review commit {head} against {base}.\nThis is round {} of {}.\n{part}Submit the verdict: ade review submit {key} --head {head} --findings <file> --report <file>, with --approve or --changes",
                 review_round,
                 task.max_review_rounds.unwrap_or(policy.max_review_rounds)
             );
@@ -551,7 +713,7 @@ fn prompt(
         Some(TaskSubject::Report { report_id, .. }) => {
             let _ = writeln!(
                 prompt,
-                "Review the report: ade task report {report_id}\nThis is round {} of {}.\nSubmit the verdict: ade review submit {key} --of-report {report_id} --findings <file> --report <file>, with --approve or --changes",
+                "Review the report: ade task report {report_id}\nThis is round {} of {}.\n{part}Submit the verdict: ade review submit {key} --of-report {report_id} --findings <file> --report <file>, with --approve or --changes",
                 review_round,
                 task.max_review_rounds.unwrap_or(policy.max_review_rounds)
             );
@@ -859,6 +1021,62 @@ pub(crate) fn recall(
 ) -> Result<TaskMutation, TaskFault> {
     planner_in_chain(store, caller, "task.recall", task)?;
     record::require_open(task)?;
+    if args.split_round == Some(true) {
+        reviews::planning_holder(store, caller, "task.recall", task)?;
+        let journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        let hold = journal
+            .review_hold(task)
+            .filter(|hold| hold.reviewer.is_none())
+            .ok_or_else(|| conflict("no_open_split"))?;
+        let anchor = hold
+            .split_assignment_id
+            .as_ref()
+            .ok_or_else(|| conflict("no_open_split"))?;
+        let (_, round) = journal
+            .slots
+            .iter()
+            .find(|(id, _)| id == anchor)
+            .ok_or_else(internal)?;
+        if !journal
+            .slots
+            .iter()
+            .any(|(id, slot)| Some(id) == args.assignment_id.as_ref() && slot.same_round(round))
+        {
+            return Err(conflict("stale_review_round"));
+        }
+        let mut mutation = TaskMutation::default();
+        for (id, slot) in journal
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.same_round(round))
+        {
+            let mut slot = slot.clone();
+            slot.called_off = true;
+            mutation
+                .writes
+                .push(TaskWrite::ReviewSlot(id.clone(), Box::new(slot)));
+        }
+        task.summary.step = task
+            .summary
+            .holder
+            .as_ref()
+            .map_or(TaskStep::Pm, |holder| step(holder.purpose));
+        event(
+            task,
+            &mut mutation,
+            TaskEventKind::ReviewSplitCalledOff,
+            record::actor(caller)?,
+            at,
+            TaskEventData {
+                assignment_id: Some(anchor.clone()),
+                note: Some(args.why.clone()),
+                ..Default::default()
+            },
+        );
+        return Ok(mutation);
+    }
     let root = list
         .iter()
         .find(|a| {
@@ -899,6 +1117,13 @@ pub(crate) fn recall(
         .as_ref()
         .and_then(|id| list.iter().find(|a| &a.id == id));
     project_holder(task, parent, working(store, parent)?);
+    if root.purpose == TaskPurpose::Review {
+        let mut journal = store
+            .task_reviews(&task.summary.id)
+            .map_err(|_| internal())?;
+        journal.slots.retain(|(id, _)| id != &root.id);
+        journal.project_review_hold(task);
+    }
     Ok(mutation)
 }
 
@@ -930,9 +1155,14 @@ pub(crate) fn reassign(
     }
     let mut changes = Vec::new();
     let mut notified = false;
+    let own = args.task_ids.is_some() && caller_holder(caller).as_ref() == Some(&args.from);
     for id in selected {
         if !ids.contains(id) {
-            return Err(missing(caller, OP, "task", id));
+            if !(own && may_succeed(store, caller, id)?) {
+                return Err(missing(caller, OP, "task", id));
+            }
+            changes.push(hand_over(store, caller, args, seat, id, &mut notified, at)?);
+            continue;
         }
         let mut task = find(store, caller, OP, id)?;
         let mut list = assignments(store, &task)?;
@@ -971,14 +1201,7 @@ pub(crate) fn reassign(
                 },
             );
             if !notified {
-                notice(
-                    &mut mutation,
-                    Some(args.to.clone()),
-                    TaskNoticeEvent::Reassigned,
-                    &assignment.id,
-                    None,
-                    format!("{} was reassigned to you.", task.summary.key),
-                );
+                reassigned(&mut mutation, &args.to, &assignment.id, &task);
                 notified = true;
             }
         }
@@ -991,4 +1214,54 @@ pub(crate) fn reassign(
         .task_unread_for(&args.project_id, &args.from, args.task_ids.as_ref())
         .map_err(|_| internal())?;
     Ok((changes, messages))
+}
+
+fn reassigned(mutation: &mut TaskMutation, to: &TaskHolder, assignment: &str, task: &TaskRecord) {
+    notice(
+        mutation,
+        Some(to.clone()),
+        TaskNoticeEvent::Reassigned,
+        assignment,
+        None,
+        format!("{} was reassigned to you.", task.summary.key),
+    );
+}
+
+/// The take-over of a task with no planner for somebody else: `to` gets the planning assignment.
+fn hand_over(
+    store: &Store,
+    caller: &Caller,
+    args: &TaskReassignArgs,
+    seat: ControlSet,
+    id: &str,
+    notified: &mut bool,
+    at: Millis,
+) -> Result<(TaskRecord, TaskMutation), TaskFault> {
+    let mut task = find(store, caller, "task.reassign", id)?;
+    if task.summary.project_id != args.project_id {
+        return Err(missing(caller, "task.reassign", "task", id));
+    }
+    record::require_open(&task)?;
+    let purpose = if seat == ControlSet::Pm {
+        TaskPurpose::Plan
+    } else {
+        TaskPurpose::Lead
+    };
+    if !fits(purpose, seat, &args.to) {
+        return Err(invalid(
+            "/args/to",
+            "The receiver's set does not fit the assignment",
+        ));
+    }
+    let succession = succession(store, caller, &task, args.to.clone(), purpose, at)?;
+    let mut mutation = TaskMutation::default();
+    succession_rows(&mut mutation, &succession).map_err(|_| internal())?;
+    task.summary.updated_at = timestamp(at);
+    let held = Some(&succession.assignment);
+    project_holder(&mut task, held, working(store, held)?);
+    if !*notified {
+        reassigned(&mut mutation, &args.to, &succession.assignment.id, &task);
+        *notified = true;
+    }
+    Ok((task, mutation))
 }

@@ -4,6 +4,7 @@
 mod cancel;
 mod clone;
 pub(crate) mod fault;
+mod memory;
 mod plan;
 mod run;
 mod settle;

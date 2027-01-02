@@ -20,6 +20,7 @@ mod start_cause;
 mod upgrade;
 #[cfg(not(feature = "e2e"))]
 mod window_close;
+mod window_drop;
 mod window_frame;
 
 use ade_platform::PlatformConfig;
@@ -88,6 +89,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
         failed_start::core_not_reached,
+        failed_start::core_request_problem,
+        failed_start::project_opening_slow,
+        failed_start::terminal_view_repair,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -109,6 +113,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_limits_visible,
         window_frame::window_full_screen,
         window_frame::window_theme,
         opens::window_watch_opens,
@@ -116,6 +121,10 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         app_menu::window_watch_menu,
         app_menu::window_menu_words,
         app_menu::window_menu_new_terminal,
+        window_drop::window_watch_drops,
+        window_drop::window_drop_claim,
+        window_drop::window_drop_read,
+        window_drop::window_drop_release,
     ]
 }
 
@@ -124,6 +133,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ui_ready,
         failed_start::core_not_reached,
+        failed_start::core_request_problem,
+        failed_start::project_opening_slow,
+        failed_start::terminal_view_repair,
         open_output_url,
         editors::editor_options,
         editors::open_editor,
@@ -139,6 +151,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         repositories::list_repositories,
         window_frame::window_action,
         window_frame::window_maximized,
+        window_frame::window_limits_visible,
         window_frame::window_full_screen,
         window_frame::window_theme,
         opens::window_watch_opens,
@@ -146,6 +159,10 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         app_menu::window_watch_menu,
         app_menu::window_menu_words,
         app_menu::window_menu_new_terminal,
+        window_drop::window_watch_drops,
+        window_drop::window_drop_claim,
+        window_drop::window_drop_read,
+        window_drop::window_drop_release,
         e2e::e2e_log,
         e2e::e2e_finish,
         e2e::e2e_hidden_webview,
@@ -191,6 +208,7 @@ fn main() {
         .manage(window_frame::SchemeReads::default())
         .manage(window_frame::FullScreen::default())
         .manage(app_menu::MenuActions::default())
+        .manage(window_drop::WindowDrops::default())
         .invoke_handler(handlers())
         .setup(move |app| {
             if opens::serve(app.handle(), started_on) {
@@ -222,11 +240,17 @@ fn main() {
                 window.state::<Bridge>().close_label(window.label());
                 if window.label() == "main" {
                     window.state::<app_menu::MenuActions>().window_destroyed();
+                    window
+                        .state::<window_drop::WindowDrops>()
+                        .window_destroyed();
                 }
                 qwen_console::window_destroyed(window);
             }
             WindowEvent::ThemeChanged(_) if window.label() == "main" => {
                 window_frame::tell_scheme(window.app_handle());
+            }
+            WindowEvent::DragDrop(event) if window.label() == "main" => {
+                window_drop::event(window, event);
             }
             #[cfg(not(feature = "e2e"))]
             WindowEvent::CloseRequested { api, .. }

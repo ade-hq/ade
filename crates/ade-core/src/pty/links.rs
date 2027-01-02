@@ -43,6 +43,11 @@ const LOWS: u32 = END - LOW;
 /// before the character. For every reader the cell is empty, as in xterm.
 pub(super) const GAP: &str = " \u{e0fff}";
 
+/// A zero-width, unassigned character in the variation selector range. It
+/// preserves VS16 without triggering vt100's emoji-presentation widening.
+pub(super) const VS16_MARK: char = '\u{e01ff}';
+pub(super) const VS16: char = '\u{fe0f}';
+
 const CLOSE: &str = "\x1b]8;;\x1b\\";
 
 #[derive(Default)]
@@ -152,6 +157,10 @@ impl Links {
     /// hundreds of megabytes.
     pub fn write<'a>(&self, drawn: &'a str, room: usize) -> Option<Cow<'a, str>> {
         if self.addresses.is_empty() {
+            if drawn.contains(VS16_MARK) {
+                let drawn = drawn.replace(VS16_MARK, "\u{fe0f}");
+                return (drawn.len() <= room).then_some(Cow::Owned(drawn));
+            }
             return (drawn.len() <= room).then_some(Cow::Borrowed(drawn));
         }
         let mut output = String::with_capacity(drawn.len().min(room));
@@ -184,7 +193,7 @@ impl Links {
                     open(address, output);
                     shown = link.map(|(number, _)| number);
                 }
-                output.extend(rest[..length].chars().filter(|sign| !is_mark(*sign)));
+                output.extend(rest[..length].chars().filter_map(visible_sign));
             } else {
                 boundary = rest.as_bytes()[..length]
                     .iter()
@@ -217,7 +226,15 @@ fn open(address: &str, output: &mut String) {
 }
 
 pub(super) fn is_mark(sign: char) -> bool {
-    (HIGH..END).contains(&u32::from(sign))
+    sign == VS16_MARK || (HIGH..END).contains(&u32::from(sign))
+}
+
+fn visible_sign(sign: char) -> Option<char> {
+    if sign == VS16_MARK {
+        Some(VS16)
+    } else {
+        (!is_mark(sign)).then_some(sign)
+    }
 }
 
 /// Whether a character goes into the cell of the one before it.
@@ -252,7 +269,7 @@ pub(super) fn bare(text: String) -> String {
             " "
         }
     });
-    text.replace(is_mark, "")
+    text.chars().filter_map(visible_sign).collect()
 }
 
 /// Sequences of vt100 that draw cells, with its gaps as empty cells. A wide

@@ -1,6 +1,7 @@
 use super::*;
 use crate::wire::tasks::{TaskActor, TaskCiRequirement, TaskHandin};
 
+mod destination;
 mod texts;
 
 fn policy(independence: TaskIndependence, rounds: u64, ci: TaskCiChecks) -> TaskPolicy {
@@ -61,6 +62,7 @@ fn steps(
             .map(|(name, step)| ((*name).into(), chosen(*step, 2)))
             .collect(),
         two_makers: OnceCell::new(),
+        previous_presets: false,
     }
 }
 

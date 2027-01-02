@@ -2,11 +2,13 @@
 // their tasks and what happened on each task. Card T drew it on demo data;
 // S3-T6 adds the parts of tasks.md 9.2 and the core-backed source
 // (`core-team-source.ts`), which maps the task journal onto these types.
+import type { AnswerWaits } from "./held-answer";
 import { createContext } from "solid-js";
 import { createDemoTeamSource } from "./demo-team-source";
 import type { HolderStop, HolderWarning } from "./stop";
 import type { TaskJournalActions } from "./task-actions";
 import type {
+  Common_TaskReviewHold,
   Common_Sprint,
   Common_SprintDetails,
   Common_sprint_preview_result,
@@ -24,6 +26,7 @@ import type {
 } from "../ipc/wire.generated";
 
 /** The path every task takes, in order. */
+import type { NamedStep, TaskStrictness } from "./task-strictness";
 export const taskSteps = ["pm", "lead", "worker", "review", "merge"] as const;
 export type TaskStep = (typeof taskSteps)[number];
 
@@ -100,10 +103,18 @@ export type HandoffKind =
 /**
  * Why another session or agent goes on with the same work: a new session
  * of the same role (`restart`, `resume`, `move`, `handover`), or another
- * agent that took over (`limit`, `exited`, `replaced`).
+ * agent that took over (`limit`, `exited`, `replaced`). `no_planner`: a PM
+ * took over a task whose PM and lead were all removed.
  */
 export type ReplaceCause =
-  "restart" | "resume" | "move" | "handover" | "limit" | "exited" | "replaced";
+  | "restart"
+  | "resume"
+  | "move"
+  | "handover"
+  | "limit"
+  | "exited"
+  | "replaced"
+  | "no_planner";
 
 export interface Handoff {
   /** Local time, `HH:MM`. */
@@ -127,6 +138,8 @@ export interface Delivery {
   /** The way in that is open now, for a queued message. */
   reach: "waiting" | "nudge" | "on_read" | "stopped" | "owner";
   failed?: "role_removed" | "not_acknowledged" | null;
+  /** What keeps a queued message from its agent (accounts.md 1.7). */
+  kept?: "key" | "unknown" | "asking";
 }
 
 export interface TaskMessage {
@@ -189,11 +202,13 @@ export type Coverage =
   /** `commit` is null for an earlier report. */
   | { kind: "stale"; commit: string | null };
 
-/** One independent review round. */
+/** One submitted review receipt. */
 export interface ReviewRound {
   kind: "review";
   id: string;
   round: number;
+  budgetRound?: number;
+  part?: { position: number; total: number; scope: string };
   reviewer: Party;
   makers: Maker[];
   verdict: "approve" | "changes";
@@ -206,6 +221,15 @@ export interface ReviewRound {
   findingIds: string[];
   /** Changed files the report does not name; null for a report. */
   unnamed: string[] | null;
+}
+
+/** An assignment that ended without submitting a verdict. */
+export interface ReviewWithoutAnswer {
+  kind: "no_answer";
+  id: string;
+  reviewer: Party;
+  at: string;
+  scope?: string;
 }
 
 /** The lead's own check of a fix, between rounds (tasks.md 5.2). */
@@ -235,7 +259,7 @@ export interface FindingRecord {
 
 export interface ReviewLog {
   /** Rounds and the lead's checks in the order they happened. */
-  entries: (ReviewRound | FixCheck)[];
+  entries: (ReviewRound | FixCheck | ReviewWithoutAnswer)[];
   findings: FindingRecord[];
   maxRounds: number;
 }
@@ -319,6 +343,7 @@ export const mergeItemNames = [
 export type MergeItemName = (typeof mergeItemNames)[number];
 
 export interface MergeItem {
+  reviewHold?: Common_TaskReviewHold;
   name: MergeItemName;
   state: "pass" | "fail" | "pending" | "not_required";
   reason: string | null;
@@ -432,7 +457,16 @@ export interface Task {
   /** What looks wrong about a holder that runs (tasks.md 2.4). */
   holderWarning?: HolderWarning | null;
   /** The review round now and the limit, for the board's row. */
-  rounds?: { used: number; max: number } | null;
+  rounds?: {
+    used: number;
+    max: number;
+    opening?: string;
+    roundGranted?: boolean;
+    needsNewRound?: boolean;
+    partPlan?: { round: number; declared: number; submitted: number };
+    hold?: Common_TaskReviewHold;
+    verdict?: "approve" | "changes" | null;
+  } | null;
   /** The record's parts beyond the board's row are read when it opens. */
   partial?: boolean;
   /** How a closed task ended. */
@@ -445,15 +479,18 @@ export interface Task {
   ciReason?: "no_checks" | null;
   /** A check that stands still, or a run that waits for a person (5.3). */
   ciStanding?: Common_TaskCiStanding | null;
+  /** The step that counts for the task and the picker of its own (strictness.md 3 and 4). */
+  strictness?: TaskStrictness;
   /** What its returns left out; without `items` an older client did not say. */
   notDone?: Common_TaskNotDone;
 }
 
 /**
  * What became of the owner's answer (tasks.md 3.6): `sent` to the one who
- * asked, or `noted` on the task, since the question was no longer open.
+ * asked, `noted` on the task, since the question was no longer open, or stored
+ * until the agent may have it.
  */
-export type AnswerKept = "sent" | "noted";
+export type AnswerKept = "sent" | "noted" | AnswerWaits;
 
 /** A question an agent put to the owner that has no answer yet. */
 export interface OwnerQuestion {
@@ -509,6 +546,29 @@ export const roleAreas = [
   "other",
 ] as const;
 export type RoleArea = (typeof roleAreas)[number];
+
+export const roleAreaNames = {
+  development: "Development",
+  design: "Design",
+  marketing: "Marketing",
+  content: "Content",
+  outreach: "Outreach",
+  devops: "DevOps",
+  other: "",
+} satisfies Record<RoleArea, string>;
+
+/** For titles ADE generates, a taken title advances to the next number. */
+export function availableRoleName(
+  base: string,
+  titles: readonly string[],
+): string {
+  if (!base) return base;
+  const taken = new Set(titles.map((title) => title.trim().toLowerCase()));
+  let name = base;
+  for (let number = 2; taken.has(name.toLowerCase()); number++)
+    name = `${base} ${number}`;
+  return name;
+}
 
 /** Why a role stands instead of being a task's worker. */
 export const standingReasons = [
@@ -606,6 +666,8 @@ export interface Team {
   costs?: StandingCost[];
   /** Questions to the owner without an answer, newest first. */
   questions?: OwnerQuestion[];
+  /** The last read failed. Keep the rows from any previous successful read. */
+  questionsFailed?: boolean;
   /** Names of parties that are no agent on this team: the core's roles. */
   names?: Record<Party, string>;
   boardRoles?: readonly string[];
@@ -627,6 +689,7 @@ export type TeamChange =
   | { kind: "task"; task: Task }
   | { kind: "sprintsChanged" }
   | { kind: "questions"; questions: OwnerQuestion[] }
+  | { kind: "questionsFailed" }
   | {
       kind: "names";
       names: Record<Party, string>;
@@ -636,6 +699,7 @@ export type TeamChange =
   | { kind: "ready"; ready: boolean };
 
 export interface BoardActions {
+  mayAllowReviewRound?(key: string): boolean;
   create(
     args: Omit<Common_task_create_args, "project_id" | "kind">,
   ): Promise<string>;
@@ -649,7 +713,7 @@ export interface BoardActions {
 }
 
 export interface SprintActions {
-  list(): Promise<Common_Sprint[]>;
+  list(background?: boolean, signal?: AbortSignal): Promise<Common_Sprint[]>;
   get(id: string): Promise<Common_Sprint>;
   create(details: Common_SprintDetails): Promise<Common_Sprint>;
   update(
@@ -663,6 +727,8 @@ export interface SprintActions {
   ): Promise<Common_sprint_preview_result>;
   complete(preview: Common_sprint_preview_result): Promise<Common_Sprint>;
 }
+
+export type TaskLookupRead = { signal?: AbortSignal; slow?: () => void };
 
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once
@@ -684,21 +750,32 @@ export interface TeamLink {
     didRead?: (found: boolean) => void,
   ): void;
   /**
+   * A page shows the task now; the returned function says that it no longer
+   * does. Counted, since two pages can show one task. A shown task is read
+   * again when the step it counts by changes (`strictness.updated`), and one
+   * that was out of sight then is read once when it is shown again. Showing
+   * alone reads nothing.
+   */
+  show?(taskId: string): () => void;
+  /**
    * A task the board's window does not hold, as a search finds an older
    * one: its row read by key. True once the team has it (review B19), false
    * only when the core says it has no such task; a read the connection
    * drops is made again on the next one, and a refusal on a connection
    * still open rejects, the core's or the client's own (review B21).
    */
-  find(taskId: string): Promise<boolean>;
+  find(taskId: string, read?: TaskLookupRead): Promise<boolean>;
   /** The text of a report, to read on tap. */
   report(reportId: string): Promise<string | null>;
   answer(
     question: Pick<OwnerQuestion, "id" | "from" | "taskId">,
     text: string,
+    /** The line on a silent client that the person has read (`createHeldAnswer`). */
+    heldShown?: string,
   ): Promise<AnswerKept>;
   /** A question the window has read, as the core gave it, closed or not. */
   question(questionId: string): Common_TaskMail | undefined;
+  retryQuestions?(): Promise<void>;
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   close(
@@ -708,7 +785,13 @@ export interface TeamLink {
     supersededBy: string | null,
   ): Promise<void>;
   reopen(taskId: string, why: string, regression: boolean): Promise<void>;
-  recall(taskId: string, why: string): Promise<void>;
+  recall(
+    taskId: string,
+    why: string,
+    review?: { assignmentId: string; splitRound: boolean },
+  ): Promise<void>;
+  /** The own step of an open task; null makes it inherit again (strictness.md 4). */
+  setStrictness?(taskId: string, step: NamedStep | null): Promise<void>;
 }
 
 export interface TeamSource {
@@ -719,7 +802,11 @@ export interface TeamSource {
   /** The live link of a core-backed team; the demo has none. */
   link?(projectId: string): TeamLink | null;
   /** The project's merge policy; null when the project has none to set. */
-  getPolicy?(projectId: string): Promise<MergePolicy | null>;
+  getPolicy?(
+    projectId: string,
+    background?: boolean,
+    signal?: AbortSignal,
+  ): Promise<MergePolicy | null>;
   /** Tracked: rises when a step may have changed the policy in force. */
   policyRevision?(projectId: string): number;
   setPolicy?(projectId: string, policy: MergePolicy): Promise<MergePolicy>;
@@ -732,7 +819,11 @@ export interface StrictnessSource {
   offered(): boolean | undefined;
   /** Tracked: rises when a step or the project's accounts changed and when a role has read of a step. */
   revision(projectId: string): number;
-  read(projectId: string): Promise<Common_strictness_get_result>;
+  read(
+    projectId: string,
+    background?: boolean,
+    signal?: AbortSignal,
+  ): Promise<Common_strictness_get_result>;
   /** Without a branch the project's own step; null gives it back. */
   set(
     projectId: string,

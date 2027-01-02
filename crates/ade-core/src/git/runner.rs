@@ -80,6 +80,28 @@ impl GitRunner {
         }
     }
 
+    /// Git environment overrides can change checkout discovery. Use its normal read in that case.
+    pub(super) fn checkout_discovery_uid(&self) -> Option<u32> {
+        if COMPARISON.get().is_some() || ISOLATED_READS.get() {
+            return None;
+        }
+        let command = self.command.read().ok()?;
+        if command.as_ref()?.environment.names().any(|name| {
+            let name = name.to_string_lossy();
+            name.starts_with("GIT_")
+                && !matches!(
+                    name.as_ref(),
+                    "GIT_CONFIG_GLOBAL" | "GIT_CONFIG_SYSTEM" | "GIT_CONFIG_NOSYSTEM"
+                )
+        }) {
+            return None;
+        }
+        match self.platform.processes.current_user() {
+            ade_platform::UserId::Uid(uid) => Some(uid),
+            ade_platform::UserId::Sid(_) => None,
+        }
+    }
+
     pub(crate) fn unit_kind(&self) -> Result<UnitKind, Error> {
         self.unit_kind
             .lock()
@@ -217,6 +239,7 @@ impl GitRunner {
     where
         F: FnOnce(&dyn ProcessTree) -> Result<(), Error>,
     {
+        let _spent = crate::meter::Spent::on(crate::meter::Part::Git);
         let write = record.is_some();
         let deadline = Instant::now() + timeout;
         let started = self.spawn(cwd, args, &tag, write, mode);

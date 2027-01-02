@@ -15,6 +15,7 @@ import {
   addControlCore,
   ago,
   endMove,
+  heldRoleLists,
   mainAccount,
   nightAccount,
   planQuestions,
@@ -24,6 +25,11 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  releaseAnswers,
+} from "./support/late-answer";
 import { today } from "./support/next-try";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -138,7 +144,12 @@ const returned: Common_AccountMove = {
   updated_at: ago(0),
 };
 
-async function open(page: Page, language: Language, shown: Preview) {
+async function open(
+  page: Page,
+  language: Language,
+  shown: Preview,
+  holdRoleList = false,
+) {
   await page.addInitScript((value) => {
     localStorage.setItem("ade.ui.language.v1", value);
   }, language);
@@ -147,6 +158,7 @@ async function open(page: Page, language: Language, shown: Preview) {
   const running = shown.active !== null;
   await addControlCore(page, {
     available: true,
+    holdRoleList,
     approvals,
     sessions: [],
     consents: [],
@@ -183,6 +195,7 @@ async function open(page: Page, language: Language, shown: Preview) {
   });
   await page.goto(
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    { waitUntil: holdRoleList ? "domcontentloaded" : "load" },
   );
   await expect(page.locator("html")).toHaveAttribute("lang", language);
 }
@@ -246,6 +259,64 @@ for (const language of ["ru", "en"] as const)
       // The plan would take the same account, and the line above has said that.
       await expect(page.locator(".account-plan-status p")).toHaveCount(0);
     });
+
+    if (width === 390)
+      test(`ADE-1253 late role details and fonts leave Start in place and the whole account line in view, ${at}`, async ({
+        page,
+      }, info) => {
+        await page.setViewportSize({ width, height });
+        // The initial plan read keeps the card provisional. The role list
+        // supplies the control line, and Inter can wrap the output button.
+        await addLateAnswers(page, "account.plan.get");
+        let releaseFonts!: () => void;
+        const fonts = new Promise<void>((resolve) => (releaseFonts = resolve));
+        await page.route("**/fonts/inter-*.woff2", async (route) => {
+          await fonts;
+          await route.continue();
+        });
+        await open(page, language, preview(null), true);
+        await answerIsLate(page);
+        await expect.poll(() => heldRoleLists(page)).toBeGreaterThan(0);
+        const card = page.locator(".stopped-role");
+        const start = card.locator(".role-tab-action > button");
+        const line = card.locator("[data-launch-account]");
+        const control = page.locator(".role-tab-header .role-control");
+        await expect(line).toHaveAttribute(
+          "data-launch-account",
+          "provisional",
+        );
+        // The opening scroll runs once, in the first frame after entry.
+        await page.evaluate(async () => {
+          await new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          );
+        });
+        await expect
+          .poll(() => page.evaluate(() => window.scrollY))
+          .toBeGreaterThan(0);
+        await expect(control).toHaveCount(0);
+        await expect(
+          card.locator(".dialogue-mode-buttons button"),
+        ).toBeVisible();
+        const position = () =>
+          start.evaluate((button) => {
+            const { x, y } = button.getBoundingClientRect();
+            return { x, y };
+          });
+        const before = await position();
+
+        releaseFonts();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        expect(await heldRoleLists(page, true)).toBeGreaterThan(0);
+        await expect(control).toBeVisible();
+        await releaseAnswers(page);
+        await expect(line).toHaveText(text.next);
+        await frame(page, info, "after-opening");
+        expect
+          .soft(await position(), "Start after the role list and fonts")
+          .toEqual(before);
+        await expect(line).toBeInViewport({ ratio: 1 });
+      });
   }
 
 /** A stopped agent whose person chose the night account, while the plan would take the main one. */

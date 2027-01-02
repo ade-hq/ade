@@ -18,6 +18,7 @@ import type { CoreProjectRoster } from "../core/CoreRoster";
 import type { ProjectTerminalActions } from "../core/ProjectTerminals";
 import { ProjectsSourceContext, type Project } from "../data/projects-source";
 import { describeError } from "../core/errors";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import type { ProjectTeam } from "../team/project-team";
@@ -36,7 +37,6 @@ import {
 import { LimitsCard } from "./LimitsCard";
 import type { OverviewLinks } from "./links";
 import { LoadCard } from "./LoadCard";
-import { ModelsCard } from "./ModelsCard";
 import {
   OverviewSourceContext,
   type DeployTarget,
@@ -58,6 +58,7 @@ interface CoreOverviewTeam {
   addPm?: () => void;
   controls: ProjectTerminalActions;
   openTerminal(id: string, view: "terminal" | "dialogue"): void;
+  openLetters(terminal: Common_Terminal): void;
 }
 
 /**
@@ -143,9 +144,9 @@ function Deploy(props: {
 /**
  * The blocks that read a team; single-agent mode has none (adapters.md 9).
  * As v3-single (ADE-73), its agent's card and «Ждёт вас» stand above the
- * grid, «Лимиты агента» takes the limits' place, and there is no «Модели».
+ * grid, «Лимиты агента» takes the limits' place.
  */
-const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits", "models"];
+const teamBlocks: readonly BlockId[] = ["pm", "waiting", "limits"];
 
 function Blocks(props: {
   project: Project;
@@ -171,6 +172,7 @@ function Blocks(props: {
     () => props.project.id,
     () => props.open,
   );
+  const [spendPanelHeight, setSpendPanelHeight] = createSignal(0);
 
   /** Each block's content, by its id in the registry (blocks.ts). */
   const render: Record<BlockId, () => JSX.Element> = {
@@ -216,9 +218,11 @@ function Blocks(props: {
         <WaitingCard
           projectId={props.project.id}
           session={props.team.settled()}
+          active={props.open}
           hasRoster={props.coreTeam.roster.count() > 0}
           terminals={props.coreTeam.roster.terminals()}
           onTerminal={(id) => props.coreTeam?.openTerminal(id, "terminal")}
+          onLetters={props.coreTeam.openLetters}
           allHref={props.links.tabHref("tasks")}
           onAll={() => props.links.onTab("tasks")}
           onOpen={props.links.onTask}
@@ -229,6 +233,7 @@ function Blocks(props: {
             <WaitingCard
               projectId={props.project.id}
               session={session}
+              active={props.open}
               allHref={props.links.tabHref("tasks")}
               onAll={() => props.links.onTab("tasks")}
               onOpen={props.links.onTask}
@@ -241,7 +246,9 @@ function Blocks(props: {
         projectId={props.project.id}
         strictness={strictness}
         roles={props.coreTeam?.roster.roles() ?? []}
+        terminals={props.coreTeam?.roster.terminals() ?? []}
         alone={Boolean(props.teamless)}
+        hasGit={props.project.state !== "not_a_repository"}
         ci={props.ci?.state}
       />
     ),
@@ -262,7 +269,6 @@ function Blocks(props: {
           <LimitsCard
             projectId={props.project.id}
             open={props.open}
-            showAll
             terminals={props.coreTeam?.controls.terminals()}
           />
         }
@@ -296,8 +302,13 @@ function Blocks(props: {
         )}
       </Show>
     ),
-    models: () => <ModelsCard projectId={props.project.id} open={props.open} />,
-    spend: () => <SpendCard projectId={props.project.id} open={props.open} />,
+    spend: () => (
+      <SpendCard
+        projectId={props.project.id}
+        open={props.open}
+        onPanelHeight={setSpendPanelHeight}
+      />
+    ),
   };
 
   // A block with nothing to show (no deploy set up, no team, a core without
@@ -326,8 +337,21 @@ function Blocks(props: {
     const blocks = placeBlocks(projectLayout(props.project.id), shown);
     return besideLimits(asking() ? favourWaiting(blocks) : blocks);
   });
+  const placement = (id: BlockId) =>
+    placed().blocks.find((item) => item.id === id);
+  const spendBesideLimits = () => {
+    const spend = placement("spend");
+    const limits = placement("limits");
+    return (
+      spend &&
+      limits &&
+      spend.row > limits.row &&
+      spend.row < limits.row + limits.rows &&
+      spend.column + spend.columns === limits.column
+    );
+  };
   const area = (id: BlockId, axis: "column" | "row") => {
-    const block = placed().blocks.find((item) => item.id === id);
+    const block = placement(id);
     if (!block) return "auto";
     const [start, span] =
       axis === "column"
@@ -336,11 +360,26 @@ function Blocks(props: {
     return `${String(start + 1)} / span ${String(span)}`;
   };
   // A block that spans rows runs down to the last of them (overview.css).
-  const tall = (id: BlockId) =>
-    (placed().blocks.find((item) => item.id === id)?.rows ?? 1) > 1;
+  const tall = (id: BlockId) => (placement(id)?.rows ?? 1) > 1;
 
   return (
-    <div class="ov-grid" style={{ "--ov-rows": placed().rows.join(" ") }}>
+    <div
+      class="ov-grid"
+      data-spend-beside-limits={spendBesideLimits() ? "" : undefined}
+      data-limit-strip-tracks={placed().sharedLimitRows ? "" : undefined}
+      data-limit-default-split={
+        placement("ci")?.columns === blockSpec("ci").span.columns
+          ? ""
+          : undefined
+      }
+      style={{
+        "--ov-rows": placed().rows.join(" "),
+        "--ov-shared-limit-rows": placed().sharedLimitRows?.join(" "),
+        "--ov-spend-panel-height": spendBesideLimits()
+          ? `${String(spendPanelHeight())}px`
+          : undefined,
+      }}
+    >
       {/* Keyed by id, so a block keeps its state when the layout moves it. */}
       <For each={placed().blocks.map((block) => block.id)}>
         {(id) => (
@@ -348,6 +387,7 @@ function Blocks(props: {
             class="ov-cell"
             data-block={props.teamless && id === "limits" ? "agent-limits" : id}
             data-tall={tall(id) ? "" : undefined}
+            data-fill-track={placement(id)?.fillTrack ? "" : undefined}
             style={{
               "--ov-column": area(id, "column"),
               "--ov-row": area(id, "row"),

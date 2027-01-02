@@ -1,9 +1,9 @@
 //! Build a handover pack, or inspect the exact bytes of a retained pack.
 
 mod dialogue_part;
-mod files;
-mod filter;
-mod git_part;
+pub(crate) mod files;
+pub(crate) mod filter;
+pub(crate) mod git_part;
 mod instructions;
 mod preview;
 
@@ -15,6 +15,7 @@ use crate::{
     claude::Generation,
     git::GitRunner,
     store::HandoverSide,
+    supervisor::recovery_reason::{FreshAfterBilling, RecoveryLaunch},
     wire::agents::{
         AdapterAgentMode, AdapterHandoverDetailedPart as Detailed,
         AdapterHandoverInstructionsDetail, AdapterHandoverOwnerNoteDetail,
@@ -449,7 +450,7 @@ impl Build<'_> {
     fn header(&self) -> String {
         format!(
             "# Handover for {}\n\nProject: {}\nWorktree: {}\nFrom: {} ({}, effort {}, account {}, session {})\nTo: {} ({}, effort {}, account {})\nTime: {}\nHandover: {}\n",
-            self.role.title,
+            self.role.shown_title(),
             self.project_name,
             self.root.display(),
             wire_name(self.from.client),
@@ -470,7 +471,7 @@ impl Build<'_> {
         let mut text = format!(
             "Key: {}\nTitle: {}\nAgent mode: {}\n",
             self.role.key,
-            self.role.title,
+            self.role.shown_title(),
             wire_name(self.mode)
         );
         if let Some(standing) = self.role.standing {
@@ -575,22 +576,46 @@ impl Build<'_> {
     }
 
     fn prompt(&self, has_note: bool) -> String {
-        first_prompt(&self.role.title, self.from, self.id, has_note)
+        first_prompt(self.role.shown_title(), self.from, self.id, has_note)
     }
 }
 
 pub(crate) fn first_prompt(title: &str, from: &HandoverSide, id: Uuid, has_note: bool) -> String {
+    successor_prompt(title, from, id, has_note, None)
+}
+
+pub(crate) fn successor_prompt(
+    title: &str,
+    from: &HandoverSide,
+    id: Uuid,
+    has_note: bool,
+    replacement: Option<RecoveryLaunch>,
+) -> String {
     let dynamic = |text: &str| bounded(&filter(text).replace(['\r', '\n', '\0'], " "), 192).0;
     let title = dynamic(title);
     let model = dynamic(from.model.as_deref().unwrap_or("default"));
     let client = wire_name(from.client);
-    let context = if has_note {
-        "the previous agent's note"
+    let without_context = matches!(
+        replacement.and_then(RecoveryLaunch::billing),
+        Some(FreshAfterBilling::WithoutContext)
+    );
+    let context = if without_context {
+        "and "
+    } else if has_note {
+        "the previous agent's note and "
     } else {
-        "the end of the previous conversation"
+        "the end of the previous conversation and "
+    };
+    let outcome = replacement
+        .and_then(RecoveryLaunch::fresh_words)
+        .map_or_else(String::new, |words| format!(" {words}"));
+    let introduction = if without_context {
+        "The handover summary is in"
+    } else {
+        "Your context is in"
     };
     filter(&format!(
-        "adehq handed the role \"{title}\" in this worktree over to you from {client} ({model}). Your context is in .adehq/handover/{id}/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, {context} and messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner."
+        "adehq handed the role \"{title}\" in this worktree over to you from {client} ({model}).{outcome} {introduction} .adehq/handover/{id}/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, {context}messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner."
     ))
 }
 

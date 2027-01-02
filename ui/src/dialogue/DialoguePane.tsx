@@ -77,6 +77,7 @@ export function DialoguePane(props: {
   onBlock?: (block: DialogueBlock | undefined) => void;
   onAvailable?: (available: boolean) => void;
   waitingForRecord?: () => boolean;
+  headerActions?: JSX.Element;
   children?: JSX.Element;
 }) {
   const heading = createUniqueId();
@@ -212,8 +213,11 @@ export function DialoguePane(props: {
     >
       <header class="dialogue-head">
         <h5 id={heading}>{text.title}</h5>
+        {props.headerActions}
         <Show when={!props.managed}>
-          <p class="dialogue-note">{text.readOnly}</p>
+          <p class="dialogue-note">
+            {props.stopped ? text.readOnlyStopped : text.readOnly}
+          </p>
         </Show>
         <Show when={props.ended}>
           {(line) => (
@@ -224,23 +228,43 @@ export function DialoguePane(props: {
         </Show>
       </header>
       <Switch>
-        <Match when={dialogue.state().phase === "loading"}>
-          <p class="muted dialogue-status" role="status">
-            {text.loading}
-          </p>
+        <Match
+          when={(() => {
+            const current = dialogue.state();
+            return current.phase === "loading" ? current : undefined;
+          })()}
+        >
+          {(pending) => (
+            <p class="muted dialogue-status" role="status">
+              {pending().silent
+                ? strings.core.noCore.desktop.no_answer[0]
+                : text.loading}
+            </p>
+          )}
         </Match>
         <Match when={dialogue.state().phase === "empty"}>
           <p class="muted dialogue-status" role="status">
             {text.noRecord}
           </p>
         </Match>
-        <Match when={dialogue.state().phase === "failed"}>
-          <div class="dialogue-status core-error" aria-live="polite">
-            <p>{text.failed}</p>
-            <button type="button" class="quiet" onClick={dialogue.retry}>
-              {text.retry}
-            </button>
-          </div>
+        <Match
+          when={(() => {
+            const current = dialogue.state();
+            return current.phase === "failed" ? current : undefined;
+          })()}
+        >
+          {(failure) => (
+            <div class="dialogue-status core-error" aria-live="polite">
+              <p>
+                {failure().silent
+                  ? strings.core.noCore.desktop.no_answer[0]
+                  : text.failed}
+              </p>
+              <button type="button" class="quiet" onClick={dialogue.retry}>
+                {text.retry}
+              </button>
+            </div>
+          )}
         </Match>
         <Match
           when={(() => {

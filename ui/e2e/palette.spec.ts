@@ -4,6 +4,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { ru } from "../src/i18n/ru";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
@@ -22,13 +23,25 @@ import {
 } from "./support/core-build";
 import { expectColumns } from "./support/columns";
 import {
+  accounts,
   addControlCore,
   controlPaletteSearch,
+  controlRequests,
+  leadRole,
+  mainAccount,
+  roles as controlRoles,
   singleId,
   teamId,
   terminals as controlTerminals,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  releaseAnswers,
+} from "./support/late-answer";
+
+test.describe.configure({ mode: "parallel" });
 
 const words = {
   ru: {
@@ -714,6 +727,10 @@ declare global {
       goLive(projectId: string): void;
       /** The project's run ends by itself. */
       finish(projectId: string): void;
+      /** The project's button gets another command. */
+      rebind(projectId: string, label: string): void;
+      /** The core tells of a tab as it is now. */
+      tell(terminal: Common_Terminal): void;
       /** The held answers go out, and the next ones at once. */
       release(): void;
       search?: {
@@ -840,6 +857,30 @@ function runBridge(setup: RunSetup) {
           finished_at: Date.parse(setup.at) + 60_000,
         });
       updated(projectId);
+    },
+    rebind(projectId, label) {
+      const binding = bindings.get(projectId);
+      if (binding)
+        bindings.set(projectId, {
+          ...binding,
+          label,
+          revision: binding.revision.replace("-7003-", "-7004-"),
+        });
+      updated(projectId);
+    },
+    tell(terminal) {
+      setup.terminals = (setup.terminals ?? []).map((each) =>
+        each.id === terminal.id ? terminal : each,
+      );
+      ++ev;
+      for (const sub of subscriptions)
+        send({
+          t: "evt",
+          sub,
+          ev,
+          name: "terminal.updated",
+          data: { terminal },
+        });
     },
     release() {
       held = false;
@@ -1144,6 +1185,7 @@ function runBridge(setup: RunSetup) {
             window.adePaletteRun.closes.push(data.args);
             break;
           case "agent.start":
+          case "agent.stop":
           case "agent.relaunch":
             window.adePaletteRun.agents.push({ op: data.op, args: data.args });
             if (setup.agentStarts === "refuse") refuse("unavailable", false);
@@ -1533,6 +1575,258 @@ for (const language of ["ru", "en"] as const) {
           }),
         ).toBeFocused();
         expect(await sent()).toEqual([0, 0]);
+      });
+    });
+
+  // ADE-1024: a row of the open palette stays as it was read. A press on one
+  // that is old by now does nothing and says why, and the next opening has
+  // the new state.
+  const late = [
+    {
+      name: "a stop of a run that has ended",
+      live: true,
+      since: ["finish"],
+      row: ru ? "Остановить: Build" : "Stop: Build",
+      next: ru ? "Запустить: Build" : "Run: Build",
+      line: ru ? "Команда уже завершилась." : "The command has already ended.",
+      button: "Build",
+    },
+    {
+      name: "a stop of a run that another one has followed",
+      live: true,
+      since: ["finish", "goLive"],
+      row: ru ? "Остановить: Build" : "Stop: Build",
+      next: ru ? "Остановить: Build" : "Stop: Build",
+      line: ru
+        ? "Тот запуск уже завершился. Сейчас идёт новый, он не остановлен."
+        : "That run has already ended. A new one is running and was not stopped.",
+      button: ru ? "Остановить" : "Stop",
+    },
+    {
+      name: "a start of what runs already",
+      live: false,
+      since: ["goLive"],
+      row: ru ? "Запустить: Build" : "Run: Build",
+      next: ru ? "Остановить: Build" : "Stop: Build",
+      line: ru ? "Команда уже выполняется." : "The command is already running.",
+      button: ru ? "Остановить" : "Stop",
+    },
+    {
+      name: "a start of a command that was changed",
+      live: false,
+      since: ["rebind"],
+      row: ru ? "Запустить: Build" : "Run: Build",
+      next: ru ? "Запустить: Test" : "Run: Test",
+      line: ru
+        ? "Команду этой кнопки изменили. Ничего не запущено."
+        : "This button’s command has changed. Nothing was started.",
+      button: "Test",
+    },
+  ] as const;
+  for (const width of [390, 1440])
+    test.describe(`an old row of the palette in ${language} at ${width}px (ADE-1024)`, () => {
+      test.use({
+        locale: text.locale,
+        viewport: { width, height: width === 390 ? 844 : 900 },
+      });
+      for (const [index, each] of late.entries())
+        test(`${each.name} says so and does nothing`, async ({
+          page,
+        }, info) => {
+          const at = "2026-12-18T02:00:00.000Z";
+          const reverie = runProject(
+            "01a254bc-f780-7001-8001-b22000000001",
+            "reverie",
+            "Reverie",
+            at,
+          );
+          const cobalt = runProject(
+            "01a254bc-f780-7001-8001-b22000000003",
+            "cobalt",
+            "Cobalt",
+            at,
+          );
+          await addCoreBridge(page, runBridge, {
+            locale: language,
+            at,
+            projects: [reverie, cobalt],
+            bindings: { [cobalt.id]: runBinding(cobalt, "Build", at, true) },
+            live: each.live ? [cobalt.id] : [],
+          });
+          await page.goto("/?section=settings");
+          await expect(page.locator("[data-ui-ready]")).toBeVisible();
+          const palette = page.getByRole("dialog", { name: text.palette });
+          const field = palette.getByRole("combobox");
+          const where = palette.getByRole("group", {
+            name: run.where,
+            exact: true,
+          });
+          const rowOf = (name: string) =>
+            where.getByRole("option", { name, exact: true });
+          const opens = async (name: string) => {
+            await page.keyboard.press("Control+K");
+            await expect(field).toBeFocused();
+            await field.fill(run.unbound);
+            await palette
+              .getByRole("option", { name: run.unbound, exact: true })
+              .click();
+            await expect(rowOf(name)).toBeVisible();
+          };
+          const changes = () =>
+            page.evaluate(
+              ([id, since]) => {
+                for (const step of since)
+                  if (step === "rebind")
+                    window.adePaletteRun.rebind(id, "Test");
+                  else window.adePaletteRun[step](id);
+              },
+              [cobalt.id, each.since] as const,
+            );
+
+          await opens(each.row);
+          await changes();
+          await expect(rowOf(each.row), "the row stays").toBeVisible();
+          await rowOf(each.row).click();
+          await expect(palette).toBeHidden();
+          const said = page.locator(".run-notice[aria-live=polite] > .notice");
+          await expect(said, "the press is silent").toHaveText(each.line);
+          await expect(said).toBeInViewport({ ratio: 1 });
+          await expect(
+            page
+              .locator(".run-control")
+              .getByRole("button", { name: each.button, exact: true }),
+          ).toBeFocused();
+          expect(
+            await page.evaluate(() => [
+              window.adePaletteRun.starts.length,
+              window.adePaletteRun.stops.length,
+            ]),
+            "nothing starts or stops",
+          ).toEqual([0, 0]);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await shot(page, {
+            path: info.outputPath(`late-${index + 1}-${language}-${width}.png`),
+            animations: "disabled",
+          });
+          if (index === 0)
+            await expect(said, "the line goes after ten seconds").toHaveCount(
+              0,
+              { timeout: 12_000 },
+            );
+        });
+
+      test("the next opening has the new state", async ({ page }) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        const cobalt = runProject(
+          "01a254bc-f780-7001-8001-b22000000003",
+          "cobalt",
+          "Cobalt",
+          at,
+        );
+        const reverie = runProject(
+          "01a254bc-f780-7001-8001-b22000000001",
+          "reverie",
+          "Reverie",
+          at,
+        );
+        await addCoreBridge(page, runBridge, {
+          locale: language,
+          at,
+          projects: [reverie, cobalt],
+          bindings: { [cobalt.id]: runBinding(cobalt, "Build", at, true) },
+          live: [cobalt.id],
+        });
+        await page.goto("/?section=settings");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        const field = palette.getByRole("combobox");
+        const opens = async () => {
+          await page.keyboard.press("Control+K");
+          await expect(field).toBeFocused();
+          await field.fill(run.unbound);
+          await palette
+            .getByRole("option", { name: run.unbound, exact: true })
+            .click();
+        };
+        const row = (name: string) =>
+          palette
+            .getByRole("group", { name: run.where, exact: true })
+            .getByRole("option", { name, exact: true });
+        const ended = late[0];
+        await opens();
+        await expect(row(ended.row)).toBeVisible();
+        await page.evaluate((id) => window.adePaletteRun.finish(id), cobalt.id);
+        await expect(row(ended.row), "the row stays").toBeVisible();
+        await page.keyboard.press("Control+K");
+        await expect(palette).toBeHidden();
+        await opens();
+        await expect(
+          row(ended.next),
+          "the next opening is as old as the last one",
+        ).toBeVisible();
+        await expect(row(ended.row)).toHaveCount(0);
+      });
+
+      test("an agent that stops right after the press says so", async ({
+        page,
+      }) => {
+        const at = "2026-12-18T02:00:00.000Z";
+        const reverie = runProject(
+          "01a254bc-f780-7001-8001-b22000000001",
+          "reverie",
+          "Reverie",
+          at,
+        );
+        const { roles, tab } = reverieRoles(reverie, at);
+        const works: Common_Terminal = {
+          ...tab,
+          state: "running",
+          exit: null,
+          ...(tab.agent
+            ? { agent: { ...tab.agent, state: "waiting_input" } }
+            : {}),
+        };
+        await addCoreBridge(page, runBridge, {
+          locale: language,
+          at,
+          projects: [reverie],
+          bindings: {},
+          terminals: [works],
+          roles: roles.map((role) =>
+            role.id === reviewerRole
+              ? { ...role, state: "waiting_input" }
+              : role,
+          ),
+        });
+        await page.goto("/?section=settings");
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        const palette = page.getByRole("dialog", { name: text.palette });
+        const field = palette.getByRole("combobox");
+        await page.keyboard.press("Control+K");
+        await expect(field).toBeFocused();
+        const stop = ru ? "Остановить агента" : "Stop agent";
+        await field.fill(stop);
+        const row = palette.getByRole("option", { name: stop, exact: true });
+        await row.click();
+        // The agents' rows carry the action's name; the agent is their text.
+        const agent = row.filter({ hasText: "Ревьюер" });
+        await expect(agent).not.toHaveAttribute("aria-disabled", "true");
+        // The press and the end of the agent, before its page is drawn.
+        await agent.evaluate((option: HTMLElement, ended) => {
+          option.click();
+          window.adePaletteRun.tell(ended);
+        }, tab);
+        await expect(palette).toBeHidden();
+        await expect(
+          page.locator(".notice-region[role=status] > p.notice"),
+          "the press is silent",
+        ).toHaveText(ru ? "Агент уже остановлен." : "The agent has stopped.");
+        expect(
+          await page.evaluate(() => window.adePaletteRun.agents),
+          "nothing is sent",
+        ).toEqual([]);
       });
     });
 
@@ -1991,6 +2285,8 @@ type Arrival = {
   choose: (palette: Locator, page: Page) => Promise<void>;
   /** What the core does once the palette has closed, and what it got. */
   after?: (page: Page) => Promise<void>;
+  /** A fresh press after the destination's focus and layout checks. */
+  afterLanding?: (page: Page) => Promise<void>;
   to: { project: string; tab: string };
   /** The control that ends with the focus. */
   focus?: string;
@@ -2792,11 +3088,12 @@ const roleArrivals: Arrival[] = [
   },
   {
     // The single agent may change it; its header is on «Обзор».
-    name: "«Перечитывание после сжатия» (review B40)",
+    name: "«Память после длинного разговора» (review B40)",
     core: "control",
     project: singleId,
     tab: "settings",
-    choose: (palette) => step(palette, "Перечитывание после сжатия", "Сайт"),
+    choose: (palette) =>
+      step(palette, "Память после длинного разговора", "Сайт"),
     to: { project: singleId, tab: "overview" },
     focus: 'input[type="checkbox"]',
   },
@@ -2882,6 +3179,21 @@ const roleArrivals: Arrival[] = [
     agents: "hold",
     choose: (palette) => step(palette, "Запустить агента", "Ревьюер"),
     after: async (page) => {
+      const card = page.locator(".project-terminals .stopped-role");
+      const start = card.getByRole("button", {
+        name: "Перезапустить с новой сессией",
+        exact: true,
+      });
+      await expect(start).toBeFocused();
+      await expect(
+        card.getByText("Аккаунт может быть платным.", { exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => window.adePaletteRun.agents),
+      ).toHaveLength(0);
+    },
+    afterLanding: async (page) => {
+      await page.keyboard.press("Enter");
       await reached(page, "agents");
       expect(
         await page.evaluate(() => window.adePaletteRun.agents[0]?.op),
@@ -2924,6 +3236,84 @@ async function followMail(palette: Locator, page: Page, button: string) {
   await view.getByRole("button", { name: button, exact: true }).click();
   await expect(view).toBeHidden();
 }
+
+for (const locale of ["ru", "en"] as const)
+  for (const width of [390, 1200])
+    test(`@webkit memory search and role settings at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      const russian = locale === "ru";
+      const name = russian
+        ? "Память после длинного разговора"
+        : "Memory after a long conversation";
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+      });
+      await page.goto(`/?project=${singleId}&tab=settings`);
+      const palette = page.getByRole("dialog", { name: words[locale].palette });
+      await page.keyboard.press("Control+K");
+      await palette
+        .getByRole("combobox")
+        .fill(russian ? "пересказ" : "summary");
+      const result = palette.getByRole("option", { name, exact: true });
+      await expect(result).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-1058-search-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+      await result.click();
+      await pick(palette, name, "Сайт");
+
+      const form = page.getByRole("form", { name, exact: true });
+      await expect(form).toBeVisible();
+      await expect(
+        form.getByText(
+          russian
+            ? "Когда разговор с агентом становится слишком длинным, программа сжимает его в краткий пересказ, и часть договорённостей может потеряться. Если память включена, после пересказа adehq передаёт Claude Code выдержки из выбранных файлов, чтобы агент вспомнил правила и то, на чём остановился."
+            : "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await form
+        .getByRole("checkbox", {
+          name: russian
+            ? "Возвращать файлы после пересказа"
+            : "Bring files back after a summary",
+        })
+        .check();
+      await expect(
+        form.getByRole("textbox", {
+          name: russian
+            ? "Где остановился: текущие дела"
+            : "Where the agent left off: current work",
+        }),
+      ).toHaveAccessibleDescription(
+        russian
+          ? "Файл, куда агент записывает, что сделано и что дальше"
+          : "The file where the agent records what it has done and what to do next",
+      );
+      await expect(
+        form.getByRole("textbox", {
+          name: russian ? "Ваши замечания" : "Your feedback",
+        }),
+      ).toHaveAccessibleDescription(
+        russian
+          ? "Файл, куда агент записывает ошибки, на которые вы указали, чтобы их не повторять"
+          : "The file where the agent records mistakes you pointed out so it can avoid repeating them",
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-1058-role-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });
 
 const taskArrivals: Arrival[] = [
   {
@@ -3148,6 +3538,7 @@ for (const width of [390, 800]) {
             );
           else expect(await layout(page)).toEqual(kept ?? before);
           expect(await landed(page, focus, anywhere)).toBe(true);
+          await row.afterLanding?.(page);
         } catch (error) {
           failed = true;
           throw error;
@@ -3419,6 +3810,364 @@ test("refusal from an Agents sub-tab leaves focus on the Roles heading (B46)", a
     page.locator(".owner-pages-roster .team-section-head [data-view-title]"),
   ).toBeFocused();
   await shot(page, { path: info.outputPath("refused-role-390.png") });
+});
+
+for (const interrupted of [false, true]) {
+  test(
+    interrupted
+      ? "palette Start from Overview drops the pending press when the person presses a key"
+      : "palette Start from Overview waits for the shown account and starts once",
+    async ({ page }) => {
+      const role = {
+        ...controlRoles.find(({ id }) => id === leadRole)!,
+        model: "claude-opus-5-5",
+      };
+      const account = {
+        ...accounts.find(({ id }) => id === mainAccount)!,
+        overage: "none" as const,
+      };
+      await page.setViewportSize({ width: 1024, height: 700 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      await addLateAnswers(page, "account.plan.preview");
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [account],
+        roles: [role],
+        terminals: [],
+        launches: ["no_account"],
+        planPreviews: {
+          [role.id]: {
+            outcome: null,
+            active: null,
+            next: {
+              account_id: account.id,
+              client: role.client,
+              model: role.model,
+              transition: "start",
+            },
+            reason: null,
+            retry_at: null,
+            limits: [],
+            auto_move: false,
+            skipped: [],
+          },
+        },
+      });
+      await ready(page, `/?project=${teamId}`);
+      await expect(projectTab(page, "Обзор")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      await page.keyboard.press("Control+K");
+      const palette = racePalette(page);
+      await step(palette, ru.actions.labels.roleStart, role.title);
+      await expect(palette).toBeHidden();
+      const row = page.locator(
+        `.agent-row-waiting[data-role-key="${role.key}"]`,
+      );
+      const start = row.getByRole("button", {
+        name: ru.team.roster.live.start(role.title),
+        exact: true,
+      });
+      await expect(start).toBeVisible();
+      await expect(start).toHaveAttribute("aria-busy", "true");
+      await answerIsLate(page);
+      const starts = async () =>
+        (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+      expect(await starts()).toEqual([]);
+
+      if (interrupted) {
+        await frames(page);
+        expect
+          .soft(
+            await start.evaluate(
+              (element) => element === document.activeElement,
+            ),
+            "the pending palette press has not fallen back to focusing the row",
+          )
+          .toBe(false);
+        await page.keyboard.press("Shift");
+      }
+
+      await releaseAnswers(page);
+      await expect(row).toContainText(
+        ru.core.launchAccount.newByPlan(account.label),
+      );
+      if (interrupted) {
+        await expect(start).toBeEnabled();
+        await frames(page);
+        expect(await starts()).toEqual([]);
+      } else {
+        await expect.poll(starts).toMatchObject([
+          {
+            op: "agent.start",
+            args: { role: { key: role.key }, expect_account_id: account.id },
+          },
+        ]);
+        await frames(page);
+        expect(await starts()).toHaveLength(1);
+      }
+    },
+  );
+}
+
+for (const heldPreview of [false, true]) {
+  test(
+    heldPreview
+      ? "palette Start from Overview accepts an Enter tap after a delayed account name"
+      : "palette Start from Overview accepts an Enter tap with a fast account answer",
+    async ({ page }) => {
+      const role = {
+        ...controlRoles.find(({ id }) => id === leadRole)!,
+        model: "claude-opus-5-5",
+      };
+      const account = {
+        ...accounts.find(({ id }) => id === mainAccount)!,
+        overage: "none" as const,
+      };
+      await page.clock.install();
+      await page.setViewportSize({ width: 1024, height: 700 });
+      await page.addInitScript(() =>
+        localStorage.setItem("ade.ui.language.v1", "ru"),
+      );
+      if (heldPreview) await addLateAnswers(page, "account.plan.preview");
+      await addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        accounts: [account],
+        roles: [role],
+        terminals: [],
+        launches: ["no_account"],
+        planPreviews: {
+          [role.id]: {
+            outcome: null,
+            active: null,
+            next: {
+              account_id: account.id,
+              client: role.client,
+              model: role.model,
+              transition: "start",
+            },
+            reason: null,
+            retry_at: null,
+            limits: [],
+            auto_move: false,
+            skipped: [],
+          },
+        },
+      });
+      await ready(page, `/?project=${teamId}`);
+      await expect(projectTab(page, "Обзор")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      await page.keyboard.press("Control+K");
+      const palette = racePalette(page);
+      const search = palette.getByRole("combobox");
+      const label = ru.actions.labels.roleStart;
+      const choices = palette.getByRole("option", { name: label, exact: true });
+      await search.fill(label);
+      await choices.click();
+      await search.fill(role.title);
+      await expect(choices.filter({ hasText: role.title })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+
+      const starts = async () =>
+        (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+      const row = page.locator(
+        `.agent-row-waiting[data-role-key="${role.key}"]`,
+      );
+      const start = row.getByRole("button", {
+        name: ru.team.roster.live.start(role.title),
+        exact: true,
+      });
+      expect(await starts()).toEqual([]);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+      await page.keyboard.down("Enter");
+      await page.clock.runFor(64);
+      await expect(palette).toBeHidden();
+      await expect(start).toBeVisible();
+      if (heldPreview) {
+        await answerIsLate(page);
+        await expect(start).toHaveAttribute("aria-busy", "true");
+        await page.clock.runFor(64);
+        await releaseAnswers(page);
+      }
+      await expect(row).toContainText(
+        ru.core.launchAccount.newByPlan(account.label),
+      );
+      await page.clock.runFor(128);
+      if (heldPreview) expect(await starts()).toEqual([]);
+      await page.keyboard.up("Enter");
+      await page.clock.runFor(64);
+
+      await expect.poll(starts).toMatchObject([
+        {
+          op: "agent.start",
+          args: { role: { key: role.key }, expect_account_id: account.id },
+        },
+      ]);
+      await page.clock.runFor(64);
+      expect(await starts()).toHaveLength(1);
+    },
+  );
+}
+
+test("a repeat of held palette Enter preserves the waiting Start button's focus", async ({
+  page,
+}) => {
+  const role = {
+    ...controlRoles.find(({ id }) => id === leadRole)!,
+    model: "claude-opus-5-5",
+  };
+  const account = {
+    ...accounts.find(({ id }) => id === mainAccount)!,
+    overage: "none" as const,
+  };
+  await page.clock.install();
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  await addLateAnswers(page, "account.plan.preview");
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [account],
+    roles: [role],
+    terminals: [],
+    launches: ["no_account"],
+    planPreviews: {
+      [role.id]: {
+        outcome: null,
+        active: null,
+        next: {
+          account_id: account.id,
+          client: role.client,
+          model: role.model,
+          transition: "start",
+        },
+        reason: null,
+        retry_at: null,
+        limits: [],
+        auto_move: false,
+        skipped: [],
+      },
+    },
+  });
+  await ready(page, `/?project=${teamId}`);
+  await expect(projectTab(page, "Обзор")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.keyboard.press("Control+K");
+  const palette = racePalette(page);
+  const search = palette.getByRole("combobox");
+  const label = ru.actions.labels.roleStart;
+  const choices = palette.getByRole("option", { name: label, exact: true });
+  await search.fill(label);
+  await choices.click();
+  await search.fill(role.title);
+  await expect(choices.filter({ hasText: role.title })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  const starts = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+  const row = page.locator(`.agent-row-waiting[data-role-key="${role.key}"]`);
+  const start = row.getByRole("button", {
+    name: ru.team.roster.live.start(role.title),
+    exact: true,
+  });
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await page.keyboard.down("Enter");
+  await page.clock.runFor(64);
+  await expect(palette).toBeHidden();
+  await expect(start).toBeVisible();
+  await answerIsLate(page);
+  await expect(start).toHaveAttribute("aria-busy", "true");
+  await page.clock.runFor(64);
+  await releaseAnswers(page);
+  await expect(row).toContainText(
+    ru.core.launchAccount.newByPlan(account.label),
+  );
+  await expect(start).toBeEnabled();
+  await page.clock.runFor(16);
+  expect(await starts()).toEqual([]);
+
+  const timing = await start.evaluateHandle((button) => {
+    const state = {
+      frame: 0,
+      firstRepeatPrevented: false,
+      keydowns: [] as { frame: number; repeat: boolean; focus: boolean }[],
+    };
+    const count = () => {
+      state.frame++;
+      if (state.frame < 3) requestAnimationFrame(count);
+    };
+    requestAnimationFrame(count);
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") return;
+        if (state.keydowns.length === 0)
+          state.firstRepeatPrevented = event.defaultPrevented;
+        state.keydowns.push({
+          frame: state.frame,
+          repeat: event.repeat,
+          focus: document.activeElement === button,
+        });
+      },
+      true,
+    );
+    return state;
+  });
+  // The first repeat makes this a hold. The next frame opens the row and
+  // schedules the focus. Run the first of its two frames before repeating again.
+  await page.keyboard.down("Enter");
+  expect(
+    await timing.evaluate(({ firstRepeatPrevented }) => firstRepeatPrevented),
+  ).toBe(true);
+  await page.clock.runFor(16);
+  expect(await timing.evaluate(({ frame }) => frame)).toBe(1);
+  await page.clock.runFor(16);
+  await expect(start).toBeVisible();
+  await page.keyboard.down("Enter");
+  expect(await timing.evaluate(({ keydowns }) => keydowns)).toEqual([
+    { frame: 0, repeat: true, focus: false },
+    { frame: 2, repeat: true, focus: false },
+  ]);
+  await page.clock.runFor(16);
+  expect(await timing.evaluate(({ frame }) => frame)).toBe(3);
+  expect(await starts()).toEqual([]);
+  await expect(start).toBeFocused();
+  await timing.dispose();
+
+  await page.keyboard.up("Enter");
+  expect(await starts()).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect.poll(starts).toMatchObject([
+    {
+      op: "agent.start",
+      args: { role: { key: role.key }, expect_account_id: account.id },
+    },
+  ]);
+  await page.clock.runFor(64);
+  expect(await starts()).toHaveLength(1);
 });
 
 const threadTaskId = "01a254bc-f780-7004-8001-b22000000001";

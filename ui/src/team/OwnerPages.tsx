@@ -1,3 +1,4 @@
+import { shownRoleTitle } from "./role-titles";
 import {
   For,
   Match,
@@ -6,7 +7,9 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   onCleanup,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
@@ -21,8 +24,13 @@ import { ownerSections, type AgentSection } from "../navigation";
 import { recoveryStatus } from "../core/RoleRecovery";
 import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
+import { QuestionRows, createQuestionRows } from "../overview/QuestionRows";
+import { en } from "../i18n/en";
 import { strings } from "../strings";
+import { createReadPacer } from "../usage/refresh";
 import { OwnerPagesImport } from "./OwnerPagesImport";
+import { offersTasks } from "./core-team-source";
+import type { ProjectTeam } from "./project-team";
 import {
   ProposalCard,
   OwnerLinks,
@@ -43,12 +51,15 @@ export function OwnerPages(props: {
   active: boolean;
   canImport: boolean;
   section: AgentSection;
+  team: ProjectTeam;
   roles(): JSX.Element;
   href(section: AgentSection): string;
   select(section: AgentSection): void;
   openTerminal(id: string): void;
+  openTask(id: string): void;
 }) {
   const showingRecords = () => props.active && props.section !== "roles";
+  const showingProposals = () => props.active && props.section === "proposals";
   const client = createMemo(() => {
     if (!showingRecords()) return;
     const live = props.core.terminalClient();
@@ -72,6 +83,32 @@ export function OwnerPages(props: {
   const [proposalVersion, proposalsChanged] = createSignal(0);
   const [decisionVersion, decisionsChanged] = createSignal(0);
   const [statusVersion, statusChanged] = createSignal(0);
+  const session = () => props.team.settled();
+  const questions = () => session()?.team.questions ?? [];
+  const questionRows = createQuestionRows(() => props.project, questions);
+  const questionsAvailable = () => {
+    const live = client();
+    return live ? offersTasks(live) : false;
+  };
+  const questionsFailed = () =>
+    props.team.failed() || session()?.team.questionsFailed === true;
+  const [retryingQuestions, setRetryingQuestions] = createSignal(false);
+  const questionsPending = () =>
+    retryingQuestions() || (!questionsFailed() && !session()?.team.ready);
+  const showQuestionStatus = () =>
+    Boolean(feed()) &&
+    questionsAvailable() &&
+    (questionsPending() || questionsFailed());
+  const questionsTitle = createUniqueId();
+  async function retryQuestions() {
+    const retry = session()?.retryQuestions;
+    if (!retry) {
+      props.team.retry();
+      return;
+    }
+    setRetryingQuestions(true);
+    await retry().finally(() => setRetryingQuestions(false));
+  }
   let nav: HTMLElement | undefined;
   function revealSection() {
     const link = nav?.querySelector('[aria-current="page"]');
@@ -191,6 +228,44 @@ export function OwnerPages(props: {
             />
           </Show>
         </div>
+        <Show when={showingProposals()}>
+          <section
+            class="owner-pages-stack owner-page-card owner-questions"
+            aria-labelledby={questionsTitle}
+            hidden={questionRows().length === 0 && !showQuestionStatus()}
+          >
+            <h2 id={questionsTitle}>{strings.overview.waiting.questions}</h2>
+            <Show when={showQuestionStatus()}>
+              <Show when={questionsPending() && questionRows().length === 0}>
+                <p role="status" class="muted">
+                  {text.loading}
+                </p>
+              </Show>
+              <Show when={questionsFailed()}>
+                <div class="owner-pages-row" role="alert">
+                  {text.loadFailed}
+                  <button
+                    type="button"
+                    class="owner-page-button"
+                    disabled={retryingQuestions()}
+                    onClick={() => void retryQuestions()}
+                  >
+                    {text.retry}
+                  </button>
+                </div>
+              </Show>
+            </Show>
+            <QuestionRows
+              session={session()}
+              questions={questions}
+              rows={questionRows()}
+              onOpen={props.openTask}
+              focusFallback={() =>
+                nav?.querySelector<HTMLElement>('[aria-current="page"]')
+              }
+            />
+          </section>
+        </Show>
         <Show when={showingRecords()}>
           <Show when={problem()}>
             <div class="owner-pages-row" role="alert">
@@ -215,6 +290,12 @@ export function OwnerPages(props: {
                     project={props.project}
                     client={connection}
                     version={proposalVersion}
+                    canImport={props.canImport}
+                    showEmpty={
+                      questionRows().length === 0 &&
+                      (!questionsAvailable() ||
+                        (!questionsPending() && !questionsFailed()))
+                    }
                     draft={draft}
                     pending={pending}
                     setPending={setPendingFor}
@@ -225,6 +306,7 @@ export function OwnerPages(props: {
                     project={props.project}
                     client={connection}
                     version={decisionVersion}
+                    canImport={props.canImport}
                   />
                 </Match>
                 <Match when={props.section === "status"}>
@@ -254,8 +336,14 @@ export function OwnerPages(props: {
 }
 
 function createPage<T>(
-  version: () => readonly unknown[],
-  load: (cursor?: string) => Promise<{
+  scope: () => readonly [CoreClient, ...unknown[]],
+  version: () => number,
+  load: (
+    client: CoreClient,
+    cursor: string | undefined,
+    background: boolean,
+    signal: AbortSignal,
+  ) => Promise<{
     items: T[];
     next: string | null;
   }>,
@@ -264,45 +352,78 @@ function createPage<T>(
   const [cursor, setCursor] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [failed, setFailed] = createSignal(false);
-  let sequence = 0;
+  let page: ReturnType<typeof createReadPacer> | undefined;
+  let nextPage = false;
+  let seen = untrack(version);
+  createEffect(scope, ([client]) => {
+    nextPage = false;
+    seen = untrack(version);
+    const reads = createReadPacer(0, async (background, signal) => {
+      const more = nextPage;
+      nextPage = false;
+      const previous = more ? (untrack(cursor) ?? undefined) : undefined;
+      // Event refreshes leave Retry and pagination usable while room clears.
+      if (!background) {
+        setLoading(true);
+        setFailed(false);
+      }
+      try {
+        const reply = await load(client, previous, background, signal);
+        if (signal.aborted) return;
+        setItems((saved) => (more ? [...saved, ...reply.items] : reply.items));
+        setCursor(reply.next);
+        setFailed(false);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    });
+    page = reads;
+    void reads.poke(false);
+    return () => {
+      page = undefined;
+      reads.stop();
+    };
+  });
+  createEffect(version, (value) => {
+    if (seen === value) return;
+    seen = value;
+    void page?.poke(true);
+  });
   async function refresh(more = false) {
-    const previous = more ? (cursor() ?? undefined) : undefined;
-    const request = ++sequence;
-    setLoading(true);
-    setFailed(false);
-    try {
-      const reply = await load(previous);
-      if (request !== sequence) return;
-      setItems((saved) => (more ? [...saved, ...reply.items] : reply.items));
-      setCursor(reply.next);
-    } catch {
-      if (request === sequence) setFailed(true);
-    } finally {
-      if (request === sequence) setLoading(false);
-    }
+    nextPage = more;
+    await page?.press();
   }
-  createEffect(version, () => void refresh());
-  onCleanup(() => sequence++);
-  return { items, cursor, loading, failed, refresh };
+  const empty = () => !loading() && !failed() && items().length === 0;
+  return { items, cursor, loading, failed, empty, refresh };
 }
 
 function ProposalList(props: {
   project: string;
   client(): CoreClient;
   version(): number;
+  canImport: boolean;
+  showEmpty: boolean;
   draft: Map<string, Draft>;
   pending(): ReadonlyMap<string, VerdictOperation>;
   setPending(id: string, operation: VerdictOperation | undefined): void;
 }) {
   const list = (state: "open" | "answered") =>
     createPage<Proposal>(
-      () => [props.client(), props.version()],
-      async (cursor) => {
-        const reply = await props.client().request("proposal.list", {
-          project_id: props.project,
-          state,
-          cursor,
-        });
+      () => [props.client(), props.project] as const,
+      props.version,
+      async (client, cursor, background, signal) => {
+        const reply = await client.request(
+          "proposal.list",
+          {
+            project_id: props.project,
+            state,
+            cursor,
+          },
+          undefined,
+          { background, read: true, signal },
+        );
         return { items: reply.proposals, next: reply.next_cursor };
       },
     );
@@ -332,27 +453,36 @@ function ProposalList(props: {
   }
   return (
     <div class="owner-pages-stack">
-      <section class="owner-pages-stack">
-        <h2>{text.open}</h2>
-        {cards(open)}
-      </section>
-      <section class="owner-pages-stack">
-        <h2>{text.answered}</h2>
-        {cards(answered)}
-      </section>
+      <Show when={!open.empty() || !answered.empty()}>
+        <section class="owner-pages-stack">
+          <h2>{text.open}</h2>
+          {cards(open)}
+        </section>
+        <section class="owner-pages-stack">
+          <h2>{text.answered}</h2>
+          {cards(answered)}
+        </section>
+      </Show>
+      <Show when={open.empty() && answered.empty() && props.showEmpty}>
+        <p class="muted">{text.emptyProposalsHelp}</p>
+        <Show when={props.canImport}>
+          <p class="muted">{text.importEmptyHint(text.importTitle)}</p>
+        </Show>
+      </Show>
     </div>
   );
 }
 
 function PageStatus(props: {
   page: {
-    items(): readonly unknown[];
     cursor(): string | null;
     loading(): boolean;
     failed(): boolean;
+    empty(): boolean;
     refresh(more?: boolean): Promise<void>;
   };
   empty: string;
+  emptyHint?: string;
 }) {
   return (
     <>
@@ -373,14 +503,11 @@ function PageStatus(props: {
           </button>
         </div>
       </Show>
-      <Show
-        when={
-          !props.page.loading() &&
-          !props.page.failed() &&
-          !props.page.items().length
-        }
-      >
+      <Show when={props.page.empty()}>
         <p class="muted">{props.empty}</p>
+        <Show when={props.emptyHint}>
+          <p class="muted">{props.emptyHint}</p>
+        </Show>
       </Show>
       <Show when={props.page.cursor()}>
         <button
@@ -400,12 +527,14 @@ function DecisionLog(props: {
   project: string;
   client(): CoreClient;
   version(): number;
+  canImport: boolean;
 }) {
   const [withdrawn, setWithdrawn] = createSignal(false);
   const [history, setHistory] = createSignal<string>();
   const page = createPage<Decision>(
-    () => [props.client(), props.version(), withdrawn(), history()],
-    async (cursor) => {
+    () => [props.client(), props.project, withdrawn(), history()] as const,
+    props.version,
+    async (client, cursor, background, signal) => {
       const id = history();
       const args: Args<"decision.list"> = id
         ? { project_id: props.project, history_of: { decision_id: id }, cursor }
@@ -414,7 +543,11 @@ function DecisionLog(props: {
             view: withdrawn() ? "withdrawn" : "current",
             cursor,
           };
-      const reply = await props.client().request("decision.list", args);
+      const reply = await client.request("decision.list", args, undefined, {
+        background,
+        read: true,
+        signal,
+      });
       return { items: reply.decisions, next: reply.next_cursor };
     },
   );
@@ -491,7 +624,21 @@ function DecisionLog(props: {
           </Show>
         </Show>
       </Show>
-      <PageStatus page={page} empty={text.emptyDecisions} />
+      <PageStatus
+        page={page}
+        empty={
+          history()
+            ? text.emptyDecisions
+            : withdrawn()
+              ? text.emptyWithdrawnDecisions
+              : text.emptyCurrentDecisions
+        }
+        emptyHint={
+          props.canImport && !history() && !withdrawn()
+            ? text.importEmptyHint(text.importTitle)
+            : undefined
+        }
+      />
     </div>
   );
 }
@@ -550,31 +697,56 @@ function ProjectStatus(props: {
   };
   const [state, setState] = createSignal<Status>();
   const [failed, setFailed] = createSignal(false);
-  const [retry, setRetry] = createSignal(0);
+  let current:
+    | {
+        client: CoreClient;
+        project: string;
+        reads: ReturnType<typeof createReadPacer>;
+      }
+    | undefined;
+  onCleanup(() => {
+    current?.reads.stop();
+    current = undefined;
+  });
   createEffect(
-    () => [props.client(), props.version(), retry()] as const,
-    ([client]) => {
-      let active = true;
-      const args = { project_id: props.project };
-      void Promise.all([
-        client.request("role.list", args),
-        client.request("terminal.list", args),
-        client.welcome.features.includes("project_run")
-          ? client.request("project.run.show", args)
-          : undefined,
-        client.request("project.ci", args),
-      ])
-        .then(([roles, terminals, run, ci]) => {
-          if (!active) return;
-          setState({ roles, terminals, run, ci });
+    () => [props.client(), props.project, props.version()] as const,
+    ([client, project]) => {
+      if (current?.client === client && current.project === project) {
+        void current.reads.poke(true);
+        return;
+      }
+      current?.reads.stop();
+      const args = { project_id: project };
+      const reads = createReadPacer(200, async (background, signal) => {
+        // A failed read must not start the next batch while its siblings are
+        // still answering.
+        const reading = { background, read: true, signal };
+        const [roles, terminals, run, ci] = await Promise.allSettled([
+          client.request("role.list", args, undefined, reading),
+          client.request("terminal.list", args, undefined, reading),
+          client.welcome.features.includes("project_run")
+            ? client.request("project.run.show", args, undefined, reading)
+            : undefined,
+          client.request("project.ci", args, undefined, reading),
+        ]);
+        if (signal.aborted) return;
+        if (
+          roles.status === "fulfilled" &&
+          terminals.status === "fulfilled" &&
+          run.status === "fulfilled" &&
+          ci.status === "fulfilled"
+        ) {
+          setState({
+            roles: roles.value,
+            terminals: terminals.value,
+            run: run.value,
+            ci: ci.value,
+          });
           setFailed(false);
-        })
-        .catch(() => {
-          if (active) setFailed(true);
-        });
-      onCleanup(() => {
-        active = false;
+        } else setFailed(true);
       });
+      current = { client, project, reads };
+      void reads.poke(true);
     },
   );
   const roles = () =>
@@ -602,10 +774,10 @@ function ProjectStatus(props: {
     return (
       <article class="owner-page-card owner-page-status-role">
         <div>
-          <h3>{role.title}</h3>
+          <h3>{shownRoleTitle(role)}</h3>
           <p class="owner-pages-meta">
             <Show when={role.control}>
-              {(control) => <span>{text.sets[control().set]}</span>}
+              {(control) => <span>{en.control.sets[control().set]}</span>}
             </Show>
             <span>
               <Show
@@ -643,7 +815,7 @@ function ProjectStatus(props: {
           <button
             type="button"
             class="owner-page-button"
-            onClick={() => setRetry((n) => n + 1)}
+            onClick={() => void current?.reads.press()}
           >
             {text.retry}
           </button>
@@ -711,9 +883,9 @@ function ProjectStatus(props: {
                 >
                   {(role) => (
                     <article class="owner-page-card">
-                      <h3>{role.title}</h3>
+                      <h3>{shownRoleTitle(role)}</h3>
                       <p class="owner-pages-meta">
-                        {recoveryStatus(role.recovery)}
+                        {recoveryStatus(role.recovery, role.client)}
                       </p>
                     </article>
                   )}

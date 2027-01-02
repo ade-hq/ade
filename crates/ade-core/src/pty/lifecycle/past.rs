@@ -3,7 +3,7 @@ mod scan;
 
 use super::*;
 use crate::{
-    accounts::moves::TargetRequest,
+    accounts::{gate::Gates, moves::TargetRequest},
     claude::carry,
     store::AccountRecord,
     supervisor::timestamp,
@@ -14,7 +14,7 @@ use crate::{
         },
         common::{Principal, PrincipalKind},
         projects::ProjectOrigin,
-        terminals::{PastQuery, PastSession, PastSessions},
+        terminals::{OwnershipCopySession, PastQuery, PastSession, PastSessions},
     },
 };
 use roles::not_resumable;
@@ -164,7 +164,12 @@ fn discover(
                 .and_then(|r| r.terminal_id.as_deref())
             && let Some(row) = store.terminal(terminal).map_err(store_failure)?
             && let Some(binding) = store
-                .claude_account(terminal, row.generation)
+                .claude_account(
+                    terminal,
+                    store
+                        .conversation_generation(terminal, row.generation, client, Some(&entry.id))
+                        .map_err(store_failure)?,
+                )
                 .map_err(store_failure)?
             && home.accounts.contains(&binding.account_id)
         {
@@ -354,19 +359,90 @@ pub(crate) fn list(
     )
     .ok()
     .flatten();
-    let sessions = discover(
+    let candidates = discover(
         service,
         db,
         project,
         query.client,
         plan_account_id.as_deref(),
-    )?
-    .into_iter()
-    .map(|c| c.row)
-    .collect();
+    )?;
+    let ownership_copy = query
+        .role_key
+        .as_deref()
+        .filter(|_| query.client == AccountClient::ClaudeCode)
+        .and_then(|key| find_ownership_copy(service, db, project, key, &candidates));
     Ok(PastSessions {
-        sessions,
+        sessions: candidates
+            .into_iter()
+            .map(|candidate| candidate.row)
+            .collect(),
         plan_account_id,
+        ownership_copy,
+    })
+}
+
+/// Only offer a copy of the stopped role's current conversation, under the
+/// account whose current sign-in owns the copy.
+fn find_ownership_copy(
+    service: &Service,
+    db: &SharedStore,
+    project: &str,
+    key: &str,
+    candidates: &[Candidate],
+) -> Option<OwnershipCopySession> {
+    let (previous, cwd, account) = {
+        let store = db.lock().expect("store poisoned");
+        let role = store
+            .roles(Some(project), false)
+            .ok()?
+            .into_iter()
+            .find(|role| role.key == key && role.client == AccountClient::ClaudeCode)?;
+        let terminal = store.terminal(role.terminal_id.as_deref()?).ok()??;
+        if matches!(terminal.state, State::Starting | State::Running) {
+            return None;
+        }
+        let session = role.session?;
+        let generation = store
+            .conversation_generation(
+                &terminal.id,
+                terminal.generation,
+                session.client,
+                session.id.as_deref(),
+            )
+            .ok()?;
+        let account = store.claude_account(&terminal.id, generation).ok()??;
+        let account = store.account(&account.account_id).ok()??;
+        (session.id?, terminal.cwd_canonical, account)
+    };
+    let mut copies = candidates.iter().filter_map(|candidate| {
+        if candidate.row.live
+            || candidate.row.session_id == previous
+            || candidate.row.account_id.as_ref() != Some(&account.account.id)
+            || candidate.cwd != cwd.as_path()
+            || candidate.root != account.canonical.as_path()
+        {
+            return None;
+        }
+        let organization =
+            crate::claude::Generation::copy_organization(&candidate.path, &previous)?;
+        Some((candidate, organization))
+    });
+    let (copy, organization) = copies.next()?;
+    if copies.next().is_some()
+        || service
+            .claude_resume_owner(&account, cwd.as_path())?
+            .organization
+            != organization
+    {
+        return None;
+    }
+    Some(OwnershipCopySession {
+        session: PastSessionRef {
+            client: AccountClient::ClaudeCode,
+            account_id: Some(account.account.id),
+            session_id: copy.row.session_id.clone(),
+        },
+        last_message_at: crate::claude::Generation::copy_last_message_time(&copy.path)?,
     })
 }
 
@@ -455,19 +531,42 @@ impl Selection {
         self.moving() && self.binding.client == AccountClient::ClaudeCode
     }
 
-    pub(super) fn copy_history(&self, target: &Path) -> Result<()> {
+    /// The copy that a start on another account needs, whole and beside its place. It takes as long
+    /// as the disk needs, so the caller has no lock of the store.
+    pub(super) fn stage_history(&self, target: &Path) -> Result<carry::Staged> {
         let origin = &self.origin;
         let route = carry::route(&origin.root, target, &origin.row.session_id)
             .map_err(moves::carry_failure)?;
         if route.source != origin.path {
             return Err(not_resumable("missing"));
         }
-        let carried = carry::carry(&route).map_err(moves::carry_failure)?;
-        if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256)
-        {
+        let staged = carry::stage(&route).map_err(moves::carry_failure)?;
+        if !staged.verified().map_err(|_| internal())? {
             return Err(moves::unsupported("history_conflict"));
         }
-        Ok(())
+        Ok(staged)
+    }
+
+    /// The copy is made, and the start has not taken the store yet.
+    #[cfg(test)]
+    pub(super) fn pass_copied(&self, service: &Service) {
+        let id = &self.origin.row.session_id;
+        service.pty.pass_gate(&format!("{id}/copied"));
+    }
+
+    /// The same for a plain terminal. An account that is gone is refused by the checks of the start.
+    pub(super) fn stage_for_shell(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+    ) -> Option<Result<carry::Staged>> {
+        let id = self.account_id.as_ref().filter(|_| self.carries_file())?;
+        let account = store.lock().expect("store poisoned").account(id);
+        let home = service.account_home(&account.ok()??)?;
+        let staged = self.stage_history(&home);
+        #[cfg(test)]
+        self.pass_copied(service);
+        Some(staged)
     }
 
     pub(super) fn prepare(
@@ -514,6 +613,9 @@ impl Selection {
             confirm_spend: false,
             billing: None,
             permission,
+            // Only the person opens a past session.
+            by_hand: true,
+            by_agent: false,
         })?;
         // The actual Claude copy waits for the launch-time gate checks.
         if !self.carries_file()
@@ -527,6 +629,14 @@ impl Selection {
         }
         Ok(())
     }
+}
+
+/// Puts the copy in its place once the start has passed its checks under the lock of the store, or
+/// refuses it where somebody has gone on with the conversation since.
+pub(super) fn place(staged: carry::Staged) -> Result<()> {
+    staged.check().map_err(moves::carry_failure)?;
+    staged.place().map_err(moves::carry_failure)?;
+    Ok(())
 }
 
 pub(super) fn project_mode(store: &Store, project: &str) -> Result<AdapterAgentMode> {
@@ -577,16 +687,18 @@ impl Manager {
                 db,
                 receipt,
                 &StartArgs {
+                    refusal_id: None,
                     local: None,
                     sandbox: None,
                     profile: None,
                     project_id: project,
                     role: RoleName {
                         key: "agent".into(),
-                        title: args
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| source.client.program().into()),
+                        title: Some(
+                            args.title
+                                .clone()
+                                .unwrap_or_else(|| source.client.program().into()),
+                        ),
                     },
                     client: Some(source.client),
                     client_chosen: false,
@@ -594,6 +706,8 @@ impl Manager {
                     account_id: args.target_account_id.clone(),
                     by_plan: false,
                     expect_account_id: None,
+                    confirm_full_limit: None,
+                    confirm_unknown_limit: None,
                     size: args.size,
                     managed: None,
                     resume_from_session: None,
@@ -618,6 +732,13 @@ impl Manager {
         )?;
         // The answer is a command for the person to run, which asks the client for nothing.
         let permission = RolePermission::Default;
+        if let Some(id) = selection
+            .account_id
+            .as_deref()
+            .filter(|_| !selection.moving())
+        {
+            service.check_start_gates(id, Some(&project), Gates::PressedWithoutUnknown)?;
+        }
         selection.prepare(service, &project, "", permission, &selection.origin.cwd)?;
         let option = if source.client == AccountClient::Codex {
             "resume"
@@ -664,6 +785,7 @@ impl Selection {
         store: &Store,
         row: &TerminalRecord,
         env: &mut Environment,
+        staged: Option<Result<carry::Staged>>,
     ) -> Result<()> {
         self.check(service, store)?;
         if project_mode(store, row.project_id.as_deref().ok_or_else(internal)?)?
@@ -690,20 +812,25 @@ impl Selection {
             {
                 return Err(refusal);
             }
-            if let Some(refusal) = crate::accounts::gate::start_refusal(
+            let gates = if self.moving() {
+                Gates::StrictHandover
+            } else {
+                Gates::PressedWithoutUnknown
+            };
+            if let Some(refusal) = crate::accounts::gate::asked_refusal(
+                service,
                 store,
                 &account,
                 row.project_id.as_deref(),
                 now(),
-                service.accounts.limits.fresh_ms,
+                gates,
             )
             .map_err(store_failure)?
             {
                 return Err(refusal);
             }
             if self.carries_file() {
-                let target = service.account_home(&account).ok_or_else(internal)?;
-                self.copy_history(&target)?;
+                place(staged.ok_or_else(internal)??)?;
             }
         } else if let Some(name) = self.binding.client.home_variable() {
             env.remove(OsStr::new(name));

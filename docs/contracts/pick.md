@@ -91,6 +91,8 @@ and cannot be reduced in the lifetime of a dispatched task by a retry. R4 reads 
 kind, risk and needs. A caller without them can use its own classifier and submit explicit
 values, with the task's review purpose always determining a review.
 
+The project threshold is a hard gate alongside the other account and project gates. Compare unrounded observed use with the configured percentage. A 98% start safeguard and the 90% move bound still apply where required. A lower project threshold holds earlier. Changes in the threshold or action invalidate a choice based on an older limit policy. Full pace does not waive the threshold.
+
 ### The two bounds of room
 
 How full a window may be depends on what the account is chosen for. A new start may use more of it
@@ -109,6 +111,10 @@ A saved value means for both bounds what it meant when there was one: a window a
 room. A saved 90 therefore keeps both at 90, the bound inside, and the 98 does not apply. Only a
 configuration without the key has two different bounds. The core never writes the default into the
 configuration, so an absent key stays absent.
+
+Fresh vendor evidence that subscription extra usage is off lifts the default start bound to
+the vendor stop. At 100% or a reported stop the window is closed. A saved bound and the 90% move
+bound still apply. A person's `possible` keeps the default reserve in force.
 
 The high-risk margin does not depend on either bound: at or above 90% no high-risk work starts,
 whatever is saved. The account's reserve, new worker room and ceiling narrow both. A session that
@@ -133,7 +139,7 @@ default, and `full`.
 
 | Reason | The slowdown | Step |
 | --- | --- | --- |
-| `no_room` | A window that is full by [the start bound](#the-two-bounds-of-room), by default from 98%, takes no start. | 5 |
+| `no_room` | A window that is full by [the start bound](#the-two-bounds-of-room) takes no start. The default bound is 98%, with the vendor-stop exception described above. | 5 |
 | `reserve_reached` | A window that has reached the account's `reserve_pct` takes no start. | 5 |
 | `new_worker_room` | A window within `new_worker_room_pct` of that stop takes no new session. | 5 |
 | `high_risk_margin` | A window at or above 90% takes no high-risk start, since a limit in the middle would leave that work half done. | 5 |
@@ -184,12 +190,12 @@ file, an unknown `pace`, a missing or invalid `until` and an account ADE does no
 `slowed`, and none of them blocks a start. The next write keeps the entries that are valid and in
 force and drops the rest.
 
-**Open.** Four cases are not decided, and the code that stores and ends `full` waits for them:
-
-1. The moment of the mark: which reading counts when one arrives while the person sets the value.
-2. A later reading that has the weekly window without a reset time.
-3. An account whose sign-in expires while `full` is in force.
-4. An early reset of a Codex week, up to the first reading that shows it.
+The mark uses the newest accepted reading for that account and sign-in when the write commits
+after the refresh. A later reading without an authoritative weekly reset leaves the stored end as
+it was and does not qualify any unknown limit. A confirmed expired or ended sign-in, or a replaced
+account binding, ends the mark. For a Codex reset before the stored end, the mark ends when accepted
+vendor evidence shows a reset more than 12 hours away in either direction, or when the stored end
+arrives. Until one of those happens, the old end holds.
 
 ### The agent's own model and effort
 
@@ -227,7 +233,7 @@ For 1 and 2 the primary pool is exhausted when none of its accounts can take tha
 account with the agent's model therefore goes before a primary account with another model.
 
 An account that can charge past its plan counts in none of the three, in neither pool: an API
-account, and a subscription whose owner has not said that it has no overage. ADE takes work there
+account, and a subscription without an effective answer of `overage: none` (accounts.md 1.4). ADE takes work there
 only when the person names that account.
 
 Only an account that passes the checks of a move now counts. One that will have room soon does not,
@@ -242,13 +248,21 @@ own model back when the account it left resets.
 | --- | --- |
 | the owner's effort ceilings, general, per client and for Fable | The agent keeps the model and runs at the ceiling, or at the next level below it that the model has. Its own effort returns with the next move after the ceiling is raised. A model id that carries an effort above the ceiling is skipped. |
 | a model pause, `allow_fable: false` | Both keep new sessions out. A verified session that the other account can take over goes on with the agent's model. Where the move would need a new session, the pair is skipped. |
-| billing | The target is a subscription that its owner marked as having no overage ([Accounts](accounts.md), 5.3, check 4), and the launch checks it again. |
+| billing | The target is a subscription with effective `overage: none` ([Accounts](accounts.md), 5.3, check 4), and the launch checks it again. |
 | the plan, holds, sign-in, room by the move bound, shares and ceilings, the high-risk margin, review exclusions | As for every candidate. |
 | the table's own filters: an option's `risk` list, `high` as the least effort of high-risk work | Not applied, since this work already runs on the pair. |
 | the list of models | Codex and Qwen Code list models per account, and the target has to offer this one. Claude Code has no such list. ADE's own list of Claude models limits the table and not a model that the session has already run on. |
 
 **Failback.** It takes the agent back to the account it left, with its own pair and never with a
-third one.
+third one. It comes after that account's reset, or before it on the proof of an early one
+([accounts.md 5.3](accounts.md), check 2).
+
+At a Claude limit prompt the nearest five-hour or weekly window within less than a minute
+identifies the stop's window. The stop keeps the reset time the prompt gave. At or after the
+announced reset, a fresh reading must have been taken after that reset and show room in the
+same window. The window must have a known length. Its end can be absent, as in an idle Claude
+account, or more than a minute after the old reset and at most a minute beyond the reading
+time plus the window's length. The same proof applies to Codex.
 
 - While the agent runs on its own model, the account it left has to come first in the plan among the
   accounts that can take this pair.
@@ -273,6 +287,11 @@ third one.
 - While a command of the agent's own runs (control.md 7.1), the return waits, at most 60 minutes for each
   command, and keeps its one chance. The agent's next turn is then on the account it runs on now, so this holds
   only where that one is non-metered (accounts.md 1.4).
+
+Once the original reset is 30 minutes past, the agent's tab shows the reason its latest return
+check left it on the spare account. A reset or hold time appears while that time is still ahead.
+The tab mentions another check only when a retry is due. A consumed return without a known reason
+leaves no line. The line clears when the agent returns and sends no notification.
 
 **In the history.** A decision that gives the agent another pair than its own has `own`: that pair as
 `{client, model, effort}`. The accounts weighed for it are the first rows of `considered`, each with
@@ -900,7 +919,7 @@ returns the answer in `active`, the account of the generation that runs now:
 | Field | Value |
 | --- | --- |
 | `active.chosen_by` | `person`: the account is the person's choice for the role. `plan`: it is not, and the plan chose it for a launch of the current stay. Omitted when neither holds, and by an older core. |
-| `active.slowed_from` | With `plan` only: `slowed_from` of the newest decision of the current stay, in the form of the refusal's details, `until` as a timestamp. Omitted when that decision has none or its row has passed its retention. |
+| `active.slowed_from` | With `plan` only: `slowed_from` of the newest decision of the current stay, in the form of the refusal's details, `until` as a timestamp. Omitted when that decision has none or its row has passed its retention. The preview also omits it when current evidence no longer shows that slowdown for the candidate, by the same bounds as the choice. |
 
 **An old record never explains the agent that runs now.** The current stay is the unbroken run of
 the role's launches, up to the current one, on the account it runs on. A launch on another account,
@@ -1009,7 +1028,7 @@ returned choice confers zero authority to skip ADE admission.
 | OS | Native coverage and limits | Hosted evidence for implementation heads |
 | --- | --- | --- |
 | Linux | JSON validation, deterministic pick, SQLite history, routed CLI/IPC and adapter launch on the native PTY/process layer. Real quota sources depend on the installed client and account. | Full Linux gate exercises the shared evaluator, persisted admission and fixture launch, including changed quota/holder, duplicate receipt and restart. |
-| macOS | Same policy and store, native IPC, PTY and piped quota adapters where supported by the installed client. | `macOS check and unit tests` and `macOS Clippy and loopback tests` on `macos-15` run types, web build, Clippy and native Rust/UI tests, including loopback and desktop Rust test groups. Add the shared evaluator/store and fixture routed launch to the implementation's Rust tests. |
+| macOS | Same policy and store, native IPC, PTY and piped quota adapters where supported by the installed client. | `macOS check and unit tests`, `macOS control library tests`, `macOS Clippy and loopback tests`, `macOS remaining loopback tests` and `macOS loopback binaries, integrations and doctests` on `macos-15` run types, web build, Clippy and native Rust/UI tests, including loopback and desktop Rust test groups. Add the shared evaluator/store and fixture routed launch to the implementation's Rust tests. |
 | Windows | The same policy, evaluator and store can run on native fixtures. Live routed starts need W1 PTY and piped child processes, W2 staging and W3 local IPC. Until these land, a missing launch/probe capability is reported as `platform_unsupported` or unknown quota, according to the failed step. | `Windows check and unit tests` on `windows-2025` runs types, web build, native Clippy and unit tests. Its unit step is currently report-only (ADE-49). Read the actual step outcome for picker/store evidence. W1–W3 must provide a green native fixture launch and IPC test before live Windows support can be claimed. |
 
 The workflow is [gate.yml](../../.github/workflows/gate.yml). A docs-lane green checks this

@@ -1,5 +1,6 @@
 // The account moves a role tab shows (accounts.md 5): one record per role, the
 // newest the core has told, and the line for a refused request.
+import { paidByKey } from "../accounts/clients";
 import { stopShown } from "../accounts/gates";
 import { usageTotal } from "../actions/reasons/role";
 import type { PageRead } from "../data/page-read";
@@ -63,7 +64,8 @@ const uncharged = (
 ): boolean =>
   account.id !== currentId &&
   account.kind === "subscription" &&
-  account.overage === "none";
+  account.overage === "none" &&
+  !paidByKey(account);
 
 const signedOut = ({ sign_in }: Common_Account): boolean =>
   sign_in.state === "signed_out" || sign_in.state === "expired";
@@ -172,6 +174,58 @@ export function moveSkipText(reason: string, until?: string) {
   return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 }
 
+export function returnDelayText(
+  delay: Common_Terminal["account_return_delay"],
+  accountLabel: (id: string) => string,
+  now: number,
+): string | undefined {
+  if (!delay || Date.parse(delay.show_at) > now) return undefined;
+  const account = accountLabel(delay.account_id);
+  const reason = delay.reason;
+  const words = text.returnDelay;
+  switch (reason.kind) {
+    case "working":
+    case "unfinished_task":
+    case "unsent":
+      return text.onSpare(words[reason.kind]);
+    case "no_reading":
+      return text.onSpare(words.noReading(account));
+    case "retry":
+      return text.onSpare(words.retry(account));
+    case "blocked": {
+      const until =
+        reason.until && Date.parse(reason.until) > now
+          ? reason.until
+          : undefined;
+      switch (reason.reason) {
+        case "reading_full":
+          return text.onSpare(words.noRoom(account, until));
+        case "reading_unknown":
+          return text.onSpare(words.noReading(account));
+        case "account_held":
+          return text.onSpare(words.held(account, until));
+        case "billing_route_unknown":
+        case "metered":
+          return text.onSpare(words.billing(account));
+        case "signed_out":
+          return text.onSpare(words.signIn(account));
+        case "home":
+          return text.onSpare(words.home(account));
+        case "left_on_limit":
+          return text.onSpare(words.leftOnLimit(account));
+        case "codex_trust_pending":
+          return text.onSpare(words.codexTrust(account));
+        case "slowed":
+          return text.onSpare(words.slowed(account));
+        case "model_overloaded":
+          return text.onSpare(words.overloaded(account));
+        case "unavailable":
+          return undefined;
+      }
+    }
+  }
+}
+
 /** Where two end at once, the first one here has the words. */
 const passing = [
   "account_held",
@@ -241,8 +295,10 @@ export function blockedByReserve(
 export function stoppedByPlan(terminal: Common_Terminal): string | undefined {
   const bound = boundReached(terminal.agent?.gate_stop?.gate);
   if (bound || terminal.agent?.gate_stop) return bound;
-  // Without a bound or a limit the plan stops only an agent whose account left it.
-  return terminal.account_move_blocked?.evidence?.signal === "slowed"
+  // A version that cannot read limits also reports "slowed" without a gate stop.
+  const block = terminal.account_move_blocked;
+  return block?.evidence?.signal === "slowed" &&
+    !block.skipped.some((skip) => skip.client_version)
     ? strings.team.stop.accountRemoved
     : undefined;
 }
@@ -257,6 +313,59 @@ export const overloadEnded = (terminal: Common_Terminal): boolean =>
   !blockedBy(terminal) &&
   passingSkips(terminal, "model_overloaded").length > 0;
 
+/** The accounts whose client did not say who is signed in (accounts.md 5.3). */
+const silentSkips = (terminal: Common_Terminal) =>
+  terminal.account_move_blocked?.skipped.filter((skip) => skip.unanswered) ??
+  [];
+
+/**
+ * The silent account that the line on the agent speaks of: the one that ends
+ * its wait next, or any once nobody asks and nothing else ends by itself.
+ */
+function saidSilent(terminal: Common_Terminal) {
+  if (holdEnded(terminal)) return undefined;
+  const first = blockedBy(terminal);
+  const silent = silentSkips(terminal);
+  return (
+    silent.find(({ until }) => until && until === first?.until) ??
+    (first ? undefined : silent[0])
+  );
+}
+
+/**
+ * What a silent client leaves of the agent's wait: when it is asked again, or
+ * that the person has to start the agent.
+ */
+function silence(terminal: Common_Terminal): string | undefined {
+  const said = saidSilent(terminal);
+  if (!said?.unanswered) return undefined;
+  const program = strings.accounts.clients[said.unanswered.client];
+  return said.until
+    ? text.moveAsksAgain(program, said.until)
+    : text.moveUnanswered(program);
+}
+
+/**
+ * The account whose limits stayed unknown for an hour after its reserve, once
+ * the core looks no more and nothing else ends by itself (accounts.md 5.3). An
+ * agent that still runs has nothing to start.
+ */
+const unreadForGood = (terminal: Common_Terminal) =>
+  terminal.state === "running" ||
+  holdEnded(terminal) ||
+  overloadEnded(terminal) ||
+  blockedBy(terminal) ||
+  silentSkips(terminal).length
+    ? undefined
+    : terminal.account_move_blocked?.skipped.find(
+        (skip) => skip.unread_since && !skip.until,
+      );
+
+/** Whether the line on the agent has to be read to its end. */
+export const waitsForTry = (terminal: Common_Terminal): boolean =>
+  (blockedByOverload(terminal) ?? blockedByReserve(terminal)) !== undefined ||
+  silence(terminal) !== undefined;
+
 /** The accounts that still stand in the way, each with its reason. */
 export const standingSkips = (terminal: Common_Terminal) =>
   terminal.account_move_blocked?.skipped.filter(
@@ -264,15 +373,27 @@ export const standingSkips = (terminal: Common_Terminal) =>
       until || (reason !== "account_held" && reason !== "model_overloaded"),
   ) ?? [];
 
-/** The same without the account that the line above them names with its time. */
+/**
+ * The same without what the line above them says already: an account whose
+ * reserve or whose unknown limits it names, or a program that is asked again,
+ * with its time.
+ */
 export const noticeSkips = (terminal: Common_Terminal) => {
   const first = blockedBy(terminal);
+  const said = saidSilent(terminal);
+  const unread = unreadForGood(terminal);
   return standingSkips(terminal).filter(
-    ({ account_id, reason, until }) =>
-      first?.reason !== "slowed" ||
-      reason !== first.reason ||
-      account_id !== first.account ||
-      until !== first.until,
+    ({ account_id, reason, until, unanswered }) =>
+      account_id !== unread?.account_id &&
+      !(
+        unanswered &&
+        unanswered.client === said?.unanswered?.client &&
+        until === said.until
+      ) &&
+      (first?.reason !== "slowed" ||
+        reason !== first.reason ||
+        account_id !== first.account ||
+        until !== first.until),
   );
 };
 
@@ -300,6 +421,8 @@ function blockedText(
 export function moveBlockedText(terminal: Common_Terminal): string {
   const { title } = terminal;
   const stop = stoppedByPlan(terminal);
+  const silent = silence(terminal);
+  if (silent) return `${title}: ${silent}`;
   return blockedText(
     terminal,
     (until) => text.moveTriesAgain(title, until, stop),
@@ -326,6 +449,13 @@ export function moveNoticeText(
   if (first?.reason === "slowed") {
     const next = text.moveKeepsReserve(label(first.account), first.until);
     return said ? next : `${text.sentence(stopped)} ${next}`;
+  }
+  const silent = silence(terminal);
+  if (silent) return said ? silent : `${text.sentence(stopped)} ${silent}`;
+  const unread = unreadForGood(terminal);
+  if (unread) {
+    const start = text.moveLimitsUnknown(label(unread.account_id));
+    return said ? start : `${text.sentence(stopped)} ${start}`;
   }
   if (!said) return moveBlockedText(terminal);
   return blockedText(
@@ -382,10 +512,16 @@ export const moveErrorText: ErrorTexts = (code, details) => {
     return text.moveUnproven;
   if (code !== "no_move_target") return undefined;
   const one = details.skipped;
-  const reason =
-    typeof one === "object" && one !== null && "reason" in one
-      ? one.reason
-      : undefined;
+  if (typeof one !== "object" || one === null || !("reason" in one))
+    return undefined;
+  const { reason } = one;
+  // The person's own move to an account the role left: adehq has just asked it.
+  if (reason === "left_on_limit" && "asked" in one) {
+    const until =
+      "until" in one && typeof one.until === "string" ? one.until : undefined;
+    if (one.asked === "no_room") return text.moveLeftNoRoom(until);
+    if (one.asked === "no_answer") return text.moveLeftNoAnswer(until);
+  }
   return typeof reason === "string" ? moveSkipText(reason) : undefined;
 };
 

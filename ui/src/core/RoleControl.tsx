@@ -22,13 +22,23 @@ import type { ControlActions } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { en } from "../i18n/en";
 import { useControlActions } from "./ApprovalRows";
-import { languageName, type RoleLanguage } from "./answer-language";
+import {
+  answerLanguages,
+  languageName,
+  type RoleLanguage,
+} from "./answer-language";
 import { clientPromptsLine, type ClientPrompts } from "./client-prompts";
 import { sandboxReason } from "./errors";
 import { clientAtLimit } from "./launch-account";
 import { fullAccessLines, permissionName } from "./role-permission";
-import { ErrorMessage, createAnswerView } from "./parts";
+import { ErrorMessage, createAnswerView, useCore } from "./parts";
+import {
+  MemoryAdvanced,
+  MemoryDiscovery,
+  memoryAvailable,
+} from "./MemoryDiscovery";
 import "./control.css";
 
 const text = strings.control.role;
@@ -42,6 +52,7 @@ export function WorktreeSandboxField(props: {
   value: Common_SandboxMode;
   capability?: Session_SandboxAvailability["worktree"];
   busy?: boolean;
+  saving?: boolean;
   linked?: boolean;
   fixedCheckout?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
@@ -71,6 +82,7 @@ export function WorktreeSandboxField(props: {
         anchored={props.anchored}
         value={props.value}
         busy={props.busy}
+        saving={props.saving}
         describedBy={hint() ? `${id}-hint` : undefined}
         options={[
           { value: "off", label: words.off },
@@ -93,9 +105,9 @@ export function WorktreeSandboxField(props: {
 
 /** The language the role answers in. */
 export function AnswerLanguageField(props: {
-  client?: Common_AccountClient;
   value: RoleLanguage;
   busy?: boolean;
+  saving?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
   anchored?: boolean;
   /** What the saved value does on this role, where the caller knows it. */
@@ -104,13 +116,7 @@ export function AnswerLanguageField(props: {
 }) {
   const words = strings.answerLanguage;
   const id = createUniqueId();
-  const hint = () =>
-    props.note ??
-    (props.value === null
-      ? props.client
-        ? words.fromProgram(strings.accounts.clients[props.client])
-        : words.fromAgent
-      : undefined);
+  const hint = () => props.note;
   return (
     <div class="single-agent-field answer-language-field">
       <label for={id}>{words.label}</label>
@@ -120,10 +126,11 @@ export function AnswerLanguageField(props: {
         anchored={props.anchored}
         value={props.value ?? "client"}
         busy={props.busy}
+        saving={props.saving}
         describedBy={hint() ? `${id}-note` : undefined}
         options={[
           { value: "client", label: languageName(null) },
-          ...(["ru", "en"] as const).map((value) => ({
+          ...answerLanguages.map((value) => ({
             value,
             label: languageName(value),
           })),
@@ -165,6 +172,7 @@ export function RoleClientField(props: {
   present: Common_AccountClient;
   planAtLimit: PlanAtLimit | undefined;
   busy?: boolean;
+  saving?: boolean;
   change: (chosen: boolean) => void;
 }) {
   const words = strings.terminal.single;
@@ -180,6 +188,7 @@ export function RoleClientField(props: {
         anchored
         value={props.chosen ? "own" : "plan"}
         busy={props.busy}
+        saving={props.saving}
         describedBy={line() ? `${id}-stays` : undefined}
         options={[
           { value: "plan", label: words.clientByPlan },
@@ -249,6 +258,7 @@ export function PermissionField(props: {
   client: Common_AccountClient;
   value: Common_RolePermission;
   busy?: boolean;
+  saving?: boolean;
   /** Open the list at the field, as the other fields of a role's panel do. */
   anchored?: boolean;
   /** What the saved value does on this role, where the caller knows it. */
@@ -287,6 +297,7 @@ export function PermissionField(props: {
         anchored={props.anchored}
         value={props.value}
         busy={props.busy}
+        saving={props.saving}
         describedBy={
           [
             ...(warned() ? [warningId()] : []),
@@ -322,6 +333,7 @@ export function PermissionField(props: {
 /** Both values of a role's profile, in the forms that start or replace an agent. */
 export function RoleProfileFields(props: {
   client: Common_AccountClient;
+  showLanguage?: boolean;
   language: RoleLanguage;
   permission: Common_RolePermission;
   busy?: boolean;
@@ -335,13 +347,14 @@ export function RoleProfileFields(props: {
 }) {
   return (
     <>
-      <AnswerLanguageField
-        client={props.client}
-        value={props.language}
-        busy={props.busy}
-        anchored={props.anchored}
-        change={props.changeLanguage}
-      />
+      <Show when={props.showLanguage ?? true}>
+        <AnswerLanguageField
+          value={props.language}
+          busy={props.busy}
+          anchored={props.anchored}
+          change={props.changeLanguage}
+        />
+      </Show>
       <PermissionField
         client={props.client}
         value={props.permission}
@@ -379,23 +392,9 @@ export function useRoleRecovery(
 }
 
 /**
- * A role's name as every screen shows it: the PM of the set has its name in the
- * language of the window, a name that a person gave stays as written.
- */
-export function rosterTitle(
-  title: string,
-  control: Common_ControlRole | undefined,
-): string {
-  return control?.set === "pm" && (title === "PM" || title === "ПМ")
-    ? strings.control.sets.pm
-    : title;
-}
-
-/**
- * control.md 6.4: the launch of this generation that nothing confirmed. An agent
- * at its limit has started, whatever its client reported: Codex reports only a
- * finished turn, and its first one may end at the limit. The state stays
- * `at_limit` after the reset, until the agent goes on.
+ * control.md 6.4: a launch that should have reported but has no confirmation yet.
+ * An agent at its limit has started. Its state stays `at_limit` after the reset
+ * until it goes on.
  */
 export function unverifiedLaunch(
   control: Common_ControlRole | undefined,
@@ -403,6 +402,7 @@ export function unverifiedLaunch(
 ): Common_ControlLaunch | null {
   const launch = control?.launch;
   return launch?.state === "unverified" &&
+    launch.reason !== "no_source" &&
     launch.generation === terminal.generation &&
     terminal.agent?.state !== "at_limit"
     ? launch
@@ -413,6 +413,10 @@ export function unverifiedLaunch(
 export function RoleControlLine(props: {
   control: Common_ControlRole;
   id?: string;
+  /** The place says who started it, as under its starter in the tree. */
+  noStarter?: boolean;
+  /** The name beside it: rights that only repeat it are left out. */
+  name?: string;
 }) {
   const actions = useControlActions();
   const contextUsage = () => {
@@ -426,16 +430,27 @@ export function RoleControlLine(props: {
     const title = actions()?.roleTitle(by.role_id);
     return title ? text.startedBy.role(title) : text.startedBy.removed;
   };
+  // A role can carry its set's name in either language.
+  const named = () => {
+    const name = props.name?.replace(/\s+\d+$/, "").toLowerCase();
+    return [strings, en].some(
+      ({ control }) => control.sets[props.control.set].toLowerCase() === name,
+    );
+  };
   return (
     <span id={props.id} class="role-control" data-set={props.control.set}>
-      <span
-        class="role-set"
-        title={strings.control.setHints[props.control.set]}
-      >
-        <span class="visually-hidden">{text.set}: </span>
-        {strings.control.sets[props.control.set]}
-      </span>
-      <span>{started()}</span>
+      <Show when={!named()}>
+        <span
+          class="role-set"
+          title={strings.control.setHints[props.control.set]}
+        >
+          <span class="visually-hidden">{text.set}: </span>
+          {en.control.sets[props.control.set]}
+        </span>
+      </Show>
+      <Show when={!props.noStarter}>
+        <span>{started()}</span>
+      </Show>
       <Show when={props.control.keep}>
         {(keep) => <span>{text.keep(keep().until)}</span>}
       </Show>
@@ -530,7 +545,7 @@ export function RoleSetOptions(props: {
     setError(null);
     try {
       await control.setRoleControl({ role_id: props.roleId, set: choice() });
-      notice.say(text.setChanged(props.title, strings.control.sets[choice()]));
+      notice.say(text.setChanged(props.title, en.control.sets[choice()]));
       props.onClose();
     } catch (cause) {
       setError({ cause });
@@ -566,7 +581,7 @@ export function RoleSetOptions(props: {
                 onChange={() => setChoice(set)}
               />
               <span>
-                {strings.control.sets[set]}
+                {en.control.sets[set]}
                 <small>{strings.control.setHints[set]}</small>
               </span>
             </label>
@@ -590,13 +605,15 @@ export function RoleSetOptions(props: {
   );
 }
 
-/** The role in `set` may have its compaction settings changed here. */
+/** Claude Code can reread files for an eligible role after a summary. */
 export function compactionEditable(
   control: ControlActions | undefined,
   roleId: string,
   set: Common_ControlSet | undefined,
+  client: Common_AccountClient | undefined,
 ): boolean {
   return (
+    client === "claude_code" &&
     !!control?.localRoleSettings() &&
     set !== undefined &&
     ((set !== "worker" && set !== "reviewer") || control.standingRole(roleId))
@@ -606,21 +623,28 @@ export function compactionEditable(
 export function useRoleCompaction(
   roleId: () => string,
   set: () => Common_ControlSet | undefined,
+  client: () => Common_AccountClient,
 ) {
   const actions = useControlActions();
-  return () => compactionEditable(actions() ?? undefined, roleId(), set());
+  return () =>
+    compactionEditable(actions() ?? undefined, roleId(), set(), client());
 }
 
 export function RoleCompactionForm(props: {
+  projectId: string;
   roleId: string;
+  client: Common_AccountClient;
   current: Common_ControlRole;
   onClose: () => void;
 }) {
   const actions = useControlActions();
   const notice = useNotice();
+  const core = useCore();
+  const discovery = () => memoryAvailable(core);
   const eligible = useRoleCompaction(
     () => props.roleId,
     () => props.current.set,
+    () => props.client,
   );
   const [reread, setReread] = createSignal(
     props.current.idle_compaction ?? false,
@@ -632,12 +656,34 @@ export function RoleCompactionForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
+  const hintId = createUniqueId();
+  const restartHint = hintId + "-restart";
+  const correctionsHint = hintId + "-corrections";
+  const [missingFiles, setMissingFiles] = createSignal(false);
+  let advanced: HTMLDetailsElement | undefined;
+  let restartInput: HTMLInputElement | undefined;
+  let correctionsInput: HTMLInputElement | undefined;
   let checkbox: HTMLInputElement | undefined;
-  onSettled(() => focusQuietly(checkbox));
+  onSettled(() => {
+    focusQuietly(checkbox);
+  });
 
   const save = async () => {
     const control = actions();
     if (!control || !eligible() || busy()) return;
+    if (
+      discovery() &&
+      reread() &&
+      (!restart().trim() || !corrections().trim())
+    ) {
+      setError(null);
+      setMissingFiles(true);
+      if (advanced) advanced.open = true;
+      const missing = !restart().trim() ? restartInput : correctionsInput;
+      missing?.focus();
+      return;
+    }
+    setMissingFiles(false);
     const rereadChanged = reread() !== !!props.current.idle_compaction;
     const restartChanged =
       reread() && restart() !== (props.current.restart_path ?? "");
@@ -690,39 +736,97 @@ export function RoleCompactionForm(props: {
           <span aria-hidden="true">×</span>
         </button>
       </div>
+      <p class="role-reread-hint">{strings.control.projectCompaction.intro}</p>
+      <p class="role-reread-hint">
+        {strings.control.projectCompaction.optionalRole}
+      </p>
+      <Show when={core && discovery() && eligible()}>
+        <MemoryDiscovery
+          core={core!}
+          scope={{ project_id: props.projectId, role_id: props.roleId }}
+          disabled={
+            busy() ||
+            reread() !== !!props.current.idle_compaction ||
+            restart() !== (props.current.restart_path ?? "") ||
+            corrections() !== (props.current.corrections_path ?? "")
+          }
+          onSaved={props.onClose}
+        />
+      </Show>
       <label class="role-reread-toggle">
         <input
           ref={(element) => (checkbox = element)}
           type="checkbox"
           checked={reread()}
           disabled={!eligible() || busy()}
-          onChange={(event) => setReread(event.currentTarget.checked)}
+          onChange={(event) => {
+            const enabled = event.currentTarget.checked;
+            setReread(enabled);
+            setMissingFiles(false);
+            if (enabled && advanced) advanced.open = true;
+          }}
         />
         <span>{text.rereadAfterCompaction}</span>
       </label>
-      <Show when={eligible() && reread()}>
-        <label class="single-agent-field">
-          <span>{text.restartPath}</span>
-          <input
-            type="text"
-            value={restart()}
-            required
-            disabled={busy()}
-            onInput={(event) => setRestart(event.currentTarget.value)}
-          />
-        </label>
-        <label class="single-agent-field">
-          <span>{text.correctionsPath}</span>
-          <input
-            type="text"
-            value={corrections()}
-            required
-            disabled={busy()}
-            onInput={(event) => setCorrections(event.currentTarget.value)}
-          />
-        </label>
-        <p class="role-reread-hint">{text.rereadHint}</p>
-      </Show>
+      <MemoryAdvanced
+        discover={discovery()}
+        detailsRef={(element) => (advanced = element)}
+      >
+        <Show when={eligible() && reread()}>
+          <Show
+            when={
+              missingFiles() && (!restart().trim() || !corrections().trim())
+            }
+          >
+            <p class="core-error press-answer" role="alert" id={hintId}>
+              {text.bothMemoryFiles}
+            </p>
+          </Show>
+          <div class="single-agent-field">
+            <label for={restartHint + "-input"}>{text.restartPath}</label>
+            <input
+              type="text"
+              id={restartHint + "-input"}
+              ref={(element) => (restartInput = element)}
+              aria-describedby={
+                missingFiles() && !restart().trim()
+                  ? hintId + " " + restartHint
+                  : restartHint
+              }
+              value={restart()}
+              required={!discovery()}
+              disabled={busy()}
+              onInput={(event) => setRestart(event.currentTarget.value)}
+            />
+            <span class="muted" id={restartHint}>
+              {text.restartPathHelp}
+            </span>
+          </div>
+          <div class="single-agent-field">
+            <label for={correctionsHint + "-input"}>
+              {text.correctionsPath}
+            </label>
+            <input
+              type="text"
+              id={correctionsHint + "-input"}
+              ref={(element) => (correctionsInput = element)}
+              aria-describedby={
+                missingFiles() && !corrections().trim()
+                  ? hintId + " " + correctionsHint
+                  : correctionsHint
+              }
+              value={corrections()}
+              required={!discovery()}
+              disabled={busy()}
+              onInput={(event) => setCorrections(event.currentTarget.value)}
+            />
+            <span class="muted" id={correctionsHint}>
+              {text.correctionsPathHelp}
+            </span>
+          </div>
+          <p class="role-reread-hint">{text.rereadHint}</p>
+        </Show>
+      </MemoryAdvanced>
       <div class="approval-actions">
         <button type="submit" class="primary" disabled={busy() || !eligible()}>
           {text.save}

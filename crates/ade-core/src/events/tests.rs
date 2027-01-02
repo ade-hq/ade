@@ -41,6 +41,280 @@ fn subscribe(hub: &Hub, connection: ConnectionId, cursor: Option<Cursor>) -> Sub
     serde_json::from_value(next(hub, connection)["result"].clone()).unwrap()
 }
 
+fn stopped_limit_tab() -> Terminal {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let mut tab = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "terminal.updated")
+        .unwrap()["message"]["data"]["terminal"]
+        .clone();
+    tab["state"] = json!("exited");
+    tab["process"] = Value::Null;
+    tab["limit_goes_on"] = json!(false);
+    tab["agent"] = json!({
+        "role_id": EPOCH, "client": "claude_code", "session_mode": "new", "model": null,
+        "effort": null, "session": {
+            "client": "claude_code", "id": null, "bound_by": null,
+            "verification": "pending", "resumable": false
+        },
+        "state": "ended", "state_since": "2026-12-08T08:25:00.000Z",
+        "idle_confirmed_at": null, "limit": null, "last_error": null, "usage": null, "notes": [],
+        "gate_stop": { "gate": "vendor_limit", "limit_percent": 100, "percent": 100,
+                       "window": null, "resets_at": null }
+    });
+    serde_json::from_value(tab).unwrap()
+}
+
+fn window_with_stopped_limit(hub: &Hub, tab: Terminal) -> ConnectionId {
+    let (connection, _) = hub.attach_with_features(true, true);
+    hub.enable_late_waits(
+        connection,
+        LateWaits {
+            limit_goes_on: true,
+            ..LateWaits::default()
+        },
+    );
+    hub.subscribe(
+        connection,
+        1,
+        SubscribeArgs {
+            topics: vec![Topic::Terminals],
+            cursor: None,
+            project_id: tab.project_id.clone(),
+            snapshot: Some(true),
+        },
+        Some(SubscriptionSnapshot {
+            core: None,
+            machine_load: None,
+            projects: None,
+            worktrees: None,
+            terminals: Some(vec![tab]),
+            operations: None,
+            accounts: None,
+        }),
+    )
+    .unwrap();
+    assert!(next(hub, connection)["result"]["snapshot"]["terminals"].is_array());
+    connection
+}
+
+/// The contract's example of a tab that adehq stopped at the start bound of its account.
+const START_BOUND_STOP: &str =
+    "terminal.updated: adehq stopped the agent at the start bound of its account";
+
+/// ADE-1143: an event of a stop at the start bound reaches every page with a kind it knows. Only a
+/// page that asked for the kind is sent it. The others get the threshold with the same figures, or
+/// no stop kind where they do not know the threshold either. The event is the contract's own
+/// example, and the page that asked for both kinds gets it as it is committed.
+#[test]
+fn an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let example = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == START_BOUND_STOP)
+        .expect("the contract's example of a stop at the start bound")["message"]
+        .clone();
+    let stop = example["data"]["terminal"]["agent"]["gate_stop"].clone();
+    assert_eq!(stop["gate"], "start_bound", "{example}");
+    let tab: Terminal = serde_json::from_value(example["data"]["terminal"].clone()).unwrap();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let asked = [(true, true), (true, false), (false, true), (false, false)];
+    let pages = asked.map(|(limit_policy, start_bound)| {
+        let (page, _) = hub.attach_with_features(true, true);
+        if limit_policy {
+            hub.enable_account_limit_policy(page);
+        }
+        if start_bound {
+            hub.enable_start_bound(page);
+        }
+        let terminals = SubscribeArgs {
+            topics: vec![Topic::Terminals],
+            cursor: None,
+            project_id: tab.project_id.clone(),
+            snapshot: None,
+        };
+        hub.subscribe(page, 1, terminals, None).unwrap();
+        let sub = next(&hub, page)["result"]["sub"].clone();
+        assert!(sub.is_number(), "{sub}");
+        (page, sub)
+    });
+    hub.publish(SubscriptionData::TerminalUpdated { terminal: tab }, None);
+    let frames = pages.clone().map(|(page, _)| next(&hub, page));
+    let mut committed = example.clone();
+    committed["sub"] = pages[0].1.clone();
+    committed["ev"] = json!(hub.head());
+    assert_eq!(frames[0], committed, "the page that asked for both kinds");
+    let sent = frames.map(|frame| frame["data"]["terminal"]["agent"]["gate_stop"].clone());
+    let mut threshold = stop.clone();
+    threshold["gate"] = json!("project_threshold");
+    assert_eq!(sent, [stop.clone(), threshold, stop, Value::Null]);
+}
+
+/// ADE-1143: the first answer of a subscription brings the tabs as they stand. A stop at the start
+/// bound in it reaches each page with a kind it knows, as the event after it does.
+#[test]
+fn a_first_snapshot_with_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows() {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let example = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == START_BOUND_STOP)
+        .expect("the contract's example of a stop at the start bound")["message"]
+        .clone();
+    let stop = example["data"]["terminal"]["agent"]["gate_stop"].clone();
+    assert_eq!(stop["gate"], "start_bound", "{example}");
+    let tab: Terminal = serde_json::from_value(example["data"]["terminal"].clone()).unwrap();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let asked = [(true, true), (true, false), (false, true), (false, false)];
+    let sent = asked.map(|(limit_policy, start_bound)| {
+        let (page, _) = hub.attach_with_features(true, true);
+        if limit_policy {
+            hub.enable_account_limit_policy(page);
+        }
+        if start_bound {
+            hub.enable_start_bound(page);
+        }
+        let terminals = SubscribeArgs {
+            topics: vec![Topic::Terminals],
+            cursor: None,
+            project_id: tab.project_id.clone(),
+            snapshot: Some(true),
+        };
+        let snapshot = SubscriptionSnapshot {
+            core: None,
+            machine_load: None,
+            projects: None,
+            worktrees: None,
+            terminals: Some(vec![tab.clone()]),
+            operations: None,
+            accounts: None,
+        };
+        hub.subscribe(page, 1, terminals, Some(snapshot)).unwrap();
+        let answer = next(&hub, page);
+        let tabs = answer["result"]["snapshot"]["terminals"]
+            .as_array()
+            .expect("the tabs of the first answer")
+            .clone();
+        assert_eq!(tabs.len(), 1, "{answer}");
+        tabs[0].clone()
+    });
+    assert_eq!(
+        sent[0], example["data"]["terminal"],
+        "the page that asked for both kinds"
+    );
+    let sent = sent.map(|tab| tab["agent"]["gate_stop"].clone());
+    let mut threshold = stop.clone();
+    threshold["gate"] = json!("project_threshold");
+    assert_eq!(sent, [stop.clone(), threshold, stop, Value::Null]);
+}
+
+#[test]
+fn a_stopped_limit_snapshot_is_the_first_answer_after_a_restart() {
+    let tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let window = window_with_stopped_limit(&hub, tab.clone());
+    for _ in 0..2 {
+        assert!(!hub.publish_if_limit_changed(tab.clone()));
+    }
+    assert!(hub.next(window).is_none());
+    assert_eq!(hub.published_stopped_limits(), 0);
+
+    let mut changed = tab;
+    changed.limit_goes_on = Some(true);
+    assert!(hub.publish_if_limit_changed(changed));
+    assert_eq!(
+        next(&hub, window)["data"]["terminal"]["limit_goes_on"],
+        true
+    );
+    assert_eq!(hub.published_stopped_limits(), 1);
+}
+
+#[test]
+fn a_late_stopped_limit_snapshot_does_not_take_the_answer_from_the_first_window() {
+    let mut tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    hub.publish(
+        SubscriptionData::TerminalUpdated {
+            terminal: tab.clone(),
+        },
+        None,
+    );
+    let earlier = window_with_stopped_limit(&hub, tab.clone());
+    tab.limit_goes_on = Some(true);
+    let later = window_with_stopped_limit(&hub, tab.clone());
+
+    assert!(hub.publish_if_limit_changed(tab.clone()));
+    assert_eq!(
+        next(&hub, earlier)["data"]["terminal"]["limit_goes_on"],
+        true
+    );
+    assert!(hub.next(later).is_none());
+    assert!(!hub.publish_if_limit_changed(tab));
+}
+
+#[test]
+fn published_stopped_limits_are_forgotten_on_restart_replacement_and_removal() {
+    let mut tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    for _ in 0..1_440 {
+        // One separate stop per minute of a day, with several ways a tab can leave that stop.
+        tab.id = uuid::Uuid::now_v7().to_string();
+        tab.generation = 1;
+        tab.state = crate::wire::terminals::State::Exited;
+        hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: tab.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 1);
+        tab.generation = 2;
+        tab.state = crate::wire::terminals::State::Running;
+        hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: tab.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 0);
+
+        tab.state = crate::wire::terminals::State::Exited;
+        assert!(hub.publish_if_limit_changed(tab.clone()));
+        tab.state = crate::wire::terminals::State::Closed;
+        hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: tab.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 0);
+
+        tab.state = crate::wire::terminals::State::Exited;
+        assert!(hub.publish_if_limit_changed(tab.clone()));
+        hub.publish(
+            SubscriptionData::TerminalRemoved {
+                terminal_id: tab.id.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 0);
+    }
+}
+
 #[test]
 fn lag_notice_replaces_first_dropped_event_before_queued_response() {
     let hub = Hub::new(
@@ -233,7 +507,8 @@ fn committed_subscription_examples_use_the_journal_encoder() {
     ))
     .unwrap();
     let hub = Hub::new(EPOCH.into(), default_limits());
-    let (connection, _) = hub.attach();
+    let (connection, _) = hub.attach_with_features(false, true);
+    hub.enable_account_limit_policy(connection);
     // The creation events reach only a connection that negotiated `create_project`.
     hub.enable_create_project(connection);
     hub.enable_worktree_cleanup(connection);
@@ -250,6 +525,7 @@ fn committed_subscription_examples_use_the_journal_encoder() {
                 Topic::Terminals,
                 Topic::Operations,
                 Topic::Usage,
+                Topic::Accounts,
             ],
             cursor: None,
             project_id: None,
@@ -268,6 +544,12 @@ fn committed_subscription_examples_use_the_journal_encoder() {
         // Only a connection that negotiated `agents` is sent this event; the next
         // test covers it.
         if wire["name"] == "terminal.dialogue_updated" {
+            continue;
+        }
+        // Nor is this connection sent the agent of a tab, which this one example carries:
+        // `an_event_of_a_start_bound_stop_reaches_each_page_with_a_kind_it_knows` sends it to
+        // four pages and finds it as committed on the one that asked for both kinds.
+        if case["name"] == START_BOUND_STOP {
             continue;
         }
         let event: SubscriptionData = serde_json::from_value(wire.clone()).unwrap();

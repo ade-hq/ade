@@ -57,6 +57,7 @@ function roleTab(fields: {
   title: string;
   client: "claude_code" | "codex";
   state: Common_Terminal["state"];
+  managed?: boolean;
 }): Common_Terminal {
   return {
     id: fields.id,
@@ -84,13 +85,14 @@ function roleTab(fields: {
       limit: null,
       last_error: null,
       usage: null,
-      notes: [],
+      notes: fields.managed ? ["managed_dialogue"] : [],
     },
   } as unknown as Common_Terminal;
 }
 
 interface Fixture {
   core: boolean;
+  stoppedClaude?: boolean;
   connected: boolean;
   place?: Partial<Place>;
   surface?: Surface;
@@ -246,6 +248,27 @@ function fixture(options: Fixture): {
         }),
       ]
     : [];
+  if (options.core && options.stoppedClaude) {
+    terminals.push(
+      roleTab({
+        id: "tab-writer",
+        project: "lotos",
+        role: "writer",
+        title: "Автор",
+        client: "claude_code",
+        state: "exited",
+      }),
+      roleTab({
+        id: "tab-editor",
+        project: "lotos",
+        role: "editor",
+        title: "Редактор",
+        client: "claude_code",
+        state: "exited",
+        managed: true,
+      }),
+    );
+  }
   const ctx: ActionContext = {
     surface: options.surface ?? "window",
     platform: options.platform ?? "other",
@@ -468,7 +491,12 @@ describe.each(["ru", "en"] as const)("the registry in %s", (lang) => {
       const missing: string[] = [];
       const covered = new Set<string>();
       for (const [where, place] of places) {
-        const { ctx } = fixture({ core, connected: true, place });
+        const { ctx } = fixture({
+          core,
+          connected: true,
+          place,
+          stoppedClaude: true,
+        });
         for (const entry of actionRegistry)
           for (const target of entry.targets(ctx)) {
             covered.add(entry.id);
@@ -604,6 +632,42 @@ describe("the palette's lists", () => {
     // The best match's own actions follow it.
     expect(named[1]?.id).toBe("nounActions");
     expect(named[1]?.rows.map((row) => row.id)).toContain("role.stop");
+  });
+
+  it("finds English role titles by their former Russian names in both palette scopes", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({ core: true, connected: true });
+    const titles = { lead: "Lead", review: "Reviewer" } as const;
+    const withEnglishTitles: ActionContext = {
+      ...ctx,
+      roles: ctx.roles.map((role) =>
+        role.roleId === "lead" || role.roleId === "review"
+          ? { ...role, title: titles[role.roleId] }
+          : role,
+      ),
+    };
+    for (const [query, label, roleId] of [
+      ["лид", "Lead", "lead"],
+      ["ревьюер", "Reviewer", "review"],
+    ] as const) {
+      for (const scope of ["all", "agents"] as const) {
+        for (const name of [query, label]) {
+          const group = paletteGroups(withEnglishTitles, name, scope, {
+            kind: "search",
+          }).find((group) => group.id === "agents");
+          expect(group?.rows).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                id: "role.open",
+                label,
+                target: { kind: "role", projectId: "lotos", roleId },
+              }),
+            ]),
+          );
+        }
+      }
+    }
   });
 
   it("show the current agent's main actions with an empty query", () => {

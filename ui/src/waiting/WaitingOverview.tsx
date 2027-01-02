@@ -8,24 +8,31 @@ import {
   Show,
   Switch,
   createEffect,
+  createSignal,
   createUniqueId,
   onCleanup,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ApprovalRows, KeptNotes } from "../core/ApprovalRows";
+import { PersonStopButton } from "../core/PersonStopButton";
 import { strings } from "../strings";
 import { agentWait } from "./agent-wait";
+import { CodexStartRow } from "./CodexStartRow";
 import {
   AgentRow,
   CiRow,
+  ClaudeCopyRow,
   MergeRow,
   MoveRow,
   NotDoneRow,
   ProposalRow,
   QuestionRow,
   ReadFailed,
+  RefusedRow,
+  RowText,
   Rows,
   StrictnessRow,
+  StoppedMailRow,
   UnreadRow,
   keepFocus,
   type WaitingOpeners,
@@ -42,13 +49,19 @@ export function WaitingOverview(props: {
   empty: JSX.Element;
 }) {
   let page: HTMLDivElement | undefined;
+  const [cancelled, setCancelled] = createSignal(false);
   const waiting = () => props.waiting;
   const nameOf = (projectId: string | null) =>
     (projectId && waiting().projectName(projectId)) ||
     strings.control.waiting.noProject;
   const rowsOf = (kind: WaitingKind): readonly { id: string }[] =>
     kind === "questions" ? waiting().questionRows() : waiting()[kind]().rows;
-  const ids = () => waitingKinds.flatMap((kind) => rowsOf(kind).map(rowId));
+  const ids = () => [
+    ...waiting()
+      .stoppedMail()
+      .map(({ terminal }) => terminal.id),
+    ...waitingKinds.flatMap((kind) => rowsOf(kind).map(rowId)),
+  ];
   const noteFocus = keepFocus(
     () => page,
     ids,
@@ -85,8 +98,47 @@ export function WaitingOverview(props: {
     >
       <KeptNotes
         projectName={nameOf}
-        onTerminal={(projectId, id) => props.open.terminal(projectId, id)}
+        onTerminal={(projectId, id) => props.open.terminal(projectId, id, true)}
       />
+      <For each={waiting().stoppedMail()} keyed={(work) => work.terminal.id}>
+        {(work) => (
+          <StoppedMailRow
+            terminal={work().terminal}
+            task={work().task}
+            project={nameOf(work().projectId)}
+            role={waiting().partyName(work().projectId, {
+              kind: "role",
+              role_id: work().roleId,
+            })}
+            start={() =>
+              props.open.terminal(work().projectId, work().terminal.id, true)
+            }
+          />
+        )}
+      </For>
+      <For each={waiting().stoppedProjects()}>
+        {(project) => (
+          <div class="ov-row waiting-row waiting-stopped">
+            <RowText
+              title={strings.personStop.group(project.roles)}
+              where={[nameOf(project.id)]}
+              whole
+            />
+            <Show when={waiting().projectAgents}>
+              {(run) => (
+                <PersonStopButton
+                  run={run()}
+                  projectId={project.id}
+                  action="start_all"
+                />
+              )}
+            </Show>
+          </div>
+        )}
+      </For>
+      <Show when={cancelled()}>
+        <p role="status">{text.codexStarts.cancelled}</p>
+      </Show>
       <For each={shown()}>
         {(kind) => (
           <Kind
@@ -137,6 +189,20 @@ export function WaitingOverview(props: {
                   )}
                 </Rows>
               </Match>
+              <Match when={kind === "refused"}>
+                <Rows
+                  rows={waiting().refused().rows}
+                  label={text.kinds.refused}
+                >
+                  {(row) => (
+                    <RefusedRow
+                      row={row()}
+                      project={nameOf(row().projectId)}
+                      open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
               <Match when={kind === "permissions"}>
                 <Rows
                   rows={waiting().permissions().rows}
@@ -151,6 +217,7 @@ export function WaitingOverview(props: {
                           waiting={waiting()}
                           projectId={row().project_id ?? ""}
                           project={nameOf(row().project_id)}
+                          accountWaits={row().accountWaits}
                           open={props.open}
                         />
                       )}
@@ -186,6 +253,36 @@ export function WaitingOverview(props: {
                       projectId={row().project_id ?? ""}
                       project={nameOf(row().project_id)}
                       open={props.open}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "copyApproval"}>
+                <Rows
+                  rows={waiting().copyApproval().rows}
+                  label={text.kinds.copyApproval}
+                >
+                  {(row) => (
+                    <ClaudeCopyRow
+                      row={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().projectId)}
+                    />
+                  )}
+                </Rows>
+              </Match>
+              <Match when={kind === "codexStarts"}>
+                <Rows
+                  rows={waiting().codexStarts().rows}
+                  label={text.kinds.codexStarts}
+                >
+                  {(row) => (
+                    <CodexStartRow
+                      start={row()}
+                      waiting={waiting()}
+                      project={nameOf(row().project_id)}
+                      open={props.open}
+                      onCancel={() => setCancelled(true)}
                     />
                   )}
                 </Rows>
@@ -257,7 +354,14 @@ export function WaitingOverview(props: {
             {text.loading}
           </p>
         </Match>
-        <Match when={waiting().state() === "ready" && shown().length === 0}>
+        <Match
+          when={
+            waiting().state() === "ready" &&
+            shown().length === 0 &&
+            waiting().stoppedProjects().length === 0 &&
+            waiting().stoppedMail().length === 0
+          }
+        >
           {props.empty}
         </Match>
       </Switch>
@@ -291,10 +395,14 @@ function Kind(props: {
       </h3>
       <For each={list().failed}>
         {(projectId) =>
-          props.kind === "ci" ? null : (
+          props.kind === "ci" || props.kind === "refused" ? null : (
             <ReadFailed
               said={text.failed[props.kind](props.nameOf(projectId))}
-              onRetry={() => props.waiting.retry(projectId)}
+              onRetry={() => {
+                if (props.kind === "codexStarts")
+                  void props.waiting.refreshCodexStarts();
+                else props.waiting.retry(projectId);
+              }}
             />
           )
         }

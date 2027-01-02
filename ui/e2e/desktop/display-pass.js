@@ -28,8 +28,9 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Агенты",
           terminals: "Терминалы",
           modelRanking: "Рейтинг моделей",
+          emptySpend: "Расхода нет",
           settings: "Настройки",
-          pm: "ПМ",
+          pm: "PM",
           holder: "Сейчас у",
           boardAssignees: "Исполнители на доске",
           unassigned: "Не назначены",
@@ -40,6 +41,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Agents",
           terminals: "Terminals",
           modelRanking: "Model ranking",
+          emptySpend: "No usage",
           settings: "Settings",
           pm: "PM",
           holder: "Currently with",
@@ -299,19 +301,32 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
       ? items
       : null;
   });
-  await until("the PM title and role chip agree", () => {
-    const chip = fullTeam.querySelector(
-      '.role-control[data-set="pm"] .role-set',
-    );
-    if (!chip) return false;
-    const visibleLabel = [...chip.childNodes]
+  // ADE-933: a kind that only repeats the name is left out, another one is said.
+  const kindOf = (set, name) => {
+    const row = all(`.role-control[data-set="${set}"]`, fullTeam)
+      .map((control) => control.closest(".agent-row"))
+      .find((item) => text(item.querySelector(".agent-row-name")) === name);
+    if (!row) return undefined;
+    const chip = row.querySelector(".role-set");
+    if (!chip) return null;
+    return [...chip.childNodes]
       .filter((node) => node.nodeType === Node.TEXT_NODE)
       .map((node) => node.textContent)
       .join("")
       .trim();
-    const title = chip.closest(".agent-row").querySelector(".agent-row-name");
-    return visibleLabel === labels.pm && text(title) === labels.pm;
-  });
+  };
+  await until(
+    "the PM's row",
+    () => kindOf("pm", labels.pm) !== undefined || null,
+  );
+  await until(
+    "the PM's name without a chip that repeats it",
+    () => kindOf("pm", labels.pm) === null || null,
+  );
+  await until(
+    "the reviewer's name with the chip of its kind",
+    () => kindOf("worker", "Reviewer") === "Worker" || null,
+  );
   const tableLayout = shown(fullTeam.querySelector(".roster-columns"));
   for (const row of rows) {
     const identity = row.querySelector(".agent-row-name");
@@ -429,7 +444,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     labels.boardAssignees,
   );
   await requireText(".task-detail .board-detail-facts dd", labels.unassigned);
-  if (text(holder.nextElementSibling) !== "Разработчик 1")
+  if (text(holder.nextElementSibling) !== "Worker 1")
     throw new Error(
       "the task must show its actual holder alongside the empty board assignment",
     );
@@ -453,7 +468,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await projectPanel(labels.terminals);
   const limit = await until("the sandbox worker with a limit", () =>
     all(".project-terminal-actions button").find(
-      (button) => shown(button) && text(button).startsWith("Разработчик 2"),
+      (button) => shown(button) && text(button).startsWith("Worker 2"),
     ),
   );
   limit.click();
@@ -511,19 +526,14 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     roleTitle.scrollWidth > roleTitle.clientWidth + 1
   )
     throw new Error("the full role tab title is unavailable");
+  const viewButton = (view) =>
+    requireView(`.terminal-head .role-views > button[data-view="${view}"]`);
+  (await viewButton("terminal")).click();
+  await requireView(attachedScreen);
   await capture("worst-role-terminal", attachedScreen, {
     scroll: width === 800,
   });
-  const dialogue = await until(
-    "the dialogue panel or its toggle",
-    () =>
-      visible(".role-view-dialogue:not([hidden])") ??
-      visible(".role-views button:nth-of-type(2)") ??
-      (!document.querySelector(".role-views")
-        ? visible(".terminal-head[data-compact] .role-tab-dialog")
-        : null),
-  );
-  if (dialogue instanceof HTMLButtonElement) dialogue.click();
+  (await viewButton("dialogue")).click();
   const dialogueMessage =
     '.role-view-dialogue:not([hidden]) .dialogue-message[data-role="assistant"]';
   await requireText(dialogueMessage, "Focus stays on Reset.");
@@ -553,20 +563,19 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     `[data-account]:has([title="${longAccount}"])`,
     { scroll: true },
   );
-  await open("resources");
   await requireView(".usage [data-usage-row]");
-  await capture("full-spend", '.usage[data-usage="spend"]');
+  await capture("full-spend", ".usage-period-ledger .usage-answer");
   usageScope(null, "matrix");
   await requireView(".usage-matrix tbody tr");
-  await capture("worst-spend", '.usage[data-usage="spend"]');
+  await capture("worst-spend", ".usage-period-ledger");
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);
-  await capture("empty-spend", '.usage[data-usage="spend"] .section-empty', {
+  await requireText(".usage-period-ledger .usage-answer p", labels.emptySpend);
+  await capture("empty-spend", ".usage-period-ledger .usage-answer", {
     scroll: true,
   });
-  (
-    await requireText(".usage-resource-choice button", labels.modelRanking)
-  ).click();
+  await open("resources");
+  usageScope(fixture.emptyId);
   await capture("empty-models", '.usage[data-usage="models"] .section-empty', {
     scroll: true,
   });

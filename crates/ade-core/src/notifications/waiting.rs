@@ -7,7 +7,7 @@ use super::Notifications;
 use crate::{
     remote,
     supervisor::Service,
-    wire::terminals::{WaitReason, Waits},
+    wire::terminals::{RestartObstacle, WaitReason, Waits},
 };
 
 #[derive(Clone, Copy)]
@@ -21,13 +21,22 @@ pub(crate) enum Asks {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
+    LimitNeedsStart {
+        by_room: bool,
+    },
+    /// Room ended the limit with no reset over, and the agent stands.
+    LimitRoom,
+    LimitRefused,
     /// The one try after a reset failed. Only a tab that does not run waits with it, so no notice is
     /// raised: the list of what waits has the same words.
     TryFailed,
+    StartRefused,
     /// A role or a session does not read what happened to its tasks (tasks.md 3.6).
     Unread,
     /// An idle agent has a letter that nothing wakes it for (waiting.md 2, `unread`).
     IdleUnread,
+    /// Another payer came during the agent's work (accounts.md 1.7).
+    PayerChanged,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -45,6 +54,8 @@ impl From<WaitReason> for Asks {
             WaitReason::LimitReset => Self::LimitReset,
             WaitReason::Unread => Self::IdleUnread,
             WaitReason::TryFailed => Self::TryFailed,
+            WaitReason::StartRefused => Self::StartRefused,
+            WaitReason::PayerChanged => Self::PayerChanged,
         }
     }
 }
@@ -75,9 +86,37 @@ impl Language {
 }
 
 impl Asks {
+    /// What a wait asks. After room nothing was reset, so it has words of its own.
+    pub(super) fn of(wait: &Waits) -> Self {
+        match wait.reason {
+            WaitReason::LimitReset if wait.obstacle == Some(RestartObstacle::LimitRefusedAgain) => {
+                Self::LimitRefused
+            }
+            WaitReason::LimitReset
+                if wait
+                    .paid_elsewhere
+                    .as_ref()
+                    .is_some_and(|payer| !payer.is_key()) =>
+            {
+                Self::LimitNeedsStart {
+                    by_room: wait.by_room,
+                }
+            }
+            WaitReason::LimitReset if wait.by_room => Self::LimitRoom,
+            reason => reason.into(),
+        }
+    }
+
     /// What the notice says, and the words of its link.
     pub(super) fn words(self, language: Language) -> (&'static str, &'static str) {
         match (self, language) {
+            (Self::StartRefused, Language::English) => (
+                "An agent’s start was refused. It waits for you.",
+                "Open in Overview",
+            ),
+            (Self::StartRefused, Language::Russian) => {
+                ("Запуск агента отклонён. Он ждёт вас.", "Открыть в «Обзоре»")
+            }
             (Self::Question, Language::English) => ("Asks you a question", "Open the question"),
             (Self::Question, Language::Russian) => ("Задаёт вам вопрос", "Открыть вопрос"),
             (Self::Proposal, Language::English) => {
@@ -125,6 +164,21 @@ impl Asks {
                 "Сессия возобновлена, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::LimitNeedsStart { by_room: false }, Language::English) => (
+                "The limit has reset, start the agent yourself",
+                "Open in Overview",
+            ),
+            (Self::LimitNeedsStart { by_room: false }, Language::Russian) => {
+                ("Лимит сброшен, запустите агента сами", "Открыть в «Обзоре»")
+            }
+            (Self::LimitNeedsStart { by_room: true }, Language::English) => (
+                "The limit has room again, start the agent yourself",
+                "Open in Overview",
+            ),
+            (Self::LimitNeedsStart { by_room: true }, Language::Russian) => (
+                "Лимит снова свободен, запустите агента сами",
+                "Открыть в «Обзоре»",
+            ),
             (Self::LimitReset, Language::English) => (
                 "The limit has reset, but the agent did not go on: write to it",
                 "Open in Overview",
@@ -133,6 +187,21 @@ impl Asks {
                 "Лимит сброшен, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::LimitRoom, Language::English) => (
+                "The limit has room again, but the agent did not go on: write to it",
+                "Open in Overview",
+            ),
+            (Self::LimitRoom, Language::Russian) => (
+                "Лимит снова свободен, но агент не продолжил: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
+            (Self::LimitRefused, Language::English) => (
+                "The limit refused again, write to the agent",
+                "Open in Overview",
+            ),
+            (Self::LimitRefused, Language::Russian) => {
+                ("Лимит отказал снова, напишите агенту", "Открыть в «Обзоре»")
+            }
             (Self::TryFailed, Language::English) => {
                 ("The try failed, start the agent", "Open in Overview")
             }
@@ -155,6 +224,14 @@ impl Asks {
                 "Агент свободен и не прочитал письмо: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::PayerChanged, Language::English) => (
+                "Work may not be on the subscription: decide whether the agent goes on",
+                "Open terminal",
+            ),
+            (Self::PayerChanged, Language::Russian) => (
+                "Работа может идти не по подписке: решите, продолжать ли агенту",
+                "Открыть терминал",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -174,16 +251,65 @@ impl Asks {
             Self::MoveBlocked => "notifications.owner_move_blocked",
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
-            Self::LimitReset => "notifications.owner_limit_reset",
+            Self::LimitReset | Self::LimitNeedsStart { .. } => "notifications.owner_limit_reset",
+            // The same one notice of a limit that ended, whichever ended it.
+            Self::LimitRoom => "notifications.owner_limit_reset",
+            Self::LimitRefused => "notifications.owner_limit_reset",
             Self::TryFailed => "notifications.owner_try_failed",
+            Self::StartRefused => "notifications.owner_start_refused",
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
+            Self::PayerChanged => "notifications.owner_payer_changed",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }
 }
 
 impl Notifications {
+    pub(crate) fn codex_task_held(
+        &self,
+        service: &Arc<Service>,
+        start: &str,
+        account: Option<&str>,
+        proof_unavailable: bool,
+    ) {
+        let language = Language::chosen(service);
+        let (title, text, link) = match language {
+            Language::Russian if proof_unavailable => (
+                "Codex",
+                "Codex не ответил, есть ли у adehq разрешение. adehq спросит ещё раз, запуск пока ждёт.".into(),
+                "Открыть запрос",
+            ),
+            Language::English if proof_unavailable => (
+                "Codex",
+                "Codex didn't say whether adehq has permission. adehq will ask again; the start is waiting.".into(),
+                "Open the request",
+            ),
+            Language::Russian => (
+                "Codex ждёт вашего разрешения",
+                account.map_or_else(
+                    || "Задания Codex ждут вашего ответа.".into(),
+                    |name| format!("Задания на аккаунте „{name}“ ждут вашего ответа."),
+                ),
+                "Открыть запрос",
+            ),
+            Language::English => (
+                "Codex needs your permission",
+                account.map_or_else(
+                    || "Codex tasks are waiting for your answer.".into(),
+                    |name| format!("Tasks on ‘{name}’ are waiting for your answer."),
+                ),
+                "Open the request",
+            ),
+        };
+        self.deliver_labelled(
+            service,
+            (title.into(), text),
+            service.remote.waiting_link(start),
+            link,
+            Some(remote::waiting_address(start)),
+        );
+    }
     /// What is asked stays in the core: a channel gets who asks and
     /// a link to its row in the list of what waits, and a press on the desktop's notice opens
     /// that row in ADE's window.
@@ -206,21 +332,39 @@ impl Notifications {
         who: (&str, &str),
         terminal: &str,
     ) {
+        if wait.reason == WaitReason::StartRefused {
+            return;
+        }
         let link = service.remote.wait_link(terminal, &wait.id);
         let address = remote::wait_address(terminal, &wait.id);
-        self.tell(service, wait.reason.into(), who, link, address);
+        self.tell(service, Asks::of(wait), who, link, address);
     }
 
     /// The answer to the person's own message is there; nothing waits, so it opens the tab.
-    pub(super) fn turn_ended(
+    pub(super) fn turn_ended(&self, service: &Arc<Service>, who: (&str, &str), tab: (&str, &str)) {
+        self.opens_the_tab(service, Asks::TurnEnded, who, tab);
+    }
+
+    /// Another payer came during the agent's work. The person decides in its tab.
+    pub(super) fn payer_changed(
         &self,
         service: &Arc<Service>,
+        who: (&str, &str),
+        tab: (&str, &str),
+    ) {
+        self.opens_the_tab(service, Asks::PayerChanged, who, tab);
+    }
+
+    fn opens_the_tab(
+        &self,
+        service: &Arc<Service>,
+        asks: Asks,
         who: (&str, &str),
         (terminal, project): (&str, &str),
     ) {
         let link = service.remote.terminal_link(terminal, project);
         let address = remote::terminal_address(terminal, project);
-        self.tell(service, Asks::TurnEnded, who, link, address);
+        self.tell(service, asks, who, link, address);
     }
 
     fn tell(
@@ -233,12 +377,10 @@ impl Notifications {
     ) {
         service.trace(asks.stage());
         let (text, label) = asks.words(Language::chosen(service));
-        self.deliver_labelled(
-            service,
-            (format!("{project} · {agent}"), text.into()),
-            link,
-            label,
-            Some(address),
-        );
+        let title = match asks {
+            Asks::PayerChanged => format!("{agent}, {project}"),
+            _ => format!("{project} · {agent}"),
+        };
+        self.deliver_labelled(service, (title, text.into()), link, label, Some(address));
     }
 }

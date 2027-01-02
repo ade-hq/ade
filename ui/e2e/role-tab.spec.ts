@@ -6,10 +6,12 @@ import {
   answerIsLate,
   answerWith,
   holdAnswers,
-  pressThroughAnswer,
+  publishEvent,
+  receivedTimes,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
+  releaseNextAnswer,
   sentTimes,
 } from "./support/late-answer";
 import { pressInPlace } from "./support/press";
@@ -119,6 +121,7 @@ function coreBridge({
   epoch,
   at,
   accounts,
+  resolvesDefault,
   projectSettings,
   shares,
   moveRefusal,
@@ -136,6 +139,7 @@ function coreBridge({
   catalogState,
   terminalSnapshot,
   worktreeSandbox,
+  limitAnswer,
   build,
   desktop,
 }: FixtureBuild & {
@@ -145,6 +149,7 @@ function coreBridge({
   epoch: string;
   at: string;
   accounts?: Common_Account[];
+  resolvesDefault?: boolean;
   projectSettings?: Common_AccountProjectSettings;
   shares?: Common_AccountProjectShare[];
   /** The details of the `no_move_target` refusal `account.move` answers with. */
@@ -174,6 +179,7 @@ function coreBridge({
     | "organization";
   terminalSnapshot?: string;
   worktreeSandbox?: boolean;
+  limitAnswer?: boolean;
 }) {
   const core = {
     version: "0.1.0",
@@ -222,6 +228,7 @@ function coreBridge({
     ...(extraTerminals ?? []),
   ];
   let rejectRestart = refuseRestart;
+  let relaunchAccount: string | undefined;
   // The account move the page asked for last (accounts.md 5.4).
   let asked: { terminal_id: string; to_account_id: string } | undefined;
   let failedReads = failedMoveReads ?? 0;
@@ -283,6 +290,9 @@ function coreBridge({
     ADE_ROLE_REQUESTS: requests,
     ADE_PROJECT_SETS: projectSets,
     ADE_UPDATE_ROLE_TERMINAL: updateTerminal,
+    ADE_CHANGE_RELAUNCH_ACCOUNT: (id: string) => {
+      relaunchAccount = id;
+    },
     ADE_MOVE_READS: () => moveReads,
     ADE_MODEL_OPTIONS_READS: () => modelOptionsReads,
     __TAURI_INTERNALS__: {
@@ -313,8 +323,12 @@ function coreBridge({
               id: number;
               op: string;
               args: object;
+              features?: string[];
             };
             if (frame.t === "hello") {
+              if (limitAnswer && !frame.features?.includes("limit_goes_on")) {
+                throw new Error("the client did not offer limit_goes_on");
+              }
               send({
                 t: "welcome",
                 protocol: 1,
@@ -324,6 +338,7 @@ function coreBridge({
                   "accounts",
                   "account_model_catalog",
                   ...(roles.length ? ["control"] : []),
+                  ...(limitAnswer ? ["limit_goes_on"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -575,6 +590,32 @@ function coreBridge({
                   ],
                 });
                 break;
+              case "account.resolve": {
+                const { client, account_id } = frame.args as {
+                  client: string;
+                  account_id?: string;
+                };
+                const account = resolvesDefault
+                  ? accounts?.find(
+                      (row) =>
+                        row.client === client &&
+                        (account_id ? row.id === account_id : row.is_default),
+                    )
+                  : undefined;
+                if (!account) {
+                  unsupported(frame.id, frame.op);
+                  break;
+                }
+                reply(frame.id, {
+                  account,
+                  binding: {
+                    client,
+                    account_id: account.id,
+                    resolved_by: account_id ? "explicit" : "client_default",
+                  },
+                });
+                break;
+              }
               case "dialogue.read": {
                 const { terminal_id } = frame.args as { terminal_id: string };
                 if (
@@ -684,6 +725,33 @@ function coreBridge({
               }
               case "agent.relaunch": {
                 requests.push(frame.args);
+                const { expect_account_id } = frame.args as {
+                  expect_account_id?: string;
+                };
+                if (
+                  relaunchAccount &&
+                  expect_account_id &&
+                  relaunchAccount !== expect_account_id
+                ) {
+                  send({
+                    t: "res",
+                    id: frame.id,
+                    ev,
+                    ok: false,
+                    error: {
+                      code: "conflict",
+                      message: "The account changed since it was shown",
+                      retryable: true,
+                      admitted: false,
+                      details: {
+                        reason: "account_changed",
+                        expected_account_id: expect_account_id,
+                        account_id: relaunchAccount,
+                      },
+                    },
+                  });
+                  break;
+                }
                 if (startedElsewhere) {
                   terminal.generation++;
                   terminal.state = "running";
@@ -892,6 +960,188 @@ const subscription: Common_Account = {
   updated_at: at,
 };
 
+for (const scene of ["unproven", "openai", "new"] as const) {
+  test(
+    `ADE-1078 describes the payer before a ${scene} Codex start`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 900 });
+      const account: Common_Account = {
+        ...subscription,
+        client: "codex",
+        label: "Подписка Codex",
+        home: { ...subscription.home, origin: "adopted" },
+        sign_in: { ...subscription.sign_in, method: "chatgpt" },
+      };
+      const binding = {
+        client: "codex",
+        account_id: accountId,
+        resolved_by: "role",
+      } as const;
+      const stopped: Common_Terminal = {
+        ...terminal,
+        survivors: "none",
+        accounts: [binding],
+        agent: {
+          ...terminal.agent!,
+          client: "codex",
+          model: "gpt-6.2-sol",
+          notes: [],
+          session: {
+            ...terminal.agent!.session,
+            client: "codex",
+            resumable: true,
+          },
+        },
+      };
+      await addLateAnswers(page, "account.resolve");
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stopped,
+        epoch,
+        at,
+        accounts: [account],
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+      );
+      await answerIsLate(page);
+      await answerWith(page, "account.resolve", {
+        binding,
+        account,
+        ...(scene === "openai" ? {} : { paid_elsewhere: { kind: "way" } }),
+      });
+      await releaseAnswers(page);
+      const tab = page.getByRole("region", { name: "Агент", exact: true });
+      const firstSentence =
+        "Не удалось подтвердить, что работа спишется с подписки.";
+      const start = page
+        .locator(".stopped-role")
+        .getByRole("button", { name: "Запустить", exact: true });
+      await expect(
+        page.locator(".role-view-terminal .stopped-role [data-launch-account]"),
+      ).toContainText(`Продолжится на «${account.label}»`);
+      if (scene === "new") {
+        await tab.getByRole("button", { name: "Ещё действия" }).click();
+        const menu = tab.getByRole("group", { name: "Ещё действия" });
+        const fresh = menu.getByRole("button", {
+          name: "Перезапустить с новой сессией",
+        });
+        await expect(fresh).toBeEnabled();
+        const action = menu.locator(".role-tab-action").filter({
+          has: page.getByRole("button", {
+            name: "Перезапустить с новой сессией",
+          }),
+        });
+        await expect(action).toContainText(account.label);
+        await expect(action.getByText(firstSentence)).toHaveCount(0);
+      } else if (scene === "unproven") {
+        const warning =
+          "Не удалось подтвердить, что работа спишется с подписки. Проверьте вход в «Аккаунтах» или начните новый разговор.";
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(warning, { exact: true }),
+        ).toBeVisible();
+        await expect(start).toHaveAccessibleDescription(
+          `Продолжится на «${account.label}», это аккаунт агента ${warning}`,
+        );
+        await expect(start).toBeEnabled();
+      } else {
+        await expect(start).toBeEnabled();
+        await expect(tab.getByText(firstSentence)).toHaveCount(0);
+        await expect(
+          page
+            .locator(".role-view-terminal .stopped-role")
+            .getByText(firstSentence),
+        ).toHaveCount(0);
+      }
+      expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+    },
+  );
+}
+
+test(
+  "ADE-1078 shows the known cost of resuming Codex on a key",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "Check the visible payer text on both engines for ADE-1078.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    const account: Common_Account = {
+      ...subscription,
+      client: "codex",
+      kind: "api_key",
+      label: "Ключ Codex",
+      home: { ...subscription.home, origin: "adopted" },
+      sign_in: { ...subscription.sign_in, method: "apiKey" },
+    };
+    const binding = {
+      client: "codex",
+      account_id: accountId,
+      resolved_by: "role",
+    } as const;
+    const stopped: Common_Terminal = {
+      ...terminal,
+      survivors: "none",
+      accounts: [binding],
+      agent: {
+        ...terminal.agent!,
+        client: "codex",
+        model: "gpt-6.2-sol",
+        notes: [],
+        session: {
+          ...terminal.agent!.session,
+          client: "codex",
+          resumable: true,
+        },
+      },
+    };
+    await addLateAnswers(page, "account.resolve");
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: stopped,
+      epoch,
+      at,
+      accounts: [account],
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+    );
+    await answerIsLate(page);
+    await answerWith(page, "account.resolve", {
+      account,
+      binding,
+      paid_elsewhere: { kind: "key" },
+    });
+    await releaseAnswers(page);
+
+    const tab = page.getByRole("region", { name: "Агент", exact: true });
+    const start = page
+      .locator(".stopped-role")
+      .getByRole("button", { name: "Запустить", exact: true });
+    await expect(
+      page.locator(".role-view-terminal .stopped-role [data-launch-account]"),
+    ).toContainText(`Продолжится на «${account.label}»`);
+    await expect(start).toBeEnabled();
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).toContainText("Аккаунт платный: работа тратит деньги.");
+    await expect(tab).not.toContainText(
+      "Не удалось подтвердить, что работа спишется с подписки.",
+    );
+    await expect(
+      page.locator(".role-view-terminal .stopped-role"),
+    ).not.toContainText(
+      "Не удалось подтвердить, что работа спишется с подписки.",
+    );
+    expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+  },
+);
+
 test(
   "the role header shows the reported context usage",
   { tag: "@nightly-webkit" },
@@ -1034,18 +1284,21 @@ for (const width of [390, 1024, 1200, 1440]) {
       ];
       const close = ru ? "Завершить терминал" : "Close terminal";
       const dialogue = ru ? "Диалог" : "Dialogue";
+      const terminalView = ru ? "Терминал" : "Terminal";
       const standalone = ru ? "Вне роли проекта" : "Outside a project role";
       const running = ru ? "Работает" : "Running";
-      let launcherPositions: number[] | undefined;
+      let standaloneLauncherPositions: number[] | undefined;
       const cases = [
         [
           "role",
           `${role.title} · 1`,
           [
             ru ? "Остановить" : "Stop",
-            dialogue,
             ru ? "Ещё действия" : "More actions",
             ...launchers,
+            terminalView,
+            dialogue,
+            ru ? "Письма" : "Letters",
           ],
         ],
         ["shell", "Sample · 2", [close, ...launchers]],
@@ -1070,7 +1323,7 @@ for (const width of [390, 1024, 1200, 1440]) {
           }),
         ).toHaveCount(1);
         const actionRow = header.locator(
-          ".role-tab-actions, .role-tab-header > .terminals-bar",
+          ".role-tab-actions, .role-tab-header > .terminals-bar, .role-tab-header > .role-views",
         );
         const buttons = order.map((label) =>
           actionRow.getByRole("button", { name: label, exact: true }),
@@ -1082,13 +1335,40 @@ for (const width of [390, 1024, 1200, 1440]) {
         const bounds = await Promise.all(
           buttons.map((button) => button.boundingBox()),
         );
-        const positions = bounds.map((box) => box!.x);
-        expect(positions).toEqual([...positions].sort((a, b) => a - b));
-        const positionsOfLaunchers = positions.slice(-2);
-        if (launcherPositions)
-          expect(positionsOfLaunchers).toEqual(launcherPositions);
-        else launcherPositions = positionsOfLaunchers;
-        if (kind !== "role") {
+        if (kind === "role") {
+          const firstSwitch = bounds.length - 3;
+          const launcherRow = bounds[0]!;
+          const switchRow = bounds[firstSwitch]!;
+          const overlapsRow = (
+            box: typeof launcherRow,
+            row: typeof launcherRow,
+          ) => box.y < row.y + row.height && row.y < box.y + box.height;
+          const switchWraps = !overlapsRow(switchRow, launcherRow);
+          if (width >= 1200) expect(switchWraps).toBe(false);
+          for (let index = 1; index < bounds.length; index++) {
+            const earlier = bounds[index - 1]!;
+            const next = bounds[index]!;
+            const row =
+              switchWraps && index >= firstSwitch ? switchRow : launcherRow;
+            expect(overlapsRow(next, row)).toBe(true);
+            if (switchWraps && index === firstSwitch) {
+              const launcherBottom = Math.max(
+                ...bounds
+                  .slice(0, firstSwitch)
+                  .map((box) => box!.y + box!.height),
+              );
+              expect(launcherBottom).toBeLessThanOrEqual(next.y);
+            } else {
+              expect(earlier.x + earlier.width).toBeLessThanOrEqual(next.x);
+            }
+          }
+        } else {
+          const positions = bounds.map((box) => box!.x);
+          expect(positions).toEqual([...positions].sort((a, b) => a - b));
+          const positionsOfLaunchers = positions.slice(-2);
+          if (standaloneLauncherPositions)
+            expect(positionsOfLaunchers).toEqual(standaloneLauncherPositions);
+          else standaloneLauncherPositions = positionsOfLaunchers;
           const gap = (index: number) =>
             bounds[index + 1]!.x - (bounds[index]!.x + bounds[index]!.width);
           const launcherGap = gap(bounds.length - 2);
@@ -1107,9 +1387,9 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(header.locator(".role-tab-facts dd").first()).toHaveText(
             subscription.label,
           );
-          await expect(
-            header.locator(".role-tab-facts dd").last(),
-          ).toContainText("36");
+          await expect(header.locator(".role-tab-facts dd").last()).toHaveText(
+            ru ? /^осталось 64\s*%$/ : "64% left",
+          );
           if (hasStandaloneDialogue) {
             await actionRow
               .getByRole("button", { name: dialogue, exact: true })
@@ -1327,6 +1607,7 @@ for (const width of projectAccountsWidths) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
+    await expect(autoMove).toBeEnabled();
     await shot(block, {
       path: info.outputPath(`project-accounts-${width}.png`),
       animations: "disabled",
@@ -1957,11 +2238,8 @@ for (const width of [390, 1440]) {
       animations: "disabled",
     });
 
-    // On a phone the open menu can cover the stopped card.
-    if (width === 390)
-      await header
-        .getByRole("button", { name: "Ещё действия" })
-        .press("Escape");
+    // The open menu can cover the stopped card at either width.
+    await header.getByRole("button", { name: "Ещё действия" }).press("Escape");
 
     // ADE-183: «Запустить» starts a new session when Resume is unavailable.
     await page
@@ -2037,6 +2315,83 @@ test.describe("role menu during a state change", () => {
     },
   };
 
+  test("the opening frame follows the toggle on the same side, then the menu stays still @webkit", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: working,
+      epoch,
+      at,
+    });
+    await page.goto(`/?project=${projectId}`);
+    const header = page
+      .getByRole("region", { name: "Агент проекта" })
+      .getByRole("region", { name: "Агент", exact: true });
+    const toggle = header.getByRole("button", { name: "Ещё действия" });
+    const menu = header.getByRole("group", { name: "Ещё действия" });
+    const restart = menu.getByRole("button", {
+      name: "Перезапустить ту же сессию",
+    });
+
+    // Hold only the page's frames. Playwright can still wait for the live update.
+    const release = await page.evaluateHandle(() => {
+      const request = window.requestAnimationFrame;
+      const cancel = window.cancelAnimationFrame;
+      const held = new Map<number, FrameRequestCallback>();
+      let next = 0;
+      window.requestAnimationFrame = (callback) => {
+        held.set(--next, callback);
+        return next;
+      };
+      window.cancelAnimationFrame = (id) => {
+        if (!held.delete(id)) cancel.call(window, id);
+      };
+      return () => {
+        window.requestAnimationFrame = request;
+        window.cancelAnimationFrame = cancel;
+        const at = performance.now();
+        for (const callback of held.values()) callback(at);
+      };
+    });
+    await toggle.click();
+    await expect(restart).toBeDisabled();
+    const before = await actionMenuLayout(menu);
+    const anchor = (await toggle.boundingBox())!;
+    expect(before.panel.y).toBeCloseTo(anchor.y + anchor.height + 4, 1);
+    const update = (next: Common_Terminal) =>
+      page.evaluate((value) => {
+        const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        send(value);
+      }, next);
+    await update(resumable);
+    await expect(restart).toBeEnabled();
+    const moved = (await toggle.boundingBox())!;
+    expect(moved.y).toBeGreaterThan(anchor.y);
+    await release.evaluate((run) => run());
+    const opened = await actionMenuLayout(menu);
+    expect(opened.panel.y).toBeCloseTo(moved.y + moved.height + 4, 1);
+    expect(
+      await toggle.evaluate((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(x + width / 2, y + height / 2),
+        );
+      }),
+    ).toBe(true);
+
+    await update(working);
+    await expect(restart).toBeDisabled();
+    const after = (await toggle.boundingBox())!;
+    console.log("ADE-1225 toggle y", anchor.y, moved.y, after.y);
+    expect(after.y).toBeLessThan(moved.y);
+    expect((await actionMenuLayout(menu)).rows).toEqual(opened.rows);
+  });
+
   test("Restart says why it waits, and runs in the same menu once the session is ready", async ({
     page,
   }) => {
@@ -2061,6 +2416,7 @@ test.describe("role menu during a state change", () => {
     await expect(restart).toBeDisabled();
     await expect(restart).toHaveAccessibleDescription(waits);
     await expect(menu.getByText(waits, { exact: true })).toBeVisible();
+    await menuPlaced(page);
     const { rows } = await actionMenuLayout(menu);
     await page.evaluate((next) => {
       const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
@@ -2208,7 +2564,14 @@ test.describe("role menu during a state change", () => {
       outcome: "settings",
     },
     {
-      name: "starts a new session without asking when the agent exits",
+      name: "requires a fresh Start when the agent exits before its payer is shown",
+      action: "Перезапустить с новой сессией",
+      before: resumable,
+      after: terminal,
+      outcome: "disclose",
+    },
+    {
+      name: "starts a new session without asking when the agent exits with a covered payer",
       action: "Перезапустить с новой сессией",
       before: resumable,
       after: terminal,
@@ -2223,23 +2586,38 @@ test.describe("role menu during a state change", () => {
     },
   ] as const;
 
-  for (const width of [390, 1440]) {
+  for (const { width, terminals } of [
+    { width: 390, terminals: false },
+    { width: 1440, terminals: false },
+    { width: 390, terminals: true },
+  ]) {
     for (const scenario of scenarios) {
-      test(`${scenario.name} at ${width}px`, async ({ page }, info) => {
+      if (terminals && scenario.outcome !== "disclose") continue;
+      const view = terminals ? " on the Terminals tab" : "";
+      test(`${scenario.name} at ${width}px${view}`, async ({ page }, info) => {
         await page.setViewportSize({
           width,
           height: width === 390 ? 844 : 900,
         });
+        if (scenario.outcome === "disclose") await addLateAnswers(page);
         await addCoreBridge(page, coreBridge, {
           project,
           terminal: scenario.before,
           epoch,
           at,
+          ...(scenario.outcome === "confirm" || scenario.outcome === "relaunch"
+            ? { accounts: [subscription], resolvesDefault: true }
+            : {}),
         });
-        await page.goto(`/?project=${projectId}`);
-        const header = page
-          .getByRole("region", { name: "Агент проекта" })
-          .getByRole("region", { name: "Агент", exact: true });
+        const tab = terminals ? `&tab=terminals&terminal=${terminalId}` : "";
+        await page.goto(`/?project=${projectId}${tab}`);
+        const agent = terminals
+          ? page
+          : page.getByRole("region", { name: "Агент проекта" });
+        const header = agent.getByRole("region", {
+          name: "Агент",
+          exact: true,
+        });
         const more = header.getByRole("button", { name: "Ещё действия" });
         const menu = header.getByRole("group", { name: "Ещё действия" });
         const resume = menu.getByRole("button", {
@@ -2270,6 +2648,18 @@ test.describe("role menu during a state change", () => {
           await expect(resume).toBeEnabled();
         }
         await expect(button).toBeEnabled();
+        if (scenario.outcome === "disclose") {
+          await expect
+            .poll(() => receivedTimes(page, "account.resolve"))
+            .toBeGreaterThan(0);
+          await expect(button).toHaveAccessibleDescription("");
+        }
+        if (scenario.outcome === "relaunch") {
+          const payer =
+            "Начнётся на «Рабочий аккаунт», это аккаунт по умолчанию";
+          await expect(button).toHaveAccessibleDescription(payer);
+          await expect(menu.getByText(payer, { exact: true })).toBeVisible();
+        }
         await button.scrollIntoViewIfNeeded();
         const box = await button.boundingBox();
         if (!box) throw new Error(`No visible ${scenario.action} button`);
@@ -2332,11 +2722,14 @@ test.describe("role menu during a state change", () => {
           await expect(settings).toBeVisible();
         else await expect(settings).toHaveCount(0);
         if (scenario.outcome === "relaunch") {
-          await expect
-            .poll(requests)
-            .toEqual([
-              { role_id: roleId, expect_generation: 1, session: "new" },
-            ]);
+          await expect.poll(requests).toEqual([
+            {
+              role_id: roleId,
+              expect_generation: 1,
+              session: "new",
+              expect_account_id: accountId,
+            },
+          ]);
         } else {
           expect(await requests()).toEqual([]);
         }
@@ -2344,6 +2737,25 @@ test.describe("role menu during a state change", () => {
           "aria-expanded",
           scenario.outcome === "disabled" ? "true" : "false",
         );
+        if (scenario.outcome === "disclose") {
+          const card = terminals ? page.locator(".stopped-role") : header;
+          const start = card.getByRole("button", {
+            name: "Перезапустить с новой сессией",
+            exact: true,
+          });
+          await expect(start).toBeFocused();
+          await expect(start).toBeEnabled();
+          await expect(start).toHaveAccessibleDescription(
+            "Аккаунт может быть платным.",
+          );
+          expect(await requests()).toEqual([]);
+          await start.press("Enter");
+          await expect
+            .poll(requests)
+            .toEqual([
+              { role_id: roleId, expect_generation: 1, session: "new" },
+            ]);
+        }
       });
     }
   }
@@ -2738,7 +3150,9 @@ test.describe("starting a stopped role", () => {
       );
       const header = page.getByRole("region", { name: "Агент", exact: true });
       const line = "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00.";
-      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        page.locator(".stopped-role .role-tab-limit > p"),
+      ).toHaveText(line);
       await expect(
         header.getByText("Достигнут", { exact: true }),
       ).toBeVisible();
@@ -2753,7 +3167,9 @@ test.describe("starting a stopped role", () => {
         header.getByRole("button", { name: "Запустить", exact: true }),
       ).toHaveCount(0);
       await expect(start).toBeEnabled();
-      await expect(start).toHaveAccessibleDescription(line);
+      await expect(start).toHaveAccessibleDescription(
+        `${line} Аккаунт может быть платным.`,
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
@@ -2765,7 +3181,7 @@ test.describe("starting a stopped role", () => {
 
       // A stopped session cannot move by itself, so the account choice is
       // «Заменить агента»'s, with its account field focused (S3-H5).
-      const change = header.getByRole("button", {
+      const change = page.locator(".stopped-role").getByRole("button", {
         name: "Заменить агента, модель или аккаунт…",
       });
       await change.click();
@@ -2851,7 +3267,9 @@ test.describe("starting a stopped role", () => {
       );
       const line =
         "Лимит аккаунта «Рабочий аккаунт» исчерпан, сброс в 14:00. Запустить на этом аккаунте сейчас не получится: смените аккаунт.";
-      await expect(header.locator(".role-tab-limit > p")).toHaveText(line);
+      await expect(
+        page.locator(".stopped-role .role-tab-limit > p"),
+      ).toHaveText(line);
       const start = page.locator(".stopped-role").getByRole("button", {
         name: "Запустить",
         exact: true,
@@ -2861,7 +3279,9 @@ test.describe("starting a stopped role", () => {
         header.getByRole("button", { name: "Запустить", exact: true }),
       ).toHaveCount(0);
       await expect(start).toBeEnabled();
-      await expect(start).toHaveAccessibleDescription(line);
+      await expect(start).toHaveAccessibleDescription(
+        `${line} Аккаунт может быть платным.`,
+      );
 
       await start.click();
       await expect
@@ -2996,6 +3416,209 @@ test.describe("limit gates", () => {
   test.use({ timezoneId: "UTC" });
   const now = new Date("2026-12-10T10:00:00.000Z");
   const reset = "2026-12-10T14:00:00.000Z";
+
+  test("the stopped role shows a manual start only for an explicit false answer", async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(now);
+    const stopped: Common_Terminal = {
+      ...terminal,
+      survivors: "none",
+      agent: {
+        ...terminal.agent!,
+        gate_stop: {
+          gate: "vendor_limit",
+          limit_percent: 100,
+          percent: 100,
+          window: "five_hour",
+          resets_at: reset,
+        },
+      },
+    };
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: { ...stopped, limit_goes_on: false },
+      epoch,
+      at,
+      accounts: [subscription],
+      limitAnswer: true,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    const line = header.locator(".role-tab-gate");
+    const reason = "Лимит подписки исчерпан, сброс в 14:00";
+    const manual = `${reason}. adehq сам не продолжит: запустите агента после сброса.`;
+    await expect(line).toHaveText(manual);
+
+    // Restore false between the two replies so both must replace the instruction.
+    for (const answer of [true, false, undefined]) {
+      const reply =
+        answer === undefined ? stopped : { ...stopped, limit_goes_on: answer };
+      await page.evaluate((next) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(next);
+      }, reply);
+      await expect(line).toHaveText(answer === false ? manual : reason);
+    }
+  });
+
+  // ADE-1024: after the reset nothing starts this agent, so its tab says what is
+  // known of the limit and leaves the start to the person.
+  for (const language of ["ru", "en"] as const) {
+    const lines = {
+      ru: {
+        read: "Лимит сброшен. Запустите агента сами.",
+        passed: "Время сброса лимита прошло. Запустите агента сами.",
+      },
+      en: {
+        read: "The limit has reset. Start the agent yourself.",
+        passed: "The limit's reset time has passed. Start the agent yourself.",
+      },
+    }[language];
+    test(`after the reset the tab leaves the start to the person, ${language}`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      const stopped: Common_Terminal = {
+        ...terminal,
+        survivors: "none",
+        agent: {
+          ...terminal.agent!,
+          session: { ...terminal.agent!.session, resumable: true },
+          notes: [],
+          gate_stop: {
+            gate: "vendor_limit",
+            limit_percent: 100,
+            percent: 100,
+            window: "five_hour",
+            resets_at: reset,
+          },
+        },
+      };
+      const passed: Common_Terminal = { ...stopped, limit_goes_on: false };
+      const read: Common_Terminal = { ...passed, limit_room: true };
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: passed,
+        epoch,
+        at,
+        accounts: [subscription],
+        limitAnswer: true,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const update = (next: Common_Terminal) =>
+        page.evaluate((value) => {
+          const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          send(value);
+        }, next);
+      // The project's overview, not shown here, has the same header.
+      const line = page
+        .getByRole("tabpanel", {
+          name: { ru: "Терминалы", en: "Terminals" }[language],
+          exact: true,
+        })
+        .locator(".role-tab-header .role-tab-gate");
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        for (const [state, tab] of [
+          ["passed", passed],
+          ["read", read],
+        ] as const) {
+          await update(tab);
+          await expect(line).toHaveText(lines[state]);
+          await expectColumns(page);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(`ade-1024-${language}-${width}-${state}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+      // A move, a recovery or a return is still due, or the core has not said.
+      for (const goesOn of [
+        { limit_goes_on: true },
+        { limit_goes_on: true, limit_room: true },
+        {},
+      ] as const) {
+        await update({ ...stopped, ...goesOn });
+        await expect(line).toHaveCount(0);
+        await update(passed);
+        await expect(line).toHaveText(lines.passed);
+      }
+    });
+  }
+
+  test("an account at its next limit is not called free", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: {
+        ...terminal,
+        survivors: "none",
+        limit_goes_on: false,
+        agent: {
+          ...terminal.agent!,
+          notes: [],
+          gate_stop: {
+            gate: "vendor_limit",
+            limit_percent: 100,
+            percent: 100,
+            window: "five_hour",
+            resets_at: reset,
+          },
+        },
+      },
+      epoch,
+      at,
+      accounts: [
+        {
+          ...subscription,
+          limits: {
+            source: "claude_usage_control",
+            read_at: "2026-12-10T14:04:00.000Z",
+            verdict: "full",
+            windows: [
+              {
+                name: "seven_day",
+                used_percent: 100,
+                resets_at: "2026-12-14T09:00:00.000Z",
+                window_minutes: 10080,
+                reached: true,
+              },
+            ],
+          },
+        },
+      ],
+      limitAnswer: true,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page
+      .getByRole("tabpanel", { name: "Терминалы", exact: true })
+      .locator(".role-tab-header");
+    await expect(page.locator(".stopped-role .role-tab-limit p")).toBeVisible();
+    await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
+  });
+
   const projectSettings = {
     project_id: projectId,
     auto_move: false,
@@ -3154,7 +3777,9 @@ test.describe("limit gates", () => {
         block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
       ).toBeVisible();
       await expect(
-        block.getByText("12 % из 50 %", { exact: true }),
+        block.getByText("Занято 12 % недели из 50 %, отведённых проекту.", {
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(shares).toHaveCount(2);
       await expect(
@@ -3215,6 +3840,156 @@ test.describe("account move", () => {
   };
   const movePreview = "account.move.preview";
 
+  for (const reply of ["out of order", "during a press", "failed"] as const) {
+    test(
+      `ADE-1092 move preview belongs to the selected account (${reply})`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The picker and the held submit gesture must agree in both engines.",
+        },
+      },
+      async ({ page }) => {
+        const fourth = {
+          ...third,
+          id: "01a254bc-f780-7007-8007-5eed00000008",
+          label: "Четвёртая подписка",
+        };
+        await page.setViewportSize({ width: 390, height: 844 });
+        await addLateAnswers(page);
+        if (reply === "failed") await refuseFromLoad(page, [movePreview]);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: restored,
+          epoch,
+          at,
+          accounts: [subscription, second, third, fourth],
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        await page
+          .locator(".role-tab-limit")
+          .getByRole("button", {
+            name: "Перенести сессию на другой аккаунт…",
+            exact: true,
+          })
+          .click();
+        const form = page.getByRole("form", {
+          name: "Перенести на другой аккаунт",
+        });
+        const picker = form.getByRole("combobox", { name: "Аккаунт" });
+        const warning = form.getByText(/Перенос может повлечь расходы на API/);
+        const retry = form.getByRole("button", {
+          name: "Повторить",
+          exact: true,
+        });
+        const move = form.getByRole("button", {
+          name: "Перенести",
+          exact: true,
+        });
+        const pick = async (account: Common_Account) => {
+          await picker.click();
+          await page
+            .getByRole("option", { name: account.label, exact: true })
+            .click();
+        };
+        await expect(picker).toHaveText(second.label);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(1);
+        await expect(warning).toBeVisible();
+        if (reply === "failed") await expect(retry).toBeVisible();
+
+        await holdAnswers(page, movePreview);
+        await pick(third);
+        await answerIsLate(page);
+        await expect
+          .soft(picker, "The new target is drawn before its preview replies")
+          .toHaveText(third.label, { timeout: 1_000 });
+        await expect
+          .soft(
+            warning,
+            "The previous account's warning is absent from the current target",
+          )
+          .toHaveCount(0, { timeout: 1_000 });
+        await expect.soft(retry).toHaveCount(0, { timeout: 1_000 });
+        await move.scrollIntoViewIfNeeded();
+        const bounds = (await move.boundingBox())!;
+        const point = {
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+        };
+        await page.mouse.click(point.x, point.y);
+        expect(
+          await sentTimes(page, "account.move"),
+          "A press while the selected target is pending sends nothing",
+        ).toBe(0);
+
+        let target = third;
+        if (reply === "during a press") {
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          await page.mouse.move(point.x, point.y);
+          await page.mouse.down();
+          try {
+            await releaseAnswers(page);
+            await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          } finally {
+            await page.mouse.up();
+          }
+          expect(
+            await sentTimes(page, "account.move"),
+            "An answer arriving during the press cannot authorize it",
+          ).toBe(0);
+        } else if (reply === "out of order") {
+          // Leave B queued while C goes through the existing bridge.
+          await holdAnswers(page, "account.read_limits");
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          target = fourth;
+          await pick(target);
+          await expect(picker).toHaveText(target.label);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          await answerWith(page, movePreview, {
+            billing_route_verified: false,
+          });
+          await releaseNextAnswer(page);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(3);
+        } else {
+          await releaseAnswers(page);
+          await expect(picker).toHaveText(third.label);
+          await expect(retry).toBeVisible();
+          await expect(warning).toContainText("Не удалось проверить");
+          expect(await sentTimes(page, "account.move")).toBe(0);
+          await refuseNoMore(page, movePreview);
+          await answerWith(page, movePreview, { billing_route_verified: true });
+          await retry.click();
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(3);
+        }
+
+        await expect(picker).toHaveText(target.label);
+        await expect(warning).toHaveCount(0);
+        await expect(retry).toHaveCount(0);
+        expect(await sentTimes(page, "account.move")).toBe(0);
+        await move.click();
+        await expect
+          .poll(() =>
+            page.evaluate(
+              () =>
+                (window as unknown as { ADE_ROLE_REQUESTS: unknown[] })
+                  .ADE_ROLE_REQUESTS,
+            ),
+          )
+          .toEqual([
+            {
+              terminal_id: terminalId,
+              expect_generation: restored.generation,
+              to_account_id: target.id,
+              expect_billing_route_verified: true,
+            },
+          ]);
+      },
+    );
+  }
+
   /** The move form of a restored role, with no charge on its first target. */
   const openRestoredMove = async (
     page: Page,
@@ -3257,11 +4032,12 @@ test.describe("account move", () => {
       move: form.getByRole("button", { name: "Перенести", exact: true }),
       /** The moves the core was asked for, once one went through. */
       moves: async (target: Common_Account) => {
-        // The overview, not shown here, has the same line.
         await expect(
           page
-            .getByRole("region", { name: "Агент", exact: true })
-            .getByText(`Сессия перенесена на «${target.label}».`),
+            .locator(".project-terminals .role-view-terminal .stopped-role")
+            .getByText(`Сессия перенесена на «${target.label}».`, {
+              exact: true,
+            }),
         ).toBeVisible({ timeout: 5000 });
         return page.evaluate(
           () =>
@@ -3272,6 +4048,176 @@ test.describe("account move", () => {
     };
   };
 
+  async function holdNewMoveTarget(page: Page, verified: boolean) {
+    const scene = await openRestoredMove(page, 390, [
+      subscription,
+      second,
+      third,
+    ]);
+    await expect.poll(() => receivedTimes(page, movePreview)).toBe(1);
+    await scene.picker.click();
+    await page.getByRole("option", { name: third.label, exact: true }).click();
+    await answerIsLate(page);
+    await answerWith(page, movePreview, { billing_route_verified: verified });
+    await expect(scene.picker).toHaveText(third.label);
+    await expect(scene.move).toBeDisabled();
+    await expect(scene.warning).toHaveCount(0);
+    const form = page.getByRole("form", {
+      name: "Перенести на другой аккаунт",
+    });
+    const checking = form.getByText("Проверяем доступность аккаунтов…", {
+      exact: true,
+    });
+    await expect(checking).toBeVisible();
+    await scene.move.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready);
+    return {
+      ...scene,
+      checking,
+      cancel: form.getByRole("button", { name: "Отмена", exact: true }),
+    };
+  }
+
+  const moveCenter = async (button: Locator) => {
+    const { x, y, width, height } = (await button.boundingBox())!;
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const recordMoveClick = (button: Locator) =>
+    button.evaluate((element) => {
+      element.addEventListener(
+        "click",
+        () => document.documentElement.setAttribute("data-move-click", ""),
+        { once: true },
+      );
+    });
+  const followUpMoveEngines = {
+    type: "why-engines",
+    description:
+      "Both engines must deliver the real click and hold the layout.",
+  };
+
+  test(
+    "ADE-1092 a Move press cannot accept a preview after the window loses focus",
+    { annotation: followUpMoveEngines },
+    async ({ page }) => {
+      const { checking, move, moves, picker, warning } =
+        await holdNewMoveTarget(page, true);
+      await recordMoveClick(move);
+      const before = await moveCenter(move);
+      expect(
+        await move.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          before,
+        ),
+      ).toBe(true);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      try {
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              window.dispatchEvent(new Event("blur"));
+              setTimeout(resolve, 0);
+            }),
+        );
+        await releaseAnswers(page);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+        await expect(move).toBeEnabled();
+        // Keep the release on Move even if the pending row changed its position.
+        const after = await moveCenter(move);
+        await page.mouse.move(after.x, after.y);
+      } finally {
+        await page.mouse.up();
+      }
+      await expect(
+        page.locator("html"),
+        "The release clicked Move",
+      ).toHaveAttribute("data-move-click", "");
+      expect(
+        await sentTimes(page, "account.move"),
+        "The blurred Move press sends nothing on the late verified terms",
+      ).toBe(0);
+      await expect(picker).toHaveText(third.label);
+      await expect(checking).toHaveCount(0);
+      await expect(warning).toHaveCount(0);
+      await move.click();
+      expect(await moves(third)).toEqual([
+        {
+          terminal_id: terminalId,
+          expect_generation: restored.generation,
+          to_account_id: third.id,
+          expect_billing_route_verified: true,
+        },
+      ]);
+    },
+  );
+
+  for (const verified of [true, false]) {
+    test(
+      `ADE-1092 Move and Cancel stay in place during a preview reply (${verified ? "verified" : "warning"})`,
+      { annotation: followUpMoveEngines },
+      async ({ page }) => {
+        const { cancel, checking, move, moves, picker, warning } =
+          await holdNewMoveTarget(page, verified);
+        await recordMoveClick(move);
+        const point = await moveCenter(move);
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+        try {
+          const before = {
+            move: await moveCenter(move),
+            cancel: await moveCenter(cancel),
+          };
+          await releaseAnswers(page);
+          await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+          await page.evaluate(async () => {
+            for (let frame = 0; frame < 3; frame++)
+              await new Promise((done) => requestAnimationFrame(done));
+          });
+          const after = {
+            move: await moveCenter(move),
+            cancel: await moveCenter(cancel),
+          };
+          for (const button of ["move", "cancel"] as const) {
+            const { x, y } = before[button];
+            const next = after[button];
+            expect(
+              Math.hypot(next.x - x, next.y - y),
+              `${button} during the held press: (${x}, ${y}) to (${next.x}, ${next.y})`,
+            ).toBeLessThan(1);
+          }
+          await expect(checking).toBeVisible();
+          await expect(warning).toHaveCount(0);
+        } finally {
+          await page.mouse.up();
+        }
+        await expect(
+          page.locator("html"),
+          "The release clicked Move",
+        ).toHaveAttribute("data-move-click", "");
+        expect(
+          await sentTimes(page, "account.move"),
+          "The held Move press sends nothing",
+        ).toBe(0);
+        await expect(checking).toHaveCount(0);
+        if (verified) await expect(warning).toHaveCount(0);
+        else await expect(warning).toBeVisible();
+        await expect(picker).toHaveText(third.label);
+        await expect(move).toBeEnabled();
+        await move.click();
+        expect(await moves(third)).toEqual([
+          {
+            terminal_id: terminalId,
+            expect_generation: restored.generation,
+            to_account_id: third.id,
+            ...(verified && { expect_billing_route_verified: true }),
+          },
+        ]);
+      },
+    );
+  }
+
   for (const width of [390, 1440]) {
     test(`a move pressed as the core answers sends nothing before its billing warning is seen, ${width}px`, async ({
       page,
@@ -3280,19 +4226,44 @@ test.describe("account move", () => {
         subscription,
         second,
       ]);
-      await page.evaluate((next) => {
-        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
-          terminal: Common_Terminal,
-        ) => void;
-        update(next);
-      }, restored);
+      await page.evaluate(
+        (next) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(next);
+        },
+        {
+          ...restored,
+          agent: {
+            ...restored.agent!,
+            session: {
+              ...restored.agent!.session,
+              id: "261c4dd0-8780-44ac-8e5a-8da06a4b70b6",
+            },
+          },
+        },
+      );
       await answerIsLate(page);
-      const moved = await pressThroughAnswer(page, move, async () => {
+      await page.evaluate(() => document.fonts.ready);
+      await move.scrollIntoViewIfNeeded();
+      await expect(move).toBeDisabled();
+      const before = await moveCenter(move);
+      await page.mouse.move(before.x, before.y);
+      await page.mouse.down();
+      let moved: number;
+      try {
+        await releaseAnswers(page);
+        await expect.poll(() => receivedTimes(page, movePreview)).toBe(2);
+        const after = await moveCenter(move);
+        moved = Math.hypot(after.x - before.x, after.y - before.y);
         await expect(warning).toHaveCount(0);
         await shot(page, {
           path: info.outputPath(`ade-567-move-pressed-ru-${width}.png`),
         });
-      });
+      } finally {
+        await page.mouse.up();
+      }
       await expect(warning).toBeVisible();
       await shot(page, {
         path: info.outputPath(`ade-567-move-released-ru-${width}.png`),
@@ -3327,7 +4298,9 @@ test.describe("account move", () => {
         await picker.click();
         await page.getByRole("option", { name: third.label }).click();
         await answerIsLate(page);
-        await move.click();
+        await move.scrollIntoViewIfNeeded();
+        const point = await moveCenter(move);
+        await page.mouse.click(point.x, point.y);
       } else {
         await picker.press("ArrowDown");
         await picker.press("ArrowDown");
@@ -3650,6 +4623,257 @@ test.describe("account move", () => {
     },
   );
 
+  // ADE-746: on a phone the window stands over the page, and the reason was read behind it.
+  test(
+    "a refused move says why inside its window, above the buttons",
+    {
+      annotation: [
+        {
+          type: "why-widths",
+          description: "the window is placed by the width, and frames of both",
+        },
+        {
+          type: "why-languages",
+          description: "the English reason wraps to other lines on a phone",
+        },
+        {
+          type: "why-engines",
+          description:
+            "The task requires the refusal inside the window in both engines.",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      // Four pages, and two of them go from window to window.
+      test.slow();
+      const reasons = {
+        ru: {
+          refused: /Перенести сейчас нельзя: adehq не видит/,
+          restarted:
+            "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.",
+          cancel: "Отмена",
+        },
+        en: {
+          refused: /It cannot be moved now: adehq does not see/,
+          restarted:
+            "The agent was restarted while the question was open. Nothing was sent.",
+          cancel: "Cancel",
+        },
+      } as const;
+      for (const [language, width, mode] of [
+        ["ru", 390, "team"],
+        ["ru", 1440, "team"],
+        ["en", 390, "team"],
+        ["ru", 1440, "single"],
+      ] as const) {
+        const words = billingWords[language];
+        const { refused, restarted, cancel } = reasons[language];
+        const page = await context.newPage();
+        await page.addInitScript((locale) => {
+          localStorage.setItem("ade.ui.language.v1", locale);
+        }, language);
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          // With one agent the palette leads to «Обзор», which has a header of its own.
+          project: { ...project, agent_mode: mode },
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [subscription, second],
+          moveRefusal: { reason: "continuation_pending" },
+          relaunchRefusal: {
+            reason: "account_changed",
+            expected_account_id: accountId,
+            account_id: secondAccountId,
+          },
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        const choose = async (name: string) => {
+          await head.getByRole("button", { name: words.more }).click();
+          await head
+            .getByRole("group", { name: words.more })
+            .getByRole("button", { name })
+            .click();
+        };
+        await choose(words.menu);
+        const form = page.getByRole("form", { name: words.form });
+        const move = form.getByRole("button", {
+          name: words.move,
+          exact: true,
+        });
+        const confirm = page.getByRole("button", {
+          name: words.confirm,
+          exact: true,
+        });
+        const said = page.getByRole("alert");
+        const inWindow = form.getByRole("alert");
+
+        await move.click();
+        await confirm.click();
+        await expect(said).toContainText(refused);
+        await expect(inWindow).toContainText(refused);
+        await expect(said).toHaveCount(1);
+        await expect(inWindow).toBeInViewport({ ratio: 1 });
+        await expect(move).toBeInViewport({ ratio: 1 });
+        const [reason, button] = [
+          (await inWindow.boundingBox())!,
+          (await move.boundingBox())!,
+        ];
+        expect(reason.y + reason.height).toBeLessThanOrEqual(button.y);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(
+            `ade-746-refused-${language}-${width}${mode === "single" ? "-single" : ""}.png`,
+          ),
+          animations: "disabled",
+        });
+
+        const replacing = "Заменить агента, модель или аккаунт…";
+        const replacement = page.getByRole("form", {
+          name: "Заменить агента",
+        });
+        // The keys alone: a press of the mouse beside a window closes it.
+        const goByKeys = async (name: string) => {
+          await page.keyboard.press("Control+K");
+          const palette = page.getByRole("dialog", {
+            name: "Палитра команд",
+          });
+          await palette.getByRole("combobox").fill(name);
+          await expect(
+            palette.getByRole("option", {
+              name,
+              exact: true,
+              selected: true,
+            }),
+          ).toBeVisible();
+          await page.keyboard.press("Enter");
+          await expect(palette).toBeHidden();
+        };
+
+        if (mode === "single") {
+          // The window of the header on «Обзор» opens and closes, and this one keeps its refusal.
+          await goByKeys(replacing);
+          await replacement
+            .getByRole("button", { name: cancel, exact: true })
+            .click();
+          await expect(replacement).toHaveCount(0);
+          await page
+            .getByRole("tab", { name: "Терминалы", exact: true })
+            .click();
+          await expect(form).toBeVisible();
+          await shot(page, {
+            path: info.outputPath("ade-746-returned-ru-1440.png"),
+            animations: "disabled",
+          });
+          await expect(inWindow).toContainText(refused);
+          await expect(said).toHaveCount(1);
+          await page.close();
+          continue;
+        }
+
+        // adehq itself sends nothing when the agent was restarted under the question.
+        await move.click();
+        await expect(confirm).toBeVisible();
+        await page.evaluate(
+          (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+          },
+          { ...stopped, generation: 2 },
+        );
+        await confirm.click();
+        const restart = page.getByText(restarted);
+        await expect(form.getByText(restarted)).toBeVisible();
+        await expect(restart).toHaveCount(1);
+
+        // Once the window is closed the page says it.
+        await form.getByRole("button", { name: cancel, exact: true }).click();
+        await expect(form).toHaveCount(0);
+        await expect(said).toHaveCount(1);
+        await expect(said).toContainText(refused);
+        await expect(restart).toBeVisible();
+
+        if (width === 1440) {
+          const replaceNow = async () => {
+            await replacement
+              .getByRole("radio", { name: "Остановить и применить сейчас" })
+              .check();
+            await replacement
+              .getByRole("button", { name: "Заменить", exact: true })
+              .click();
+          };
+          const confirmReplacement = page.getByRole("button", {
+            name: "Да, заменить",
+            exact: true,
+          });
+          // A window takes its question with it: answered in the other one, it
+          // would send what no open window answers for.
+          await choose(words.menu);
+          await move.click();
+          await expect(confirm).toBeVisible();
+          await goByKeys(replacing);
+          await expect(replacement).toBeVisible();
+          await expect.soft(confirm).toHaveCount(0);
+          await replacement
+            .getByRole("button", { name: cancel, exact: true })
+            .click();
+
+          await choose(replacing);
+          await replaceNow();
+          await expect(confirmReplacement).toBeVisible();
+          await goByKeys(words.menu);
+          await expect(form).toBeVisible();
+          await expect.soft(confirmReplacement).toHaveCount(0);
+          await form.getByRole("button", { name: cancel, exact: true }).click();
+
+          // A refused replacement says its own reason, and the move's stays on the page.
+          await answerWith(page, "account.resolve", {
+            account: subscription,
+            binding: {
+              client: "claude_code",
+              account_id: accountId,
+              resolved_by: "client_default",
+            },
+          });
+          await choose(replacing);
+          await replacement
+            .getByRole("radio", { name: "Новая сессия с передачей контекста" })
+            .click();
+          await expect(
+            replacement.getByText(`Начнётся на «${subscription.label}»`),
+          ).toBeVisible();
+          await replaceNow();
+          await confirmReplacement.click();
+          const inReplacement = replacement.getByRole("alert");
+          await expect(
+            inReplacement.filter({ hasText: "аккаунт сменился" }),
+          ).toBeVisible();
+          await shot(page, {
+            path: info.outputPath("ade-746-replacement-ru-1440.png"),
+            animations: "disabled",
+          });
+          await expect
+            .soft(inReplacement.filter({ hasText: refused }))
+            .toHaveCount(0);
+          await expect(said.filter({ hasText: refused })).toHaveCount(1);
+        }
+        await page.close();
+      }
+    },
+  );
+
   test("two presses at once send one request, and the next counts once the warning has stood", async ({
     page,
   }) => {
@@ -3887,6 +5111,442 @@ test.describe("account move", () => {
   );
 
   for (const width of [390, 1440]) {
+    test(
+      `Replace rejects a changed payer and keeps the form at ${width}px`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "The phone sheet and desktop form must both preserve the chosen fields after a refusal in Chromium and WebKit.",
+        },
+      },
+      async ({ page }, info) => {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        const running: Common_Terminal = {
+          ...stopped,
+          agent: {
+            ...stopped.agent!,
+            state: "waiting_input",
+            model: "claude-sonnet-5-5",
+            limit: null,
+          },
+        };
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: running,
+          epoch,
+          at,
+          accounts: [
+            { ...subscription, overage: "possible" },
+            { ...second, overage: "possible" },
+          ],
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const model = form.getByRole("combobox", { name: "Модель" });
+        await model.click();
+        await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+        const effort = form.getByRole("combobox", { name: "Усилие" });
+        await effort.click();
+        await form.getByRole("option", { name: "Низкое", exact: true }).click();
+        const now = form.getByRole("radio", {
+          name: "Остановить и применить сейчас",
+        });
+        await now.check();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        const question = header.getByRole("group", {
+          name: "Прервать работу агента?",
+        });
+        await expect(
+          question.getByText(
+            `Когда лимит подписки кончится, «${subscription.label}» может тратить деньги сверх неё.`,
+          ),
+        ).toBeVisible();
+        await expect(
+          question.getByRole("button", { name: "Отмена" }),
+        ).toBeFocused();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(0);
+
+        await page.evaluate((next) => {
+          const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+            id: string,
+          ) => void;
+          change(next);
+        }, second.id);
+        await question.getByRole("button", { name: "Да, заменить" }).click();
+        await expect(
+          page.getByText(
+            `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+          ),
+        ).toBeVisible();
+        await expect(question).toHaveCount(0);
+        await expect(form).toBeVisible();
+        await expect(model).toContainText("Claude Opus 5.5");
+        await expect(effort).toHaveText("Низкое");
+        await expect(now).toBeChecked();
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          "waiting_input",
+        );
+        const requests = await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        );
+        expect(requests).toEqual([
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "resume",
+            model: "claude-opus-5-5",
+            effort: "low",
+            wait_ms: 0,
+            expect_account_id: subscription.id,
+          }),
+        ]);
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+
+        // The core publishes the new binding for the same running generation.
+        const updated: Common_Terminal = {
+          ...running,
+          accounts: [
+            {
+              client: "claude_code",
+              account_id: second.id,
+              resolved_by: "role",
+            },
+          ],
+        };
+        await page.evaluate((next) => {
+          const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          update(next);
+        }, updated);
+        await expect(
+          form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+        ).toContainText(second.label);
+        const secondCost = `Когда лимит подписки кончится, «${second.label}» может тратить деньги сверх неё.`;
+        await expect(form.getByText(secondCost, { exact: true })).toBeVisible();
+        if (width === 390) {
+          await shot(form, {
+            path: info.outputPath("replace-updated-payer-ru-390.png"),
+            animations: "disabled",
+          });
+        }
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(
+          question.getByText(secondCost, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          question.getByRole("button", { name: "Отмена" }),
+        ).toBeFocused();
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        await question.getByRole("button", { name: "Да, заменить" }).click();
+        await expect(form).toHaveCount(0);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([
+          expect.objectContaining({ expect_account_id: subscription.id }),
+          expect.objectContaining({
+            role_id: roleId,
+            expect_generation: 1,
+            session: "resume",
+            model: "claude-opus-5-5",
+            effort: "low",
+            wait_ms: 0,
+            expect_account_id: second.id,
+          }),
+        ]);
+        expect(await sentTimes(page, "agent.relaunch")).toBe(2);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+      },
+    );
+  }
+
+  for (const phase of ["waiting", "stopped"] as const) {
+    test(
+      `Replace refuses a changed payer when ${phase}`,
+      {
+        annotation: {
+          type: "why-engines",
+          description:
+            "Both engines must submit the payer shown in the replacement form.",
+        },
+      },
+      async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const source: Common_Terminal = {
+          ...stopped,
+          state: phase === "stopped" ? "exited" : "running",
+          agent: {
+            ...stopped.agent!,
+            state: phase === "stopped" ? "ended" : "waiting_input",
+            model: "claude-sonnet-5-5",
+            limit: null,
+          },
+        };
+        await addLateAnswers(page);
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: source,
+          epoch,
+          at,
+          accounts: [{ ...subscription, overage: "possible" }, second],
+        });
+        await page.goto(`/?project=${projectId}`);
+        const header = page.getByRole("region", { name: "Агент", exact: true });
+        await header.getByRole("button", { name: "Ещё действия" }).click();
+        await header
+          .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+          .click();
+        const form = header.getByRole("form", { name: "Заменить агента" });
+        const model = form.getByRole("combobox", { name: "Модель" });
+        await model.click();
+        await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+        const effort = form.getByRole("combobox", { name: "Усилие" });
+        await effort.click();
+        await form.getByRole("option", { name: "Низкое", exact: true }).click();
+        const pause = form.getByRole("radio", { name: "Дождаться паузы" });
+        if (phase === "waiting") await pause.check();
+        await expect(form.locator(".role-launch-cost")).toContainText(
+          subscription.label,
+        );
+
+        await page.evaluate((next) => {
+          const change = Reflect.get(window, "ADE_CHANGE_RELAUNCH_ACCOUNT") as (
+            id: string,
+          ) => void;
+          change(next);
+        }, second.id);
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        await expect(
+          page.getByText(
+            phase === "stopped"
+              ? `Агент не запущен: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`
+              : `Агент не заменён и работает как раньше: пока форма была открыта, аккаунт сменился с «${subscription.label}» на «${second.label}». Нажмите ещё раз, чтобы начать на «${second.label}».`,
+          ),
+          "Replace refuses the account changed before the press",
+        ).toBeVisible();
+        await expect(form).toBeVisible();
+        await expect(model).toContainText("Claude Opus 5.5");
+        await expect(effort).toHaveText("Низкое");
+        if (phase === "waiting") await expect(pause).toBeChecked();
+        await expect(header.locator(".role-tab-state")).toHaveAttribute(
+          "data-state",
+          source.agent!.state,
+        );
+        expect(await sentTimes(page, "agent.relaunch")).toBe(1);
+        expect(await sentTimes(page, "agent.stop")).toBe(0);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            expect_generation: 1,
+            expect_account_id: subscription.id,
+            session: "resume",
+            ...(phase === "waiting" ? { wait_ms: 600_000 } : {}),
+          }),
+        ]);
+      },
+    );
+  }
+
+  test(
+    "Replace ignores a press across a change of payer",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The held pointer must not replace the agent in either engine.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [
+          { ...subscription, overage: "possible" },
+          { ...second, overage: "possible" },
+        ],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form.getByRole("radio", { name: "Дождаться паузы" }).check();
+      const cost = form.locator(".role-launch-cost");
+      await expect(cost).toContainText(subscription.label);
+      const replace = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
+      });
+      await expect(replace).toBeEnabled();
+      await replace.scrollIntoViewIfNeeded();
+      const button = await replace.boundingBox();
+      if (!button) throw new Error("Replace has no pointer target");
+      await page.mouse.move(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.mouse.down();
+      try {
+        await page.evaluate(
+          async (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+            for (let frame = 0; frame < 3; frame++)
+              await new Promise((done) => requestAnimationFrame(done));
+          },
+          {
+            ...running,
+            accounts: [
+              {
+                client: "claude_code",
+                account_id: second.id,
+                resolved_by: "role",
+              },
+            ],
+          } satisfies Common_Terminal,
+        );
+      } finally {
+        await page.mouse.up();
+      }
+      expect(
+        await sentTimes(page, "agent.relaunch"),
+        "An account change during the press sends no replacement",
+      ).toBe(0);
+      await expect(cost).toContainText(second.label);
+      await replace.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([expect.objectContaining({ expect_account_id: second.id })]);
+    },
+  );
+
+  test(
+    "Replace ignores a press across changed charges on the same account",
+    {
+      annotation: {
+        type: "why-engines",
+        description: "Both engines must reread the charge at pointer release.",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const account: Common_Account = { ...subscription, overage: "none" };
+      const running: Common_Terminal = {
+        ...stopped,
+        agent: {
+          ...stopped.agent!,
+          state: "waiting_input",
+          model: "claude-sonnet-5-5",
+          limit: null,
+        },
+      };
+      await addLateAnswers(page);
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: running,
+        epoch,
+        at,
+        accounts: [account, second],
+      });
+      await page.goto(`/?project=${projectId}`);
+      const header = page.getByRole("region", { name: "Агент", exact: true });
+      await header.getByRole("button", { name: "Ещё действия" }).click();
+      await header
+        .getByRole("button", { name: "Заменить агента, модель или аккаунт…" })
+        .click();
+      const form = header.getByRole("form", { name: "Заменить агента" });
+      await form.getByRole("combobox", { name: "Модель" }).click();
+      await form.getByRole("option", { name: /^Claude Opus 5\.5/ }).click();
+      await form.getByRole("radio", { name: "Дождаться паузы" }).check();
+      const cost = form.locator(".role-launch-cost");
+      await expect(cost).toHaveCount(0);
+      const replace = form.getByRole("button", {
+        name: "Заменить",
+        exact: true,
+      });
+      await expect(replace).toBeEnabled();
+      await replace.scrollIntoViewIfNeeded();
+      const button = await replace.boundingBox();
+      if (!button) throw new Error("Replace has no pointer target");
+      await page.mouse.move(
+        button.x + button.width / 2,
+        button.y + button.height / 2,
+      );
+      await page.mouse.down();
+      try {
+        await publishEvent(page, "account.updated", 800, {
+          account: { ...account, overage: "possible" },
+        });
+        await page.evaluate(async () => {
+          for (let frame = 0; frame < 3; frame++)
+            await new Promise((done) => requestAnimationFrame(done));
+        });
+        await expect(cost).toHaveCount(0);
+      } finally {
+        await page.mouse.up();
+      }
+      expect(
+        await sentTimes(page, "agent.relaunch"),
+        "A cost change during the press sends no replacement",
+      ).toBe(0);
+      expect(await sentTimes(page, "agent.stop")).toBe(0);
+      await expect(cost).toContainText(account.label);
+      await replace.click();
+      await expect.poll(() => sentTimes(page, "agent.relaunch")).toBe(1);
+      expect(
+        await page.evaluate(
+          () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+        ),
+      ).toEqual([expect.objectContaining({ expect_account_id: account.id })]);
+    },
+  );
+
+  for (const width of [390, 1440]) {
     // What no width changes runs at one width.
     if (width === 390)
       test(
@@ -4027,6 +5687,7 @@ test.describe("account move", () => {
             role_id: roleId,
             expect_generation: 1,
             session: "resume",
+            expect_account_id: subscription.id,
             model: "claude-opus-5-5",
             effort: "max",
             wait_ms: 0,
@@ -4069,6 +5730,7 @@ test.describe("account move", () => {
           role_id: roleId,
           expect_generation: 2,
           session: "resume",
+          expect_account_id: subscription.id,
           model: "claude-sonnet-5-5",
           effort: null,
           wait_ms: 0,
@@ -4222,6 +5884,7 @@ test.describe("account move", () => {
           role_id: roleId,
           expect_generation: 1,
           session: "resume",
+          expect_account_id: subscription.id,
           model: null,
           effort: null,
           wait_ms: 0,
@@ -4344,9 +6007,12 @@ test.describe("account move", () => {
       await expect(picker).toHaveText("Третья подписка");
       // Tab reaches «Перенести», and Enter sends the move.
       await page.keyboard.press("Tab");
-      await expect(
-        header.getByRole("button", { name: "Перенести", exact: true }),
-      ).toBeFocused();
+      const applyMove = header.getByRole("button", {
+        name: "Перенести",
+        exact: true,
+      });
+      await expect(applyMove).toBeFocused();
+      await expect(applyMove).toBeEnabled();
       await page.keyboard.press("Enter");
       await expect(
         header.getByRole("button", { name: "Да, перенести" }),
@@ -4443,6 +6109,9 @@ test.describe("account move", () => {
         path: info.outputPath(`ade-531-move-ru-${width}.png`),
         animations: "disabled",
       });
+      await expect(
+        held.form.getByRole("button", { name: "Перенести", exact: true }),
+      ).toBeEnabled();
 
       // Where no account changes by itself the header promises nothing, and
       // the form still says what the move costs.
@@ -4912,8 +6581,16 @@ test.describe("account move", () => {
         epoch,
         at,
         accounts: [
-          { ...subscription, client: "codex" },
-          { ...second, client: "codex" },
+          {
+            ...subscription,
+            client: "codex",
+            sign_in: { ...subscription.sign_in, method: "chatgpt" },
+          },
+          {
+            ...second,
+            client: "codex",
+            sign_in: { ...second.sign_in, method: "chatgpt" },
+          },
         ],
       });
       await page.goto(
@@ -4971,6 +6648,194 @@ test.describe("account move", () => {
       ).toBe(2);
     },
   );
+
+  // ADE-1125: the windows that save a setting at once stand over the page as the move window does.
+  test(
+    "ADE-1125 a refused setting says why inside its window",
+    {
+      tag: "@webkit",
+      annotation: [
+        {
+          type: "why-widths",
+          description: "the window is placed by the width, and frames of both",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      const role: Common_AdapterRole = {
+        id: roleId,
+        project_id: projectId,
+        key: "agent",
+        title: stopped.title,
+        client: "claude_code",
+        model: null,
+        effort: null,
+        worktree_id: null,
+        terminal_id: terminalId,
+        session: null,
+        history: [],
+        state: "running",
+        created_at: at,
+        updated_at: at,
+        removed_at: null,
+        control: {
+          set: "agent",
+          started_by: { kind: "owner" },
+          keep: null,
+          launch: null,
+        },
+      };
+      const { more } = billingWords.ru;
+      for (const width of [390, 1440]) {
+        const page = await context.newPage();
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        // The fixture knows neither request, so the core refuses both by their names.
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          roles: [role],
+          epoch,
+          at,
+          accounts: [subscription],
+          worktreeSandbox: true,
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        for (const [kind, name, option, op] of [
+          [
+            "sandbox",
+            "Песочница рабочей копии",
+            "Включено",
+            "role.set_sandbox",
+          ],
+          ["language", "Язык общения с вами", "Английский", "role.set_profile"],
+          [
+            "permission",
+            "Доступ к компьютеру",
+            "Полный доступ",
+            "role.set_profile",
+          ],
+        ] as const) {
+          await head.getByRole("button", { name: more }).click();
+          await head
+            .getByRole("group", { name: more })
+            .getByRole("button", { name })
+            .click();
+          const panel = page.getByRole("dialog", { name, exact: true });
+          const field = panel.getByRole("combobox", { name, exact: true });
+          await field.click();
+          await page.getByRole("option", { name: option, exact: true }).click();
+          const said = page.getByRole("alert").filter({ hasText: op });
+          const inWindow = panel.getByRole("alert").filter({ hasText: op });
+          await expect(inWindow).toBeInViewport({ ratio: 1 });
+          await expect(said).toHaveCount(1);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await shot(page, {
+            path: info.outputPath(`ade-1125-${kind}-ru-${width}.png`),
+            animations: "disabled",
+          });
+          // Once the window is closed the page says it.
+          await field.press("Escape");
+          await expect(panel).toHaveCount(0);
+          await expect(said).toHaveCount(1);
+          await expect(said).toBeVisible();
+        }
+        await page.close();
+      }
+    },
+  );
+
+  // ADE-1125: the replacement window takes its question, so it says that nothing was sent.
+  test(
+    "ADE-1125 an agent restarted under the replacement's question is said in the form",
+    {
+      tag: "@webkit",
+      annotation: [
+        {
+          type: "why-widths",
+          description:
+            "on a phone the form is a sheet over the page, and frames of both",
+        },
+      ],
+    },
+    async ({ context }, info) => {
+      const restarted =
+        "Пока вопрос был открыт, агента перезапустили. Ничего не отправлено.";
+      const { more } = billingWords.ru;
+      for (const width of [390, 1440]) {
+        const page = await context.newPage();
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await addCoreBridge(page, coreBridge, {
+          project,
+          terminal: stopped,
+          epoch,
+          at,
+          accounts: [subscription, second],
+        });
+        await page.goto(
+          `/?project=${projectId}&tab=terminals&terminal=${terminalId}`,
+        );
+        const head = page.locator(".terminal-head");
+        await head.getByRole("button", { name: more }).click();
+        await head
+          .getByRole("group", { name: more })
+          .getByRole("button", {
+            name: "Заменить агента, модель или аккаунт…",
+          })
+          .click();
+        const form = page.getByRole("form", { name: "Заменить агента" });
+        await form
+          .getByRole("radio", { name: "Остановить и применить сейчас" })
+          .check();
+        await form
+          .getByRole("button", { name: "Заменить", exact: true })
+          .click();
+        const confirm = page.getByRole("button", {
+          name: "Да, заменить",
+          exact: true,
+        });
+        await expect(confirm).toBeVisible();
+        await page.evaluate(
+          (next) => {
+            const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+              terminal: Common_Terminal,
+            ) => void;
+            update(next);
+          },
+          { ...stopped, generation: 2 },
+        );
+        await confirm.click();
+        await expect(form.getByText(restarted)).toBeInViewport({ ratio: 1 });
+        await expect(page.getByText(restarted)).toHaveCount(1);
+        expect(
+          await page.evaluate(
+            () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
+          ),
+        ).toEqual([]);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await shot(page, {
+          path: info.outputPath(`ade-1125-restarted-ru-${width}.png`),
+          animations: "disabled",
+        });
+        // Once the form is closed the page says it.
+        await form.getByRole("button", { name: "Отмена", exact: true }).click();
+        await expect(form).toHaveCount(0);
+        await expect(page.getByText(restarted)).toBeVisible();
+        await page.close();
+      }
+    },
+  );
 });
 
 for (const width of [390, 1024, 1200, 1440]) {
@@ -4996,9 +6861,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     );
     const header = page.getByRole("region", { name: "Агент", exact: true });
     await expect(header.getByText("Ожидает остановки")).toBeVisible();
-    await expect(
-      header.getByRole("img", { name: "Непрочитанные сообщения" }),
-    ).toBeVisible();
+    await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
     if (width !== 390) {
       await expect(
         page.getByRole("navigation", { name: "Проекты" }),
@@ -5040,8 +6903,9 @@ for (const width of [390, 1024, 1200, 1440]) {
 
     await page.goto("/?section=agents");
     await expect(
-      page.getByRole("img", { name: "Непрочитанные сообщения" }),
+      page.locator('.agent-row[data-role="' + terminal.agent!.role_id + '"]'),
     ).toBeVisible();
+    await expect(page.locator(".unread-mail-mark")).toHaveCount(0);
     await shot(page, {
       path: info.outputPath(`agents-unread-${width}.png`),
       animations: "disabled",
@@ -5157,6 +7021,17 @@ for (const language of ["ru", "en"] as const) {
         }
         await expectColumns(page);
         await changeState(running);
+        const views = header.locator(".role-views");
+        const terminalTab = views.getByRole("button", {
+          name: ru ? "Терминал" : "Terminal",
+          exact: true,
+        });
+        const dialogueTab = views.getByRole("button", {
+          name: ru ? "Диалог" : "Dialogue",
+          exact: true,
+        });
+        // Test the split explicitly after the earlier narrow Terminal choice.
+        if (width >= 1120) await dialogueTab.click();
         await expect(stoppedCard).toHaveCount(0);
         await expect(terminalPane).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
@@ -5204,13 +7079,7 @@ for (const language of ["ru", "en"] as const) {
         await more.click();
 
         // Below the split breakpoint, measure Dialogue with its view selected.
-        if (width < 1120)
-          await header
-            .getByRole("button", {
-              name: ru ? "Диалог" : "Dialogue",
-              exact: true,
-            })
-            .click();
+        if (width < 1120) await dialogueTab.click();
         await expect(dialogue).toBeVisible();
         const runningWidth = (await dialogue.boundingBox())!.width;
 
@@ -5230,15 +7099,9 @@ for (const language of ["ru", "en"] as const) {
           });
           await expectStartLabelFits(headerStart, startName);
         }
-        if (width < 1120)
-          await panel
-            .locator(".role-views")
-            .getByRole("button")
-            .first()
-            .click();
+        if (width < 1120) await terminalTab.click();
         await expect(stopped).toBeVisible();
-        // ADE-835: under the switch the panel stands at the top of the pane.
-        const switched = await panel.locator(".role-views").isVisible();
+        // ADE-1226: keep the controls at the top as the lines below them change.
         await expect
           .poll(async () => {
             const [pane, card] = await Promise.all([
@@ -5246,9 +7109,11 @@ for (const language of ["ru", "en"] as const) {
               stoppedCard.boundingBox(),
             ]);
             if (!pane || !card) return Number.POSITIVE_INFINITY;
-            if (switched) return Math.abs(card.y - pane.y);
-            return Math.abs(
-              card.y + card.height / 2 - (pane.y + pane.height / 2),
+            const top = Math.abs(card.y - pane.y);
+            if (width < 1120) return top;
+            return Math.max(
+              top,
+              Math.abs(card.x + card.width / 2 - (pane.x + pane.width / 2)),
             );
           })
           .toBeLessThanOrEqual(1);
@@ -5383,11 +7248,17 @@ for (const language of ["ru", "en"] as const) {
         await capture("split");
         continue;
       }
-      await panel.locator(".role-views").getByRole("button").first().click();
+      await panel
+        .locator(".terminal-head .role-views")
+        .getByRole("button", {
+          name: ru ? "Терминал" : "Terminal",
+          exact: true,
+        })
+        .click();
       await shownIn(card);
       await capture("card");
       await panel
-        .locator(".role-tab-header")
+        .locator(".terminal-head .role-views")
         .getByRole("button", { name: ru ? "Диалог" : "Dialogue", exact: true })
         .click();
       await shownIn(dialogue);
@@ -5430,14 +7301,9 @@ for (const language of ["ru", "en"] as const) {
           accounts: [subscription],
           catalogState,
         });
-        const visibleLabel =
-          catalogState === "built-in"
-            ? ru
-              ? "Список моделей недоступен"
-              : "Model list unavailable"
-            : ru
-              ? "Список на 15:37"
-              : "List as of 3:37 PM";
+        const visibleLabel = ru
+          ? "Список моделей недоступен"
+          : "Model list unavailable";
         for (const width of [390, 1024, 1200, 1440]) {
           await page.setViewportSize({
             width,
@@ -5473,9 +7339,24 @@ for (const language of ["ru", "en"] as const) {
           });
           const name = ru ? "Модель" : "Model";
           const picker = form.getByRole("combobox", { name });
-          await expect(
-            form.getByText(visibleLabel, { exact: true }),
-          ).toBeVisible();
+          if (catalogState === "built-in")
+            await expect(
+              form.getByText(visibleLabel, { exact: true }),
+            ).toBeVisible();
+          else {
+            await expect(form.getByText(/Список на |List as of/)).toHaveCount(
+              0,
+            );
+            const details = form.locator(".model-catalog-details");
+            await details.locator("summary").click();
+            await expect(
+              details.getByText(
+                ru ? "От поставщика моделей" : "From the model provider",
+                { exact: true },
+              ),
+            ).toBeVisible();
+            await details.locator("summary").click();
+          }
           await expect(picker).toHaveAttribute("title", "opus");
           await picker.click();
           const list = form.getByRole("listbox", { name });
@@ -5506,7 +7387,7 @@ for (const language of ["ru", "en"] as const) {
           await expect
             .poll(async () => {
               const field = await picker.boundingBox();
-              const popup = await list.boundingBox();
+              const popup = await list.locator("xpath=..").boundingBox();
               if (!field || !popup) return Number.POSITIVE_INFINITY;
               return Math.max(
                 Math.abs(field.x - popup.x),
@@ -5686,6 +7567,7 @@ test("keeps the model menu aligned after a held press", async ({
   // Hold through the 160 ms button press transition before opening on release.
   await picker.click({ delay: 200 });
   await expect(list).toBeVisible();
+  await form.locator(".model-catalog-details summary").click();
   await expect(
     form.getByText("From Claude Code settings", { exact: true }),
   ).toBeVisible();
@@ -5701,7 +7583,7 @@ test("keeps the model menu aligned after a held press", async ({
     .poll(
       async () => {
         const field = await picker.boundingBox();
-        const popup = await list.boundingBox();
+        const popup = await list.locator("xpath=..").boundingBox();
         if (!field || !popup) return Number.POSITIVE_INFINITY;
         return Math.max(
           Math.abs(field.x - popup.x),
@@ -5869,12 +7751,19 @@ test(
       name: /^(Обновить|Обновляем…)$/,
     });
     await expect(refresh).toBeVisible();
-    const before = (await time.textContent())!;
+    await expect(time).toHaveCount(0);
 
-    // The same list, read ten minutes later.
+    // A new list arrived and its version is visible after opening the picker.
     await answerWith(page, "account.model_options_refresh", {
-      default_model: "claude-opus-5-5",
-      models: [{ id: "opus", output_micros_per_mtok: null, efforts: ["high"] }],
+      default_model: "claude-opus-5-6",
+      models: [
+        {
+          id: "opus",
+          resolved_id: "claude-opus-5-6",
+          output_micros_per_mtok: null,
+          efforts: ["high"],
+        },
+      ],
       efforts: ["high"],
       catalog: {
         account_id: accountId,
@@ -5892,8 +7781,12 @@ test(
     await page.keyboard.press("Tab");
     await expect(refresh).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(time).not.toHaveText(before);
+    await expect(refresh).toHaveText("Обновить");
     await expect(refresh).toBeFocused();
+    await expect(time).toHaveCount(0);
+    await expect(
+      form.getByRole("combobox", { name: "Модель", exact: true }),
+    ).toHaveText("Claude Opus 5.6");
   },
 );
 
@@ -5932,7 +7825,9 @@ for (const width of [390, 1024, 1200, 1440, 1974]) {
       await expect
         .poll(async () => {
           const input = (await field.boundingBox())!;
-          const popup = (await list.boundingBox())!;
+          const popup = (await (
+            name === "Модель" ? list.locator("xpath=..") : list
+          ).boundingBox())!;
           return Math.max(
             Math.abs(popup.x - input.x),
             Math.abs(popup.width - input.width),
@@ -6160,7 +8055,11 @@ for (const language of ["ru", "en"] as const) {
           exact: true,
         });
         const footer = form.locator(".model-catalog-footer");
+        if (named)
+          await footer.locator(".model-catalog-details summary").click();
         await expect(footer.getByText(sentence, { exact: true })).toBeVisible();
+        if (named)
+          await footer.locator(".model-catalog-details summary").click();
         // The core calls these names stale; the person is not told that they are old.
         await expect(footer).not.toContainText(
           ru
@@ -6291,7 +8190,7 @@ test("a press that comes after adehq's own start shows the running agent and no 
 for (const [reason, words] of [
   [
     "share_unknown",
-    "Для этого аккаунта задана доля, а его лимиты adehq узнать не может. Снимите долю в плане проекта или выберите другой аккаунт.",
+    "Для этого аккаунта задан предел проекта, а его лимиты adehq узнать не может. Уберите предел в «Настройках» проекта или выберите другой аккаунт.",
   ],
   [
     "ceiling_unknown",
@@ -6354,3 +8253,77 @@ for (const [reason, words] of [
         });
       },
     );
+
+// The core cases prove the old-Qwen launch route. WebKit checks the resulting solo card at phone width.
+test("a chosen internal document language that could not be sent is shown on the solo card @webkit", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+  });
+  const solo: Common_Terminal = {
+    ...terminal,
+    state: "running",
+    exit: null,
+    survivors: "none",
+    shell: { program: "/usr/bin/qwen", args: [] },
+    accounts: [],
+    agent: {
+      ...terminal.agent!,
+      client: "qwen_code",
+      model: "qwen3-coder-plus",
+      effort: null,
+      session: {
+        client: "qwen_code",
+        id: terminal.agent!.session.id,
+        bound_by: null,
+        verification: "pending",
+        resumable: false,
+      },
+      state: "running",
+      notes: ["unsupported_version"],
+      document_language_delivery: "not_sent",
+    },
+  };
+  await addCoreBridge(page, coreBridge, {
+    project: { ...project, agent_mode: "single" },
+    terminal: solo,
+    epoch,
+    at,
+  });
+  await page.goto(`/?project=${projectId}`);
+  const detail = page.locator(".single-agent .role-tab-facts dd").filter({
+    hasText:
+      /^Не передан\. Напишите агенту сами, на каком языке вести документы$/,
+  });
+  await expect(detail).toBeVisible();
+  const row = page.locator(".single-agent .role-tab-document-language");
+  await expect(row.locator("dt")).toBeVisible();
+  await expect
+    .poll(() =>
+      row.locator("dt").evaluate((label) => label.getClientRects().length),
+    )
+    .toBe(1);
+  await expect
+    .poll(() => row.evaluate((line) => line.scrollWidth <= line.clientWidth))
+    .toBe(true);
+  await detail.scrollIntoViewIfNeeded();
+  await shot(page, {
+    path: info.outputPath("ade-1152-solo-document-language-not-sent-390.png"),
+    animations: "disabled",
+  });
+  await page.evaluate(
+    (next) => {
+      const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+        state: Common_Terminal,
+      ) => void;
+      update(next);
+    },
+    {
+      ...solo,
+      agent: { ...solo.agent!, document_language_delivery: "launch" },
+    } satisfies Common_Terminal,
+  );
+  await expect(row).toHaveCount(0);
+});

@@ -18,6 +18,7 @@ import { CatalogueSettings } from "../catalogue/CatalogueSettings";
 import { ChevronLeft } from "../components/icons";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CleanupSettings } from "../core/CleanupSettings";
+import { DocumentLanguageSetting } from "../core/DocumentLanguageSetting";
 import { CliSessions } from "../core/CliSessions";
 import { DailyBackupSettings } from "../core/DailyBackups";
 import { EditorSetting } from "../core/Editor";
@@ -48,6 +49,7 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import {
   TerminalFontSetting,
   TerminalSizeSetting,
@@ -232,11 +234,10 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const answer = createAnswerView(action.error, action.running);
   onSettled(() => {
     if (!core) return;
-    const timer = setInterval(() => {
+    return pollRead(2000, (signal) => {
       if (core.closeBehavior() !== undefined)
-        void core.readCloseStatus().catch(() => undefined);
-    }, 2000);
-    return () => clearInterval(timer);
+        return core.readCloseStatus(true, signal);
+    });
   });
   const save = (
     id: Parameters<typeof savePreference>[1],
@@ -263,6 +264,7 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
         />
       </div>
     ),
+    document_language: () => core && <DocumentLanguageSetting core={core} />,
     theme: () => (
       <div class="theme-setting settings-row">
         <span class="settings-row-text">

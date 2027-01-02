@@ -30,7 +30,7 @@
    (layout.ts). */
 @container (min-width: 44rem) {
   .ov-grid {
-    grid-template-rows: var(--ov-rows);
+    grid-template-rows: var(--ov-limit-rows, var(--ov-rows));
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }
 
@@ -40,11 +40,84 @@
   }
 
   /* A block that spans rows (the limits beside CI and the rows under it)
-     runs down to the last of them, so both columns end level. */
+     runs down to the last of them. */
   .ov-cell[data-block="waiting"],
   .ov-cell[data-block="ci"],
   .ov-cell[data-tall]:not([data-block="agent-limits"]) {
     align-self: stretch;
+  }
+
+  /* End the columns level beside a short, folded limits preview. The last
+     card keeps its content height beside a taller preview or an open list. */
+  .ov-grid:has(> .ov-cell[data-block="limits"] > [data-short-preview])
+    > .ov-cell[data-fill-track]:not(:has(> .ov-spend[data-expanded])) {
+    align-self: stretch;
+  }
+
+  /* Usage details share the column's tracks, but only its closed footprint
+     contributes to the height of the neighboring Limits card. */
+  .ov-grid[data-spend-beside-limits]:has(> .ov-cell > .ov-spend[data-expanded])
+    > .ov-cell[data-block="limits"][data-tall] {
+    block-size: calc(100% - var(--ov-spend-panel-height) - 0.25rem);
+    min-block-size: min-content;
+  }
+
+  /* Share the folded working preview’s height across the upper cards. */
+  .ov-grid[data-limit-strip-tracks]:has(
+      > .ov-cell[data-block="limits"]
+        > [data-folded-working-preview]:not([data-limit-strip-room="wide"])
+    ) {
+    --ov-limit-rows: var(--ov-shared-limit-rows);
+    --ov-share-align: stretch;
+    --ov-share-content: center;
+  }
+
+  .ov-grid[data-limit-strip-tracks]
+    > .ov-cell:is([data-block="worktree"], [data-block="load"]) {
+    align-self: var(--ov-share-align, start);
+  }
+
+  .ov-grid[data-limit-strip-tracks]
+    > .ov-cell:is([data-block="worktree"], [data-block="load"])
+    > .ov-card:not([data-expanded]) {
+    justify-content: var(--ov-share-content, normal);
+  }
+
+  .ov-cell[data-block="limits"][data-tall] > .ov-limits {
+    --ov-limit-row-spacing: 0.25rem;
+    gap: 0.25rem;
+    padding-block: 0.5rem;
+  }
+
+  .ov-cell[data-block="limits"][data-tall]
+    > .ov-limits:has(.ov-limit-group-note:first-child) {
+    --ov-limit-group-note-gap: 0.25rem;
+    padding-block-end: 0.375rem;
+  }
+}
+
+/* At the narrower desktop sizes the two quota resets sit under the rings,
+   leaving the upper cards at content height. */
+@container (44rem <= width < 53rem) {
+  .ov-grid[data-limit-strip-tracks]:has(
+      > .ov-cell[data-block="limits"]
+        > [data-folded-working-preview][data-limit-strip-room="narrow"]
+    ) {
+    --ov-limit-rows: initial;
+    --ov-share-align: initial;
+    --ov-share-content: initial;
+  }
+}
+
+/* The default five-column limits track still stacks its resets just above
+   56rem of pane. Keep the previous cutoff for saved column splits. */
+@container (53rem <= width < 56.125rem) {
+  .ov-grid[data-limit-strip-tracks][data-limit-default-split]:has(
+      > .ov-cell[data-block="limits"] > [data-limit-strip-room="narrow"]
+    ) {
+    --ov-limit-rows: initial;
+    --ov-share-align: initial;
+    --ov-share-content: initial;
   }
 }
 
@@ -218,6 +291,10 @@
 
 .ov-bar[data-tone="danger"] .ov-bar-fill {
   background: var(--danger);
+}
+
+.ov-bar[data-tone="danger"][data-empty] {
+  background: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
 .ov-tag {
@@ -535,6 +612,21 @@
   overflow-wrap: anywhere;
 }
 
+.ov-agent-wait[data-account-wait] {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  row-gap: 0.125rem;
+}
+
+.ov-agent-wait[data-account-wait] > .icon {
+  margin-block-start: 0.125rem;
+}
+
+.ov-agent-wait[data-account-wait] > .ov-row-meta {
+  grid-column: 2;
+  min-block-size: 0;
+}
+
 /* Ждёт вас */
 
 .ov-waiting {
@@ -577,7 +669,13 @@
   padding-block: var(--space-1);
 }
 
-/* The single agent's own wait is a whole sentence: a phone shows all of it. */
+/* Long advice on the single-agent card wraps at every width. */
+.ov-agent-waiting .ov-waiting-row[data-wrap-wait-text] .ov-row-main {
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
 @media (max-width: 30rem) {
   .ov-agent-waiting .ov-waiting-row .ov-row-main {
     overflow-wrap: anywhere;
@@ -622,8 +720,7 @@
 /* CI */
 
 .ov-stages,
-.ov-limit-list,
-.ov-model-list {
+.ov-limit-list {
   margin: 0;
   list-style: none;
 }
@@ -970,12 +1067,17 @@
   padding: 0;
 }
 
+.ov-limit-group {
+  padding-block-start: 0.375rem;
+  font-size: var(--text-sm);
+}
+
 .ov-limit {
   display: grid;
   /* The account's name ellipsizes rather than widen the row (ADE-207). */
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.375rem;
-  padding-block: 0.625rem;
+  gap: var(--ov-limit-row-spacing, 0.375rem);
+  padding-block: var(--ov-limit-row-spacing, 0.625rem);
   font-size: var(--text-sm);
 }
 
@@ -983,16 +1085,57 @@
   box-shadow: inset 0 1px 0 var(--glass-edge);
 }
 
+.ov-limit[hidden] {
+  display: none;
+}
+
+.ov-limit-left {
+  font-weight: normal;
+}
+
+.ov-limit-group-note {
+  font-size: var(--text-sm);
+}
+
+.ov-limit-group-note:first-child {
+  margin-block-end: var(--ov-limit-group-note-gap, 0.375rem);
+}
+
+.ov-limit-default {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  font-weight: normal;
+  white-space: nowrap;
+}
+
 .ov-limit-who {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 0.25rem var(--space-2);
   min-inline-size: 0;
   font-size: var(--text-md);
   font-weight: 650;
 }
 
-.ov-limit-who > .client-mark {
+.ov-limit-identity,
+.ov-limit-marks {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.ov-limit-marks {
+  flex-wrap: wrap;
+}
+
+.ov-limit-marks:empty {
+  display: none;
+}
+
+.ov-limit-identity > .client-mark {
   --client-mark-size: 1.125rem;
 }
 
@@ -1037,7 +1180,7 @@
     gap: 0.25rem 0.5rem;
   }
 
-  .ov-limit-ring > .ov-limit-window-name {
+  .ov-limit-ring > .ov-limit-window-caption {
     align-self: center;
   }
 }
@@ -1073,6 +1216,11 @@
   stroke-linecap: round;
 }
 
+.ov-limit-window[data-reached] .ov-limit-track {
+  stroke: var(--danger);
+  stroke-opacity: 0.4;
+}
+
 .ov-limit-window[data-level="warn"] .ov-limit-fill {
   stroke: var(--warn);
 }
@@ -1104,7 +1252,7 @@
   color: var(--danger);
 }
 
-.ov-limit-window-name {
+.ov-limit-window-caption {
   grid-area: name;
   align-self: end;
   font-size: var(--text-sm);
@@ -1126,6 +1274,10 @@
 
 .ov-limit-note {
   overflow-wrap: break-word;
+}
+
+.ov-limit-reached {
+  color: var(--danger);
 }
 
 /* The time left keeps to one line: «↻ 2 ч 50 мин». */
@@ -1320,6 +1472,23 @@
   white-space: normal;
 }
 
+.ov-meters-machine .ov-meter {
+  align-content: start;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.ov-meters-machine .ov-meter-project-disk {
+  grid-column: 1 / -1;
+}
+
+.ov-meter-note {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .ov-meter .ov-bar {
   grid-column: 1 / -1;
 }
@@ -1379,6 +1548,53 @@
 .ov-machine-dialog .ov-load-table th[scope="row"] span {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.ov-machine-breakdown h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.ov-load-table-machine {
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-load-table-machine th:first-child {
+  inline-size: auto;
+  text-align: start;
+  overflow-wrap: normal;
+}
+
+.ov-load-table-machine thead th:nth-child(2) {
+  inline-size: 6.8rem;
+}
+
+.ov-load-table-machine thead th:nth-child(3) {
+  inline-size: 4.7rem;
+}
+
+.ov-load-table-machine th,
+.ov-load-table-machine td {
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--border);
+}
+
+.ov-load-table-machine th[scope="row"] span {
+  white-space: normal;
+  overflow-wrap: normal;
+}
+
+.ov-load-table-machine .ov-machine-total {
+  font-weight: 600;
+}
+
+.ov-machine-breakdown p,
+.ov-machine-idle {
+  margin-block: var(--space-2) 0;
+}
+
+.ov-machine-idle summary {
+  cursor: pointer;
 }
 
 .ov-machine-dialog > * + * {
@@ -1454,8 +1670,8 @@
   transform: rotate(180deg);
 }
 
-/* Rows that open in place (ADE-73): Нагрузка, Деплой, Worktree, Модели,
-   Расход. One line each: icon, title, summary, the row's links, chevron. */
+/* Rows that open in place (ADE-73): Нагрузка, Деплой, Worktree,
+   Расход. Icon, title, summary, the row's links and chevron. */
 
 .ov-row-block {
   gap: 0.25rem;
@@ -1487,15 +1703,6 @@
   font-size: var(--text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ov-row-brief {
-  display: none;
-}
-
-.ov-spend-summary {
-  overflow: visible;
-  white-space: normal;
 }
 
 .ov-row-summary.literal {
@@ -1538,31 +1745,6 @@
   }
 }
 
-/* The spend summary needs its own line sooner than shorter card summaries. */
-@container (max-width: 44rem) {
-  .ov-spend .ov-row-head {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  .ov-spend-summary {
-    flex-basis: 100%;
-    order: 1;
-    margin-inline-start: 1.875rem;
-  }
-}
-
-/* Below this a long summary in full could lose its end, «по ценам API». */
-@container (max-width: 50rem) {
-  .ov-row-full {
-    display: none;
-  }
-
-  .ov-row-brief {
-    display: inline;
-  }
-}
-
 /* Деплой */
 
 .ov-deploy-panel {
@@ -1578,50 +1760,220 @@
   font-size: var(--text-xs);
 }
 
-/* Модели */
+/* Расход */
 
-.ov-model-list {
-  display: grid;
-  padding: 0;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
+.ov-spend .ov-row-head {
+  flex-wrap: wrap;
+  row-gap: 0;
+  min-block-size: var(--touch-target);
 }
 
-/* The model's name over its count, so the name keeps the width. */
-.ov-model {
-  display: grid;
-  align-content: center;
-  min-inline-size: 0;
-  padding: 0.25rem 0.625rem;
-  border: 0;
-  border-radius: 0.875rem;
-  background: var(--canvas);
-  font-size: var(--text-sm);
+.ov-spend .ov-row-title {
+  flex: 1;
+  white-space: normal;
 }
 
-.ov-model-name {
-  min-inline-size: 0;
-  overflow: hidden;
-  font-weight: 600;
-  text-overflow: ellipsis;
+.ov-spend h3.ov-row-title {
+  display: inline;
+}
+
+.ov-spend .qualifier {
   white-space: nowrap;
 }
 
-.ov-model-count {
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
+.ov-spend-summary {
+  flex-basis: 100%;
+  order: 1;
+  margin-inline-start: 1.875rem;
+  overflow: visible;
+  white-space: nowrap;
 }
 
-.ov-model-note {
-  font-size: var(--text-xs);
+.ov-spend-token-total,
+.ov-spend-model-preview {
+  display: block;
 }
 
-/* Расход */
+.ov-spend-token-total {
+  white-space: normal;
+}
+
+.ov-spend-model-preview {
+  position: relative;
+}
+
+.ov-spend-model-measure {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.ov-spend-model-measure > span {
+  display: block;
+  inline-size: max-content;
+}
+
+.ov-spend-model-measure > span::before {
+  content: attr(data-model-preview);
+}
+
+.ov-spend .ov-row-panel {
+  padding-inline-start: 0;
+}
 
 .ov-spend-body {
   display: grid;
+  min-inline-size: 0;
   gap: var(--space-2);
   font-size: var(--text-sm);
+}
+
+.ov-spend-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--text-xs);
+}
+
+.ov-spend-table :is(th, td) {
+  padding: var(--space-2) 0.125rem;
+  border-block-end: 1px solid var(--border);
+  text-align: end;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-spend-table th:first-child {
+  text-align: start;
+}
+
+.ov-spend-table thead th:first-child {
+  inline-size: 36%;
+}
+
+.ov-spend-table thead th:last-child {
+  inline-size: 26%;
+  padding-block: 0;
+}
+
+.ov-spend-table thead {
+  color: var(--text-muted);
+}
+
+.ov-spend-table tfoot :is(th, td) {
+  border-block-end: 0;
+}
+
+.ov-spend-model-name {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.ov-token-share {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-weight: normal;
+}
+
+.ov-token-track {
+  flex: 1;
+  max-inline-size: 4rem;
+  block-size: 0.25rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--canvas);
+}
+
+.ov-token-track > span {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--text-muted);
+}
+
+.ov-price-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: end;
+  gap: 0.125rem;
+  min-block-size: var(--touch-target);
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: end;
+}
+
+.ov-price-help > span {
+  text-wrap: balance;
+}
+
+.ov-price-help .icon {
+  flex-shrink: 0;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+}
+
+.ov-price-help:hover,
+.ov-spend-details > summary:hover {
+  color: var(--text);
+}
+
+.ov-price-explanation {
+  padding: var(--space-2);
+  border-radius: var(--radius-card);
+  background: var(--canvas);
+  color: var(--text-muted);
+}
+
+.ov-spend-details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-card);
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.ov-spend-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ov-spend-details > summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.ov-spend-details > summary .icon {
+  flex-shrink: 0;
+}
+
+.ov-spend-details[open] > summary .icon {
+  transform: rotate(180deg);
+}
+
+.ov-spend-details .usage-kinds {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block-start: var(--space-2);
+}
+
+.ov-spend-details > p {
+  margin-block-start: var(--space-2);
+}
+
+@container (max-width: 30rem) {
+  .ov-spend-table thead th:last-child {
+    inline-size: 30%;
+  }
+
+  .ov-spend-details .usage-kinds {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ov-error {
@@ -1634,11 +1986,6 @@
 /* Phone and narrow panes: one column, blocks in reading order, long text wraps. */
 
 @container (max-width: 43.99rem) {
-  .ov-model-list {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-1);
-  }
-
   .ov-meters {
     gap: var(--space-3);
   }
@@ -2035,6 +2382,22 @@
 
 .project-settings .settings-row-text {
   gap: 0.125rem;
+}
+
+.project-settings .facts + .document-language-setting {
+  border-block-start: 1px solid var(--glass-edge);
+}
+
+.project-settings .document-language-setting > .dropdown {
+  flex-basis: auto;
+  inline-size: max-content;
+  min-inline-size: min(14rem, 100%);
+}
+
+@media (max-width: 43.99rem) {
+  .project-settings .document-language-setting > .dropdown {
+    flex-basis: 100%;
+  }
 }
 
 .project-settings .settings-row > .ov-button {

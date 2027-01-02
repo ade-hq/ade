@@ -27,6 +27,7 @@ pub(crate) const NOT_DONE: &str = "Not done: ";
 
 const GIVE: &str = "Give a task the person's exact words (--words) and add no condition to them. A new yes goes there too, at once.";
 const ANSWER: &str = "Begin your answer to the person with what was not done, word for word as ade task show prints it: \"Not done: <what>: <why>\". What you left out of an order yourself stands there too.";
+pub(crate) const RECORD_DECISIONS: &str = "When the owner makes or confirms a decision that will still matter after this task (a rule, a choice, scope, money, a priority), record it in their own words with ade decision add before you reply. Do not record a plain go-ahead for the current step, and never a password or key. Say it is recorded only after the command succeeded.";
 const LAST_MESSAGE: &str =
     "Begin your last message with what you left out: \"Not done: <what>: <why>\".";
 const COMPARE: &str = "Compare the change with the person's words. A part that is missing and not named as not done is a finding.";
@@ -38,7 +39,7 @@ pub(crate) const HAS_A_TEAM: &str = "This project has a team now. What you were 
 /// What a role gets with each of its launches.
 pub(crate) fn launch(set: ControlSet) -> String {
     let own: &[&str] = match set {
-        ControlSet::Pm => &[GIVE, ANSWER],
+        ControlSet::Pm => &[GIVE, ANSWER, RECORD_DECISIONS],
         ControlSet::Lead => &[GIVE],
         ControlSet::Agent => &[LAST_MESSAGE],
         ControlSet::Duty | ControlSet::Worker | ControlSet::Reviewer => &[],
@@ -190,18 +191,25 @@ fn worked(told: &Told<'_>, step: &StrictnessInForce) -> Vec<String> {
     let values = &step.values;
     let alone = told.reader == Reader::Alone;
     let review_of = if alone { Review::None } else { values.review };
-    let compare = compare(values.care, review_of);
-    let mut work = vec![tests(values)];
+    let preset = matches!(step.step, Step::Careful | Step::Maximum);
+    let compare = if preset {
+        (values.tests == Tests::First).then(|| COMPARE_ALL.to_owned())
+    } else {
+        Some(compare(values.care, review_of))
+    };
+    let mut work = vec![tests_for(step)];
     if values.care == Care::Look {
         work.push(GO_THROUGH);
     }
     if !alone {
-        work.extend([
-            review(values.review, told.critical_apart),
-            ci(told, values.ci),
-        ]);
+        work.push(review(values.review, told.critical_apart));
     }
-    work.push(&compare);
+    if !alone || preset {
+        work.push(ci(told, values.ci, preset));
+    }
+    if let Some(compare) = &compare {
+        work.push(compare);
+    }
     match values.care {
         Care::Go => work.push(HAND_IN),
         Care::Full => work.push(UNDO),
@@ -264,7 +272,7 @@ fn reviewed(step: &StrictnessInForce) -> String {
         Tests::None => "Ask for no tests and no extra guards.".into(),
         _ => format!(
             "Its rule on tests: \"{}\" Ask for no more than that.",
-            tests(&step.values)
+            tests_for(step)
         ),
     };
     format!("The author worked at {author}. {asked}")
@@ -287,6 +295,13 @@ fn name(step: Step) -> &'static str {
         Step::Maximum => "maximum",
         Step::Own => "own",
     }
+}
+
+fn tests_for(step: &StrictnessInForce) -> &'static str {
+    if matches!(step.step, Step::Careful | Step::Maximum) && step.values.tests == Tests::First {
+        return "Write the test first, then the code. Every amount the code computes has a test.";
+    }
+    tests(&step.values)
 }
 
 fn tests(values: &StrictnessValues) -> &'static str {
@@ -318,8 +333,12 @@ fn review(review: Review, critical_apart: bool) -> &'static str {
     }
 }
 
-fn ci(told: &Told<'_>, ci: Ci) -> &'static str {
+fn ci(told: &Told<'_>, ci: Ci, preset: bool) -> &'static str {
     match ci {
+        Ci::All if preset && told.checks => {
+            "The merge waits for CI on its commit. CI runs the whole suite. Skip a local full-suite run when CI runs it. If this repository has no CI, run the whole suite yourself once."
+        }
+        Ci::All if preset => "This repository has no CI. Run the whole suite yourself once.",
         // Only a commit shows whether the repository has any checks (tasks.md 5.3).
         Ci::All if told.checks => {
             "The merge waits for CI on its commit. If this repository has none, run the whole set yourself."
@@ -338,7 +357,6 @@ fn compare(care: Care, review: Review) -> String {
         Care::Look => "Compare nothing, but look once at the result, on a server too. Repeat no check that has passed.".into(),
         Care::Ask => "Compare the checksum only of someone else's program you install or run; on a server the version or commit; after a copy the number of files and their size; after a move of data the number of rows; of a screen, a picture of your own page. Repeat a passed check only where something changed since.".into(),
         Care::Plan => format!("{COMPARE_ALL} Repeat the passed checks once, on the final version."),
-        // Whoever works at `maximum` never saw the line of `careful`, so its words stand here too.
         Care::Full => {
             let last = match review {
                 Review::None => "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.",

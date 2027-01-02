@@ -13,7 +13,8 @@ use super::{
 use crate::wire::{
     agents::{AdapterAgentMode, AdapterRole},
     projects::{
-        CreateArgs, CreatePlan, CreateStanding, CreationFailure, CreationKind, CreationState,
+        CreateArgs, CreatePlan, CreateStanding, CreationFailure, CreationKind, CreationNext,
+        CreationState, CreationStepName,
     },
 };
 
@@ -50,6 +51,9 @@ pub struct Journal {
     /// The start substeps whose generation ended in a core crash or a reboot: `started_lost`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub lost: BTreeSet<String>,
+    /// The start substeps that are not made because the person removed the saved role.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed: BTreeSet<String>,
     /// The project starts with the step `usual`: its creation was asked for over a connection that
     /// knows the steps (strictness.md 3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -125,6 +129,109 @@ impl Store {
         )? != 0)
     }
 
+    /// Why the start of `key` is not needed: `true` when the person removed the saved role, `false`
+    /// when somebody else launched it. `writing` names a role that the caller's own write removes
+    /// (`true`) or launches (`false`). The saved role is found by its id, never by its key.
+    fn unneeded_start(
+        &self,
+        record: &CreationRecord,
+        key: &str,
+        writing: Option<(&str, bool)>,
+    ) -> Result<Option<bool>, StoreError> {
+        let substep = format!("start:{key}");
+        let Some(id) = record.steps.roles.get(key) else {
+            return Ok(None);
+        };
+        if record.steps.done(&substep) {
+            return Ok(None);
+        }
+        let Some(role) = self.role_row(id, true)? else {
+            return Ok(None);
+        };
+        let writing = writing.and_then(|(acting, removes)| (acting == id).then_some(removes));
+        // Removal comes first: a removed role gets no start and no Restart.
+        if role.removed_at.is_some() || writing == Some(true) {
+            return Ok(Some(true));
+        }
+        // The creation's own admitted start is judged by its generation (projects.md 7.2).
+        if let Some(child) = record.steps.children.get(&substep)
+            && self.has_generation_for_op(child)?
+        {
+            return Ok(None);
+        }
+        let launched = writing == Some(false)
+            || match &role.terminal_id {
+                Some(terminal) => !self.generations(Some(terminal))?.is_empty(),
+                None => false,
+            };
+        Ok(launched.then_some(false))
+    }
+
+    /// Settle the start of `key` in the journal if it is not needed.
+    pub(crate) fn settle_unneeded_start(
+        &self,
+        record: &mut CreationRecord,
+        key: &str,
+    ) -> Result<bool, StoreError> {
+        let substep = format!("start:{key}");
+        match self.unneeded_start(record, key, None)? {
+            Some(true) => {
+                record.steps.removed.insert(substep);
+            }
+            Some(false) => {
+                record.steps.substeps.insert(substep, Substep::Done);
+            }
+            None => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Leave only Retry on a failure at a start that is not needed any more: the other
+    /// actions would act on a start that will not be made. True if the failure changed.
+    pub(crate) fn offer_retry(
+        &self,
+        record: &mut CreationRecord,
+        writing: Option<(&str, bool)>,
+    ) -> Result<bool, StoreError> {
+        let refused = record.steps.substeps.iter().find_map(|(substep, state)| {
+            let key = substep.strip_prefix("start:")?;
+            (*state == Substep::Entered && !record.steps.removed.contains(substep)).then_some(key)
+        });
+        let Some(key) = refused else {
+            return Ok(false);
+        };
+        if self.unneeded_start(record, key, writing)?.is_none() {
+            return Ok(false);
+        }
+        // A failure with no action, that of a removed project, stays as it is.
+        let Some(failure) = record.failure.as_mut().filter(|failure| {
+            failure.step == CreationStepName::Start
+                && !failure.next.is_empty()
+                && failure.next != [CreationNext::Retry]
+        }) else {
+            return Ok(false);
+        };
+        failure.next = vec![CreationNext::Retry];
+        Ok(true)
+    }
+
+    /// The failed creation of `project` as it offers Retry once the caller's write is made.
+    pub(crate) fn creation_offering_retry(
+        &self,
+        project: &str,
+        writing: (&str, bool),
+        at: Millis,
+    ) -> Result<Option<CreationRecord>, StoreError> {
+        let failed = self.creation_of_project(project)?;
+        let Some(mut record) = failed.filter(|record| record.state == CreationState::Failed) else {
+            return Ok(None);
+        };
+        record.updated_at = at;
+        Ok(self
+            .offer_retry(&mut record, Some(writing))?
+            .then_some(record))
+    }
+
     /// Read a creation by id, dismissed ones included.
     pub fn creation(&self, id: &str) -> Result<Option<CreationRecord>, StoreError> {
         read_one(
@@ -189,6 +296,21 @@ impl Store {
             "SELECT first_prompt FROM roles WHERE id = ?1 AND removed_at IS NULL",
             [role_id],
             |row| Ok(row.get::<_, Option<String>>("first_prompt")?),
+        )?
+        .flatten())
+    }
+
+    /// A staged task borrows first_prompt for its brief until the hold ends.
+    /// That brief never supplies standing instructions.
+    pub(crate) fn team_prompt(&self, role_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT r.first_prompt FROM roles r JOIN projects p ON p.id = r.project_id
+             WHERE r.id = ?1 AND r.removed_at IS NULL AND p.agent_mode = 'team'
+               AND NOT EXISTS (SELECT 1 FROM codex_task_starts s
+                 WHERE s.role_id = r.id AND s.prompt_source = 'first_prompt')",
+            [role_id],
+            |row| Ok(row.get::<_, Option<String>>(0)?),
         )?
         .flatten())
     }

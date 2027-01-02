@@ -8,6 +8,17 @@
   max-inline-size: 100%;
 }
 
+.dropdown-with-description {
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.dropdown-selected-description {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
 .dropdown-button {
   display: inline-flex;
   align-items: center;
@@ -49,6 +60,15 @@
 
 .dropdown[data-open] .dropdown-button {
   border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+}
+
+/* Inside the field, before the arrow. A long value gives way to it, and the field keeps its width. */
+.dropdown > .saving-mark {
+  inset-inline-end: calc(2 * var(--space-2) + 1.125rem + 1px);
+}
+
+.dropdown:has(> .saving-mark) .dropdown-value {
+  margin-inline-end: 5.5rem;
 }
 
 .dropdown-value {
@@ -136,6 +156,12 @@
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
+}
+
+/* A refreshed icon or label can be replaced while a press is held. Keep the
+   option itself as the pointer target for the whole gesture. */
+.dropdown-option > * {
+  pointer-events: none;
 }
 
 .dropdown-option[data-active] {
@@ -240,4 +266,38 @@
   .dropdown-button > .icon {
     transition: none;
   }
+}
+
+.dropdown[data-searchable] .dropdown-menu:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.dropdown-search-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+}
+
+.dropdown-search {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 2.25rem;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.dropdown-search-empty,
+.dropdown-group-hint {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
 }

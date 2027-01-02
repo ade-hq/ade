@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use ade_platform::{CanonicalPath, Paths, PlatformError};
+use ade_platform::{CanonicalPath, Paths, PlatformError, metadata_uid};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -23,9 +24,9 @@ use super::operation::{
 use super::porcelain::status;
 use super::runner::git_failure;
 use super::{
-    Error, GitContext, GitRunner, PorcelainWorktree, RegistrationProbe, RepositoryIdentity,
-    RepositoryTurn, SubscriptionData, error, git, internal, now, platform_error,
-    read_git_worktrees, store_error, timestamp,
+    Error, GitContext, GitRunner, PorcelainWorktree, ReadGit, RegistrationProbe,
+    RepositoryIdentity, RepositoryTurn, SubscriptionData, error, git, internal, now,
+    platform_error, read_git_worktrees, store_error, timestamp,
 };
 
 /// Identify a registration candidate using the supervised Git runner (§4.3 step 4).
@@ -66,11 +67,22 @@ pub fn verify_identity(
     turn: &RepositoryTurn<'_>,
     project: &ProjectRecord,
 ) -> Result<RepositoryIdentity, Error> {
+    verify_identity_with(context, turn, project, &|cwd, args| {
+        git(context.runner, cwd, args)
+    })
+}
+
+pub(crate) fn verify_identity_with(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project: &ProjectRecord,
+    read: &ReadGit<'_>,
+) -> Result<RepositoryIdentity, Error> {
     let mut project = live_project(context, &project.id)?.ok_or_else(internal)?;
     if !turn.matches(context.queue, &project.common_dir) {
         return Err(internal());
     }
-    read_identity(context, &project).or_else(|unfit| {
+    read_identity_with(context, &project, read).or_else(|unfit| {
         if let Some(state) = unfit.state {
             set_state(context, &mut project, state)?;
         }
@@ -126,6 +138,16 @@ fn read_identity(
     context: &GitContext<'_>,
     project: &ProjectRecord,
 ) -> Result<RepositoryIdentity, Unfit> {
+    read_identity_with(context, project, &|cwd, args| {
+        git(context.runner, cwd, args)
+    })
+}
+
+fn read_identity_with(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    read: &ReadGit<'_>,
+) -> Result<RepositoryIdentity, Unfit> {
     let unfit = |state, error| Unfit {
         state: Some(state),
         error,
@@ -144,13 +166,12 @@ fn read_identity(
     }
 
     // Ask for one path at a time since each path can contain newlines.
-    let top = git(
-        context.runner,
+    let top = read(
         cwd,
         &["rev-parse", "--path-format=absolute", "--show-toplevel"],
     )?;
     if top.exit_code() != Some(0) {
-        let bare = git(context.runner, cwd, &["rev-parse", "--is-bare-repository"])?;
+        let bare = read(cwd, &["rev-parse", "--is-bare-repository"])?;
         let no_repository =
             bare.exit_code() == Some(128) && bare.stderr_tail.contains("not a git repository");
         let is_bare = bare.exit_code() == Some(0)
@@ -168,7 +189,11 @@ fn read_identity(
         return Err(top.checked().err().unwrap_or_else(internal).into());
     }
     let top = canonical_from_git(paths, &top.stdout)?;
-    let common = rev_path(context.runner, cwd, "--git-common-dir")?;
+    let common = read(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = canonical_from_git(paths, &common.checked()?)?;
     if top != project.canonical_path || common != project.common_dir {
         return Err(unfit(
             ProjectState::IdentityChanged,
@@ -221,32 +246,40 @@ pub(super) fn worktree(context: &GitContext<'_>, id: &str) -> Result<WorktreeRec
 
 /// Handle the worktree.list request (§4.4.1).
 pub fn list_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListResult, Error> {
-    list(context, args, true)
+    list(context, args, ListMode::Request)
 }
 
 /// worktree.list for a paired device (§4.4.1, §4.7): after its wait in the lane it returns the
 /// registry's rows and runs no Git, since Git runs only after the identity check, which may write
 /// the project's state. A listing that waited past its device's revoke changes nothing.
 pub fn read_worktrees(context: &GitContext<'_>, args: ListArgs) -> Result<ListResult, Error> {
-    list(context, args, false)
+    list(context, args, ListMode::Registry)
 }
 
-fn list(context: &GitContext<'_>, args: ListArgs, reconciling: bool) -> Result<ListResult, Error> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    Request,
+    Registry,
+    Maintenance,
+}
+
+fn list(context: &GitContext<'_>, args: ListArgs, mode: ListMode) -> Result<ListResult, Error> {
     let common = project(context, &args.project_id)?.common_dir;
     let turn = context.queue.enter(&common)?;
-    list_in_turn(context, &turn, args, reconciling)
+    list_in_turn(context, &turn, args, mode)
 }
 
 fn list_in_turn(
     context: &GitContext<'_>,
     turn: &RepositoryTurn<'_>,
     args: ListArgs,
-    reconciling: bool,
+    mode: ListMode,
 ) -> Result<ListResult, Error> {
     let mut project = project(context, &args.project_id)?;
+    let reconciling = mode != ListMode::Registry;
     let listed = if reconciling {
         let before = summary(context, &args.project_id);
-        let listed = reconcile(context, turn, &mut project, false)?;
+        let listed = reconcile_with_listing(context, turn, &mut project, false, mode)?;
         publish_summary(context, &args.project_id, before);
         listed
     } else {
@@ -347,7 +380,7 @@ pub fn follow_main_folders(context: &GitContext<'_>) -> Result<(), Error> {
                 status: None,
             };
             // Nor does one that cannot be read.
-            let _ = list_in_turn(context, &turn, args, true);
+            let _ = list_in_turn(context, &turn, args, ListMode::Maintenance);
         }
     }
     Ok(())
@@ -381,9 +414,23 @@ pub(super) fn reconcile(
     project: &mut ProjectRecord,
     startup: bool,
 ) -> Result<Vec<PorcelainWorktree>, Error> {
+    reconcile_with_listing(context, turn, project, startup, ListMode::Maintenance)
+}
+
+fn reconcile_with_listing(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project: &mut ProjectRecord,
+    startup: bool,
+    mode: ListMode,
+) -> Result<Vec<PorcelainWorktree>, Error> {
+    let original_ids = (project.file_id.clone(), project.common_dir_file_id.clone());
     let listed = read_for_project(context, turn, project, true)?;
     let settled = super::recovery::reconcile_operations(context, turn, project, &listed, startup)?;
-    reconcile_rows(context, project, &listed, &settled)?;
+    let use_pointers = mode == ListMode::Request
+        && original_ids.0 == project.file_id
+        && original_ids.1 == project.common_dir_file_id;
+    reconcile_rows(context, project, &listed, &settled, use_pointers)?;
     // The folders are listed all the same when this look fails.
     let _ = super::forget_gone(context, project);
     Ok(listed)
@@ -714,6 +761,101 @@ pub(super) fn inspect_checkout(
     })
 }
 
+/// Reuse the list's branch and HEAD for an ordinary recorded checkout with live, reciprocal
+/// pointers. Changed or unusual layouts go through Git's checkout discovery.
+fn inspect_listed_checkout(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    item: &PorcelainWorktree,
+    path: &CanonicalPath,
+    row: &WorktreeRecord,
+    uid: u32,
+    main: bool,
+) -> Option<CheckoutIdentity> {
+    if row.state != State::Ready
+        || row.canonical_path.as_ref() != Some(path)
+        || item.path.as_slice() != path.as_str().as_bytes()
+        || item.locked.is_some()
+        || row.locked.is_some()
+        || main != (row.location == Location::Main)
+    {
+        return None;
+    }
+
+    let checkout = std::fs::symlink_metadata(path.as_path()).ok()?;
+    if !checkout.is_dir() || metadata_uid(&checkout) != Some(uid) {
+        return None;
+    }
+    let paths = context.runner.platform.paths.as_ref();
+    let file_id = paths.file_id(path.as_path()).ok()?;
+    if row.file_id.as_ref() != Some(&file_id) {
+        return None;
+    }
+    let admin_dir = row.admin_dir.as_ref()?;
+    let admin = admin_dir.as_path();
+    let gitfile = path.as_path().join(".git");
+    let admin_metadata = std::fs::symlink_metadata(admin).ok()?;
+    if !admin_metadata.is_dir() || metadata_uid(&admin_metadata) != Some(uid) {
+        return None;
+    }
+    if main {
+        if path != &project.canonical_path
+            || admin_dir != &project.common_dir
+            || admin != gitfile.as_path()
+            || file_id != project.file_id
+        {
+            return None;
+        }
+    } else {
+        let worktrees = project.common_dir.as_path().join("worktrees");
+        if admin.parent() != Some(worktrees.as_path())
+            || paths.canonicalize(admin).ok().as_ref() != Some(admin_dir)
+            || read_git_line(&gitfile, uid)?.strip_prefix("gitdir: ")? != admin_dir.as_str()
+            || read_git_line(&admin.join("gitdir"), uid)? != gitfile.to_str()?
+            || read_git_line(&admin.join("commondir"), uid)? != "../.."
+        {
+            return None;
+        }
+    }
+
+    // Per-worktree Git configuration and unfamiliar HEAD formats need Git's own checks.
+    if !std::fs::symlink_metadata(admin.join("config.worktree"))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    let head = read_git_line(&admin.join("HEAD"), uid)?;
+    let same_head = if let Some(branch) = &item.branch {
+        head.strip_prefix("ref: refs/heads/") == Some(branch.as_str())
+    } else {
+        item.head.as_deref() == Some(head.as_str())
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    (same_head && (main || written_before_seen(row, admin))).then(|| CheckoutIdentity {
+        path: path.clone(),
+        file_id,
+        admin_dir: admin_dir.clone(),
+        branch: item.branch.clone(),
+        head: item.head.clone(),
+    })
+}
+
+fn read_git_line(path: &Path, uid: u32) -> Option<String> {
+    const MAX_BYTES: u64 = 4096;
+    let file = ade_platform::open_regular_nofollow(path).ok()?;
+    if metadata_uid(&file.metadata().ok()?) != Some(uid) {
+        return None;
+    }
+    let mut line = String::new();
+    file.take(MAX_BYTES + 1).read_to_string(&mut line).ok()?;
+    if line.len() as u64 > MAX_BYTES || !line.ends_with('\n') {
+        return None;
+    }
+    line.pop();
+    (!line.contains(['\n', '\r', '\0'])).then_some(line)
+}
+
 /// When `git worktree add` made this administrative directory. Git writes `commondir` there once
 /// and removes it with the worktree; `move`, `repair`, `lock` and a change of branch leave it
 /// alone, and a copy that keeps modification times keeps this one. None when it cannot be read.
@@ -924,7 +1066,19 @@ fn reconcile_rows(
     project: &ProjectRecord,
     listed: &[PorcelainWorktree],
     settled: &BTreeSet<String>,
+    use_pointers: bool,
 ) -> Result<(), Error> {
+    let uid = use_pointers
+        .then(|| context.runner.checkout_discovery_uid())
+        .flatten()
+        .filter(|_| {
+            context
+                .runner
+                .platform
+                .paths
+                .file_id(project.common_dir.as_path())
+                .is_ok_and(|id| id == project.common_dir_file_id)
+        });
     let rows = context
         .store()?
         .worktrees(&project.id)
@@ -963,25 +1117,33 @@ fn reconcile_rows(
             && item.prunable.is_none()
             && row.as_ref().is_none_or(settled_state)
         {
-            match inspect_checkout(context, item) {
-                Ok(checkout) => Some(checkout),
-                // A locked worktree on a disk that is away, for example: Git does not call it
-                // prunable. The other worktrees are still reconciled before this is returned.
-                Err(failure) => {
-                    unread.get_or_insert(failure);
-                    remaining.extend(row);
-                    continue;
-                }
+            let from_list = uid
+                .zip(canonical.as_ref())
+                .zip(row.as_ref().filter(|row| !settled.contains(&row.id)))
+                .and_then(|((uid, path), row)| {
+                    inspect_listed_checkout(context, project, item, path, row, uid, main)
+                });
+            match from_list {
+                Some(checkout) => Some(checkout),
+                None => match inspect_checkout(context, item) {
+                    Ok(checkout) => {
+                        if !main && row.as_ref().is_some_and(|row| !is_recorded(row, &checkout)) {
+                            replaced.extend(row.take());
+                        }
+                        Some(checkout)
+                    }
+                    // A locked worktree on a disk that is away, for example: Git does not call it
+                    // prunable. The other worktrees are still reconciled before this is returned.
+                    Err(failure) => {
+                        unread.get_or_insert(failure);
+                        remaining.extend(row);
+                        continue;
+                    }
+                },
             }
         } else {
             None
         };
-        if !main
-            && let Some(checkout) = &checkout
-            && row.as_ref().is_some_and(|row| !is_recorded(row, checkout))
-        {
-            replaced.extend(row.take());
-        }
         entries.push(Entry {
             item,
             main,

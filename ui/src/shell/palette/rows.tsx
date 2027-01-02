@@ -61,6 +61,8 @@ const icons: Record<ActionId, () => JSX.Element> = {
   "role.open": AgentsIcon,
   "role.terminal": TerminalIcon,
   "role.dialogue": ChatIcon,
+  "role.modeTerminal": TerminalIcon,
+  "role.modeDialogue": ChatIcon,
   "role.start": PlayIcon,
   "role.stop": StopIcon,
   "role.resume": PlayIcon,

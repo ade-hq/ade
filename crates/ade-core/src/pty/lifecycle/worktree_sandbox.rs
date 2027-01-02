@@ -1,4 +1,4 @@
-//! Per-generation mounts for an admitted, ready role. All paths below are host paths.
+//! Worktree sandbox validation and per-generation mounts. All paths below are host paths.
 //! The private Claude parent lives outside generated settings so crash recovery can
 //! reconcile it even after the adapter's settings have been removed.
 
@@ -53,6 +53,15 @@ pub(super) struct Bindings<'a> {
     pub executables: &'a [PathBuf],
 }
 
+/// The launch's own folders as the mounts spell them.
+struct Places {
+    home: PathBuf,
+    generation: PathBuf,
+    state: PathBuf,
+    /// The default Claude Code home, which runs on a private view.
+    private: bool,
+}
+
 pub(super) struct Prepared {
     pub profile: SandboxProfile,
     pub proxy: Option<Box<dyn ade_platform::SandboxProxy>>,
@@ -65,46 +74,107 @@ fn canonical(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn bind(mounts: &mut Vec<SandboxMount>, path: &Path, access: MountAccess) -> io::Result<()> {
-    canonical(path)?;
-    mounts.push(SandboxMount::Bind {
-        source: path.into(),
-        destination: path.into(),
-        access,
-    });
-    Ok(())
+/// The home the mounts use. The user's own home may be reached through a link, as /home is on
+/// Fedora Atomic, only when it is spelled as the system's account record spells it. Under any
+/// other record it must be its own canonical path, as every other path must.
+fn real_home(owner: &Path, recorded: Option<&Path>) -> io::Result<PathBuf> {
+    let home = if recorded == Some(owner) && owner.is_absolute() {
+        owner.canonicalize()?
+    } else {
+        owner.into()
+    };
+    canonical(&home)?;
+    Ok(home)
 }
 
-fn protect(mounts: &mut Vec<SandboxMount>, path: &Path) -> io::Result<()> {
-    canonical(path)?;
-    mounts.push(SandboxMount::BindFile {
-        source: Arc::new(open_regular_nofollow(path)?),
-        destination: path.into(),
-        access: ReadOnly,
-    });
-    Ok(())
+/// A path spelled below the written home, spelled below the real one.
+fn below(path: &Path, written: &Path, home: &Path) -> PathBuf {
+    path.strip_prefix(written)
+        .map_or_else(|_| path.into(), |rest| home.join(rest))
+}
+
+// A check walks the same sources and closes protected files as soon as it has inspected them.
+struct Mounts<'a>(Option<&'a mut Vec<SandboxMount>>);
+
+impl Mounts<'_> {
+    fn add(&mut self, mount: impl FnOnce() -> SandboxMount) {
+        if let Some(mounts) = &mut self.0 {
+            mounts.push(mount());
+        }
+    }
+
+    fn bind(&mut self, path: &Path, access: MountAccess) -> io::Result<()> {
+        canonical(path)?;
+        self.add(|| SandboxMount::Bind {
+            source: path.into(),
+            destination: path.into(),
+            access,
+        });
+        Ok(())
+    }
+
+    fn protect(&mut self, path: &Path) -> io::Result<()> {
+        canonical(path)?;
+        let file = open_regular_nofollow(path)?;
+        self.add(|| SandboxMount::BindFile {
+            source: Arc::new(file),
+            destination: path.into(),
+            access: ReadOnly,
+        });
+        Ok(())
+    }
 }
 
 // Git needs lock-and-rename access to directories, even on the first fetch.
-// Create missing components individually after checking their parents.
-fn directory(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+// During preparation, create missing components individually after checking their parents.
+fn directory(root: &Path, relative: &Path, create: bool) -> io::Result<Option<PathBuf>> {
     let mut path = root.to_owned();
     for component in relative.iter() {
         if component == ".." {
             return Err(setup("Invalid Git directory"));
         }
         path.push(component);
-        match fs::create_dir(&path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e),
+        if create {
+            match fs::create_dir(&path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e),
+            }
+        } else {
+            match fs::symlink_metadata(&path) {
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            }
         }
         canonical(&path)?;
         if !path.is_dir() {
             return Err(setup("Expected a Git directory"));
         }
     }
-    Ok(path)
+    Ok(Some(path))
+}
+
+// A future generation may have no directory yet. Inspect the existing prefix, including links
+// whose targets are missing.
+fn directory_prefix(path: &Path) -> io::Result<()> {
+    for ancestor in path.ancestors() {
+        match ancestor.symlink_metadata() {
+            Ok(metadata) => {
+                if ancestor.parent().is_some() {
+                    canonical(ancestor)?;
+                }
+                return if metadata.is_dir() {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::NotADirectory.into())
+                };
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::NotFound.into())
 }
 
 impl Checkout<'_> {
@@ -136,23 +206,29 @@ impl Checkout<'_> {
         Ok(())
     }
 
-    fn mounts(&self, mounts: &mut Vec<SandboxMount>) -> io::Result<()> {
-        bind(mounts, self.path, ReadWrite)?;
-        protect(mounts, &self.path.join(".git"))?;
-        bind(mounts, self.admin, ReadWrite)?;
+    fn mounts(&self, mounts: &mut Mounts<'_>) -> io::Result<()> {
+        mounts.bind(self.path, ReadWrite)?;
+        mounts.protect(&self.path.join(".git"))?;
+        mounts.bind(self.admin, ReadWrite)?;
         for name in ["gitdir", "commondir", "config.worktree"] {
             let file = self.admin.join(name);
             if name != "config.worktree" || fs::symlink_metadata(&file).is_ok() {
-                protect(mounts, &file)?;
+                mounts.protect(&file)?;
             }
         }
-        bind(mounts, &self.common.join("objects"), ReadWrite)?;
+        mounts.bind(&self.common.join("objects"), ReadWrite)?;
+        let create = mounts.0.is_some();
         for prefix in ["refs", "logs/refs"] {
-            let remote = directory(self.common, &Path::new(prefix).join("remotes"))?;
-            bind(mounts, &remote, ReadWrite)?;
+            if let Some(remote) =
+                directory(self.common, &Path::new(prefix).join("remotes"), create)?
+            {
+                mounts.bind(&remote, ReadWrite)?;
+            }
             let own = Path::new(prefix).join("heads").join(self.branch);
-            let parent = directory(self.common, own.parent().unwrap())?;
-            bind(mounts, &parent, ReadWrite)?;
+            let Some(parent) = directory(self.common, own.parent().unwrap(), create)? else {
+                continue;
+            };
+            mounts.bind(&parent, ReadWrite)?;
             // A future loose entry here can shadow a packed sibling. Existing
             // loose siblings (including entire subdirectories) stay read-only.
             for entry in fs::read_dir(&parent)? {
@@ -164,9 +240,9 @@ impl Checkout<'_> {
                         return Err(setup("Invalid branch ref"));
                     }
                 } else if entry.file_type()?.is_dir() {
-                    bind(mounts, &path, ReadOnly)?;
+                    mounts.bind(&path, ReadOnly)?;
                 } else {
-                    protect(mounts, &path)?;
+                    mounts.protect(&path)?;
                 }
             }
         }
@@ -179,7 +255,12 @@ fn variable<'a>(spec: &'a LaunchSpec, name: &str) -> Option<&'a Path> {
 }
 
 impl Bindings<'_> {
-    fn validate(&self, spec: &LaunchSpec, checkout: &Checkout<'_>) -> io::Result<bool> {
+    fn validate(
+        &self,
+        spec: &LaunchSpec,
+        checkout: &Checkout<'_>,
+        recorded: Option<&Path>,
+    ) -> io::Result<Places> {
         let key = match self.client {
             AccountClient::ClaudeCode => "CLAUDE_CONFIG_DIR",
             AccountClient::Codex => "CODEX_HOME",
@@ -195,7 +276,9 @@ impl Bindings<'_> {
         let invalid = || {
             setup("The client home does not match the selected account or overlaps the repository")
         };
-        canonical(self.owner)?;
+        let home = real_home(self.owner, recorded)?;
+        let [generation, state] =
+            [self.generation, self.state].map(|path| below(path, self.owner, &home));
         if variable(spec, "HOME") != Some(self.owner)
             || effective.canonicalize()? != *self.storage.first().ok_or_else(invalid)?
             || spec.cwd != checkout.path
@@ -206,12 +289,14 @@ impl Bindings<'_> {
             canonical(grant)?;
             if !grant.is_dir()
                 || [
+                    // A grant holding the written spelling could redirect its link.
                     self.owner,
+                    &home,
                     checkout.project,
                     checkout.path,
                     checkout.common,
-                    self.generation,
-                    self.state,
+                    &generation,
+                    &state,
                 ]
                 .iter()
                 .any(|p| p.starts_with(grant))
@@ -222,7 +307,13 @@ impl Bindings<'_> {
                 return Err(invalid());
             }
         }
-        Ok(self.client == AccountClient::ClaudeCode && selected.is_none())
+        let private = self.client == AccountClient::ClaudeCode && selected.is_none();
+        Ok(Places {
+            home,
+            generation,
+            state,
+            private,
+        })
     }
 
     pub fn prepare(
@@ -232,52 +323,26 @@ impl Bindings<'_> {
         checkout: &Checkout<'_>,
         spec: &mut LaunchSpec,
     ) -> io::Result<Prepared> {
+        let recorded = ade_platform::recorded_home();
+        self.prepare_recorded(recorded.as_deref(), platform, runner, checkout, spec)
+    }
+
+    /// `prepare` under a given account record, so that a case can set it.
+    pub fn prepare_recorded(
+        &self,
+        recorded: Option<&Path>,
+        platform: &ade_platform::Platform,
+        runner: &GitRunner,
+        checkout: &Checkout<'_>,
+        spec: &mut LaunchSpec,
+    ) -> io::Result<Prepared> {
         checkout.validate(runner)?;
-        let private = self.validate(spec, checkout)?;
         let mut mounts = Vec::new();
-        if private {
-            let paths = platform.paths.as_ref();
-            seed(paths, self.owner, self.state, &mut mounts)?;
-            write_private(
-                paths,
-                &self.state.join("projects.json"),
-                &serde_json::to_vec(&[checkout.project, checkout.path])?,
-            )?;
-        }
-        for grant in self.storage {
-            bind(&mut mounts, grant, ReadWrite)?;
-        }
-        checkout.mounts(&mut mounts)?;
-        if let Some(runtime) = variable(spec, "XDG_RUNTIME_DIR") {
-            if !runtime.starts_with("/run/user") && !runtime.starts_with("/tmp") {
-                return Err(setup("Unsupported XDG runtime path"));
-            }
-            canonical(runtime)?;
-            mounts.push(SandboxMount::Tmpfs {
-                destination: runtime.into(),
-                access: ReadWrite,
-            });
-        }
-        if !platform.sandbox.is_socket(self.socket) {
-            return Err(setup("ADE socket unavailable"));
-        }
-        bind(&mut mounts, self.socket, ReadOnly)?;
-        bind(&mut mounts, self.generation, ReadOnly)?;
-        for exe in self
-            .executables
-            .iter()
-            .map(PathBuf::as_path)
-            .chain([&*spec.program])
-        {
-            let target = exe.canonicalize()?;
-            if !target.is_file() {
-                return Err(setup("Missing client or ADE executable"));
-            }
-            bind(&mut mounts, &target, ReadOnly)?;
-        }
+        let mut sources = Mounts(Some(&mut mounts));
+        self.mounts(recorded, platform, checkout, spec, &mut sources)?;
         let proxy = if needs_proxy(self.client, &self.storage[0], || platform.secrets.status())? {
             let proxy = start_proxy(platform)?;
-            bind(&mut mounts, proxy.socket(), ReadOnly)?;
+            sources.bind(proxy.socket(), ReadOnly)?;
             spec.env.set("DBUS_SESSION_BUS_ADDRESS", proxy.address()?);
             Some(proxy)
         } else {
@@ -295,6 +360,77 @@ impl Bindings<'_> {
             proxy,
         })
     }
+
+    #[cfg_attr(
+        test,
+        allow(dead_code, reason = "included by the sandbox integration test")
+    )]
+    pub fn check(
+        &self,
+        platform: &ade_platform::Platform,
+        checkout: &Checkout<'_>,
+        spec: &LaunchSpec,
+    ) -> io::Result<()> {
+        // Restart has already validated the registered checkout with Git.
+        let recorded = ade_platform::recorded_home();
+        self.mounts(
+            recorded.as_deref(),
+            platform,
+            checkout,
+            spec,
+            &mut Mounts(None),
+        )
+    }
+
+    fn mounts(
+        &self,
+        recorded: Option<&Path>,
+        platform: &ade_platform::Platform,
+        checkout: &Checkout<'_>,
+        spec: &LaunchSpec,
+        mounts: &mut Mounts<'_>,
+    ) -> io::Result<()> {
+        let places = self.validate(spec, checkout, recorded)?;
+        if places.private {
+            private_home(platform.paths.as_ref(), &places, checkout, mounts)?;
+        }
+        for grant in self.storage {
+            mounts.bind(grant, ReadWrite)?;
+        }
+        checkout.mounts(mounts)?;
+        if let Some(runtime) = variable(spec, "XDG_RUNTIME_DIR") {
+            if !runtime.starts_with("/run/user") && !runtime.starts_with("/tmp") {
+                return Err(setup("Unsupported XDG runtime path"));
+            }
+            canonical(runtime)?;
+            mounts.add(|| SandboxMount::Tmpfs {
+                destination: runtime.into(),
+                access: ReadWrite,
+            });
+        }
+        if !platform.sandbox.is_socket(self.socket) {
+            return Err(setup("ADE socket unavailable"));
+        }
+        mounts.bind(self.socket, ReadOnly)?;
+        if mounts.0.is_some() {
+            mounts.bind(&places.generation, ReadOnly)?;
+        } else {
+            directory_prefix(&places.generation)?;
+        }
+        for exe in self
+            .executables
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([spec.program.as_path()])
+        {
+            let target = exe.canonicalize()?;
+            if !target.is_file() {
+                return Err(setup("Missing client or ADE executable"));
+            }
+            mounts.bind(&target, ReadOnly)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn start_proxy(
@@ -304,6 +440,16 @@ pub(super) fn start_proxy(
         .sandbox
         .secret_service(&Uuid::now_v7().to_string())
         .map_err(|_| setup("Check xdg-dbus-proxy and the desktop session bus"))
+}
+
+pub(super) fn codex_config(home: &Path) -> io::Result<Option<toml::Table>> {
+    match fs::read_to_string(home.join("config.toml")) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|_| setup("Unsupported Codex credential store setting")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn needs_proxy(
@@ -316,10 +462,8 @@ pub(super) fn needs_proxy(
         AccountClient::Antigravity => false,
         AccountClient::Codex => {
             let invalid = || setup("Unsupported Codex credential store setting");
-            let config = match fs::read_to_string(home.join("config.toml")) {
-                Ok(text) => toml::from_str::<toml::Table>(&text).map_err(|_| invalid())?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(e),
+            let Some(config) = codex_config(home)? else {
+                return Ok(false);
             };
             match config
                 .get("cli_auth_credentials_store")
@@ -370,20 +514,37 @@ fn write_private(paths: &dyn Paths, path: &Path, data: &[u8]) -> io::Result<()> 
     file.sync_all()
 }
 
-fn seed(
+fn private_home(
     paths: &dyn Paths,
-    owner: &Path,
-    state: &Path,
-    mounts: &mut Vec<SandboxMount>,
+    places: &Places,
+    checkout: &Checkout<'_>,
+    mounts: &mut Mounts<'_>,
 ) -> io::Result<()> {
-    let view = state.join("home");
-    paths.ensure_private_dir(&view).map_err(io::Error::other)?;
-    canonical(&view)?;
+    let owner = &places.home;
+    let view = places.state.join("home");
+    let base = places.state.join("base");
+    let metadata = view.join(METADATA);
+    let projects = places.state.join("projects.json");
+    if mounts.0.is_some() {
+        paths.ensure_private_dir(&view).map_err(io::Error::other)?;
+        canonical(&view)?;
+    } else {
+        directory_prefix(&view)?;
+        for path in [&base, &metadata, &projects] {
+            match path.symlink_metadata() {
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
     let data = read_optional(&owner.join(METADATA))?.unwrap_or_else(|| b"{}".to_vec());
     parse(&data)?;
-    write_private(paths, &state.join("base"), &data)?;
-    write_private(paths, &view.join(METADATA), &data)?;
-    mounts.push(SandboxMount::Bind {
+    if mounts.0.is_some() {
+        write_private(paths, &base, &data)?;
+        write_private(paths, &metadata, &data)?;
+    }
+    mounts.add(|| SandboxMount::Bind {
         source: view,
         destination: owner.into(),
         access: ReadWrite,
@@ -395,13 +556,21 @@ fn seed(
             continue;
         }
         if entry.file_type()?.is_symlink() {
-            mounts.push(SandboxMount::Symlink {
-                target: fs::read_link(&path)?,
+            let target = fs::read_link(&path)?;
+            mounts.add(|| SandboxMount::Symlink {
+                target,
                 destination: path,
             });
         } else {
-            bind(mounts, &path, ReadOnly)?;
+            mounts.bind(&path, ReadOnly)?;
         }
+    }
+    if mounts.0.is_some() {
+        write_private(
+            paths,
+            &projects,
+            &serde_json::to_vec(&[checkout.project, checkout.path])?,
+        )?;
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::{self, Read},
     process::ExitCode,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -14,9 +15,9 @@ use crate::wire::{control::ControlSet, tasks::NOT_DONE_FEATURE};
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::{is_uuid, role},
+    commands::{find, is_uuid, role, role_terminal},
     output::{field, items, row},
-    strictness, worktrees,
+    repeat, strictness, worktrees,
 };
 
 pub(super) const REPORT_LIMIT: u64 = 256 * 1024;
@@ -26,7 +27,7 @@ pub(super) fn render_brief(bytes: &[u8]) -> Result<String, Failure> {
 }
 
 pub(super) struct Command {
-    op: &'static str,
+    pub(super) op: &'static str,
     input: Value,
     target: Option<Option<String>>,
     links: Vec<(&'static str, String)>,
@@ -126,6 +127,8 @@ impl Command {
                     "--continues",
                     "--cause",
                     "--same-maker",
+                    "--review-part",
+                    "--review-plan",
                 ],
                 &[],
             )?,
@@ -135,7 +138,7 @@ impl Command {
                 &["--ready", "--blocked", "--declined", "--all-done"],
                 Some("--not-done"),
             )?,
-            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &[])?,
+            "recall" => Options::parse(words, &["--why", "--queued-dispatch"], &["--split-round"])?,
             "reassign" => Options::parse(words, &["--from", "--to"], &[])?,
             "close" => Options::parse_repeating(
                 words,
@@ -313,6 +316,14 @@ impl Command {
                     command.input["queued_dispatch_id"] =
                         id(dispatch, "Queued dispatch id")?.into();
                 }
+                if options.has("--split-round") {
+                    if command.input.get("queued_dispatch_id").is_some() {
+                        return Err(Failure::usage(
+                            "--split-round cannot be combined with --queued-dispatch",
+                        ));
+                    }
+                    command.input["split_round"] = true.into();
+                }
                 if options.has("--regression") {
                     command.input["regression"] = true.into();
                 }
@@ -402,7 +413,14 @@ impl Command {
                 return Ok(exit);
             }
             let task = get(client, project, key.as_deref()).await?;
-            if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
+            if self.op == "task.recall" && input["split_round"] == true {
+                let assignment = task["review"]["hold"]["split_assignment_id"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        Failure::not_found("The task has no outstanding split review")
+                    })?;
+                input["assignment_id"] = assignment.into();
+            } else if self.op == "task.recall" && input.get("queued_dispatch_id").is_none() {
                 let holder = caller_holder(client);
                 let own = items(&task, "assignments").find(|item| {
                     item["state"] == "open" && Some(&item["holder"]) == holder.as_ref()
@@ -487,8 +505,141 @@ impl Command {
                 .await?;
             result["close"] = detail["task"]["close"].clone();
         }
+        if self.op == "task.dispatch"
+            && !args.json
+            && let Some(target) = &self.to
+        {
+            say_dispatch(client, project, target, &result, args).await?;
+        }
         Ok(print(self.op, &result, args.json))
     }
+}
+
+async fn say_dispatch(
+    client: &mut Client<'_>,
+    project: &str,
+    target: &str,
+    result: &Value,
+    args: &Args,
+) -> Result<(), Failure> {
+    let key = field(&result["task"], "key");
+    if let Some(op_id) = result["queued_dispatch"]["op_id"].as_str() {
+        let mut queue = result["queued_dispatch"].clone();
+        if queue["state"] == "queued" {
+            // Read once immediately and once after each pause, including the last one.
+            for look in 0..=4 {
+                if look > 0 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                let read = client
+                    .call("task.get", json!({"task":{"task_id":result["task"]["id"]}}))
+                    .await;
+                let Ok(read) = read else { break };
+                let Some(current) = find(&read["task"]["queued_dispatches"], "op_id", op_id) else {
+                    break;
+                };
+                queue = current.clone();
+                match queue["state"].as_str() {
+                    Some("queued") if queue["reason"] != "approval_pending" => {}
+                    Some("admitted") => {
+                        let assignment = queue["assignment_id"]
+                            .as_str()
+                            .and_then(|id| find(&read["task"]["assignments"], "id", id));
+                        if assignment.is_some_and(|item| item["end"]["reason"] == "start_failed") {
+                            return Err(Failure::new(
+                                1,
+                                "spawn_failed",
+                                format!("{target} could not start on {key}"),
+                                "Check the agent's tab and dispatch the task again.",
+                            ));
+                        }
+                        if let Some(generation) =
+                            assignment.and_then(|item| items(item, "generations").last())
+                        {
+                            let wait = json!({"watch":[{"terminal_id":generation["terminal_id"],
+                                "generation":generation["generation"]}],"until":["brief_running"],"wait_ms":0});
+                            if client.call("terminal.wait", wait).await.is_ok_and(|reply| {
+                                reply["tabs"][0]["launch"]["state"] == "brief_running"
+                            }) {
+                                println!("Started {target} on {key}.");
+                                return Ok(());
+                            }
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+        match queue["state"].as_str() {
+            Some("admitted") => println!(
+                "Launch admitted for {key} on {target}. Waiting for the task brief to start."
+            ),
+            Some("queued") if queue["reason"] == "approval_pending" => {
+                println!("Queued {key} for {target} ({op_id}): the owner has to approve the start.")
+            }
+            Some("queued") => {
+                println!("Queued {key} for {target} ({op_id}): its last session is still ending.")
+            }
+            Some("refused") => {
+                let mut failure = serde_json::from_value(queue["error"].clone()).map_or_else(
+                    |_| {
+                        Failure::new(
+                            1,
+                            "dispatch_refused",
+                            format!("Dispatch of {key} to {target} refused"),
+                            "Check the task and the agent's tab before dispatching again.",
+                        )
+                    },
+                    Failure::wire,
+                );
+                failure.exit = 1;
+                failure.error.details.insert("op_id".into(), op_id.into());
+                return Err(failure);
+            }
+            Some(state) => println!("Dispatch of {key} to {target}: {state}."),
+            None => println!("Dispatch of {key} to {target} queued ({op_id})."),
+        }
+        return Ok(());
+    }
+    if let Some(unread) = result["unread_dispatch"].as_object() {
+        let role = unread.get("role").and_then(Value::as_str).unwrap_or(target);
+        let name = unread.get("title").and_then(Value::as_str).unwrap_or(role);
+        if unread.get("kept").and_then(Value::as_str) == Some("asking") {
+            println!("Task assigned to {name}.");
+        } else {
+            println!("Task assigned, but {name} will not read it on its own.");
+        }
+        if let Some(why) = super::mail::kept(&result["unread_dispatch"]) {
+            println!("{why}");
+            return Ok(());
+        }
+        if unread.get("resume_by_owner").and_then(Value::as_bool) == Some(true) {
+            println!("Ask the owner to restart the agent in the same session.");
+        } else {
+            let resume = unread.get("resume").and_then(Value::as_bool) == Some(true);
+            if !resume {
+                println!("Check the agent's tab before restarting.");
+            }
+            for line in repeat::lines(&repeat::dispatch_followup(args, role, resume)) {
+                println!("{line}");
+            }
+        }
+        return Ok(());
+    }
+    if !target.starts_with("session:") {
+        let scope = json!({"project_id":project});
+        if let Ok(role) = role(client, &scope, target).await
+            && let Ok(terminal) = role_terminal(&role)
+            && let Ok(tabs) = client.call("terminal.list", scope).await
+            && find(&tabs["terminals"], "id", terminal)
+                .is_some_and(|tab| tab["agent"]["state"] == "running")
+        {
+            println!("Dispatched {key} to {target}. Waiting for its current turn to finish.");
+            return Ok(());
+        }
+    }
+    println!("Dispatched {key} to {target}.");
+    Ok(())
 }
 
 fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
@@ -533,11 +684,13 @@ fn print(op: &str, result: &Value, json_output: bool) -> ExitCode {
                 {
                     println!("{body}");
                 }
-                if let Some(dispatch) = result.get("queued_dispatch") {
-                    row(dispatch, &["op_id", "state", "reason"]);
-                }
-                for dispatch in items(&result["task"], "queued_dispatches") {
-                    row(dispatch, &["op_id", "state", "reason"]);
+                if op != "task.dispatch" {
+                    if let Some(dispatch) = result.get("queued_dispatch") {
+                        row(dispatch, &["op_id", "state", "reason"]);
+                    }
+                    for dispatch in items(&result["task"], "queued_dispatches") {
+                        row(dispatch, &["op_id", "state", "reason"]);
+                    }
                 }
                 if let Some(receipt) = result["receipt_id"].as_str() {
                     println!("Receipt {receipt}");
@@ -585,6 +738,8 @@ pub(super) struct Assignment {
     pub purpose: String,
     continues: Option<(String, String)>,
     same_maker: Option<String>,
+    review_part: Option<String>,
+    review_plan: Option<Vec<crate::wire::tasks::TaskReviewPartSpec>>,
 }
 
 impl Assignment {
@@ -608,10 +763,27 @@ impl Assignment {
         if same_maker.is_some() && purpose != "review" {
             return Err(Failure::usage("--same-maker requires --for review"));
         }
+        let review_part = options.value("--review-part").map(str::to_owned);
+        let plan_file = options.value("--review-plan");
+        if (review_part.is_some() || plan_file.is_some()) && purpose != "review" {
+            return Err(Failure::usage("Review part flags require --for review"));
+        }
+        if plan_file.is_some() && review_part.is_none() {
+            return Err(Failure::usage("--review-plan requires --review-part"));
+        }
+        let review_plan = plan_file
+            .map(|path| {
+                let text = read_file(path, "review plan", 64 * 1024)?;
+                serde_json::from_str(&text)
+                    .map_err(|_| Failure::usage("The review plan must be a JSON array of parts"))
+            })
+            .transpose()?;
         Ok(Self {
             purpose: purpose.into(),
             continues,
             same_maker,
+            review_part,
+            review_plan,
         })
     }
 
@@ -623,6 +795,12 @@ impl Assignment {
         input: &mut Value,
     ) -> Result<(), Failure> {
         input["purpose"] = json!(self.purpose);
+        if let Some(part) = &self.review_part {
+            input["review_part"] = json!(part);
+        }
+        if let Some(plan) = &self.review_plan {
+            input["review_plan"] = json!(plan);
+        }
         if let Some((name, cause)) = &self.continues {
             let role = role(client, &json!({"project_id":project}), name).await?;
             let from = items(task, "assignments")

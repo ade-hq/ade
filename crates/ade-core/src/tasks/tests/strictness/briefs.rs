@@ -93,12 +93,34 @@ fn a_brief_names_the_step_of_its_own_task() {
             &["careful", "Strictness"],
         );
 
-        let elsewhere = create(&shop, &pm, json!({}));
-        let brief = brief(&shop, &pm, &role("third", "worker"), &elsewhere, "work");
+        let ordinary = create(&shop, &pm, json!({}));
+        let ordinary_brief = brief(&shop, &pm, &role("third", "worker"), &ordinary, "work");
         let careful =
             format!("\nStrictness careful, set by the person on {careful} for this project.\n");
-        let checks = "A model of another maker reviews it. The merge waits for CI on its commit. If this repository has none, run the whole set yourself. Compare";
-        assert_says(&brief, &[&careful, checks], &["Strictness draft"]);
+        let checks = "A model of another maker reviews it. The merge waits for CI on its commit. CI runs the whole suite. Skip a local full-suite run when CI runs it. If this repository has no CI, run the whole suite yourself once.";
+        let checksum = "Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after.";
+        assert_says(
+            &ordinary_brief,
+            &[&careful, checks, "This task has up to 2 review rounds."],
+            &["Strictness draft", "Compare the checksum"],
+        );
+        let critical = create(
+            &shop,
+            &pm,
+            json!({"kind":"critical","title":"Payment flow"}),
+        );
+        let critical_brief = brief(&shop, &pm, &role("fourth", "worker"), &critical, "work");
+        assert_says(
+            &critical_brief,
+            &[
+                &careful,
+                checks,
+                checksum,
+                "Write the test first, then the code. Every amount the code computes has a test.",
+                "This task has up to 4 review rounds.",
+            ],
+            &["Strictness draft"],
+        );
     });
 }
 

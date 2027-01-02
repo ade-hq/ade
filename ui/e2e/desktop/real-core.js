@@ -159,13 +159,7 @@
         const tabs = all("button", found ?? document)
           .filter(shown)
           .map(text);
-        const expected = [
-          "ПМ",
-          "Лид",
-          "Разработчик 1",
-          "Разработчик 2",
-          "Ревьюер",
-        ];
+        const expected = ["PM", "Lead", "Worker 1", "Worker 2", "Reviewer"];
         return found &&
           tabs.length === expected.length &&
           expected.every((role) => tabs.includes(`${role} · Работает`))
@@ -424,16 +418,24 @@
         throw new Error(
           "the PM row does not show its state and starter together",
         );
-      if (
-        planned.some(
-          (row) =>
-            row.dataset.state !== "never_started" ||
-            !text(row).includes("Выберем при запуске"),
-        )
-      )
-        throw new Error(
-          "the planned roles do not explain account selection at launch",
-        );
+      for (const [key, note] of [
+        ["lead", "Для Codex нет аккаунта"],
+        ["design", "Для Qwen Code нет аккаунта"],
+      ]) {
+        await until(`${key}'s missing account and add button`, () => {
+          const row = document.querySelector(
+            `.roster-table[data-live] .agent-row[data-role-key="${key}"]`,
+          );
+          const words = text(row);
+          return (
+            shown(row) &&
+            row.dataset.state === "never_started" &&
+            words.includes(note) &&
+            button("Добавить аккаунт", row) &&
+            !words.includes("Выберем при запуске")
+          );
+        });
+      }
       await document.fonts.ready;
       const models = [
         ["Claude Opus 4.8", "claude-opus-4-8", started],
@@ -482,24 +484,23 @@
         "the PM card selects the Terminals tab",
         () => terminalsTab()?.getAttribute("aria-selected") === "true",
       );
-      // A narrow window shows the dialogue or the terminal, a wide one both.
-      const views = terminalPanel().querySelector(".role-views");
-      if (shown(views)) await press("Терминал", views);
-      else if (
-        !views &&
-        shown(
-          terminalPanel().querySelector(".role-view-dialogue:not([hidden])"),
-        )
-      )
-        await press(
-          "Терминал",
-          terminalPanel().querySelector(".terminal-head[data-compact]"),
-        );
+      const views = await until("the PM role view switch", () =>
+        terminalPanel().querySelector(".terminal-head .role-views"),
+      );
+      await press("Терминал", views);
       await until("the PM's terminal on screen", () =>
         shown(terminalPanel()?.querySelector(".terminal-screen")),
       );
       await shellOutput("Trust this folder?");
     });
+    if (globalThis.ADE_E2E_TASKS)
+      await check(
+        `the Overview PM sends a model through its status line at ${width}px`,
+        async () => {
+          command(await shellInput(), "ade1145-report-overview-model");
+          await shellOutput("ADE1145 status line sent");
+        },
+      );
     // The Projects section link keeps the selected project open. Go back to
     // the list before the task path tries to open alpha on a phone.
     history.back();
@@ -533,6 +534,22 @@
       );
       return group ? all("a.agent-row", group).filter(shown) : [];
     };
+    if (globalThis.ADE_E2E_TASKS)
+      await check(
+        `the common roster receives the Overview PM's model at ${width}px`,
+        async () => {
+          await until("the Overview PM's model", () => {
+            const model = rowsOf("Overview team")
+              .find((row) => nameOf(row) === "ПМ")
+              ?.querySelector(".agent-row-model");
+            return (
+              shown(model) &&
+              model.title === "claude-opus-4-8" &&
+              text(model) === "Claude Opus 4.8"
+            );
+          });
+        },
+      );
     await check(
       `«Агенты» lists both teams' roles and quiet's line at ${width}px`,
       async () => {
@@ -1322,9 +1339,25 @@
       await working();
       await more();
       await press(action, header());
-      const asked = await until("the question", question);
+      let checking = false;
+      const asked = await until("the question and its final action", () => {
+        const group = question();
+        if (!group) {
+          if (checking) throw new Error("the question closed during the check");
+          return null;
+        }
+        const pending = button("Проверяем доплату…", group);
+        if (!pending) return group;
+        if (!pending.disabled)
+          throw new Error("confirmation enabled during the charge check");
+        if (!checking) void log(`waiting for the charge check before «${yes}»`);
+        checking = true;
+        return null;
+      });
       if (!button(yes, asked))
-        throw new Error(`the question offers no «${yes}»`);
+        throw new Error(
+          `the question offers no «${yes}»: ${all("button", asked).map(text).join(", ")}`,
+        );
       await press("Отмена", asked);
       await until("the question to close", () => !question());
       if (reported() !== "running")
@@ -1480,7 +1513,7 @@
    * ADE-133: «Лимиты» and «Ресурсы» on the real core, after the single agent's
    * turns left recorded usage in beta. A Codex and a Qwen Code account are
    * made in the settings with an empty folder each: no client signs in, and
-   * the Codex on PATH is the harness's stand-in that cannot start, so reading
+   * the single-agent stand-in records the app-server request and reading
    * its limits ends without windows. usage.spec.ts counts the requests. The
    * reload starts this file again; `usageMark` tells that second run apart.
    */
@@ -1495,6 +1528,15 @@
     all(`tr[data-${kind}]`, usageView() ?? document).find(
       (row) => shown(row) && text(row.querySelector(".usage-name")) === name,
     );
+  const usageLink = async (label) => {
+    (
+      await until(label, () =>
+        all("a", usageView() ?? document).find(
+          (link) => shown(link) && text(link) === label,
+        ),
+      )
+    ).click();
+  };
   const usageChoice = (group) =>
     all(".usage-choice", usageView() ?? document).find(
       (item) => item.getAttribute("aria-label") === group,
@@ -1535,16 +1577,27 @@
     await check(
       "«Лимиты» reads Codex on opening and not Qwen Code",
       async () => {
+        await call("e2e_note", { name: "limits-armed", text: "ready" });
+        const end = Date.now() + 30_000;
         await open("limits");
-        // The row went from no reading to what the read left, with no tap.
-        await until(
-          "the Codex read without windows",
-          () =>
-            text(usageRow("account", "Codex e2e")).includes(
-              "Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».",
-            ),
-          30_000,
+        await call("e2e_wait", {
+          name: "limits-read",
+          timeoutMs: Math.max(0, end - Date.now()),
+        });
+        const codex = await until(
+          "the Codex row after the automatic request",
+          () => usageRow("account", "Codex e2e"),
+          Math.max(0, end - Date.now()),
         );
+        if (
+          /Не удаётся узнать лимит|Codex не вернул|Обновить/i.test(
+            text(codex),
+          ) ||
+          button("Обновить лимиты: Codex e2e", codex)
+        )
+          throw new Error(
+            `early Codex failure or refresh prompt: ${text(codex)}`,
+          );
         const qwen = usageRow("account", "Qwen e2e");
         if (!text(qwen).includes("Окно Qwen закрыто"))
           throw new Error(`the Qwen Code row says «${text(qwen)}»`);
@@ -1562,7 +1615,8 @@
     await check(
       "«Расход» has the single agent's tokens by project",
       async () => {
-        await open("resources");
+        await open("limits");
+        await usageLink("Расход по моделям, ролям и видам задач");
         await until("beta in «Расход»", () => usageRow("row", "beta"));
         await press("30 д", usageChoice("Период"));
         await press("По моделям", usageChoice("Разбивка"));
@@ -1583,7 +1637,7 @@
       },
     );
     await check("«Рейтинг моделей» and «Нагрузка» open", async () => {
-      await press("Рейтинг моделей", usageChoice("Что показать"));
+      await usageLink("Рейтинг моделей");
       await until(`${usageModel} in «Рейтинг моделей»`, () =>
         usageRow("model", usageModel),
       );
@@ -1591,7 +1645,7 @@
       await press("Нагрузка", usageChoice("Что показать"));
       await until(
         "the computer's meters",
-        () => all(".usage-load .ov-meter-value").filter(shown).length === 4,
+        () => all(".usage-load .ov-meter-value").filter(shown).length === 3,
       );
       await shot("usage-load-1440");
     });
@@ -1615,6 +1669,7 @@
           : null,
       );
       await press("24 ч", usageChoice("Период"));
+      await usageLink("Расход по моделям, ролям и видам задач");
       await press("По ролям", usageChoice("Разбивка"));
       await until("a role of beta", () =>
         usageView()?.querySelector('tr[data-row^="role:"]'),
@@ -1623,7 +1678,7 @@
     await check(
       "«Рейтинг моделей» keeps the scope and the period",
       async () => {
-        await press("Рейтинг моделей", usageChoice("Что показать"));
+        await usageLink("Рейтинг моделей");
         await until(`${usageModel} of beta`, () =>
           usageRow("model", usageModel),
         );
@@ -1677,7 +1732,12 @@
         const wanted = [search, "Рейтинг моделей", "24 ч", "beta"];
         if (found.join() !== wanted.join())
           throw new Error(`after the reload: ${found.join(", ")}`);
-        await press("Расход", usageChoice("Что показать"));
+        const spend = new URL(location.href);
+        spend.searchParams.set("section", "limits");
+        spend.searchParams.delete("view");
+        spend.searchParams.set("by", "role");
+        history.pushState(null, "", spend);
+        window.dispatchEvent(new PopStateEvent("popstate"));
         await until("a role of beta again", () =>
           usageView()?.querySelector('tr[data-row^="role:"]'),
         );
@@ -1754,6 +1814,7 @@
   }
 
   async function removeWithIgnored(row, folder, width) {
+    row().querySelector('.wt-row[aria-expanded="false"]')?.click();
     await press(`Удалить worktree ${folder}`, row());
     await press("Да, удалить", row());
     const confirmation = await until(
@@ -1900,6 +1961,49 @@
     ) {
       throw new Error("raw PTY received " + JSON.stringify(raw));
     }
+  }
+
+  async function addressClickAndDrag() {
+    const url = "https://example.invalid/ade-1210";
+    const input = await shellInput();
+    command(input, "capture-link");
+    await shellOutput(url);
+    const screen = terminalPanel().querySelector(".xterm-screen");
+    screen.scrollIntoView({ block: "center" });
+    const bounds = screen.getBoundingClientRect();
+    const { cols, rows } = screen.closest(".terminal-screen").dataset;
+
+    function mouse(type, column, buttons) {
+      screen.dispatchEvent(
+        new MouseEvent(type, {
+          view: window,
+          bubbles: true,
+          cancelable: true,
+          clientX: bounds.left + ((column - 0.5) * bounds.width) / Number(cols),
+          clientY: bounds.top + bounds.height / Number(rows) / 2,
+          button: 0,
+          detail: type === "mousemove" ? 0 : 1,
+          buttons,
+        }),
+      );
+    }
+
+    mouse("mousedown", 2, 1);
+    mouse("mouseup", 2, 0);
+    mouse("mousedown", 2, 1);
+    mouse("mousemove", 12, 1);
+    mouse("mouseup", 12, 0);
+    paste(input, "x");
+    const hex = await until("mouse bytes from the Claude PTY", () =>
+      text(terminalPanel().querySelector(".xterm-accessibility-tree")).match(
+        /ADE1210-bytes:([^:]*):end/,
+      ),
+    );
+    const raw = String.fromCharCode(
+      ...(hex[1].match(/[0-9a-f]{2}/g) ?? []).map((byte) => parseInt(byte, 16)),
+    );
+    if (raw !== "\x1b[<0;2;1M\x1b[<32;12;1M\x1b[<0;12;1m")
+      throw new Error(`Claude PTY received ${JSON.stringify(hex[1].trim())}`);
   }
 
   function keyboard(input, key, code, keyCode, modifiers) {
@@ -2201,38 +2305,59 @@
       document.querySelector(".ov-machine-dialog[open]"),
     );
     await check(
-      "machine load shows real Linux CPU, RAM, disk and load average",
+      "machine load shows real Linux CPU, RAM and occupied projects disk",
       async () => {
         await until("populated machine load dialog", () => {
           if (!shown(dialog) || !text(dialog).includes("Нагрузка")) return null;
           const meters = all(".ov-meter-value", dialog).map(text);
+          const number = (value) => Number(value.replace(",", "."));
           const capacity = (value) => {
             const match = value
               ?.replace(/[\u00a0\u202f]/g, "")
-              .match(/^(\d+(?:,\d+)?) \/ (\d+(?:,\d+)?) ГиБ$/);
-            if (!match) return false;
-            const [, amount, total] = match;
-            const size = Number(total.replace(",", "."));
-            return size > 0 && Number(amount.replace(",", ".")) <= size;
+              .match(/^Занято (\d+(?:,\d+)?) из (\d+(?:,\d+)?) ГиБ$/);
+            if (!match) return null;
+            const used = number(match[1]);
+            const total = number(match[2]);
+            return total > 0 && used <= total ? { used, total } : null;
           };
-          const percent = Number.parseInt(meters[0] ?? "", 10);
-          return meters.length === 4 &&
-            meters[0].endsWith("%") &&
-            percent >= 0 &&
-            percent <= 100 &&
+          const cpu = meters[0]?.match(/^Занято (\d+)\s*%$/);
+          const disk = capacity(meters[2]);
+          const diskMeter = dialog.querySelector(".ov-meter-project-disk");
+          const free = text(diskMeter?.querySelector(".ov-meter-note"))
+            .replace(/[\u00a0\u202f]/g, "")
+            .match(/^Свободно (\d+(?:,\d+)?) ГиБ$/);
+          const track = diskMeter?.querySelector(".ov-bar");
+          const fill = track?.querySelector(".ov-bar-fill");
+          if (!cpu || !disk || !free || !track?.clientWidth || !fill)
+            return null;
+          const expectedWidth =
+            disk.used === 0
+              ? 0
+              : Math.max(4, (disk.used / disk.total) * track.clientWidth);
+          // The label rounds to tenths of a GiB. Compare the actual width with
+          // the occupied fraction from those rounded quantities.
+          const roundingPixels = (0.1 / disk.total) * track.clientWidth;
+          return meters.length === 3 &&
+            number(cpu[1]) <= 100 &&
             capacity(meters[1]) &&
-            capacity(meters[2]) &&
-            /^\d+,\d{2}$/.test(meters[3].replace(/[\u00a0\u202f]/g, ""))
+            text(diskMeter.querySelector(".ov-meter-label")) ===
+              "Диск с проектами" &&
+            Math.abs(disk.used + number(free[1]) - disk.total) <= 0.2 &&
+            Math.abs(fill.getBoundingClientRect().width - expectedWidth) <=
+              roundingPixels + 1 &&
+            !text(dialog).includes("Нагрузка за минуту")
             ? dialog
             : null;
         });
       },
     );
     if (width === 1440) {
-      await check("disk and load average values fit at 1440px", async () => {
-        const [, , disk, average] = all(".ov-meter-value", dialog);
-        for (const value of [disk, average]) {
+      await check("disk occupied and free values fit at 1440px", async () => {
+        const disk = dialog.querySelector(".ov-meter-project-disk");
+        for (const selector of [".ov-meter-value", ".ov-meter-note"]) {
+          const value = disk?.querySelector(selector);
           if (
+            !value ||
             !shown(value) ||
             value.scrollWidth > value.clientWidth ||
             value.scrollHeight > value.clientHeight
@@ -2310,27 +2435,76 @@
         const dialog = await until("the computer load dialog", () =>
           document.querySelector(".ov-machine-dialog[open]"),
         );
-        await until("alpha above idle beta in the machine load list", () => {
-          const rows = all(".ov-load-machine-project", dialog);
-          const app = all("tbody tr", dialog).find(
-            (row) => text(row.querySelector("th")) === "adehq",
-          );
-          return (
-            rows.map((row) => text(row.querySelector("th"))).join(",") ===
-              "alpha,beta" &&
-            cpu(rows[0]) >= busyCpu &&
-            cpu(rows[1]) === 0 &&
-            rss(rows[1]) > 0 &&
-            rss(app) > 0 &&
-            text(dialog).includes("Остальные процессы")
-          );
-        });
+        await until(
+          "alpha above the RAM-only beta in the machine load list",
+          () => {
+            const rows = all(".ov-load-machine-project", dialog);
+            const app = all("tbody tr", dialog).find(
+              (row) => text(row.querySelector("th")) === "adehq",
+            );
+            return (
+              rows.map((row) => text(row.querySelector("th"))).join(",") ===
+                "alpha,beta" &&
+              cpu(rows[0]) >= busyCpu &&
+              cpu(rows[1]) === 0 &&
+              rss(rows[1]) > 0 &&
+              rss(app) > 0 &&
+              text(dialog).includes("Система и остальное")
+            );
+          },
+        );
         const other = all('th[scope="row"] span', dialog).find(
-          (label) => text(label) === "Остальные процессы",
+          (label) => text(label) === "Система и остальное",
         );
         if (!other || other.scrollWidth > other.clientWidth) {
           throw new Error("clipped label for processes outside ADE");
         }
+        const toTenths = (value) => {
+          const digits = value.replace(/[\s\u00a0\u202f]/g, "");
+          return /^\d+(?:,\d)?$/.test(digits)
+            ? Math.round(Number(digits.replace(",", ".")) * 10)
+            : null;
+        };
+        await until("visible RAM figures add to the visible total", () => {
+          const table = dialog.querySelector(".ov-load-table-machine");
+          if (!table) return null;
+          const total = toTenths(
+            text(table.querySelector(".ov-machine-total td:last-child")),
+          );
+          let sum = 0;
+          let projectCount = 0;
+          let remainderCount = 0;
+          for (const row of all("tbody tr", table).filter(shown)) {
+            const label = text(row.querySelector("th"));
+            const cell = row.querySelector(".ov-load-rss");
+            if (!shown(cell)) return null;
+            const value =
+              row.matches(".ov-load-machine-project") && text(cell) === "<0,1"
+                ? 0
+                : toTenths(text(cell));
+            if (row.matches(".ov-load-machine-project")) projectCount += 1;
+            if (label === "Система и остальное") remainderCount += 1;
+            if (value === null) {
+              const includedInRemainder =
+                cell.dataset.ramState === "included" &&
+                text(cell) === "—" &&
+                (label === "adehq" || label === "Терминалы adehq без проекта");
+              if (!includedInRemainder) return null;
+            } else {
+              sum += value;
+            }
+          }
+          return (
+            projectCount === 2 &&
+            remainderCount === 1 &&
+            total !== null &&
+            total > 0 &&
+            sum === total
+          );
+        });
+        const idleProjects = dialog.querySelector(".ov-machine-idle");
+        if (idleProjects?.open)
+          throw new Error("zero-load projects are initially expanded");
         await shot(`machine-load-${width}`);
         await press("Закрыть", dialog);
 
@@ -2927,6 +3101,7 @@
       async () => {
         await worktreeFixture("ade37-advance", "ade37-advanced");
         const row = worktreeRow("e2e-task");
+        row.querySelector('.wt-row[aria-expanded="false"]')?.click();
         await press("Удалить worktree e2e-task", row);
         const choice = await until("the branch deletion option", () =>
           row.querySelector('.core-confirm input[type="checkbox"]'),
@@ -3054,6 +3229,10 @@
         if (bytes[1].trim() !== "1b 0d")
           throw new Error("Claude PTY received " + JSON.stringify(bytes[1]));
       },
+    );
+    await check(
+      "ADE-1210 a Claude address click opens once and only the drag reaches the PTY",
+      addressClickAndDrag,
     );
     await check(
       "a failed Codex launch offers the vendor installation link",
@@ -3593,7 +3772,7 @@
   };
   const pmRow = () =>
     all("button.agent-row", agentsPanel() ?? document).find(
-      (row) => text(row.querySelector(".agent-row-name")) === "ПМ",
+      (row) => text(row.querySelector(".agent-row-name")) === "PM",
     );
   const leadWaits = () =>
     text(
@@ -3641,7 +3820,7 @@
         const member = await until("the PM's row", () =>
           wizardBox()?.querySelector('li.wizard-member[data-agent="pm"]'),
         );
-        await press("Настроить: ПМ", member);
+        await press("Настроить: PM", member);
         const label = await until("the PM's account field", () =>
           all("label", member).find((item) => text(item) === "Аккаунт"),
         );
@@ -3692,7 +3871,7 @@
   async function cleanPlan() {
     const lines = await until("the plan's writes", () => {
       const found = planWrites();
-      return found.some((line) => line.startsWith("Запустит «ПМ»"))
+      return found.some((line) => line.startsWith("Запустит «PM»"))
         ? found
         : null;
     });
@@ -3754,7 +3933,7 @@
         role &&
         !lines.some(
           (line) =>
-            line.startsWith("Дизайн:") &&
+            line.startsWith("Design:") &&
             line.includes("постоянная: согласования с вами; с первым заданием"),
         )
       )
@@ -3882,7 +4061,7 @@
         // The reason the core gives is logged; the stand-in spec pins it.
         await log(`${round}: the failed step says «${text(failure)}»`);
         if (
-          !text(failure).includes("«ПМ» не запущен") ||
+          !text(failure).includes("«PM» не запущен") ||
           !button("Выбрать аккаунт", failure)
         )
           throw new Error(`the failure: ${text(failure)}`);
@@ -3898,7 +4077,7 @@
           await press("Выбрать аккаунт", wizardBox());
           const label = await until("the account picker", () =>
             all("label", wizardBox() ?? document).find(
-              (item) => text(item) === "Аккаунт для «ПМ»",
+              (item) => text(item) === "Аккаунт для «PM»",
             ),
           );
           chooseOption(label.parentElement, (value) => value === spare);

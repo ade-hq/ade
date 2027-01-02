@@ -76,7 +76,20 @@
         "projects": { "type": "array", "items": { "$ref": "#/$defs/project_load" } },
         "unassigned": { "$ref": "#/$defs/process_load" },
         "adehq": { "$ref": "#/$defs/process_load" },
-        "other": { "$ref": "#/$defs/process_load" }
+        "other": { "$ref": "#/$defs/process_load" },
+        "ram_attribution": { "$ref": "#/$defs/machine_ram_attribution" }
+      }
+    },
+    "machine_ram_attribution": {
+      "type": "object",
+      "required": ["projects"],
+      "properties": {
+        "projects": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "adehq_bytes": { "type": "integer", "minimum": 0 },
+        "unassigned_bytes": { "type": "integer", "minimum": 0 }
       }
     },
     "machine_load_updated": {
@@ -160,6 +173,7 @@
       }
     },
     "terminal_upserted": {
+      "description": "Both terminal event names use the same refusal projection as terminal reads and subscription snapshots.",
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
         "name": { "enum": ["terminal.added", "terminal.updated"] },
@@ -216,6 +230,7 @@
       }
     },
     "role_added": {
+      "description": "Uses the same refusal projection as role reads and subscription snapshots.",
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
         "name": { "const": "role.added" },
@@ -223,6 +238,7 @@
       }
     },
     "role_updated": {
+      "description": "Uses the same refusal projection as role reads and subscription snapshots.",
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
         "name": { "const": "role.updated" },
@@ -262,6 +278,21 @@
       "properties": {
         "name": { "const": "account.project.updated" },
         "data": { "$ref": "common.schema.json#/$defs/account_project_data" }
+      }
+    },
+    "account_limit_policy_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "account.limit_policy.updated" },
+        "data": {
+          "type": "object",
+          "required": ["project_id", "revision"],
+          "additionalProperties": false,
+          "properties": {
+            "project_id": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Uuid7" }, { "type": "null" }] },
+            "revision": { "type": "integer", "minimum": 0 }
+          }
+        }
       }
     },
     "account_move_updated": {
@@ -338,6 +369,19 @@
     },
     "control_approval_updated": {"$ref":"envelope.schema.json#/$defs/sub_event_base","properties":{"name":{"const":"control.approval.updated"},"data":{"$ref":"common.schema.json#/$defs/control_approval_updated_data"}}},
     "control_session_updated": {"$ref":"envelope.schema.json#/$defs/sub_event_base","properties":{"name":{"const":"control.session.updated"},"data":{"$ref":"common.schema.json#/$defs/control_session_updated_data"}}},
+    "usage_limits_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "required": ["name", "data"],
+      "properties": {
+        "name": { "const": "usage.limits.updated" },
+        "data": {
+          "type": "object",
+          "required": ["account_id"],
+          "properties": { "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      }
+    },
     "usage_changed": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -417,6 +461,7 @@
         { "$ref": "#/$defs/control_approval_updated" },
         { "$ref": "#/$defs/control_session_updated" },
         { "$ref": "#/$defs/usage_changed" },
+        { "$ref": "#/$defs/usage_limits_updated" },
         { "$ref": "#/$defs/task_updated" },
         { "$ref": "#/$defs/sprint_changed" },
         { "$ref": "#/$defs/sprint_membership_changed" },
@@ -427,6 +472,7 @@
         { "$ref": "#/$defs/account_removed" },
         { "$ref": "#/$defs/account_client_version_updated" },
         { "$ref": "#/$defs/account_project_updated" },
+        { "$ref": "#/$defs/account_limit_policy_updated" },
         { "$ref": "#/$defs/account_move_updated" },
         { "$ref": "#/$defs/account_install_updated" },
         { "$ref": "#/$defs/account_move_blocked" },

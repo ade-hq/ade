@@ -11,11 +11,14 @@ use std::time::Duration;
 use ade_platform::{IpcStream, Platform, PlatformConfig, PlatformError};
 use serde::Serialize;
 use tauri::async_runtime::JoinHandle;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, JavaScriptChannelId, Request};
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 #[cfg(not(feature = "e2e"))]
 use {
-    ade_platform::{HostOs, InstancePhase, START_BOUND, StartWait, Started, Stopped, host_os},
+    ade_platform::{
+        CoreLifetime, HostOs, InstancePhase, InstanceRecord, ProcessIdentity, START_BOUND,
+        ShutdownReady, StartWait, Started, Stopped, host_os,
+    },
     std::{sync::atomic::AtomicBool, time::Instant},
 };
 
@@ -529,11 +532,15 @@ impl Replacement<'_> {
         }
     }
 
-    pub(crate) fn stop(&self, platform: &Platform) -> Result<(), PlatformError> {
+    pub(crate) fn stop(
+        &self,
+        platform: &Platform,
+        target: StopTarget,
+    ) -> Result<(), PlatformError> {
         self.stop_after_starts(
             START_BOUND,
             || core_phase(platform),
-            || platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET),
+            target.stopper(&*platform.lifetime),
         )
     }
 
@@ -548,7 +555,7 @@ impl Replacement<'_> {
     }
 
     pub(crate) fn start(self, platform: &Platform) -> Result<(), PlatformError> {
-        self.start_with(|starts, admission| start_core(platform, starts, admission))
+        self.start_with(|starts, admission| start_core(platform, starts, admission, None))
     }
 
     pub(crate) fn start_with(
@@ -576,14 +583,21 @@ pub(crate) struct ClosingCore {
 
 #[cfg(not(feature = "e2e"))]
 impl ClosingCore {
-    pub(crate) fn stop(&self, platform: &Platform) -> Result<(), PlatformError> {
-        self.stop_after_starts(
-            START_BOUND,
-            || core_phase(platform),
-            || platform.lifetime.stop(ade_platform::DEFAULT_STOP_BUDGET),
-        )
+    pub(crate) fn stopper(
+        &self,
+    ) -> impl FnOnce(&Platform, StopTarget) -> Result<(), PlatformError> + use<> {
+        let starts = self.starts.clone();
+        move |platform, target| {
+            starts.stop_after_starts(
+                START_BOUND,
+                || Ok(()),
+                || core_phase(platform),
+                target.stopper(&*platform.lifetime),
+            )
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn stop_after_starts(
         &self,
         wait: Duration,
@@ -618,8 +632,100 @@ fn core_phase(platform: &Platform) -> Result<Option<InstancePhase>, PlatformErro
     Ok(platform.lifetime.running()?.map(|record| record.phase))
 }
 
-/// An e2e build only connects to the named endpoint of the test core its script started
-/// (`scripts/desktop-e2e.sh`): it never installs or starts a core, so it cannot replace that one.
+#[cfg(not(feature = "e2e"))]
+pub(crate) struct StopTarget(tokio::sync::oneshot::Sender<ProcessIdentity>);
+
+#[cfg(not(feature = "e2e"))]
+impl StopTarget {
+    pub(crate) fn watch() -> (Self, tokio::sync::oneshot::Receiver<ProcessIdentity>) {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        (Self(send), receive)
+    }
+
+    pub(crate) fn stopper(
+        self,
+        lifetime: &dyn CoreLifetime,
+    ) -> impl FnMut() -> Result<Stopped, PlatformError> + '_ {
+        let mut target = Some(self.0);
+        move || {
+            lifetime.stop_for_desktop(ade_platform::DEFAULT_STOP_BUDGET, &mut |identity| {
+                if let Some(target) = target.take() {
+                    let _ = target.send(identity.clone());
+                }
+            })
+        }
+    }
+}
+
+/// The record belongs to the old process even if a new instance starts while the window waits.
+#[cfg(not(feature = "e2e"))]
+pub(crate) async fn shutdown_ready(
+    lifetime: Arc<dyn CoreLifetime>,
+    target: tokio::sync::oneshot::Receiver<ProcessIdentity>,
+) -> Option<ShutdownReady> {
+    let target = target.await.ok()?;
+    poll_shutdown_ready(target, || {
+        let lifetime = lifetime.clone();
+        tokio::task::spawn_blocking(move || lifetime.running())
+    })
+    .await
+}
+
+#[cfg(not(feature = "e2e"))]
+async fn poll_shutdown_ready(
+    target: ProcessIdentity,
+    mut read: impl FnMut() -> tokio::task::JoinHandle<Result<Option<InstanceRecord>, PlatformError>>,
+) -> Option<ShutdownReady> {
+    let deadline = Instant::now() + ade_platform::DEFAULT_STOP_BUDGET;
+    loop {
+        match read().await {
+            Ok(Ok(Some(record))) if record.process == target => {
+                if record.phase == InstancePhase::Stopping && record.shutdown_ready.is_some() {
+                    return record.shutdown_ready;
+                }
+            }
+            Ok(Ok(_)) => return None,
+            _ => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        tokio::time::sleep(left.min(Duration::from_millis(50))).await;
+    }
+}
+
+#[cfg(all(test, not(feature = "e2e")))]
+#[tokio::test]
+async fn ade_971_shutdown_observer_recovers_from_one_unreadable_record() {
+    let record: InstanceRecord = serde_json::from_value(serde_json::json!({
+        "process": {"pid": 1, "started": "2", "boot": "test"},
+        "endpoint": ade_platform::EndpointAddress::UnixSocket("/test/core.sock".into()),
+        "core_version": "0.1.0",
+        "phase": "Stopping",
+        "session": null,
+        "shutdown_ready": {"held_client": "claude_code"}
+    }))
+    .unwrap();
+    let target = record.process.clone();
+    let expected = record.shutdown_ready.clone();
+    let unreadable = PlatformError::Io {
+        op: "open the instance record",
+        source: std::io::ErrorKind::PermissionDenied.into(),
+    };
+    let mut readings = [Err(unreadable), Ok(Some(record))].into_iter();
+    let ready = poll_shutdown_ready(target, || {
+        let reading = readings.next().expect("two reads suffice");
+        tokio::task::spawn_blocking(move || reading)
+    })
+    .await;
+    assert_eq!(
+        ready, expected,
+        "one unreadable record must not end the poll"
+    );
+}
+
+/// The e2e window only connects to the endpoint of the test core its script started.
 #[cfg(feature = "e2e")]
 fn prepare(_platform: &Platform) -> Result<(), PlatformError> {
     Ok(())
@@ -632,6 +738,7 @@ pub(crate) fn start_core(
     platform: &Platform,
     starts: &CoreStarts,
     admission: StartAdmission,
+    waiting: Option<&mut dyn FnMut()>,
 ) -> Result<(), PlatformError> {
     starts.start(
         admission,
@@ -656,7 +763,13 @@ pub(crate) fn start_core(
             Ok(())
         },
         || core_has_record(platform),
-        || StartAttempt::from_native(host_os(), platform.lifetime.start(StartWait::No)),
+        || {
+            let result = match waiting {
+                Some(announce) => platform.lifetime.start_for_desktop(StartWait::No, announce),
+                None => platform.lifetime.start(StartWait::No),
+            };
+            StartAttempt::from_native(host_os(), result)
+        },
         Instant::now,
     )
 }
@@ -691,6 +804,7 @@ pub async fn core_open(
     webview: tauri::Webview,
     bridge: tauri::State<'_, Bridge>,
     channel: Channel,
+    waiting: Option<JavaScriptChannelId>,
 ) -> Result<Opened, BridgeError> {
     #[cfg(not(feature = "e2e"))]
     let admission = bridge
@@ -702,10 +816,30 @@ pub async fn core_open(
     #[cfg(not(feature = "e2e"))]
     let prepare_core = {
         let starts = bridge.core_starts.clone();
-        move || start_core(&starter, &starts, admission)
+        let waiting = waiting.map(|id| id.channel_on::<_, bool>(webview.clone()));
+        move || {
+            let mut announced = false;
+            let mut announce = || {
+                if !announced && let Some(waiting) = &waiting {
+                    let _ = waiting.send(true);
+                    announced = true;
+                }
+            };
+            if matches!(core_phase(&starter), Ok(Some(InstancePhase::Stopping))) {
+                announce();
+            }
+            let started = start_core(&starter, &starts, admission, Some(&mut announce));
+            if announced && let Some(waiting) = &waiting {
+                let _ = waiting.send(false);
+            }
+            started
+        }
     };
     #[cfg(feature = "e2e")]
-    let prepare_core = move || prepare(&starter);
+    let prepare_core = move || {
+        let _ = waiting;
+        prepare(&starter)
+    };
     tauri::async_runtime::spawn_blocking(prepare_core)
         .await
         .map_err(BridgeError::unreachable)?

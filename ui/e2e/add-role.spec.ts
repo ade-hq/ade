@@ -9,6 +9,7 @@ import { en } from "../src/i18n/en";
 import { ru as russian } from "../src/i18n/ru";
 import type { Args } from "../src/ipc/wire";
 import type {
+  Common_Account,
   Common_dialogue_read_result,
   Common_Terminal,
   Common_Worktree,
@@ -94,6 +95,8 @@ function bridge(
     singleOverview?: "default" | "missing" | "no-default" | "hand" | "plan";
     sandbox?: Session_SandboxAvailability;
     worktrees?: Common_Worktree[];
+    /** The one account is on a token, with this answer on extra charges (accounts.md 3.4). */
+    token?: Common_Account["overage"];
   },
 ) {
   const { project, terminals, accounts, epoch, at } = setup;
@@ -368,6 +371,20 @@ function bridge(
         const args = input as Args<"account.plan.preview">;
         if (args.project_id !== project.id || args.target !== "new_agent")
           break;
+        if (setup.token) {
+          const reason =
+            setup.token === "none" ? "billing_unverified" : "metered";
+          return reply({
+            active: null,
+            outcome: null,
+            next: null,
+            reason,
+            retry_at: null,
+            limits: [],
+            auto_move: true,
+            skipped: accounts.map(({ id }) => ({ account_id: id, reason })),
+          });
+        }
         return reply({
           active: null,
           outcome: null,
@@ -545,6 +562,12 @@ function bridge(
   Object.assign(window, {
     isTauri: true,
     ADE_ADD_ROLE_REQUESTS: requests,
+    ADE_ADD_ROLE_UPDATE_LIMIT(accountId: string, percent: number) {
+      const account = accounts.find(({ id }) => id === accountId);
+      if (!account?.limits?.windows[0]) return;
+      account.limits.windows[0].used_percent = percent;
+      event("account.updated", { account });
+    },
     ...(setup.sandbox
       ? { ADE_ADD_ROLE_AGENT_START_CALLS: agentStartCalls }
       : {}),
@@ -605,6 +628,7 @@ function bridge(
                   "accounts",
                   ...(controlAvailable ? ["control"] : []),
                   ...(setup.singleOverview === "plan" ? ["account_plan"] : []),
+                  ...(setup.token ? ["account_plan"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -641,6 +665,7 @@ async function openProject(
     standaloneOnly?: boolean;
     singleOverview?: "default" | "missing" | "no-default" | "hand" | "plan";
     worktreeSandbox?: WorktreeSandbox;
+    token?: Common_Account["overage"];
   } = {},
 ) {
   const {
@@ -651,6 +676,7 @@ async function openProject(
     standaloneOnly = false,
     singleOverview,
     worktreeSandbox,
+    token,
   } = options;
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -727,37 +753,79 @@ async function openProject(
     ],
     roleId: newRoleId,
     terminalId: newTerminalId,
-    accounts: singleOverview
+    ...(token ? { token } : {}),
+    accounts: token
       ? accounts
-          .filter(
-            (account) =>
-              singleOverview !== "missing" || account.client !== "claude_code",
-          )
-          .map((account) =>
-            singleOverview === "no-default"
-              ? { ...account, is_default: false }
-              : account,
-          )
-          .map((account) =>
-            account.id === mainAccount ||
-            (singleOverview === "plan" && account.id === accounts[1]?.id)
+          .filter(({ id }) => id === mainAccount)
+          .map((account) => ({
+            ...account,
+            label: "Claude 1",
+            overage: token,
+            sign_in: { ...account.sign_in, method: "oauth_token" },
+          }))
+      : singleOverview
+        ? accounts
+            .filter(
+              (account) =>
+                singleOverview !== "missing" ||
+                account.client !== "claude_code",
+            )
+            .map((account) =>
+              singleOverview === "no-default"
+                ? { ...account, is_default: false }
+                : account,
+            )
+            .map((account) =>
+              account.id === mainAccount ||
+              (singleOverview === "plan" && account.id === accounts[1]?.id)
+                ? {
+                    ...account,
+                    limits: {
+                      source: "claude_usage_control",
+                      read_at: ago(1),
+                      verdict: "room",
+                      windows: [
+                        {
+                          name: "five hour",
+                          used_percent: 20,
+                          reached: false,
+                          resets_at: ago(-60),
+                          window_minutes: 300,
+                        },
+                        {
+                          name: "weekly",
+                          used_percent: 65,
+                          reached: false,
+                          resets_at: ago(-1440),
+                          window_minutes: 10080,
+                        },
+                      ],
+                    },
+                  }
+                : account,
+            )
+        : accounts.map((account) =>
+            account.id === keyAccount
               ? {
                   ...account,
+                  label: codexLabel,
+                  kind: "subscription",
+                  sign_in: { ...account.sign_in, method: "chatgpt" },
                   limits: {
-                    source: "claude_usage_control",
+                    source: "codex_app_server",
                     read_at: ago(1),
                     verdict: "room",
                     windows: [
                       {
                         name: "five hour",
-                        used_percent: 20,
+                        used_percent: 34,
                         reached: false,
                         resets_at: ago(-60),
                         window_minutes: 300,
                       },
                       {
                         name: "weekly",
-                        used_percent: 65,
+                        used_percent: 72,
                         reached: false,
                         resets_at: ago(-1440),
                         window_minutes: 10080,
@@ -766,38 +834,7 @@ async function openProject(
                   },
                 }
               : account,
-          )
-      : accounts.map((account) =>
-          account.id === keyAccount
-            ? {
-                ...account,
-                label: codexLabel,
-                kind: "subscription",
-                sign_in: { ...account.sign_in, method: "chatgpt" },
-                limits: {
-                  source: "codex_app_server",
-                  read_at: ago(1),
-                  verdict: "room",
-                  windows: [
-                    {
-                      name: "five hour",
-                      used_percent: 34,
-                      reached: false,
-                      resets_at: ago(-60),
-                      window_minutes: 300,
-                    },
-                    {
-                      name: "weekly",
-                      used_percent: 72,
-                      reached: false,
-                      resets_at: ago(-1440),
-                      window_minutes: 10080,
-                    },
-                  ],
-                },
-              }
-            : account,
-        ),
+          ),
     epoch,
     at: ago(1),
     model,
@@ -897,7 +934,7 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
     await overview
       .getByRole("button", { name: "Добавить ПМ", exact: true })
       .click();
-    await expect(name).toHaveValue("ПМ");
+    await expect(name).toHaveValue("PM");
   };
 
   await addRole.click();
@@ -1387,6 +1424,84 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
 
 const catalogs = { en, ru: russian };
 
+test(
+  "ADE-938 single-agent limits keep the same SVG fills on a new reading",
+  {
+    tag: "@nightly-webkit",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await openProject(page, "en", { single: true, singleOverview: "default" });
+    const limits = page.locator('[data-block="agent-limits"]');
+    const fills = limits.locator(".ov-limit-fill");
+    await expect(fills).toHaveCount(2);
+    const original = await fills.elementHandles();
+    await page.evaluate((accountId) => {
+      (
+        window as unknown as {
+          ADE_ADD_ROLE_UPDATE_LIMIT: (id: string, percent: number) => void;
+        }
+      ).ADE_ADD_ROLE_UPDATE_LIMIT(accountId, 21);
+    }, mainAccount);
+    await expect(limits.locator(".ov-limit-value").first()).toHaveText("79%");
+    expect(
+      await fills.evaluateAll(
+        (nodes, before) =>
+          nodes.length === before.length &&
+          nodes.every((node, index) => node === before[index]),
+        original,
+      ),
+      "a new single-agent reading keeps the original fill elements",
+    ).toBe(true);
+  },
+);
+
+test(
+  "the single-agent ring gets smaller and changes colour as quota runs out",
+  {
+    tag: "@nightly-webkit",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openProject(page, "en", { single: true, singleOverview: "default" });
+    const window = page
+      .locator('[data-block="agent-limits"] .ov-limit-window')
+      .first();
+    const fill = window.locator(".ov-limit-fill");
+    const value = window.locator(".ov-limit-value");
+    const colours = new Set<string>();
+
+    for (const [used, left, level] of [
+      [0, 100, "calm"],
+      [75, 25, "warn"],
+      [99, 1, "danger"],
+    ] as const) {
+      await page.evaluate(
+        ({ accountId, used }) => {
+          (
+            globalThis as unknown as {
+              ADE_ADD_ROLE_UPDATE_LIMIT: (id: string, percent: number) => void;
+            }
+          ).ADE_ADD_ROLE_UPDATE_LIMIT(accountId, used);
+        },
+        { accountId: mainAccount, used },
+      );
+      await expect(window).toHaveAttribute("data-level", level);
+      await expect(window).toHaveAttribute(
+        "title",
+        new RegExp(`\\b${left}% left\\b`),
+      );
+      await expect(fill).toHaveAttribute("stroke-dasharray", `${left} 100`);
+      await expect(value).toHaveText(`${left}%`);
+      colours.add(
+        await fill.evaluate((circle) => getComputedStyle(circle).stroke),
+      );
+    }
+
+    expect(colours.size).toBe(3);
+  },
+);
+
 // ADE-631 (accounts.md 3.1): the client has accounts and none is the default. The overview said that
 // there is no account, and the person went to add one that is there.
 for (const language of ["ru", "en"] as const)
@@ -1458,8 +1573,8 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
             limits.getByText(accounts[0]!.label, { exact: true }),
           ).toBeVisible();
           await expect(limits.locator(".ov-limit-value")).toHaveText([
-            /20\s*%/,
-            /65\s*%/,
+            /80\s*%/,
+            /35\s*%/,
           ]);
         }
 
@@ -1730,8 +1845,8 @@ for (const language of ["ru", "en"] as const) {
     );
     await expect(limitBlock.locator(".ov-limit-name")).toHaveText(codexLabel);
     await expect(limitBlock.locator(".ov-limit-value")).toHaveText([
-      /34\s*%/,
-      /72\s*%/,
+      /66\s*%/,
+      /28\s*%/,
     ]);
     await team.click();
     await expect(confirmation).toBeVisible();
@@ -1815,14 +1930,14 @@ test(
       name: "Agent program",
       exact: true,
     });
-    await expect(client).toHaveText("By the plan");
+    await expect(client).toHaveText("Automatic");
     await client.click();
     await page
       .getByRole("option", { name: "Claude Code", exact: true })
       .click();
     await expect(client).toHaveText("Claude Code");
     await expect(
-      form.getByText("The plan picks the model: Claude Opus 5.5.", {
+      form.getByText("adehq picks the model: Claude Opus 5.5.", {
         exact: true,
       }),
     ).toBeVisible();
@@ -1914,8 +2029,8 @@ const sandboxReasons = {
     en: "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
   },
   sandbox_setup_failed: {
-    ru: "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
-    en: "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+    ru: "Песочница не запускается на этом компьютере. Чаще всего система не разрешает bwrap создавать «user namespaces». Найдите в справке системы, как это разрешить, или попросите администратора. Песочницу можно и выключить.",
+    en: "The sandbox does not start on this computer. Most often the system does not let bwrap create “user namespaces”. Look up in the system's documentation how to allow it, or ask the administrator. You can also turn the sandbox off.",
   },
 };
 const linkedWorktreeHint = {
@@ -2001,17 +2116,21 @@ async function openSingleAgentSandbox(
   return { panel, form, sandbox, on, checkout, submit };
 }
 
+const singleAgentSandboxAccount = accounts.find(
+  ({ id }) => id === mainAccount,
+)!;
 const singleAgentStart = {
   project_id: teamProject.id,
   role: { key: "agent", title: "Agent" },
   client: "claude_code",
+  expect_account_id: singleAgentSandboxAccount.id,
 } satisfies Partial<Args<"agent.start">>;
 
 test(
   "single agent starts in the project checkout with the sandbox off by default",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
-    const { panel, sandbox, on, submit } = await openSingleAgentSandbox(
+    const { panel, form, sandbox, on, submit } = await openSingleAgentSandbox(
       page,
       "en",
       {
@@ -2019,6 +2138,11 @@ test(
       },
     );
     await whileOpen(sandbox, () => expect(on).toBeEnabled());
+    await expect(
+      form.getByRole("combobox", { name: "Account", exact: true }),
+    ).toHaveText(
+      en.terminal.single.launchOrderAccount(singleAgentSandboxAccount.label),
+    );
     await submit.click();
     await expect(panel.locator(".role-tab-header")).toBeVisible();
     await expect(panel.locator(".worktree-sandbox-mark")).toHaveCount(0);
@@ -2051,6 +2175,11 @@ test(
     await expect(checkout).toHaveText(singleAgentWorktree.path);
     await expect(form.getByText(hint, { exact: true })).toHaveCount(0);
     await expect(submit).toBeEnabled();
+    await expect(
+      form.getByRole("combobox", { name: "Account", exact: true }),
+    ).toHaveText(
+      en.terminal.single.launchOrderAccount(singleAgentSandboxAccount.label),
+    );
     await submit.click();
     await expect(panel.locator(".role-tab-header")).toBeVisible();
     await expect(panel.getByText("Sandboxed", { exact: true })).toBeVisible();
@@ -2191,3 +2320,103 @@ for (const language of ["ru", "en"] as const) {
     }
   }
 }
+
+// An answer about extra charges does not make adehq take a token, so the form says the same after it.
+for (const token of ["unknown", "none"] as const)
+  test(`@chromium the PM form names the only account by its token, extra charges ${token}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openProject(page, "ru", { singleOverview: "hand", token });
+    await page
+      .getByRole("button", { name: "Добавить ПМ", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Добавить роль", exact: true });
+    const field = form.getByRole("combobox", { name: "Аккаунт", exact: true });
+    await expect(field).toHaveText("Выберите аккаунт");
+    await expect(
+      form.getByText(
+        "Аккаунт «Claude 1» подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(form).not.toContainText("нет аккаунта с запасом");
+    await field.scrollIntoViewIfNeeded();
+    await capture(page, info, `token-pm-form-${token}`);
+
+    // Without a choice the press says what is missing, and starts nobody.
+    const press = form.getByRole("button", { name: "Запустить", exact: true });
+    await press.click();
+    await expect(form.getByRole("alert")).toHaveText("Выберите аккаунт.");
+    await field.click();
+    await form.getByRole("option", { name: /Claude 1/ }).click();
+    await press.click();
+    const starts = async () =>
+      ((await requests(page)) as { op: string; args: unknown }[]).filter(
+        ({ op }) => op === "agent.start",
+      );
+    await expect.poll(async () => (await starts()).length).toBe(1);
+    expect((await starts())[0]?.args).toMatchObject({
+      role: { key: "pm" },
+      account_id: mainAccount,
+    });
+  });
+
+test(
+  "the PM form opens with an editable English first task in the Russian interface",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The brief requires the editable first task in Chromium and in the WebKit engine used by the desktop shell.",
+    },
+  },
+  async ({ page, context }, info) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openProject(page, "ru", { singleOverview: "hand" });
+    await page
+      .getByRole("button", { name: "Добавить ПМ", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Добавить роль", exact: true });
+    const task = form.getByLabel("Первое задание", { exact: true });
+    await expect(task).toHaveValue(/^You are this project's PM in adehq/);
+    await expect(task).not.toHaveValue(/\p{Script=Cyrillic}/u);
+    await expect(
+      form.getByRole("combobox", { name: "Язык общения с вами", exact: true }),
+    ).toHaveText("Русский, как в интерфейсе");
+    await capture(page, info, "ade-925-pm-ru-800");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(task).toBeVisible();
+    await capture(page, info, "ade-925-pm-ru-390");
+    await page.setViewportSize({ width: 800, height: 600 });
+    await task.fill("  Проверьте эту форму.  ");
+    await expect(task).toHaveValue("  Проверьте эту форму.  ");
+    await form.getByRole("button", { name: "Запустить", exact: true }).click();
+    await expect
+      .poll(() => requests(page))
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            op: "agent.start",
+            args: expect.objectContaining({ prompt: "Проверьте эту форму." }),
+          }),
+        ]),
+      );
+    const english = await context.newPage();
+    await english.setViewportSize({ width: 800, height: 600 });
+    await openProject(english, "en", { singleOverview: "hand" });
+    await english
+      .getByRole("button", { name: en.team.roster.addPm, exact: true })
+      .click();
+    await expect(
+      english.getByLabel("First assignment", { exact: true }),
+    ).toHaveValue(/^You are this project's PM in adehq/);
+    await expect(
+      english.getByRole("combobox", {
+        name: "Language used with you",
+        exact: true,
+      }),
+    ).toHaveText("English, as in the interface");
+    await capture(english, info, "ade-925-pm-en-800");
+  },
+);

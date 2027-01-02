@@ -11,8 +11,11 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account, store_error,
-    unusable,
+    Result, agy_usage, claude_question, codex, detection,
+    extra_usage::same_codex_payer,
+    get, invalid, new_account,
+    sign_in_mark::Mark,
+    store_error, unusable,
     whole_run::{self, Output, Run, Turn},
 };
 use crate::{
@@ -21,9 +24,9 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
-            AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
-            parse_limit_timestamp,
+            Account, AccountClient, AccountKind, AccountLimitWindow, AccountResult, AccountSignIn,
+            CheckSignInResult, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource,
+            SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -31,7 +34,7 @@ use crate::{
 };
 
 const STATUS_BYTES: usize = 64 * 1024;
-const FRESH_MS: i64 = 10 * 60 * 1000;
+pub(super) const FRESH_MS: i64 = 10 * 60 * 1000;
 
 /// What a check of the sign-in follows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +91,35 @@ struct Status {
     auth_method: Method,
     login_expires_at: Option<Expiry>,
     email: Option<String>,
+    org_id: Option<serde_json::Value>,
     subscription_type: Option<String>,
+}
+
+/// The selected Claude subscription's owner, from a status answer in its canonical home.
+/// This stays in memory, outside the stored sign-in and the wire.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ClaudeOwner {
+    pub(crate) login: String,
+    pub(crate) organization: uuid::Uuid,
+}
+
+impl Status {
+    fn owner(&self, state: SignInState) -> Option<ClaudeOwner> {
+        if state != SignInState::SignedIn || self.auth_method != Method::Subscription {
+            return None;
+        }
+        let login = self.email.as_ref().filter(|email| {
+            email.len() <= 254
+                && !email.chars().any(char::is_whitespace)
+                && email.split_once('@').is_some_and(|(name, domain)| {
+                    !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+                })
+        })?;
+        Some(ClaudeOwner {
+            login: login.clone(),
+            organization: uuid::Uuid::parse_str(self.org_id.as_ref()?.as_str()?).ok()?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -139,7 +170,7 @@ impl Method {
 }
 
 impl Service {
-    pub(super) fn account_registered(&self, account: Account) {
+    pub(super) fn account_registered(&self, account: &Account) {
         if reads_sign_in(account.client) {
             self.refresh_when(&account.id, After::Registration, reads_sign_in);
         }
@@ -170,9 +201,23 @@ impl Service {
         let Some(store) = self.store_handle() else {
             return;
         };
-        let row = match get(&store.lock().expect("store poisoned"), id) {
-            Ok(row) => row,
-            Err(_) => return,
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            let Ok(row) = get(&store, id) else {
+                return;
+            };
+            if row.account.client == AccountClient::ClaudeCode
+                && after == After::SignIn
+                && self
+                    .accounts
+                    .proofs
+                    .note_copy_owner(&store, &row, at, None)
+                    .is_err()
+            {
+                self.trace("account.claude_copy_consent_revoke_failed");
+                return;
+            }
+            row
         };
         if !reads(row.account.client) {
             return;
@@ -209,7 +254,7 @@ impl Service {
         &self,
         id: &str,
         principal: Option<&Principal>,
-    ) -> Result<AccountResult> {
+    ) -> Result<CheckSignInResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let row = get(&store.lock().expect("store poisoned"), id)?;
         if !checks_sign_in(row.account.client) {
@@ -220,7 +265,10 @@ impl Service {
                 serde_json::json!({"what": "account.check_sign_in"}),
             ));
         }
-        self.probe_sign_in(row, principal, After::Request)
+        let AccountResult { account } =
+            self.probe_sign_in(row.clone(), principal, After::Request)?;
+        let settings = self.settings_in_the_way(&row, &account.sign_in);
+        Ok(CheckSignInResult { account, settings })
     }
 
     /// Take the folder now at the account's path as the account's own. The client's ordinary check
@@ -256,7 +304,14 @@ impl Service {
         } else {
             After::Request
         };
-        self.probe_registered(registered, snapshot, principal, after, accept)
+        self.probe_registered(
+            registered,
+            snapshot,
+            principal,
+            after,
+            (None, &mut None),
+            accept,
+        )
     }
 
     pub(super) fn refresh_before_launch(
@@ -291,9 +346,27 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
     ) -> Result<AccountResult> {
+        self.probe_sign_in_keeping_agy(snapshot, principal, after, None, &mut None)
+    }
+
+    pub(super) fn probe_sign_in_keeping_agy(
+        &self,
+        snapshot: AccountRecord,
+        principal: Option<&Principal>,
+        after: After,
+        keep: Option<&mut agy_usage::LaunchInspection>,
+        fresh_reading: &mut Option<String>,
+    ) -> Result<AccountResult> {
         let registered = snapshot.clone();
-        self.probe_registered(&registered, snapshot, principal, after, |_| true)?
-            .ok_or_else(internal)
+        self.probe_registered(
+            &registered,
+            snapshot,
+            principal,
+            after,
+            (keep, fresh_reading),
+            |_| true,
+        )?
+        .ok_or_else(internal)
     }
 
     /// `snapshot` is `registered`, or the same account with the folder it is about to get. `None`
@@ -304,22 +377,40 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
+        (keep, fresh_reading): (
+            Option<&mut agy_usage::LaunchInspection>,
+            &mut Option<String>,
+        ),
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
             snapshot.canonical != registered.canonical || snapshot.file_id != registered.file_id;
         self.require_account_home(&snapshot)?;
+        let client = snapshot.account.client;
+        let payer_revision = if client == AccountClient::Codex {
+            let handle = self.store_handle().ok_or_else(internal)?;
+            let store = handle.lock().expect("store poisoned");
+            Some(store.codex_payer_revision(&snapshot.account.id))
+        } else {
+            None
+        };
         let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
-        let client = snapshot.account.client;
+        let mut inspection = agy_usage::LaunchInspection::default();
         let (answer, windows) = if client == AccountClient::Antigravity {
-            agy_probe(self, &snapshot, started)
+            agy_probe(
+                self,
+                &snapshot,
+                started,
+                keep.is_some().then_some(&mut inspection),
+            )
         } else if rebinds && client == AccountClient::OpenCode2 {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
             (Some(snapshot.account.sign_in.clone()), None)
         } else {
             (self.read_sign_in(&snapshot, false, after)?, None)
         };
+        let replied = answer.is_some();
         let sign_in = match answer {
             Some(sign_in) => sign_in,
             // What is stored tells of the former folder.
@@ -333,6 +424,9 @@ impl Service {
             None => {
                 if client == AccountClient::Antigravity {
                     self.accounts.limits.note_agy(&snapshot.account.id, started);
+                    if let Some(keep) = keep {
+                        *keep = inspection;
+                    }
                 }
                 let store = self.store_handle().ok_or_else(internal)?;
                 let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
@@ -360,7 +454,9 @@ impl Service {
         let at = now();
         // Keep observations from the current home and auth kind, in probe-start order.
         // A restoration resets the observation before starting its own check.
-        if row.account.kind != snapshot.account.kind
+        if payer_revision
+            .is_some_and(|before| before != store.codex_payer_revision(&row.account.id))
+            || row.account.kind != snapshot.account.kind
             || row.canonical != registered.canonical
             || !row.file_id.same_object(&registered.file_id)
             || if rebinds {
@@ -401,9 +497,14 @@ impl Service {
         // reading may be another sign-in's, so the gates wait for a new one
         // (accounts.md 4.3, 4.4).
         let tab_ended = matches!(after, After::Tab | After::SignIn);
-        let changed = row.account.sign_in.state != sign_in.state
-            || row.account.sign_in.identity != sign_in.identity
-            || row.account.sign_in.method != sign_in.method
+        let different_payer = if client == AccountClient::Codex {
+            !same_codex_payer(&row.account.sign_in, &sign_in)
+        } else {
+            row.account.sign_in.state != sign_in.state
+                || row.account.sign_in.identity != sign_in.identity
+                || row.account.sign_in.method != sign_in.method
+        };
+        let changed = different_payer
             || client == AccountClient::ClaudeCode && tab_ended && !fresh
             // A matching method alone cannot identify the person who logged in.
             || client == AccountClient::Codex
@@ -415,41 +516,82 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
+        let silent = sign_in.state == SignInState::Unknown
+            && (!replied || client == AccountClient::ClaudeCode);
+        let claude_login = client == AccountClient::ClaudeCode
+            && after == After::SignIn
+            && sign_in.state == SignInState::SignedIn;
+        let prior_sign_in = &row.account.sign_in;
+        let pace_binding_changed = rebinds
+            || claude_login
+            || tab_ended && client == AccountClient::Codex && changed
+            || sign_in.state == SignInState::SignedIn
+                && (prior_sign_in.identity.is_some() && prior_sign_in.identity != sign_in.identity
+                    || prior_sign_in.method.is_some() && prior_sign_in.method != sign_in.method);
+        let was_broken = row.charges.codex_scope_broken();
+        row.charges
+            .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
-        // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
-        // owner's `none`: the file says the opposite of what that answer assumed.
-        if matches!(
-            row.account.overage,
-            AccountOverage::Unknown | AccountOverage::None
-        ) && agy_usage::credits_on(&row)
-        {
-            row.account.overage = AccountOverage::Possible;
-        }
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
             // A complete report replaces the windows. Authentication required clears them.
-            let reading = windows.map(|windows| {
-                self.accounts
-                    .limits
-                    .reading(LimitSource::AgyUsage, windows, true, at)
-            });
-            store
-                .save_account_limits(&mut row, reading, at)
-                .map_err(store_error)?;
-        } else if changed {
+            let observation = agy_usage::credits_at(row.canonical.as_path())
+                .is_ok_and(|on| on)
+                .then(|| super::extra_usage::Observation::antigravity_credits_on(started));
+            if let Some(windows) = windows {
+                let reading =
+                    self.accounts
+                        .limits
+                        .reading(LimitSource::AgyUsage, windows, true, at);
+                let read_at = reading.read_at.clone();
+                if store
+                    .save_limit_answer_and_charges(
+                        &mut row,
+                        reading,
+                        None,
+                        (started, at),
+                        observation,
+                    )
+                    .map_err(store_error)?
+                {
+                    *fresh_reading = Some(read_at);
+                }
+            } else {
+                row.charges.evidence.program = observation;
+                row.charges.contradicted |= observation.is_some();
+                store
+                    .save_account_limits(&mut row, None, at)
+                    .map_err(store_error)?;
+            }
+        } else if changed && client != AccountClient::Codex {
             store
                 .save_account_limits(&mut row, None, at)
                 .map_err(store_error)?;
         }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         row.touch(now());
-        store
-            .change_accounts(&[Change::PutAccount(&row)])
-            .map_err(store_error)?;
+        if client == AccountClient::Codex {
+            let healed = was_broken && !row.charges.codex_scope_broken();
+            store
+                .save_codex_payer(&mut row, changed || healed)
+                .map_err(store_error)?;
+        } else {
+            store
+                .change_accounts(&[Change::PutAccount(&row)])
+                .map_err(store_error)?;
+        }
+        if pace_binding_changed || crate::pick::pace::signed_out(&row, at) {
+            store.discard_account_pace(&row.account.id);
+        }
         if changed {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
+        if let Some(keep) = keep {
+            *keep = inspection;
+        }
         Ok(Some(AccountResult {
-            account: self.publish_account(row, false),
+            account: self.publish_account_after_limit_answer(&store, row),
         }))
     }
 
@@ -474,10 +616,17 @@ impl Service {
                 });
             }
             AccountClient::Codex => {
-                codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
+                let told = codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at);
+                if let Some(live) = told
+                    .as_ref()
+                    .filter(|live| live.state != SignInState::Unknown)
+                {
+                    self.client_told(row, live, None);
+                }
+                told
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
-            AccountClient::Antigravity => agy_probe(self, row, at).0,
+            AccountClient::Antigravity => agy_probe(self, row, at, None).0,
             // Only `sign_in_tab_exited` comes here with it: its tab stored a sign-in.
             AccountClient::OpenCode2 => after_tab.then(|| AccountSignIn {
                 state: SignInState::Configured,
@@ -562,21 +711,61 @@ impl Service {
             .map(|(program, _)| program)
     }
 
-    /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the
-    /// home itself. Nothing is stored. The client is never cut off, since it can be renewing the
-    /// sign-in: `None` when it goes on after the time a check may take.
-    pub(super) fn claude_status(
+    /// The answer of `claude auth status` in `cwd` or in the home of `row`, asked at once: beside an
+    /// introduced client, and where the client has just proved the sign-in, lost it or made it.
+    /// Everybody else goes by `claude_status`. Nothing is stored. The client is never cut off, since
+    /// it can be renewing the sign-in: `None` when it goes on after the time a check may take, and
+    /// when the client that it ran beside has left before the answer.
+    pub(super) fn claude_status_now(
         &self,
         row: &AccountRecord,
         show_who: bool,
         cwd: Option<&Path>,
         turn: Turn,
     ) -> Option<AccountSignIn> {
-        let at = now();
+        let until = Instant::now() + self.accounts.vendor_timeout;
+        self.claude_status_until(row, show_who, cwd, turn, until)
+    }
+
+    pub(super) fn claude_status_until(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        cwd: Option<&Path>,
+        turn: Turn,
+        until: Instant,
+    ) -> Option<AccountSignIn> {
+        self.claude_status_with_owner(row, show_who, cwd, turn, until)
+            .map(|(sign_in, _)| sign_in)
+    }
+
+    /// A live ownership question in the same working directory as the resumed client.
+    pub(crate) fn claude_resume_owner(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+    ) -> Option<ClaudeOwner> {
+        if row.account.client != AccountClient::ClaudeCode {
+            return None;
+        }
+        let turn = self.claude_turn(row)?;
+        let until = Instant::now() + self.accounts.vendor_timeout;
+        self.claude_status_with_owner(row, false, Some(cwd), turn, until)?
+            .1
+    }
+
+    fn claude_status_with_owner(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        cwd: Option<&Path>,
+        turn: Turn,
+        until: Instant,
+    ) -> Option<(AccountSignIn, Option<ClaudeOwner>)> {
+        let (at, mark) = (now(), self.sign_in_mark(row));
         let output = match self.claude_status_command(row, cwd) {
             None => None,
             Some(spec) => {
-                let until = Instant::now() + self.accounts.vendor_timeout;
                 let run = whole_run::run(
                     &self.platform,
                     &spec,
@@ -587,13 +776,84 @@ impl Service {
                     |_| {},
                 );
                 match run {
-                    Run::Ended(output, _, _) => output,
+                    Run::Ended(output, _, turn) if turn.kept() => output,
+                    Run::Ended(..) => return None,
                     Run::Held(..) | Run::GoesOn => return None,
                 }
             }
         };
-        let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
-        Some(told.unwrap_or_else(|| unknown(at)))
+        let mut told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
+        if let Some((live, owner)) = &mut told {
+            let broke = live.state == SignInState::SignedOut
+                || (live.state == SignInState::SignedIn
+                    && live.method.as_deref().is_some_and(|method| {
+                        method != Method::None.name() && method != Method::Subscription.name()
+                    }));
+            if (broke || owner.is_some())
+                && self.note_claude_copy_login(row, at, owner.as_ref()) != Some(true)
+            {
+                *owner = None;
+            }
+            self.client_told(row, live, Some(mark));
+        }
+        Some(told.unwrap_or_else(|| (unknown(at), None)))
+    }
+
+    fn note_claude_copy_login(
+        &self,
+        observed: &AccountRecord,
+        at: i64,
+        owner: Option<&ClaudeOwner>,
+    ) -> Option<bool> {
+        let handle = self.store_handle()?;
+        let store = handle.lock().expect("store poisoned");
+        let current = get(&store, &observed.account.id).ok()?;
+        if current.canonical != observed.canonical
+            || !current.file_id.same_object(&observed.file_id)
+            || current
+                .account
+                .sign_in
+                .checked_at
+                .as_deref()
+                .and_then(parse_limit_timestamp)
+                .is_some_and(|checked| checked > at)
+        {
+            return None;
+        }
+        self.accounts
+            .proofs
+            .note_copy_owner(&store, &current, at, owner)
+            .ok()
+    }
+
+    /// Remembers the answer, and for Claude Code how the sign-in looked before the question. The
+    /// windows get the account where it shows another payer now.
+    pub(super) fn client_told(
+        &self,
+        row: &AccountRecord,
+        live: &AccountSignIn,
+        mark: Option<Mark>,
+    ) {
+        if !self.accounts.proofs.told(row, live, mark) {
+            return;
+        }
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if let Ok(current) = super::get(&store, &row.account.id)
+            && current.file_id == row.file_id
+        {
+            self.publish_account(current, false);
+        }
+    }
+
+    /// Whether the program that answers `claude auth status` is not there at all. With no
+    /// environment to look in, that is not known.
+    pub(super) fn claude_missing(&self) -> bool {
+        let client = AccountClient::ClaudeCode;
+        let base = self.platform.shells.base_environment(false);
+        base.is_ok_and(|base| detection::missing(&self.platform, client, &base.env))
     }
 
     fn claude_status_command(&self, row: &AccountRecord, cwd: Option<&Path>) -> Option<LaunchSpec> {
@@ -619,20 +879,20 @@ impl Service {
         at: i64,
         show_who: bool,
         output: &Output,
-    ) -> Option<AccountSignIn> {
+    ) -> Option<(AccountSignIn, Option<ClaudeOwner>)> {
         self.check_account_home(row).ok()?;
         let code = output.code?;
         let status: Status = serde_json::from_slice(&output.bytes).ok()?;
         let reported = self
             .platform
             .paths
-            .canonicalize(Path::new(&status.config_directory?))
+            .canonicalize(Path::new(status.config_directory.as_deref()?))
             .ok();
         if reported.as_ref() != Some(&row.canonical) {
             self.trace("account.claude_config_directory_mismatch");
             return None;
         }
-        let expiry = match status.login_expires_at {
+        let expiry = match status.login_expires_at.as_ref() {
             Some(expiry) => Some(expiry.millis()?),
             None => None,
         };
@@ -642,17 +902,21 @@ impl Service {
             1 => SignInState::SignedOut,
             _ => return None,
         };
-        Some(AccountSignIn {
-            state,
-            source: SignInSource::VendorStatus,
-            method: Some(status.auth_method.name().into()),
-            identity: status.email.filter(|value| show_who && value.len() <= 254),
-            plan: status
-                .subscription_type
-                .filter(|value| show_who && value.len() <= 64),
-            expires_at: expiry.map(timestamp),
-            checked_at: Some(timestamp(at)),
-        })
+        let owner = status.owner(state);
+        Some((
+            AccountSignIn {
+                state,
+                source: SignInSource::VendorStatus,
+                method: Some(status.auth_method.name().into()),
+                identity: status.email.filter(|value| show_who && value.len() <= 254),
+                plan: status
+                    .subscription_type
+                    .filter(|value| show_who && value.len() <= 64),
+                expires_at: expiry.map(timestamp),
+                checked_at: Some(timestamp(at)),
+            },
+            owner,
+        ))
     }
 
     pub(crate) fn sign_in_account(&self, store: &Store, id: &str) -> Result<AccountRecord> {
@@ -695,12 +959,7 @@ impl Service {
 /// Whether the client's own sign-in sets this account up. OpenCode's one command takes a provider's
 /// sign-in or its key, so there the kind says only who pays (accounts.md 1.8).
 fn signs_in_by_tab(account: &Account) -> bool {
-    account.client == AccountClient::OpenCode2
-        || (account.kind == AccountKind::Subscription
-            && !matches!(
-                account.sign_in.method.as_deref(),
-                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
-            ))
+    account.client == AccountClient::OpenCode2 || !account.has_no_plan()
 }
 
 fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {
@@ -735,8 +994,27 @@ fn agy_probe(
     service: &Service,
     row: &AccountRecord,
     at: i64,
+    keep: Option<&mut agy_usage::LaunchInspection>,
 ) -> (Option<AccountSignIn>, Option<Vec<AccountLimitWindow>>) {
-    match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout) {
+    let mut inspection = agy_usage::LaunchInspection::default();
+    let collect = keep.is_some();
+    let answer = agy_usage::inspect(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        collect.then_some(&mut inspection.proof),
+        collect.then_some(&mut inspection.version),
+        true,
+    );
+    if let Some(keep) = keep {
+        inspection.unanswered = answer.is_none()
+            && inspection
+                .version
+                .as_ref()
+                .is_some_and(agy_usage::LaunchVersion::supports_subscription_proof);
+        *keep = inspection;
+    }
+    match answer {
         Some(agy_usage::Answer::Windows(windows)) => (
             Some(AccountSignIn {
                 state: SignInState::SignedIn,
@@ -844,6 +1122,8 @@ mod tests {
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
+                extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),
@@ -863,6 +1143,7 @@ mod tests {
                 updated_at: timestamp(MARKED),
             },
             limit_failure: None,
+            charges: Default::default(),
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

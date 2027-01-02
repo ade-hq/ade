@@ -15,9 +15,25 @@ const requiredSteps = {
     "Run the other Rust workspace tests",
     "Prove the local-test guard",
   ],
-  "Unit tests (core library control)": [
+  "Unit tests (core library control, rest)": [
     "Build web assets",
-    "Run the core library's Rust tests of control",
+    "Run the core library's Rust tests of the rest of control",
+  ],
+  "Unit tests (core library control, open wait)": [
+    "Build web assets",
+    "Run the core library's Rust tests of the open wait modules",
+  ],
+  "Unit tests (core library control, account plan)": [
+    "Build web assets",
+    "Run the core library's Rust tests of the selected account plan modules",
+  ],
+  "Unit tests (core library standing)": [
+    "Build web assets",
+    "Run the core library's Rust tests of standing",
+  ],
+  "Unit tests (core library standing, stopped work)": [
+    "Build web assets",
+    "Run the core library's Rust tests of stopped work",
   ],
   "Unit tests (core library, loopback)": [
     "Build web assets",
@@ -26,6 +42,18 @@ const requiredSteps = {
   "Unit tests (core library tasks, loopback)": [
     "Build web assets",
     "Run the core library's Rust loopback tests of tasks",
+  ],
+  "Unit tests (core library open wait, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of open wait",
+  ],
+  "Unit tests (core library account plan, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of the selected account plan modules",
+  ],
+  "Unit tests (core library standing, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of standing",
   ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",

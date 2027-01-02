@@ -5,15 +5,23 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
+use ade_platform::FileId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Failure, Manager, Result, Running, Session, Store, StoreError, input::Writer,
-    lifecycle::SharedStore, store_failure, terminal as terminal_row,
+    Failure, Manager, Result, Running, Session, Store, StoreError,
+    input::Writer,
+    lifecycle::{SharedStore, check_own_account_pays, has_another_payer, paid_elsewhere},
+    store_failure, terminal as terminal_row,
 };
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{
+        gate::{self, Gates},
+        moves::{metered_refusal, no_answer, unchecked},
+        recovery_payer,
+        sign_in_mark::Mark,
+    },
     agents::{
         codex_binding,
         continuation::{self, leaves_standing},
@@ -24,15 +32,14 @@ use crate::{
     },
     claude::{CarriedLimit, Generation},
     ipc::{error, not_found, object, receipts::Receipt},
-    notifications::Language,
     pick::Hold,
     store::{
-        Change, EndReason, HistoryRow, OperationRequest, OperationScope, RecoveryWrite,
-        hash_arguments,
+        AccountRecord, Change, EndReason, HistoryRow, OperationRequest, OperationScope,
+        RecoveryWrite, hash_arguments,
     },
     supervisor::{Service, duty, now},
     wire::{
-        accounts::{AccountLimitReading, LimitVerdict, ResolveArgs, parse_limit_timestamp},
+        accounts::{LimitVerdict, PaidElsewhere, ResolveArgs, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryAuthority, RecoveryCause, RecoveryHistoryKind, RecoverySource, RelaunchArgs,
@@ -41,6 +48,8 @@ use crate::{
         terminals::RestartObstacle as Obstacle,
     },
 };
+
+mod without_reset;
 
 #[cfg(test)]
 use super::tests_hook::Gate;
@@ -51,6 +60,62 @@ const PROOF_BOUND: i64 = 600_000;
 const RETRY_MS: i64 = 60_000;
 /// Why a restart of the core's stopped before it took anything down: the next look decides again.
 const LOOK_AGAIN: &str = "look_again";
+/// Why a line that may go out does not: the client has to say first who pays.
+const ASK_FIRST: &str = "ask_first";
+/// The same: somebody has signed in there since the client said it.
+const SIGNED_IN_SINCE: &str = "signed_in_since";
+
+/// Who pays for the line to a dialogue, as far as this look knows.
+enum Pays {
+    /// The client has not been asked yet.
+    Unasked,
+    /// The plan, for as long as this sign-in is in the folder.
+    Plan(SignedIn),
+    Another,
+}
+
+/// The sign-in that an answer was given for.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SignedIn {
+    folder: FileId,
+    mark: Mark,
+}
+
+impl SignedIn {
+    /// The one that was there before the client was asked.
+    pub(super) fn before(row: &AccountRecord, mark: Mark) -> Self {
+        Self {
+            folder: row.file_id.clone(),
+            mark,
+        }
+    }
+
+    /// The one that the client has just answered for. `before`: how it looked before the question.
+    pub(super) fn answered(service: &Service, row: &AccountRecord, before: Mark) -> Self {
+        Self {
+            // Where the settings name a token the client names no plan, so its answer has no mark.
+            mark: if recovery_payer::scoped() {
+                before
+            } else {
+                service.accounts.proofs.plan_mark(row).unwrap_or(before)
+            },
+            folder: row.file_id.clone(),
+        }
+    }
+
+    /// Whether another sign-in in its place would show. On macOS the client keeps it in the keychain,
+    /// where adehq does not look.
+    pub(super) fn is_seen(&self) -> bool {
+        !recovery_payer::scoped()
+    }
+
+    /// Whether the account still has it. Only the files are looked at, so this may run under a lock.
+    pub(super) fn still_stands(&self, service: &Service, row: Option<&AccountRecord>) -> bool {
+        row.is_some_and(|row| {
+            row.file_id == self.folder && self.mark.allows_start(&service.sign_in_mark(row))
+        })
+    }
+}
 
 /// Whether the core itself asks for this restart. No person and no agent has this kind, so every
 /// admission that a person may pass by holds for the core.
@@ -67,6 +132,28 @@ fn look_again() -> Failure {
     )
 }
 
+fn ask_first() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The client has not said yet who pays for the agent's turn",
+        true,
+        json!({"reason": ASK_FIRST}),
+    )
+}
+
+fn signed_in_since() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "Somebody has signed in since the client said who pays for the agent's turn",
+        true,
+        json!({"reason": SIGNED_IN_SINCE}),
+    )
+}
+
+fn failed_for(cause: &Failure, reason: &str) -> bool {
+    cause.details.get("reason") == Some(&json!(reason))
+}
+
 fn wait_over() -> Failure {
     error(
         ErrorCode::Conflict,
@@ -79,6 +166,7 @@ fn wait_over() -> Failure {
 /// A running role whose client is in `at_limit`.
 struct AtLimit {
     terminal: String,
+    role_id: String,
     generation: u64,
     since: i64,
     account: String,
@@ -99,6 +187,22 @@ impl AtLimit {
     fn by_person(&self) -> bool {
         self.carried.as_ref().is_some_and(|one| one.by_person)
     }
+}
+
+/// Whether adehq went on for room before, and no turn of the role has ended well since.
+fn spent(store: &Store, role: &AtLimit) -> std::result::Result<bool, StoreError> {
+    let Some((at, from)) = store.went_on_for_room(&role.role_id)? else {
+        return Ok(false);
+    };
+    for generation in from.min(role.generation)..=role.generation {
+        let ended = store
+            .claude_generation(&role.terminal, generation)?
+            .and_then(|one| one.ended_well_at());
+        if ended.is_some_and(|end| end > at) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn put(store: &mut Store, row: HistoryRow) -> std::result::Result<(), StoreError> {
@@ -130,6 +234,7 @@ impl Manager {
                     || store.unfinished_handover(&binding.role_id)?.is_some();
                 found.push(AtLimit {
                     terminal: session.id.clone(),
+                    role_id: binding.role_id.clone(),
                     generation: process.generation,
                     since,
                     account: account.account_id,
@@ -149,12 +254,9 @@ impl Manager {
         self.standing.none_ended.store(false, Ordering::Release);
     }
 
-    /// One pass over the standing roles: called every second, and a pass that still waits for a
-    /// vendor skips it.
+    /// One pass over the standing roles: called every second, unless the last pass still waits for
+    /// a vendor.
     pub(crate) fn look_at_limits(&self, service: &Arc<Service>) {
-        let Ok(_turn) = self.standing.looking.try_lock() else {
-            return;
-        };
         if service.status_data().core.state != CoreState::Ready || self.check_stopping().is_err() {
             return;
         }
@@ -183,8 +285,15 @@ impl Manager {
                         && role.since == one.since
                 })
             });
+        let slow_accounts = without_reset::look(service, &store, now()).unwrap_or_else(|_| {
+            service.trace("recovery.undated_limit_look_failed");
+            Default::default()
+        });
         for role in &found {
-            if self.look_at_limit(service, &store, role).is_err() {
+            if self
+                .look_at_limit(service, &store, role, slow_accounts.contains(&role.account))
+                .is_err()
+            {
                 service.trace("recovery.limit_look_failed");
             }
         }
@@ -194,27 +303,67 @@ impl Manager {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_look_at_undated_limits(&self, service: &Arc<Service>, at: i64) {
+        let store = service.store_handle().unwrap();
+        without_reset::look(service, &store, at).unwrap();
+    }
+
     fn look_at_limit(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         role: &AtLimit,
+        slow_account: bool,
     ) -> Result<()> {
-        let (reading, held) = {
+        // Retained only for the same generation and limit, so what is there is this role's.
+        let new = !self
+            .standing
+            .roles
+            .lock()
+            .expect("standing roles poisoned")
+            .contains_key(&role.terminal);
+        let (account, answer_at, held, spent) = {
             let store = store.lock().expect("store poisoned");
-            let reading = store
-                .account(&role.account)
-                .map_err(store_failure)?
-                .and_then(|account| account.account.limits);
+            let account = store.account(&role.account).map_err(store_failure)?;
+            if let Some(account) = account.as_ref()
+                && account.account.client == AccountClient::ClaudeCode
+                && let Some(reset) = account.account.limits.as_ref().and_then(|reading| {
+                    crate::agents::standing::claude_read_reset(reading, role.since)
+                })
+            {
+                store
+                    .remember_live_limit_reset(&role.terminal, role.generation, role.since, reset)
+                    .map_err(store_failure)?;
+            }
+            let answer_at = match account
+                .as_ref()
+                .and_then(|account| account.account.limits.as_ref())
+            {
+                Some(reading) => store
+                    .limit_evidence_at(&role.account, reading)
+                    .map_err(store_failure)?,
+                None => None,
+            };
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
-            (reading, hold.is_some())
+            let spent = new && spent(&store, role).map_err(store_failure)?;
+            (account, answer_at, hold.is_some(), spent)
         };
+        let reading = account
+            .as_ref()
+            .and_then(|account| account.account.limits.as_ref());
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
+            one.spent |= spent;
             let before = one.proved();
-            let read = one.look(reading.as_ref(), at);
+            let read = one.observe(reading, answer_at, at);
             let stands = one.still_stands(role.busy, at);
-            (read, !before && one.proved(), stands, one.undecided(held))
+            (
+                read,
+                !before && one.proved(),
+                stands,
+                one.undecided(held, at),
+            )
         });
         if proved {
             service.trace("recovery.limit_reset_proved");
@@ -223,18 +372,24 @@ impl Manager {
             service.trace("recovery.stands_after_reset");
         }
         if !role.dialogue {
-            read |= self.restart(service, store, role, reading.as_ref())?;
+            read |= self.restart(service, store, role, account.as_ref())?;
         } else if let Some(reset) = undecided {
-            let outcome = self.tell(service, store, role, reset)?;
+            let outcome = self.decide(service, store, role, reset)?;
             if outcome.is_some() {
+                let silent = outcome == Some(Outcome::Unanswered);
                 self.with_standing(role, |one| {
                     one.outcome = outcome;
                     one.submissions = role.submissions;
+                    one.obstacle = silent.then_some(Obstacle::SignInUnanswered);
+                    one.retry_at = silent.then(|| now().saturating_add(RETRY_MS));
+                    if silent {
+                        one.paid_elsewhere = None;
+                    }
                 });
                 self.wait_changed(&role.terminal, role.generation);
             }
         }
-        if read {
+        if read && (!slow_account || self.with_standing(role, |one| one.resets_at().is_some())) {
             // Without the lock: a vendor may take seconds, and the tab reads this state.
             let _ = service.read_limits_beside_session(&role.account);
             let interval = service.accounts.limits.min_interval_ms;
@@ -261,7 +416,7 @@ impl Manager {
         service: &Arc<Service>,
         store: &SharedStore,
         role: &AtLimit,
-        reading: Option<&AccountLimitReading>,
+        account: Option<&AccountRecord>,
     ) -> Result<bool> {
         let at = now();
         let (stood, refused) = self.with_standing(role, |one| {
@@ -298,12 +453,29 @@ impl Manager {
             if obstacle == Some(Obstacle::NoReading) {
                 return one.may_ask(at);
             }
-            one.answered(used_up_until(service, reading, at), at);
+            one.answered(
+                account.and_then(|account| used_up_until(service, account, at)),
+                at,
+            );
             false
         });
         if read {
             return Ok(true);
         }
+        // Asked under no lock, and the agent stands meanwhile: a key can have been signed in outside
+        // adehq since the last check.
+        let mut paid_elsewhere = None;
+        let obstacle = match obstacle {
+            Some(obstacle) => Some(obstacle),
+            None => self
+                .payer_obstacle(service, store, role)?
+                .map(|(obstacle, named)| {
+                    service.trace("recovery.standing_restart_unpaid");
+                    retry_at = Some(now().saturating_add(RETRY_MS));
+                    paid_elsewhere = named;
+                    obstacle
+                }),
+        };
         let obstacle = match obstacle {
             Some(obstacle) => obstacle,
             None => match self.press(service, store, role) {
@@ -329,12 +501,102 @@ impl Manager {
                 one.submissions = role.submissions;
             }
             one.retry_at = retry_at;
-            one.obstacle.replace(obstacle) != Some(obstacle)
+            let before = (one.obstacle, one.paid_elsewhere.take());
+            one.obstacle = Some(obstacle);
+            one.paid_elsewhere = paid_elsewhere;
+            before != (one.obstacle, one.paid_elsewhere.clone())
         });
         if changed {
             self.wait_changed(&role.terminal, role.generation);
         }
         Ok(false)
+    }
+
+    /// Whether the line goes to a dialogue that stands after its reset. The client is asked who pays
+    /// right before the line that nothing else keeps back, with no lock held: a key can have been
+    /// signed in outside adehq while the agent stood. The answer counts only for the sign-in that it
+    /// was given for, which is looked at once more as the line is written.
+    fn decide(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        role: &AtLimit,
+        reset: (i64, i64),
+    ) -> Result<Option<Outcome>> {
+        match self.tell(service, store, role, reset, &Pays::Unasked) {
+            Err(cause) if failed_for(&cause, ASK_FIRST) => {}
+            told => return told,
+        }
+        let record = (store.lock().expect("store poisoned"))
+            .account(&role.account)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &role.account))?;
+        let before = service.sign_in_mark(&record);
+        // A reusable answer with a readable mark can serve another dialogue.
+        let refused = if service.plan_just_named(&record) {
+            None
+        } else {
+            self.payer_obstacle(service, store, role)?
+        };
+        if let Some((Obstacle::SignInUnanswered, _)) = refused {
+            service.trace("recovery.standing_line_unanswered");
+            return Ok(Some(Outcome::Unanswered));
+        }
+        let pays = match refused {
+            Some(_) => Pays::Another,
+            None => Pays::Plan(SignedIn::answered(service, &record, before)),
+        };
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/line", role.terminal));
+        match self.tell(service, store, role, reset, &pays) {
+            Err(cause) if failed_for(&cause, SIGNED_IN_SINCE) => {
+                service.trace("recovery.standing_line_signed_in_since");
+                // The next look asks again. Where the sign-in is another one then too, or cannot be
+                // read, nobody can say who pays, and the client is asked a minute later.
+                let again = self.with_standing(role, |one| one.retry_at.replace(now()).is_some());
+                Ok(again.then_some(Outcome::Unanswered))
+            }
+            told => told,
+        }
+    }
+
+    /// What the settings, the environment and the client itself say now against a turn that the plan
+    /// pays for.
+    fn payer_obstacle(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        role: &AtLimit,
+    ) -> Result<Option<(Obstacle, Option<PaidElsewhere>)>> {
+        let (record, session, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let adapter = store
+                .claude_generation(&role.terminal, role.generation)
+                .map_err(store_failure)?
+                .ok_or_else(look_again)?;
+            let record = (store.account(&role.account).map_err(store_failure)?)
+                .ok_or_else(|| not_found("account", &role.account))?;
+            let session = adapter.binding.session.id.ok_or_else(look_again)?;
+            let cwd = terminal_row(&store, &role.terminal)?.cwd_canonical;
+            (record, session, cwd)
+        };
+        let checked = check_own_account_pays(service, &record, &session, cwd.as_path());
+        Ok(checked.err().map(|cause| {
+            let skipped = cause.details.get("skipped");
+            let reason = skipped.and_then(|skipped| skipped["reason"].as_str());
+            if no_answer(&cause) {
+                (Obstacle::SignInUnanswered, None)
+            } else if matches!(reason, Some("billing_route_unknown" | "metered")) {
+                let named = paid_elsewhere(service, &record, Some(&session), cwd.as_path());
+                if unchecked(&record) && named.as_ref().is_none_or(PaidElsewhere::is_unnamed) {
+                    (Obstacle::ExtraChargesUnchecked, None)
+                } else {
+                    (Obstacle::Metered, named)
+                }
+            } else {
+                (Obstacle::Refused, None)
+            }
+        }))
     }
 
     /// The restart of `agent.relaunch` with `go_on`, asked for by the core.
@@ -360,6 +622,7 @@ impl Manager {
             return Err(look_again());
         }
         let args = RelaunchArgs {
+            read_mail: None,
             local: None,
             sandbox: None,
             profile: None,
@@ -371,6 +634,8 @@ impl Manager {
             account_id: None,
             by_plan: false,
             expect_account_id: None,
+            confirm_full_limit: None,
+            confirm_unknown_limit: None,
             model: None,
             effort: None,
             prompt: None,
@@ -458,7 +723,11 @@ impl Manager {
         ) {
             return Ok(Some(Obstacle::Unsupported));
         }
-        if binding.session.verification != AdapterVerification::Verified {
+        let saved_codex = binding.client == AccountClient::Codex
+            && binding.session.verification == AdapterVerification::Pending
+            && adapter.carried().is_some()
+            && super::unread::verified_resume_source(&adapter).is_some();
+        if binding.session.verification != AdapterVerification::Verified && !saved_codex {
             return Ok(Some(Obstacle::Unverified));
         }
         let record = store
@@ -466,6 +735,18 @@ impl Manager {
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", account))?;
         if metered_refusal(&record).is_some() {
+            if unchecked(&record) {
+                let cwd = terminal_row(store, terminal)?.cwd_canonical;
+                let named = paid_elsewhere(
+                    service,
+                    &record,
+                    binding.session.id.as_deref(),
+                    cwd.as_path(),
+                );
+                if named.as_ref().is_none_or(PaidElsewhere::is_unnamed) {
+                    return Ok(Some(Obstacle::ExtraChargesUnchecked));
+                }
+            }
             return Ok(Some(Obstacle::Metered));
         }
         if Hold::on(store, account, now())
@@ -477,6 +758,16 @@ impl Manager {
         if service.require_account_home(&record).is_err() {
             return Ok(Some(Obstacle::Home));
         }
+        let refused_again = self
+            .standing
+            .roles
+            .lock()
+            .expect("standing roles poisoned")
+            .get(terminal)
+            .is_some_and(|one| one.generation == generation && one.refused_again());
+        if refused_again {
+            return Ok(Some(Obstacle::LimitRefusedAgain));
+        }
         if store
             .restarted_after(&binding.role_id, reset)
             .map_err(store_failure)?
@@ -486,7 +777,7 @@ impl Manager {
         if process.writer.typed().is_some_and(|typed| typed >= since) {
             return Ok(Some(Obstacle::Typed));
         }
-        if message_left(&process.writer, &adapter) {
+        if message_left(&process.writer, &adapter) || process.unresolved_paste_press(&adapter) {
             return Ok(Some(Obstacle::Unsent));
         }
         match own_work(service, &process, &adapter, terminal) {
@@ -497,10 +788,8 @@ impl Manager {
         // Figures without room hold until their reset, however old they are. Only room has to be
         // fresh.
         let at = now();
-        let verdict = service.start_verdict(&record);
-        if verdict == LimitVerdict::Full
-            || used_up_until(service, record.account.limits.as_ref(), at).is_some()
-        {
+        let verdict = service.start_verdict_at(&record, at);
+        if verdict == LimitVerdict::Full || used_up_until(service, &record, at).is_some() {
             return Ok(Some(Obstacle::LimitAgain));
         }
         let project = terminal_row(store, terminal)?.project_id;
@@ -541,13 +830,16 @@ impl Manager {
     }
 
     /// Gives a dialogue that stands after the reset the line, where the person allowed that.
-    /// `None` while something else has the dialogue, or its transport is not ready yet.
+    /// `None` while something else has the dialogue, or its transport is not ready yet. A line that
+    /// nothing else keeps back fails with `ASK_FIRST` before the client was asked, and with
+    /// `SIGNED_IN_SINCE` where its answer was given for another sign-in.
     fn tell(
         &self,
         service: &Service,
         store: &SharedStore,
         role: &AtLimit,
         (resets_at, stands_at): (i64, i64),
+        pays: &Pays,
     ) -> Result<Option<Outcome>> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&role.terminal).ok_or_else(offline)?;
@@ -569,34 +861,41 @@ impl Manager {
             // A turn began after this pass had read the state.
             return Ok(None);
         }
-        let project = guard
-            .terminal(&role.terminal)
-            .map_err(store_failure)?
-            .and_then(|row| row.project_id)
-            .ok_or_else(offline)?;
+        let tab = terminal_row(&guard, &role.terminal)?;
+        let project = tab.project_id.ok_or_else(offline)?;
         let allowed = !role.by_person()
             && guard
                 .recovery_policy(&binding.role_id)
                 .map_err(store_failure)?
                 .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let told = guard.told_reset(&binding.role_id).map_err(store_failure)?;
+        let (by_room, refused_again) =
+            self.with_standing(role, |one| (one.by_room(), one.refused_again()));
+        let record = guard.account(&role.account).map_err(store_failure)?;
+        let (open, cwd) = (binding.session.id.as_deref(), tab.cwd_canonical.as_path());
         let kept = if !allowed {
             Some("policy")
-        } else if told.is_some_and(|told| told >= resets_at) {
+        } else if refused_again || told.is_some_and(|told| told >= resets_at) {
             Some("already_sent")
         } else if binding.session.verification != AdapterVerification::Verified
-            || service
-                .refuses_line(
-                    &guard,
-                    ResolveArgs {
+            || match &record {
+                None => true,
+                Some(record) => {
+                    let target = ResolveArgs {
                         account_id: Some(role.account.clone()),
                         client: binding.client,
                         role_id: Some(binding.role_id.clone()),
                         project_id: Some(project.clone()),
-                    },
-                    false,
-                )
-                .map_err(store_failure)?
+                    };
+                    let refused = service.refuses_turn(&guard, record, &target, false);
+                    refused.map_err(store_failure)?
+                        || match pays {
+                            Pays::Unasked => has_another_payer(service, record, cwd),
+                            Pays::Plan(_) => paid_elsewhere(service, record, open, cwd).is_some(),
+                            Pays::Another => true,
+                        }
+                }
+            }
         {
             Some("account")
         } else {
@@ -611,7 +910,15 @@ impl Manager {
                 .account(&role.account)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
-            if self.with_standing(role, |one| one.starts_over(reading.as_ref(), now())) {
+            let answer_at = match &reading {
+                Some(reading) => guard
+                    .limit_evidence_at(&role.account, reading)
+                    .map_err(store_failure)?,
+                None => None,
+            };
+            if self.with_standing(role, |one| {
+                one.starts_over(reading.as_ref(), answer_at, now())
+            }) {
                 self.wait_changed(&role.terminal, role.generation);
                 return Ok(None);
             }
@@ -629,12 +936,18 @@ impl Manager {
             to_generation: Some(role.generation),
             account_id: Some(role.account.clone()),
             reason: Some(reason.into()),
-            due_at: Some(resets_at),
+            due_at: (!by_room).then_some(resets_at),
             op_id: turn.map(|turn| turn.to_string()),
         };
         let turn = Uuid::now_v7();
         let sent = row("sent", Some(turn));
-        let text = continuation::line(RecoveryCause::Reset, Language::chosen(service));
+        let mut text = continuation::launch_line(RecoveryCause::Reset);
+        if guard
+            .has_unread_dispatch(&binding.role_id)
+            .map_err(store_failure)?
+        {
+            text = continuation::with_unread_dispatch(text);
+        }
         let taken = process.writer.handover_held() || session.moving().is_some();
         let step = process
             .managed
@@ -643,6 +956,13 @@ impl Manager {
             .as_mut()
             .ok_or_else(offline)?
             .go_on_with(turn, &text, (taken, false), kept, || {
+                match pays {
+                    Pays::Unasked => return Err(ask_first()),
+                    Pays::Plan(answer) if !answer.still_stands(service, record.as_ref()) => {
+                        return Err(signed_in_since());
+                    }
+                    Pays::Plan(_) | Pays::Another => {}
+                }
                 // Before the turn is saved: a core that stops in between leaves a row whose turn
                 // the queue does not have, so the line was never sent.
                 put(&mut guard, sent.clone()).map_err(store_failure)
@@ -668,6 +988,13 @@ impl Manager {
         if let Some(reason) = kept.filter(|_| allowed) {
             put(&mut guard, row(reason, None)).map_err(store_failure)?;
         }
+        // The row says why the line was kept, as it does for a terminal.
+        let named = if kept == Some("account") && !held {
+            record.and_then(|record| paid_elsewhere(service, &record, open, cwd))
+        } else {
+            None
+        };
+        self.with_standing(role, |one| one.paid_elsewhere = named);
         Ok(Some(match kept {
             Some("account") if held => Outcome::Held,
             Some(_) => Outcome::Waits,
@@ -753,8 +1080,8 @@ fn refused_for(refusal: &Failure) -> Option<Obstacle> {
 }
 
 /// When the windows that the last reading shows as used up will all have reset, if they have not.
-fn used_up_until(service: &Service, reading: Option<&AccountLimitReading>, at: i64) -> Option<i64> {
-    let until = service.accounts.limits.closed_until(reading?)?;
+fn used_up_until(service: &Service, account: &AccountRecord, at: i64) -> Option<i64> {
+    let until = service.start_closed_until(account, at)?;
     (until > at).then_some(until)
 }
 
@@ -843,18 +1170,33 @@ impl Manager {
         };
         Some(Reset {
             at,
-            stands: matches!(outcome, Some(Outcome::Waits | Outcome::Held)),
+            stands: matches!(
+                outcome,
+                Some(Outcome::Waits | Outcome::Held | Outcome::Unanswered)
+            ),
             written: process.writer.owner_input().submissions > submissions,
         })
     }
 
-    /// Why the core did not restart this generation after its reset.
-    pub(super) fn obstacle(&self, terminal: &str, generation: u64) -> Option<Obstacle> {
+    /// Whether room alone ended the limit this generation stands at.
+    pub(super) fn by_room(&self, terminal: &str, generation: u64) -> bool {
         let roles = self.standing.roles.lock().expect("standing roles poisoned");
         roles
             .get(terminal)
-            .filter(|one| one.generation == generation)?
-            .obstacle
+            .is_some_and(|one| one.generation == generation && one.by_room())
+    }
+
+    /// Why the core did not restart this generation after its reset.
+    pub(super) fn obstacle(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> (Option<Obstacle>, Option<PaidElsewhere>) {
+        let roles = self.standing.roles.lock().expect("standing roles poisoned");
+        (roles.get(terminal))
+            .filter(|one| one.generation == generation)
+            .map(|one| (one.obstacle, one.paid_elsewhere.clone()))
+            .unwrap_or_default()
     }
 
     /// The earlier generation that came to the limit this one stands at.
@@ -876,14 +1218,14 @@ impl Manager {
     }
 
     /// Everything that can refuse the restart, asked before the process is stopped: the wait still
-    /// holds, and the account may start a turn. `core` says that nobody pressed the button: then
+    /// holds, and the account may start a turn. `Strict` says that nobody pressed the button: then
     /// nothing may stand in the way of the core's own restart. Returns the reset.
     pub(super) fn check_go_on(
         &self,
         service: &Service,
         store: &Store,
         (terminal, generation): (&str, u64),
-        (wait, core): (&str, bool),
+        (wait, gates): (&str, Gates),
         account: Option<&str>,
     ) -> Result<i64> {
         let adapter = store
@@ -906,6 +1248,7 @@ impl Manager {
             ));
         }
         let since = parse_limit_timestamp(&binding.state_since).ok_or_else(wait_over)?;
+        let core = gates == Gates::Strict;
         let reset = if core {
             // The core restarts a role before anybody waits for the person.
             self.stood(terminal, generation, since)
@@ -926,18 +1269,40 @@ impl Manager {
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", account))?;
             service.require_account_home(&record)?;
-            if let Some(refusal) = metered_refusal(&record) {
-                return Err(refusal);
-            }
             let project = terminal_row(store, terminal)?.project_id;
-            let (project, limits) = (project.as_deref(), &service.accounts.limits);
-            let fresh_ms = limits.fresh_ms;
-            let refused = if core {
-                gate::start_refusal(store, &record, project, now(), fresh_ms)
+            let (project, at) = (project.as_deref(), now());
+            let confirmed = gate::confirmed_full_at(service, &record, at, gates).is_some()
+                || gate::confirmed_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?;
+            let metered = if confirmed {
+                None
             } else {
-                gate::asked_refusal(limits, store, &record, project, now(), fresh_ms)
+                metered_refusal(&record)
+            };
+            let limit_press = gates.confirmation_pointer().is_some()
+                || gate::can_offer_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?
+                || (gates.direct_press()
+                    && gate::can_offer_full_confirmation(service, store, &record, project, at)
+                        .map_err(store_failure)?);
+            if !limit_press && let Some(refusal) = metered.as_ref() {
+                return Err(refusal.clone());
+            }
+            let refused = if core {
+                gate::start_refusal(
+                    store,
+                    &record,
+                    project,
+                    at,
+                    service.accounts.limits.fresh_ms,
+                )
+            } else {
+                gate::asked_refusal(service, store, &record, project, at, gates)
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
+                return Err(refusal);
+            }
+            if let Some(refusal) = metered {
                 return Err(refusal);
             }
             let target = (terminal, generation);
@@ -974,11 +1339,30 @@ impl Manager {
         self.park(terminal)
     }
 
+    /// Holds a handover just after the source has stopped, before it builds the pack.
+    pub(crate) fn park_handover_pack_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/handover-pack"))
+    }
+
     /// Holds the role's next recovery attempt between its last look at the account and what is
     /// written of it, or right after it fetched a package. Or holds the check of the agent that is
     /// to take the role over while the old one still stands.
     pub(crate) fn park_attempt_of(&self, role: &str) -> Arc<Gate> {
         self.park(role)
+    }
+
+    /// Holds recovery after the client names the payer and before recovery checks that answer.
+    pub(crate) fn park_recovery_route_of(&self, role: &str) -> Arc<Gate> {
+        self.park(&format!("{role}/recovery-route"))
+    }
+
+    /// Holds a window retry after the account has shown room, before the project and tab locks.
+    pub(crate) fn park_window_retry_choice(&self, role: &str) -> Arc<Gate> {
+        self.park(&format!("{role}/window-retry-choice"))
+    }
+
+    pub(crate) fn pass_window_retry_choice(&self, role: &str) {
+        self.pass_gate(&format!("{role}/window-retry-choice"));
     }
 
     /// Holds a move between its start of the next generation and its first look at it.
@@ -992,6 +1376,63 @@ impl Manager {
         self.park(&format!("{terminal}/left-out"))
     }
 
+    /// Holds one more try to bring a stopped agent back before its first question.
+    pub(crate) fn park_try_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/tries"))
+    }
+
+    /// Holds the pass for this queue entry after it has read the person's stop.
+    pub(crate) fn park_held_dispatch(&self, op_id: &str) -> Arc<Gate> {
+        self.park(&format!("{op_id}/held-dispatch"))
+    }
+
+    /// Holds the next request whose agent changed while its client was asked, before it chooses again.
+    pub(crate) fn park_choice(&self) -> Arc<Gate> {
+        self.park("a choice")
+    }
+
+    pub(super) fn pass_choice(&self) {
+        self.pass_gate("a choice");
+    }
+
+    pub(crate) fn park_gate_restart_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/gate_restart"))
+    }
+
+    /// Holds an admitted move before it asks for permission to copy the conversation.
+    pub(crate) fn park_move_copy_approval_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/move_copy_approval"))
+    }
+
+    /// Holds a move between its copy of the conversation and its start.
+    pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/carried"))
+    }
+
+    /// Holds a start on another account once this conversation is copied, before the copy is put in
+    /// its place.
+    pub(crate) fn park_copy_of(&self, conversation: &str) -> Arc<Gate> {
+        self.park(&format!("{conversation}/copied"))
+    }
+
+    /// Holds the next read beside the store's lock between its rows and its answer.
+    pub(crate) fn park_read(&self) -> Arc<Gate> {
+        self.park("a read")
+    }
+
+    pub(crate) fn park_codex_payer_busy(&self) -> Arc<Gate> {
+        self.park("codex payer sqlite busy")
+    }
+
+    pub(crate) fn pass_read(&self) {
+        self.pass_gate("a read");
+    }
+
+    /// Holds the look at a dialogue between the answer to who pays and the line.
+    pub(crate) fn park_line_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/line"))
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
@@ -999,13 +1440,24 @@ impl Manager {
         gate
     }
 
-    pub(super) fn pass_gate(&self, id: &str) {
+    pub(crate) fn pass_codex_payer_busy(&self) -> bool {
+        self.pass_gate("codex payer sqlite busy")
+    }
+
+    pub(super) fn pass_gate(&self, id: &str) -> bool {
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
         let gate = parked.remove(id);
         drop(parked);
         if let Some(gate) = gate {
             gate.park();
+            return true;
         }
+        false
+    }
+
+    pub(crate) fn age_reset_asks(&self, by: i64) {
+        let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles.values_mut().for_each(|one| one.age_asks(by));
     }
 
     pub(crate) fn age_reset_proofs(&self, by: i64) {

@@ -360,4 +360,32 @@ describe("whose press on a link it is", () => {
     const second = press({ shiftKey: true, detail: 2 });
     expect(linkPress(second, other, true)).toBeUndefined();
   });
+
+  it.each([false, true])(
+    "routes web presses with mouse capture %s",
+    (taken) => {
+      for (const system of [other, mac]) {
+        const open = system === mac ? { metaKey: true } : { ctrlKey: true };
+        const selection =
+          system === mac ? { altKey: true } : { shiftKey: true };
+        expect(linkPress(press(), system, taken, "web")).toBe("open");
+        expect(linkPress(press(open), system, taken, "web")).toBe("open");
+        expect(linkPress(press(selection), system, taken, "web")).toBe(
+          taken ? "menu" : undefined,
+        );
+        expect(
+          linkPress(press({ ...open, shiftKey: true }), system, taken, "web"),
+        ).toBe(taken ? undefined : "menu");
+        expect(
+          linkPress(press({ button: 2 }), system, taken, "web"),
+        ).toBeUndefined();
+        expect(
+          linkPress(press({ detail: 2 }), system, taken, "web"),
+        ).toBeUndefined();
+      }
+      expect(
+        linkPress(press({ ctrlKey: true }), mac, taken, "web"),
+      ).toBeUndefined();
+    },
+  );
 });

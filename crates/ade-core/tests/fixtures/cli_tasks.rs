@@ -1043,6 +1043,291 @@ fn linked_research_launch_combines_task_prompt_and_read_only_brief() {
     .unwrap();
 }
 
+fn ready_report_for_review(root: &Root, brief: &Path) {
+    tab_json(
+        root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Review report",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+            "--target",
+            "main",
+        ],
+        0,
+    );
+    tab_json(
+        root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "author", "--for", "work",
+        ],
+        0,
+    );
+    tab_json(
+        root,
+        "author",
+        &[
+            "task",
+            "return",
+            "--ready",
+            "--summary",
+            "First report",
+            "--report",
+            brief.to_str().unwrap(),
+            "--all-done",
+        ],
+        0,
+    );
+}
+
+#[test]
+fn planning_holder_can_call_off_an_unassigned_split_review() {
+    if !delegated("task_commands::planning_holder_can_call_off_an_unassigned_split_review") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "author", "worker");
+    start_owner(&mut owner, &project, &account, "reader", "reviewer");
+    ready_report_for_review(&root, &brief);
+    let plan = root.temp.path().join("review-plan.json");
+    fs::write(&plan, r#"[{"id":"a","scope":"First section","paths":[]},{"id":"b","scope":"Second section","paths":[]}]"#).unwrap();
+    let findings = root.temp.path().join("findings.json");
+    fs::write(&findings, "[]").unwrap();
+    let handout = tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "dispatch",
+            "ALPHA-1",
+            "--to",
+            "reader",
+            "--for",
+            "review",
+            "--review-part",
+            "a",
+            "--review-plan",
+            plan.to_str().unwrap(),
+        ],
+        0,
+    );
+    let report = handout["task"]["report_id"].as_str().unwrap();
+    tab_json(
+        &root,
+        "reader",
+        &[
+            "review",
+            "submit",
+            "ALPHA-1",
+            "--approve",
+            "--of-report",
+            report,
+            "--findings",
+            findings.to_str().unwrap(),
+            "--report",
+            brief.to_str().unwrap(),
+        ],
+        0,
+    );
+    let before = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(before["task"]["review"]["hold"]["parts_left"], 1);
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "recall",
+            "ALPHA-1",
+            "--split-round",
+            "--why",
+            "Use a whole review instead",
+        ],
+        0,
+    );
+    let after = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(after["task"]["review"]["hold"], Value::Null);
+    assert_eq!(after["task"]["review"]["rounds_used"], 1);
+    assert_eq!(after["task"]["reviews"], before["task"]["reviews"]);
+}
+
+#[test]
+fn review_start_overrides_an_explicit_worker_set() {
+    if !delegated("task_commands::review_start_overrides_an_explicit_worker_set") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "author", "worker");
+    ready_report_for_review(&root, &brief);
+
+    let started = tab(
+        &root,
+        "pm",
+        &[
+            "role",
+            "start",
+            "reviewer",
+            "--as",
+            "worker",
+            "--main",
+            "--client",
+            "claude_code",
+            "--account",
+            "Fixture",
+            "--task",
+            "ALPHA-1",
+            "--for",
+            "review",
+        ],
+        0,
+    );
+    let stdout = started["stdout"].as_str().unwrap();
+    assert!(
+        stdout.lines().any(|line| line == "Rights: reviewer"),
+        "{started}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| *line == "Started as Reviewer because the assignment is for review.")
+            .count(),
+        1,
+        "{started}"
+    );
+    let role = tab_json(&root, "pm", &["role", "show", "reviewer"], 0);
+    assert_eq!(role["role"]["control"]["set"], "reviewer");
+}
+
+#[test]
+fn existing_worker_receives_review_strictness_and_keeps_its_set() {
+    if !delegated("task_commands::existing_worker_receives_review_strictness_and_keeps_its_set") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    start_owner(&mut owner, &project, &account, "author", "worker");
+    let peer = start_owner(&mut owner, &project, &account, "peer", "worker");
+
+    send(
+        &root,
+        "pm",
+        &[
+            "strictness",
+            "set",
+            "fast",
+            "--branch",
+            "main",
+            "--why",
+            "The fixture may change quickly.",
+            "--timeout",
+            "30",
+        ],
+    );
+    let card = pending(&mut owner, &project);
+    assert_eq!(card["op"], "strictness.set");
+    decision(&mut owner, &card["id"], "approve");
+    let set = answer(&root, "pm");
+    assert_eq!(set["status"], 0, "{set}");
+    ready_report_for_review(&root, &brief);
+
+    let dispatch = tab_json(
+        &root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", "peer", "--for", "review",
+        ],
+        0,
+    );
+    assert_eq!(
+        dispatch["task"]["holder"]["holder"]["role_id"],
+        peer["role"]["id"]
+    );
+    assert_eq!(dispatch["task"]["holder"]["purpose"], "review");
+    let role = tab_json(&root, "pm", &["role", "show", "peer"], 0);
+    assert_eq!(role["role"]["control"]["set"], "worker");
+    let inbox = tab(&root, "peer", &["mail", "inbox"], 0);
+    assert!(
+        inbox["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("The author worked at fast. Ask for no tests and no extra guards."),
+        "{inbox}"
+    );
+}
+
+/// Event: the person tells the PM that one task may go fast, and the PM names it by its key.
+#[test]
+fn a_pm_proposes_the_step_of_one_task_by_its_key() {
+    if !delegated("task_commands::a_pm_proposes_the_step_of_one_task_by_its_key") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    tab_json(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Fix the label",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+
+    send(
+        &root,
+        "pm",
+        &[
+            "strictness",
+            "set",
+            "fast",
+            "--task",
+            "ALPHA-1",
+            "--why",
+            "This one may go fast.",
+            "--timeout",
+            "30",
+        ],
+    );
+    let card = pending(&mut owner, &project);
+    assert_eq!(card["op"], "strictness.set");
+    let terms = &card["subject"]["terms"]["strictness"];
+    assert_eq!(terms["step"], "fast", "{card}");
+    assert_eq!(terms["task"]["key"], "ALPHA-1", "{card}");
+    assert_eq!(card["subject"]["text"], "This one may go fast.");
+    decision(&mut owner, &card["id"], "approve");
+    let set = answer(&root, "pm");
+    assert_eq!(set["status"], 0, "{set}");
+
+    let shown = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    assert_eq!(shown["task"]["strictness"]["step"], "fast", "{shown}");
+    assert_eq!(shown["task"]["strictness"]["source"], "task", "{shown}");
+}
+
 #[test]
 fn report_review_and_commit_merge_commands() {
     if !delegated("task_commands::report_review_and_commit_merge_commands") {
@@ -1053,7 +1338,15 @@ fn report_review_and_commit_merge_commands() {
     let mut owner = core.owner();
     let (repo, project, account, brief) = prepare(&root, &mut owner);
     let pm = start_owner(&mut owner, &project, &account, "pm", "pm");
+    fs::write(root.temp.path().join("worker.active"), "").unwrap();
     let worker = start_owner(&mut owner, &project, &account, "worker", "worker");
+    poll(|| {
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        tabs["terminals"].as_array()?.iter().find_map(|tab| {
+            (tab["id"] == worker["terminal"]["id"] && tab["agent"]["state"] == "running")
+                .then_some(())
+        })
+    });
     let source = brief.to_str().unwrap();
     let findings = root.temp.path().join("findings.json");
     fs::write(&findings, "not JSON").unwrap();
@@ -1178,15 +1471,7 @@ fn report_review_and_commit_merge_commands() {
     assert_eq!(dispatch["state"], "queued");
     assert_eq!(dispatch["attempt"], 2);
     assert!(retry.get("assignment_id").is_none());
-    owner.call(
-        "agent.stop",
-        json!({
-            "role_id":worker["role"]["id"],
-            "expect_generation":worker["terminal"]["generation"],
-            "stop_now":true
-        }),
-        Some(Uuid::now_v7()),
-    );
+    fs::write(root.temp.path().join("worker.finish"), b"").unwrap();
     let card = pending(&mut owner, &project);
     assert_eq!(card["op"], "task.dispatch");
     assert_eq!(card["requester"]["role_id"], pm["role"]["id"]);
@@ -2247,6 +2532,89 @@ setInterval(() => {}, 30_000);
     }
 }
 
+/// Dispatch to a running turn keeps its generation and tells the caller it is waiting.
+#[test]
+fn dispatch_during_a_turn_prints_that_the_task_is_waiting() {
+    if !delegated("task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let worker = start_owner(&mut owner, &project, &account, "dispatch-in-turn", "worker");
+    let terminal = &worker["terminal"]["id"];
+    poll(|| {
+        let list = owner.call("terminal.list", json!({"project_id":project}), None);
+        list["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tab| &tab["id"] == terminal && tab["agent"]["state"] == "running")
+            .then_some(())
+    });
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Read the example",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let output = tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "dispatch",
+            "ALPHA-1",
+            "--to",
+            "dispatch-in-turn",
+            "--for",
+            "work",
+            "--note",
+            "Check the example",
+        ],
+        0,
+    );
+    assert!(
+        output["stdout"].as_str().unwrap().contains(
+            "Dispatched ALPHA-1 to dispatch-in-turn. Waiting for its current turn to finish."
+        ),
+        "dispatch did not say that the task is waiting: {output}"
+    );
+    assert!(
+        !output["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("will not read it on its own"),
+        "dispatch warned during an active turn: {output}"
+    );
+    let inbox = tab_json(&root, "dispatch-in-turn", &["mail", "inbox"], 0);
+    let dispatched = inbox["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|mail| {
+            mail["notice"]["event"] == "dispatched"
+                && mail["text"].as_str().unwrap().contains("Check the example")
+        })
+        .count();
+    assert_eq!(dispatched, 1, "{inbox}");
+    let list = owner.call("terminal.list", json!({"project_id":project}), None);
+    assert!(list["terminals"].as_array().unwrap().iter().any(|tab| {
+        &tab["id"] == terminal && tab["generation"] == worker["terminal"]["generation"]
+    }));
+}
+
 /// Event: the agent forgets the answer, and quoting its own summary again is where it would fail.
 #[test]
 fn a_return_without_an_answer_prints_commands_that_pass_as_printed() {
@@ -2324,4 +2692,403 @@ fn a_return_without_an_answer_prints_commands_that_pass_as_printed() {
         assert!(shown.starts_with(first_line), "{shown}");
         assert!(shown.contains(said), "{shown}");
     }
+}
+
+fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) {
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, claude, _) = prepare(&root, &mut owner);
+    start_owner(&mut owner, &project, &claude, "pm", "pm");
+    let mut db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    db.busy_timeout(BOUND).unwrap();
+    let codex_session = Uuid::now_v7().to_string();
+    let (key, worker) = if client == "claude_code" {
+        let key = "dispatch-claude";
+        (
+            key,
+            start_owner(&mut owner, &project, &claude, key, "worker"),
+        )
+    } else {
+        let key = "dispatch-codex";
+        let home = root.temp.path().join("codex-dispatch-home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            root.temp.path().join("dispatch-codex-session"),
+            &codex_session,
+        )
+        .unwrap();
+        let account = owner.call(
+            "account.register",
+            json!({"client":"codex","kind":"subscription","path":home,"label":"Codex fixture"}),
+            Some(Uuid::now_v7()),
+        );
+        let id = &account["account"]["id"];
+        owner.call(
+            "control.overage.set",
+            json!({"project_id":project,"account_id":id,"allowed":true}),
+            None,
+        );
+        let worker = owner.call(
+            "agent.start",
+            json!({"project_id":project,"role":{"key":key,"title":key},"client":"codex",
+                "account_id":id,"cwd":{"kind":"project"},"control":{"set":"worker"}}),
+            Some(Uuid::now_v7()),
+        );
+        (key, worker)
+    };
+    let terminal = &worker["terminal"]["id"];
+    let observed = |owner: &mut Owner| {
+        let list = owner.call("terminal.list", json!({"project_id":project}), None);
+        list["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| &tab["id"] == terminal)
+            .unwrap()
+            .clone()
+    };
+    if client == "codex" {
+        // The script writes the rollout; native Codex hook authentication is covered
+        // in dispatch_wake. Seed only the already-run source's verified ID here.
+        poll(|| {
+            let tab = observed(&mut owner);
+            let notes = tab["agent"]["notes"].as_array()?;
+            (tab["agent"]["state"] == "unknown" && notes.iter().any(|note| note == "hooks_pending"))
+                .then_some(())
+        });
+        let at = (chrono::Utc::now() - chrono::TimeDelta::seconds(5)).to_rfc3339();
+        let binding = json!({"client":"codex","id":codex_session,"bound_by":"launch",
+            "bound_at":at,"verification":"verified","resumable":false});
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            tx.execute(
+                "UPDATE generations SET launch = json_set(launch,
+                 '$.adapter.binding.session', json(?2), '$.adapter.leased_sessions', json(?3))
+                 WHERE terminal_id = ?1 AND n = 1",
+                rusqlite::params![
+                    terminal.as_str(),
+                    binding.to_string(),
+                    json!([codex_session]).to_string()
+                ],
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            tx.execute(
+                "UPDATE roles SET session = ?2 WHERE id = ?1",
+                rusqlite::params![worker["role"]["id"].as_str(), binding.to_string()]
+            )
+            .unwrap(),
+            1
+        );
+        tx.commit().unwrap();
+    }
+    let first = poll(|| {
+        let tab = observed(&mut owner);
+        (tab["agent"]["state"] == "waiting_input"
+            && tab["agent"]["session"]["verification"] == "verified"
+            && tab["agent"]["session"]["resumable"] == true)
+            .then_some(tab)
+    });
+    if planned {
+        owner.call(
+            "account.update",
+            json!({"account_id":claude,"overage":"none"}),
+            None,
+        );
+        let now = chrono::Utc::now();
+        let resets_at = (now + chrono::TimeDelta::hours(1)).to_rfc3339();
+        let reading = json!({"source":"claude_statusline","read_at":now.to_rfc3339(),"verdict":"room",
+            "windows":[{"name":"five_hour","used_percent":10,"reached":false,
+                "window_minutes":300,"resets_at":resets_at}]});
+        db.execute(
+            "INSERT OR REPLACE INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![claude, reading.to_string(), now.timestamp_millis()],
+        ).unwrap();
+        let runtime = runtime();
+        let stream = runtime
+            .block_on(root.platform.ipc.connect(BOUND))
+            .unwrap()
+            .stream;
+        let mut planner = Owner {
+            stream,
+            runtime,
+            id: 0,
+        };
+        planner.send(&json!({"t":"hello","protocol":{"versions":[1]},
+            "client":{"name":"ade-test","version":"1"},
+            "features":["agents","accounts","usage","control","tasks","account_plan","pick"],
+            "auth":{"scheme":"peer"}}));
+        assert_eq!(planner.receive()["t"], "welcome");
+        let saved = planner.call("account.plan.get", json!({"project_id":project}), None);
+        planner.call(
+            "account.plan.set",
+            json!({"project_id":project,"revision":saved["revision"],"plan":{"auto_move":false,
+                "allowed":[{"account_id":claude,"client":"claude_code","spend_cap":null,
+                    "limit_share_percent":null,"five_hour_share_percent":null}],"overflow":[]}}),
+            None,
+        );
+    }
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Check the example",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let reply = tab(
+        &root,
+        "pm",
+        &["task", "dispatch", "ALPHA-1", "--to", key, "--for", "work"],
+        0,
+    );
+    let output = reply["stdout"].as_str().unwrap();
+    assert!(
+        output.contains(&format!(
+            "Task assigned, but {key} will not read it on its own."
+        )),
+        "dispatch must warn when the assigned agent will not read its task: {reply}"
+    );
+    let printed = output
+        .lines()
+        .find_map(|line| line.strip_prefix("  ade "))
+        .expect("dispatch must print the restart command");
+    let parsed = result(
+        Command::new("sh").args(["-c", &format!("printf '%s\\n' {printed}")]),
+        0,
+    );
+    let text = String::from_utf8(parsed.stdout).unwrap();
+    let words: Vec<_> = text.lines().collect();
+    assert_eq!(words, ["role", "relaunch", key, "--resume"]);
+    let before = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    let assignment = before["task"]["assignments"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    tab(&root, "pm", &words, 0);
+
+    let brief = root.temp.path().join(format!("{key}.brief"));
+    let prompt = poll(|| fs::read_to_string(&brief).ok());
+    assert!(prompt.contains("ade mail inbox"), "{prompt}");
+    let next = poll(|| {
+        let next = observed(&mut owner);
+        (next["generation"] == 2
+            && next["state"] == "running"
+            && (client == "codex" || next["agent"]["session"]["verification"] == "verified"))
+            .then_some(next)
+    });
+    assert_eq!(
+        next["agent"]["session"]["id"],
+        first["agent"]["session"]["id"]
+    );
+    let after = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+    let assignments = after["task"]["assignments"].as_array().unwrap();
+    assert_eq!(
+        assignments.len(),
+        before["task"]["assignments"].as_array().unwrap().len()
+    );
+    assert_eq!(assignments.last().unwrap()["id"], assignment["id"]);
+}
+
+#[test]
+fn fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent() {
+    if !delegated("task_commands::fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent") {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, _) = prepare(&root, &mut owner);
+    let worker = "dispatch-fresh";
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let started = start_owner(&mut owner, &project, &account, worker, "worker");
+    poll(|| {
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        let tab = tabs["terminals"]
+            .as_array()?
+            .iter()
+            .find(|tab| tab["id"] == started["terminal"]["id"])?;
+        (tab["agent"]["state"] == "waiting_input"
+            && tab["agent"]["session"]["verification"] == "verified"
+            && tab["agent"]["session"]["resumable"] == false
+            && tab["agent"]["idle_confirmed_at"].is_null())
+        .then_some(())
+    });
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Check a fresh start",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let reply = tab(
+        &root,
+        "pm",
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", worker, "--for", "work",
+        ],
+        0,
+    );
+    let output = reply["stdout"].as_str().unwrap();
+    assert!(
+        output.contains("Task assigned, but dispatch-fresh will not read it on its own."),
+        "the giver must hear at once that fresh Claude will not read the task: {reply}"
+    );
+    assert!(
+        output.contains("Check the agent's tab before restarting."),
+        "{reply}"
+    );
+    assert!(output.contains("ade role show dispatch-fresh"), "{reply}");
+    assert!(!output.contains("--resume"), "{reply}");
+}
+
+#[test]
+fn the_printed_claude_resume_starts_the_assignment_in_a_planned_project() {
+    if delegated(
+        "task_commands::the_printed_claude_resume_starts_the_assignment_in_a_planned_project",
+    ) {
+        printed_resume_delivers_the_existing_assignment("claude_code", true);
+    }
+}
+
+#[test]
+fn the_printed_codex_resume_starts_the_assignment() {
+    if delegated("task_commands::the_printed_codex_resume_starts_the_assignment") {
+        printed_resume_delivers_the_existing_assignment("codex", false);
+    }
+}
+
+#[test]
+fn an_idle_dispatch_reports_the_queue_before_the_worker_can_return() {
+    if !delegated("task_commands::an_idle_dispatch_reports_the_queue_before_the_worker_can_return")
+    {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    let worker = "dispatch-queued";
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let started = start_owner(&mut owner, &project, &account, worker, "worker");
+    let is_worker = |tab: &&Value| tab["id"] == started["terminal"]["id"];
+    poll(|| {
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        let tab = tabs["terminals"].as_array()?.iter().find(is_worker)?;
+        (tab["agent"]["state"] == "waiting_input"
+            && tab["agent"]["idle_confirmed_at"].is_string()
+            && tab["agent"]["session"]["resumable"] == true)
+            .then_some(())
+    });
+    owner.call(
+        "control.overage.set",
+        json!({"project_id":project,"account_id":account,"allowed":false}),
+        None,
+    );
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Queue proof",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let id = Uuid::now_v7().to_string();
+    let request = [
+        "task", "dispatch", "ALPHA-1", "--to", worker, "--for", "work", "--op-id", &id,
+    ];
+    let queued = tab_json(&root, "pm", &request, 0);
+    let operation = &queued["queued_dispatch"]["op_id"];
+    assert_eq!(
+        queued["queued_dispatch"]["state"], "queued",
+        "idle dispatch must return a pending operation: {queued}"
+    );
+    assert!(operation.is_string(), "{queued}");
+    assert!(queued.get("assignment_id").is_none(), "{queued}");
+    let approval = pending(&mut owner, &project);
+    let plain = tab(&root, "pm", &request, 0);
+    let output = plain["stdout"].as_str().unwrap();
+    assert!(
+        output.contains("Queued ALPHA-1 for dispatch-queued"),
+        "{plain}"
+    );
+    assert!(
+        output.contains("the owner has to approve the start"),
+        "{plain}"
+    );
+
+    let returned = [
+        "--ready",
+        "--summary",
+        "Queue proof",
+        "--report",
+        brief.to_str().unwrap(),
+        "--all-done",
+    ];
+    let mut without_key = vec!["task", "return"];
+    without_key.extend(returned);
+    let usage = tab(&root, worker, &without_key, 2);
+    assert!(
+        usage["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("Give a task key unless this role holds exactly one work or review task"),
+        "{usage}"
+    );
+    let mut with_key = vec!["task", "return", "ALPHA-1"];
+    with_key.extend(returned);
+    let early = tab(&root, worker, &with_key, 1);
+    assert!(
+        early["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("ALPHA-1 is queued for this role. Return it after the assignment starts."),
+        "{early}"
+    );
+
+    decision(&mut owner, &approval["id"], "approve");
+    let detail = poll(|| {
+        let detail = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+        let queued = detail["task"]["queued_dispatches"]
+            .as_array()?
+            .iter()
+            .find(|one| &one["op_id"] == operation)?;
+        assert!(
+            matches!(queued["state"].as_str(), Some("queued" | "admitted")),
+            "{queued}"
+        );
+        (queued["state"] == "admitted").then(|| queued.clone())
+    });
+    assert!(detail["assignment_id"].is_string(), "{detail}");
+    let prompt = poll(|| fs::read_to_string(root.temp.path().join("dispatch-queued.brief")).ok());
+    assert!(prompt.contains("ALPHA-1"), "{prompt}");
+    let done = tab_json(&root, worker, &without_key, 0);
+    assert!(done["task"]["report_id"].is_string(), "{done}");
 }

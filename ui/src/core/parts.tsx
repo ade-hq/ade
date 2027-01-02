@@ -26,6 +26,53 @@ import "./core.css";
 
 export { createAction, type Action } from "./action";
 
+/** The check named no account: the line under Start leads to the field that names one. */
+export function ChooseLaunchAccount(props: {
+  id: string;
+  fieldId: string;
+  show: boolean;
+  advice?: string;
+}) {
+  return (
+    <div id={props.id} class={props.show ? undefined : "visually-hidden"}>
+      <Show when={props.show && props.advice}>
+        {(advice) => (
+          <div role="alert">
+            <p class="role-error">{advice()}</p>
+          </div>
+        )}
+      </Show>
+      <div role="status" class="choose-launch-account">
+        <Show when={props.show}>
+          <button
+            type="button"
+            class="link-button"
+            aria-controls={props.fieldId}
+            onClick={() => {
+              const field = document.getElementById(props.fieldId);
+              if (!field) return;
+              (field.closest(".single-agent-field") ?? field).scrollIntoView({
+                block: "nearest",
+              });
+              if (!field.hasAttribute("data-choose-account-focus")) {
+                field.setAttribute("data-choose-account-focus", "");
+                field.addEventListener(
+                  "blur",
+                  () => field.removeAttribute("data-choose-account-focus"),
+                  { once: true },
+                );
+              }
+              field.focus({ preventScroll: true });
+            }}
+          >
+            {strings.accounts.extraCharges.unchosen}
+          </button>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
 export function PathSegments(props: { path: string }) {
   return (
     <For each={props.path.match(/[^/\\]*[/\\]|[^/\\]+/g)}>
@@ -154,7 +201,12 @@ export function ErrorMessage(props: {
  * «Создаём worktree, этап: …» while the action runs. The line ends in its own
  * ellipsis, so one in `what` is dropped.
  */
-export function Progress(props: { action: Action; what: string }) {
+export function Progress(props: {
+  action: Action;
+  what: string;
+  /** Said under the line once the action takes long. */
+  late?: string;
+}) {
   return (
     <Show when={props.action.running()}>
       <p class="core-progress" role="status">
@@ -162,6 +214,9 @@ export function Progress(props: { action: Action; what: string }) {
           props.what.replace(/…$/, ""),
           props.action.phase(),
         )}
+        <Show when={props.late}>
+          {(late) => <span class="core-progress-late">{late()}</span>}
+        </Show>
       </p>
     </Show>
   );

@@ -11,7 +11,7 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ade_platform::{HostOs, ProcessFacts, host_os};
@@ -95,8 +95,8 @@ pub(crate) fn alternative_launcher(
         return None;
     }
     let home = platform.paths.home();
-    let vendor_native = home.join(".local/bin/codex");
-    let npm = home.join(".npm-global/bin/codex");
+    let vendor_native = home.join(".local").join("bin").join("codex");
+    let npm = home.join(".npm-global").join("bin").join("codex");
     env.get(OsStr::new("PATH"))
         .into_iter()
         .flat_map(std::env::split_paths)
@@ -184,6 +184,20 @@ pub fn observe(procs: &dyn Procs, root: u32, shape: &Shape) -> Option<ProcessSta
     }
 }
 
+/// A late hook can qualify only the original root and the host that sent it.
+pub(crate) fn matches_late_host(
+    procs: &dyn Procs,
+    root: ProcessStamp,
+    shape: &Shape,
+    host: ProcessStamp,
+) -> bool {
+    procs.runs(root)
+        && observe(procs, root.pid, shape) == Some(host)
+        && (host.pid == root.pid || procs.children(root.pid).as_slice() == [host.pid])
+        && procs.runs(host)
+        && procs.runs(root)
+}
+
 /// What the core recorded for a launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
@@ -195,20 +209,32 @@ pub enum Recorded {
 pub const POLL: Duration = Duration::from_millis(50);
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
-/// Polls every 50 ms for at most 5 s after the spawn (3.3). `sleep` is the clock, so the fixtures
-/// run without waiting.
+/// Polls every 50 ms using a monotonic five-second deadline (3.3).
+/// Fixtures supply their own clock to drive the same poll by rounds.
 pub fn record(procs: &dyn Procs, root: u32, shape: &Shape, sleep: &dyn Fn(Duration)) -> Recorded {
+    let started = Instant::now();
+    record_with_clock(procs, root, shape, &|| started.elapsed(), sleep)
+}
+
+fn record_with_clock(
+    procs: &dyn Procs,
+    root: u32,
+    shape: &Shape,
+    elapsed: &dyn Fn() -> Duration,
+    sleep: &dyn Fn(Duration),
+) -> Recorded {
     if *shape == Shape::Unresolved {
         return Recorded::LaunchShape;
     }
-    let rounds = DEADLINE.as_millis() / POLL.as_millis();
-    for round in 0..=rounds {
+    loop {
         if let Some(stamp) = observe(procs, root, shape) {
             return Recorded::Native(stamp);
         }
-        if round < rounds {
-            sleep(POLL);
+        let remaining = DEADLINE.saturating_sub(elapsed());
+        if remaining.is_zero() {
+            break;
         }
+        sleep(POLL.min(remaining));
     }
     Recorded::LaunchShape
 }
@@ -359,7 +385,28 @@ mod tests {
     }
 
     fn run(table: &Table, root: u32, shape: &Shape) -> Recorded {
-        record(table, root, shape, &|_| *table.round.borrow_mut() += 1)
+        let elapsed = || {
+            let round = *table.round.borrow();
+            POLL * round
+        };
+        record_with_clock(table, root, shape, &elapsed, &|_| {
+            *table.round.borrow_mut() += 1
+        })
+    }
+
+    #[test]
+    fn an_oversleep_ends_the_launch_poll_at_its_deadline() {
+        let table = Table::default();
+        let shape = Shape::Native(PathBuf::from("codex"));
+        let recorded = record(&table, 10, &shape, &|delay| {
+            let mut round = table.round.borrow_mut();
+            *round += 1;
+            if *round == 1 {
+                std::thread::sleep(DEADLINE + delay);
+            }
+        });
+        assert_eq!(*table.round.borrow(), 1);
+        assert_eq!(recorded, Recorded::LaunchShape);
     }
 
     fn launcher_tree(root: &Path) -> (PathBuf, PathBuf) {

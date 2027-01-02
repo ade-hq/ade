@@ -1,6 +1,6 @@
 use super::{
     TaskFault, chain,
-    stop_text::{StopText, reason_name, subject_ref},
+    stop_text::{NO_ROOM, StopText, move_refusal, reason_name, subject_ref},
 };
 use crate::{
     agents::{
@@ -10,12 +10,12 @@ use crate::{
     },
     ipc::{Caller, internal},
     store::{
-        Change, Millis, Store, StoreError, TerminalRecord,
+        Change, Millis, MoveCoverage, MoveLetter, Store, StoreError, TerminalRecord,
         tasks::{TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountMoveBlocked, LimitGateKind},
+        accounts::{AccountMoveBlocked, AccountMoveSkip, LimitGateKind},
         agents::{AccountClient, AdapterLimitKind, AdapterRole, AdapterState, RecoveryCause},
         common::Timestamp,
         events::SubscriptionData,
@@ -27,16 +27,18 @@ use crate::{
 mod again;
 mod down;
 mod own;
+mod press;
 mod warn;
 mod way_on;
 pub(crate) use again::started_again;
 pub(crate) use down::resets_due;
 pub(crate) use own::{
     AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, own_stop, reset_follows,
-    untold,
+    tell_untold, untold,
 };
+pub(crate) use press::{failed_press, stood};
 use way_on::WayOn;
-pub(crate) use way_on::account_follows;
+pub(crate) use way_on::{account_follows, account_follows_at, limit_goes_on};
 
 /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
 const PERSON_BOUND: Millis = 60_000;
@@ -111,6 +113,8 @@ struct Stop {
     wait_over: bool,
     /// `stopped_by_person`: it stood at its limit then.
     at_limit: bool,
+    /// `no_account`: the client of another account that did not say who is signed in.
+    unanswered: Option<AccountClient>,
 }
 
 impl Stop {
@@ -133,6 +137,7 @@ impl Stop {
             overloaded: false,
             wait_over: false,
             at_limit: false,
+            unanswered: None,
         }
     }
 
@@ -150,6 +155,7 @@ impl Stop {
             try_failed: None,
             at_limit: self.at_limit.then_some(true),
             error: self.error.clone(),
+            unanswered: self.unanswered,
         }
     }
 }
@@ -163,6 +169,7 @@ struct Look<'a> {
     task: &'a str,
     asked: &'a Asked,
     wait: Option<Waits>,
+    deciding_limit_move: bool,
     /// When this generation got the assignment.
     started: Millis,
     /// The time of this look.
@@ -227,6 +234,9 @@ impl Look<'_> {
             return Ok(Some(stop));
         }
         if self.usage_limit() {
+            if self.deciding_limit_move {
+                return Ok(None);
+            }
             // The person has written to it after the reset: the turn that follows decides.
             let answered = self
                 .asked
@@ -263,7 +273,7 @@ impl Look<'_> {
         let way = if reason == Reason::NoAccount {
             let block = store.active_move_block(self.terminal)?;
             let role = &self.adapter.binding.role_id;
-            WayOn::of(store, role, self.terminal, block.as_ref())?
+            WayOn::of(store, role, self.terminal, block.as_ref(), self.at)?
         } else {
             WayOn::default()
         };
@@ -272,6 +282,7 @@ impl Look<'_> {
             until: way.until,
             goes_on: way.goes_on,
             overloaded: way.overloaded,
+            unanswered: way.unanswered,
             wait_over: way.wait_over,
             ..Stop::new(reason, TaskWorkerEndedEvidence::AdapterState, since, began)
         }))
@@ -288,11 +299,12 @@ impl Look<'_> {
 
     fn at_limit(&self, store: &Store) -> Result<Stop, StoreError> {
         let binding = &self.adapter.binding;
-        let own_move = if store.moves_by_itself(self.project)? {
-            OWN_MOVE_BOUND
-        } else {
-            0
-        };
+        let own_move =
+            if waits::can_try_move(store, self.project, self.terminal, self.adapter.generation)? {
+                OWN_MOVE_BOUND
+            } else {
+                0
+            };
         // Claude Code can go on by itself in a terminal, but it does not say whether it will.
         let by_core = matches!(
             binding.client,
@@ -302,13 +314,16 @@ impl Look<'_> {
                 .recovery_policy(&binding.role_id)?
                 .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let until = match self.asked.reset {
-            Some(reset) => Some(reset.at),
-            None => binding
+            // Where room ended the limit, the time in hand is that of the answer, which is no
+            // reset: the record keeps the one that the stop names, and none where it names none.
+            Some(reset) if !self.asked.by_room => Some(reset.at),
+            _ => binding
                 .limit
                 .as_ref()
                 .and_then(|limit| limit.resets_at.as_deref())
                 .map(millis)
-                .transpose()?,
+                .transpose()?
+                .or_else(|| self.adapter.carried().and_then(|carried| carried.resets_at)),
         };
         // Once the reset has passed, the core first finds out whether the agent stands after it.
         let decides = until
@@ -561,6 +576,7 @@ pub(crate) fn observe(
             task: &task.summary.id,
             asked: &asked,
             wait,
+            deciding_limit_move: service.pty.gate_moves(terminal),
             started,
             at,
             state_since,
@@ -670,6 +686,7 @@ fn follow(
         until: stop.until.clone().or(known),
         goes_on: stop.goes_on.then_some(true),
         wait_over: stop.wait_over.then_some(true),
+        unanswered: stop.unanswered,
         ..previous.clone()
     };
     if now == *previous {
@@ -727,44 +744,147 @@ pub(crate) fn show(service: &Service, store: &Store, task: &str) {
 fn tell(
     service: &Service,
     store: &mut Store,
-    mut task: TaskRecord,
+    task: TaskRecord,
     assignments: &[TaskAssignment],
     assignment: &TaskAssignment,
     stop: &Stop,
     at: Millis,
 ) -> Result<(), TaskFault> {
-    let mut ended = stop.record(at);
+    let ended = stop.record(at);
+    let told = Told {
+        ended,
+        since: stop.since,
+        overloaded: stop.overloaded,
+        cause: None,
+        failed_start: None,
+        move_refusal: None,
+        with_core: false,
+    };
+    tell_record(service, store, task, assignments, assignment, told, at)
+}
+
+/// A record that is told and has its own time. `overloaded` as in `Stop`.
+struct Told<'a> {
+    ended: TaskWorkerEnded,
+    since: Millis,
+    overloaded: bool,
+    /// `move` after a press that failed (`failed_press`).
+    cause: Option<TaskEventDataCause>,
+    failed_start: Option<&'a str>,
+    /// None when the letter is reading a previously recorded stop.
+    move_refusal: Option<(&'a [AccountMoveSkip], &'a MoveLetter)>,
+    /// The agent ended with an orderly stop of the core. Only the notice says it.
+    with_core: bool,
+}
+
+fn tell_record(
+    service: &Service,
+    store: &mut Store,
+    mut task: TaskRecord,
+    assignments: &[TaskAssignment],
+    assignment: &TaskAssignment,
+    told: Told<'_>,
+    at: Millis,
+) -> Result<(), TaskFault> {
+    let Told {
+        mut ended,
+        since,
+        overloaded,
+        cause,
+        failed_start,
+        move_refusal,
+        with_core,
+    } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
         TaskHolder::Cli { .. } => None,
     };
     let review = if assignment.purpose == TaskPurpose::Review {
-        let round = store
-            .task_review_round(&task.summary.id)
-            .map_err(|_| internal())?;
-        Some((round, assignment.subject.as_ref()))
+        let round = match assignment.budget_round {
+            Some(round) => round,
+            None => store
+                .task_review_round(&task.summary.id)
+                .map_err(|_| internal())?,
+        };
+        Some((round, assignment.subject.as_ref(), assignment.part.clone()))
     } else {
         None
     };
+    let after_press = cause == Some(TaskEventDataCause::Move) && failed_start.is_none();
+    let refusal = if ended.reason == TaskWorkerEndedReason::NoAccount
+        && ended.goes_on != Some(true)
+        && ended.until.is_none()
+        && (cause.is_none() || after_press)
+    {
+        let kept = if after_press {
+            store
+                .stop_move_refusal(&task.summary.id, &assignment.id, &ended)
+                .map_err(|_| internal())?
+        } else {
+            None
+        };
+        match kept {
+            Some(refusal) => Some(refusal),
+            // An ended hold is not the reason a later press could not bring the agent back.
+            None if after_press && ended.wait_over == Some(true) => None,
+            None => refusal_for_stop(store, &ended, move_refusal)?,
+        }
+    } else {
+        None
+    };
+    // Nobody brings back an agent that ended with the core: the notice says who can start it. Where
+    // that cannot be read, the notice keeps the words of any exit and is still sent.
+    let advice = match chain::dispatcher(assignments, assignment) {
+        Some(to)
+            if with_core
+                && ended.reason == TaskWorkerEndedReason::Exited
+                && ended.goes_on != Some(true) =>
+        {
+            let project = &task.summary.project_id;
+            let advice = crate::supervisor::duty::start_advice(store, project, &to, role.as_ref());
+            let advice = advice.ok().flatten();
+            if advice.is_none() {
+                service.trace("tasks.start_advice_failed");
+            }
+            advice
+        }
+        _ => None,
+    };
+    let subject = review.as_ref().and_then(|(_, subject, _)| *subject);
     let text = StopText {
         key: &task.summary.key,
         role: role.as_ref().map_or("the worker", |role| &role.key),
         ended: &ended,
-        since: stop.since,
-        overloaded: stop.overloaded,
+        since,
+        overloaded,
+        move_refusal: refusal.as_deref(),
         review,
+        failed_start,
+        with_core: advice.as_deref(),
     }
     .text();
+    if after_press
+        && ended.reason == TaskWorkerEndedReason::NoAccount
+        && store
+            .told_same_stop(&task.summary.id, &assignment.id, &ended, &text)
+            .map_err(|_| internal())?
+    {
+        return write(service, store, &task, assignment, Some(ended));
+    }
     // The agent has stood since the limit was told, and the windows show that time. The notice above
     // has the time of its own to name a day by.
-    if stop.wait_over
-        && stop.reason == TaskWorkerEndedReason::AtLimit
+    if ended.wait_over == Some(true)
+        && ended.reason == TaskWorkerEndedReason::AtLimit
         && let Some(limit) = &assignment.worker_ended
-        && limit.reason == stop.reason
+        && limit.reason == ended.reason
     {
         ended.at.clone_from(&limit.at);
     }
-    let mut mutation = TaskMutation::default();
+    let reason = ended.reason;
+    let mut mutation = TaskMutation {
+        move_refusal: refusal,
+        ..Default::default()
+    };
     mutation.writes.push(TaskWrite::WorkerEnded(
         assignment.id.clone(),
         Some(ended.clone()),
@@ -777,6 +897,7 @@ fn tell(
         at,
         TaskEventData {
             assignment_id: Some(assignment.id.clone()),
+            cause,
             worker_ended: Some(ended),
             ..Default::default()
         },
@@ -786,10 +907,10 @@ fn tell(
         chain::dispatcher(assignments, assignment),
         TaskNoticeEvent::WorkerStopped,
         &assignment.id,
-        Some(&reason_name(stop.reason)),
+        Some(&reason_name(reason)),
         text,
     );
-    if let (Some(notice), Some((_, Some(subject)))) = (mutation.notices.last_mut(), review) {
+    if let (Some(notice), Some(subject)) = (mutation.notices.last_mut(), subject) {
         notice.data.subject = Some(subject_ref(subject));
     }
     let since = store.task_max_event().map_err(|_| internal())?;
@@ -800,37 +921,110 @@ fn tell(
     Ok(())
 }
 
+fn refusal_for_stop(
+    store: &Store,
+    ended: &TaskWorkerEnded,
+    refusal: Option<(&[AccountMoveSkip], &MoveLetter)>,
+) -> Result<Option<String>, TaskFault> {
+    let text = |skips: &[AccountMoveSkip], letter: &MoveLetter| match letter.coverage {
+        Some(MoveCoverage::NoSpare) => Some(NO_ROOM.into()),
+        Some(MoveCoverage::Unknown) => None,
+        _ if skips.is_empty() => None,
+        _ => Some(move_refusal(skips, &letter.billing, |id| {
+            store
+                .account(id)
+                .ok()
+                .flatten()
+                .map(|row| row.account.label)
+        })),
+    };
+    if let Some((skips, letter)) = refusal {
+        return Ok(text(skips, letter));
+    }
+    let saved = match &ended.wait {
+        Some(id) => store.move_block_for_letter(id).map_err(|_| internal())?,
+        None => None,
+    };
+    if let Some((block, letter)) = &saved
+        && (letter.coverage.is_some() || !block.skipped.is_empty())
+    {
+        return Ok(text(&block.skipped, letter));
+    }
+    // An old block can have no rows. Only say there was no spare if the account
+    // history shows that no other account existed when it was recorded.
+    Ok(saved.and_then(|(block, _)| {
+        let at = millis(&block.created_at).ok()?;
+        let accounts = store.history_accounts().ok()?;
+        accounts
+            .iter()
+            .all(|row| {
+                row.account.id == block.from_account_id
+                    || row.created_at > at
+                    || row.removed_at.is_some_and(|removed| removed <= at)
+            })
+            .then(|| NO_ROOM.to_owned())
+    }))
+}
+
+pub(crate) enum MoveDecision<'a> {
+    Waiting(&'a AccountMoveBlocked, &'a MoveLetter),
+    GateNoWait(&'a [AccountMoveSkip], &'a MoveLetter),
+}
+
+/// The closing core can record a refusal and tell the lead before it can tell the person.
+pub(crate) fn gate_no_account_recorded(
+    store: &Store,
+    role: &str,
+    terminal: &str,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    for id in store.task_open_for_role(role)? {
+        if store.task_assignments(&id)?.iter().any(|assignment| {
+            held_by(assignment, role, terminal, generation)
+                && assignment.worker_ended.as_ref().is_some_and(|end| {
+                    end.reason == TaskWorkerEndedReason::NoAccount && end.wait.is_none()
+                })
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
 /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
 /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
-/// no block where it waits for no account.
+/// no block where it waits for no account. `questions_over`: a silent client is asked no more, which
+/// ends what the first notice promised.
 pub(crate) fn no_account(
     service: &Service,
     store: &mut Store,
     role: &str,
     (terminal, generation): (&str, u64),
-    block: Option<&AccountMoveBlocked>,
+    decision: MoveDecision<'_>,
+    questions_over: bool,
     at: Millis,
 ) -> Result<(), TaskFault> {
+    let (block, skipped, letter) = match decision {
+        MoveDecision::Waiting(block, letter) => (Some(block), block.skipped.as_slice(), letter),
+        MoveDecision::GateNoWait(skipped, letter) => (None, skipped, letter),
+    };
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
-        let Some(assignment) = assignments.iter().find(|assignment| {
-            assignment.state == TaskAssignmentState::Open
-                && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
-                && matches!(&assignment.holder, TaskHolder::Role { role_id } if role_id == role)
-                && assignment.generations.last().is_some_and(|last| {
-                    last.terminal_id == terminal && last.generation == generation
-                })
-        }) else {
+        let Some(assignment) = assignments
+            .iter()
+            .find(|assignment| held_by(assignment, role, terminal, generation))
+        else {
             continue;
         };
-        let way = WayOn::of(store, role, terminal, block).map_err(|_| internal())?;
+        let way = WayOn::of(store, role, terminal, block, at).map_err(|_| internal())?;
         let stop = Stop {
             wait: block.map(|block| block.block_id.clone()),
             until: way.until,
             goes_on: way.goes_on,
             overloaded: way.overloaded,
+            unanswered: way.unanswered,
             ..Stop::new(
                 TaskWorkerEndedReason::NoAccount,
                 TaskWorkerEndedEvidence::AdapterState,
@@ -838,8 +1032,16 @@ pub(crate) fn no_account(
                 at,
             )
         };
+        // Only the end of the questions to a silent client is told once more, also where it has named
+        // a key at last, or where the first notice spoke of another account's reserve.
+        let once_more = |previous: &TaskWorkerEnded| {
+            let silent = stop.unanswered.is_some() || previous.unanswered.is_some();
+            !stop.goes_on && (questions_over || (silent && previous.wait != stop.wait))
+        };
         match &assignment.worker_ended {
-            Some(previous) if previous.reason == TaskWorkerEndedReason::NoAccount => {
+            Some(previous)
+                if previous.reason == TaskWorkerEndedReason::NoAccount && !once_more(previous) =>
+            {
                 let now = TaskWorkerEnded {
                     at: previous.at.clone(),
                     try_failed: previous.try_failed,
@@ -847,7 +1049,18 @@ pub(crate) fn no_account(
                 };
                 write(service, store, &task, assignment, Some(now))?;
             }
-            _ => tell(service, store, task, &assignments, assignment, &stop, at)?,
+            _ => {
+                let told = Told {
+                    ended: stop.record(at),
+                    since: stop.since,
+                    overloaded: stop.overloaded,
+                    cause: None,
+                    failed_start: None,
+                    move_refusal: Some((skipped, letter)),
+                    with_core: false,
+                };
+                tell_record(service, store, task, &assignments, assignment, told, at)?;
+            }
         }
     }
     Ok(())

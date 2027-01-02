@@ -10,7 +10,16 @@ import {
   setLanguage,
   type Language,
 } from "../strings";
-import { canDeferStarts, draftArgs, problemText, roleDetail } from "./creation";
+import {
+  accountsToName,
+  canDeferStarts,
+  deferHint,
+  draftArgs,
+  fullList,
+  problemText,
+  roleDetail,
+} from "./creation";
+import type { Common_Account } from "../ipc/wire.generated";
 import { emptyDraft, newPick, type AddedRole, type Draft } from "./draft";
 
 /** Solid applies a write at its next flush; the window reaches it by itself. */
@@ -105,10 +114,10 @@ test("only account and installation problems for a role starting now allow defer
   }
 });
 
-test("each kind of role gets its introduction in the interface's language", () => {
+test("each kind of role gets its English introduction in both interfaces", () => {
   for (const chosen of languages) {
     use(chosen);
-    const texts = catalogs[chosen].wizard.introductions;
+    const texts = catalogs.en.wizard.introductions;
     expect(prompts({ added: [added("worker"), added("reviewer")] })).toEqual([
       texts.pm,
       texts.lead,
@@ -200,7 +209,7 @@ const single = (prompt: string | null, control = true) =>
 test("the single agent is introduced with the commands only where the core takes them", () => {
   for (const chosen of languages) {
     use(chosen);
-    const texts = catalogs[chosen].wizard.introductions;
+    const texts = catalogs.en.wizard.introductions;
     expect(single(null)[0]?.introduction).toBe(texts.agent);
     expect(single(null, false)[0]?.introduction).toBe(texts.agentPlain);
   }
@@ -255,5 +264,184 @@ test("a client without a default account is not said to have no account", () => 
     const words = catalogs[chosen];
     expect(problem("no_default")).toBe(words.core.noDefaultAccount);
     expect(problem()).toBe(words.wizard.core.problem.noAccount("Codex"));
+  }
+});
+
+/** The refusal of the accounts that a new project will work on (projects.md 2.1). */
+const refusedByList = (reason: string, retry_at: string | null) => ({
+  code: "no_account" as const,
+  pointer: "/roles/0/account_id",
+  details: {
+    client: "claude_code",
+    reason: "no_eligible_option",
+    retry_at,
+    candidates: [
+      { account_id: "listed", client: "claude_code", reasons: [reason] },
+    ],
+  },
+});
+const pm = {
+  key: "pm",
+  title: "PM",
+  client: "claude_code" as const,
+  account_id: null,
+  start: "now" as const,
+};
+
+test("a list that is only full says when, and one without an account does not", () => {
+  const until = "2027-01-04T02:00:00.000Z";
+  for (const chosen of languages) {
+    use(chosen);
+    const words = catalogs[chosen].wizard.core;
+    const full = refusedByList("vendor_limit_reached", until);
+    expect(problemText(full, [], pm)).toBe(words.problem.listFull("PM"));
+    expect(deferHint(fullList({ problems: [full], roles: [pm] }))).toBe(
+      words.deferStart.hintFull("PM", until),
+    );
+    const none = refusedByList("no_account_in_plan", null);
+    expect(problemText(none, [], pm)).toBe(
+      words.problem.listNone("PM", "Claude Code"),
+    );
+    expect(deferHint(fullList({ problems: [none], roles: [pm] }))).toBe(
+      words.deferStart.hint,
+    );
+  }
+});
+
+test("an account to name says that it is paid or full, and only the role's program is offered", () => {
+  const account = (
+    id: string,
+    kind: Common_Account["kind"],
+    client = "claude_code",
+  ) =>
+    ({
+      id,
+      label: id,
+      kind,
+      client,
+      sign_in: { state: "signed_in", method: "claude.ai" },
+    }) as Common_Account;
+  use("en");
+  const problem = refusedByList("vendor_limit_reached", null);
+  const offered = accountsToName(problem, "claude_code", [
+    account("listed", "subscription"),
+    account("spare", "subscription"),
+    account("key", "api_key"),
+    account("other", "subscription", "codex"),
+  ]);
+  expect(offered).toEqual([
+    {
+      value: "listed",
+      label: "listed",
+      hint: catalogs.en.core.launchAccount.reasons.limit,
+    },
+    { value: "spare", label: "spare" },
+    { value: "key", label: "key", hint: catalogs.en.accounts.kind.api_key },
+  ]);
+  // Without a list the client itself has no account, and there is none to name.
+  expect(
+    accountsToName(
+      { ...problem, details: { client: "claude_code" } },
+      "claude_code",
+      [account("spare", "subscription")],
+    ),
+  ).toEqual([]);
+});
+
+test("an account that can charge extra is named, and nobody says that none is available", () => {
+  const until = "2027-01-04T02:00:00.000Z";
+  const listed = {
+    id: "listed",
+    label: "Claude 1",
+    kind: "subscription",
+    client: "claude_code",
+    overage: "possible",
+    sign_in: { state: "signed_in", method: "claude.ai" },
+  } as Common_Account;
+  for (const chosen of languages) {
+    use(chosen);
+    const words = catalogs[chosen];
+    const { wizard, accounts } = words;
+    const charged = refusedByList("metered", null);
+    const line = accounts.extraCharges.charged(["Claude 1"]);
+    expect(problemText(charged, [listed], pm)).toBe(line);
+    expect(
+      deferHint(fullList({ problems: [charged], roles: [pm] }, [listed])),
+    ).toBe(wizard.core.deferStart.hintCharged("PM"));
+    // A project with one agent does not call it by the title in its tab.
+    const agent = { ...pm, key: "agent", title: "Agent" };
+    expect(
+      deferHint(fullList({ problems: [charged], roles: [agent] }, [listed])),
+    ).toBe(wizard.core.deferStart.hintCharged());
+    expect(accountsToName(charged, "claude_code", [listed])).toEqual([
+      {
+        value: "listed",
+        label: "Claude 1",
+        hint: accounts.extraCharges.mark,
+      },
+    ]);
+    // Another one is only full: the person can act on this one now, so only it is named.
+    charged.details.candidates.push({
+      account_id: "full",
+      client: "claude_code",
+      reasons: ["vendor_limit_reached"],
+    });
+    charged.details.retry_at = until;
+    expect(problemText(charged, [listed], pm)).toBe(line);
+  }
+});
+
+test("a refusal names the account that starts once the person chooses it, if the window knows it", () => {
+  const known = {
+    id: "own",
+    label: "Claude 1",
+    kind: "subscription",
+    client: "qwen_code",
+    overage: "none",
+    sign_in: { state: "signed_in", method: null },
+  } as Common_Account;
+  const problem = (reason: string, by_hand: string) => {
+    const refused = refusedByList(reason, null);
+    return { ...refused, details: { ...refused.details, by_hand } };
+  };
+  const said = {
+    ru: "Агента можно запустить на «Claude 1», если выбрать этот аккаунт вручную.",
+    en: "The agent can start on “Claude 1” if you choose this account by hand.",
+  };
+  for (const chosen of languages) {
+    use(chosen);
+    const { wizard, accounts } = catalogs[chosen];
+    const none = wizard.core.problem.listNone("PM", "Claude Code");
+    const full = wizard.core.problem.listFull("PM");
+    const show = (reason: string, by_hand: string, one = known) =>
+      problemText(problem(reason, by_hand), [one], pm);
+    expect(show("billing_unverified", "own")).toBe(`${none} ${said[chosen]}`);
+    expect(show("vendor_limit_reached", "own")).toBe(`${full} ${said[chosen]}`);
+    expect(show("billing_unverified", "gone")).toBe(none);
+    // The line about extra charges names its account itself.
+    const listed = { ...known, id: "listed", client: "claude_code" } as const;
+    expect(
+      show("metered", "listed", {
+        ...listed,
+        overage: "possible",
+        sign_in: { ...known.sign_in, method: "claude.ai" },
+      }),
+    ).toBe(accounts.extraCharges.charged(["Claude 1"]));
+    // So does the line about a token, whatever the person said of extra charges.
+    for (const overage of ["unknown", "none"] as const) {
+      const token = {
+        ...listed,
+        overage,
+        sign_in: { ...known.sign_in, method: "oauth_token" },
+      };
+      const reason = overage === "none" ? "billing_unverified" : "metered";
+      expect(show(reason, "listed", token)).toBe(
+        accounts.extraCharges.byToken(["Claude 1"]),
+      );
+      const [row] = accountsToName(problem(reason, "listed"), "claude_code", [
+        token,
+      ]);
+      expect(row).toEqual({ value: "listed", label: "Claude 1" });
+    }
   }
 });

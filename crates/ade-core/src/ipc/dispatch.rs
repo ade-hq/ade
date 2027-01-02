@@ -1,12 +1,15 @@
 //! Request handling after the wire decoder has established the request shape.
 
+pub(crate) mod attachments;
 pub(crate) mod owner_pages;
 mod pick_calls;
 #[cfg(test)]
 mod profile_visibility_tests;
+pub(crate) mod refused_starts;
 pub(crate) use pick_calls::recover_policy;
 
 mod codex_setup;
+pub(crate) mod project_memory;
 mod settings_calls;
 mod task_calls;
 
@@ -24,6 +27,7 @@ use super::{
     Fault, Features,
     control::{callers::Binding, grants},
     error, internal, not_found, object, receipts,
+    turns::{Turn, WORD_WAIT},
 };
 use crate::{
     accounts::gate::Gates,
@@ -31,7 +35,7 @@ use crate::{
     events::{ConnectionId, Written, response_failure},
     git,
     pty::{AnswerWait, InputCompletion, TerminalWait},
-    store::Store,
+    store::{OperationLookup, Store, WRITE_RETRY_WINDOW, store_attempt},
     supervisor::{Service, now, snapshot},
     wire::{
         DecodeError, JsonObject,
@@ -39,7 +43,7 @@ use crate::{
         agents::{
             AccountClient, AdapterVerification, DialogueUnavailable, REPORT_OP, RoleListResult,
         },
-        common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
+        common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Seq, Topic},
         control::ControlSet,
         envelope::{Failure, Success},
         events::CoreData,
@@ -53,6 +57,36 @@ use crate::{
         terminals::InputResult,
     },
 };
+
+fn held_store_refusal() -> Error<ErrorCode> {
+    error(
+        ErrorCode::StoreUnavailable,
+        "Another program holds the store",
+        true,
+        json!({"state": crate::wire::common::StoreState::Locked}),
+    )
+}
+
+/// The requests without an `op_id` that the core tries again beside a held store. Each writes at
+/// most once, in one transaction, and shows nothing before it. A request joins this list only when
+/// all it does has been read, and
+/// `each_switch_beside_a_held_store_is_set_once_it_is_free_and_untouched_after_a_no` has it.
+fn writes_once(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::AccountSetDefault(_)
+            | Request::ControlOverageSet(_)
+            | Request::ProjectSetAgentMode(_)
+            | Request::RoleApplyPermissionDefault(_)
+            | Request::RoleKeep(_)
+            | Request::RoleRecoverySet(_)
+            | Request::RoleSetControl(_)
+            | Request::RoleSetProfile(_)
+            | Request::RoleSetSandbox(_)
+            | Request::TaskPolicySet(_)
+            | Request::WorktreePin(_)
+    )
+}
 
 struct DialogueTarget {
     terminal_generation: u64,
@@ -97,6 +131,18 @@ pub(super) struct Call {
     tasks: bool,
     decoded: Result<Request, DecodeError>,
     features: Features,
+    /// Since when the store, held by another program, has refused this request.
+    refused_since: Option<Instant>,
+    /// The store has refused this very request, not only a press before it.
+    tried: bool,
+    /// A word to an agent stood behind an earlier press on it.
+    stood_behind: bool,
+    /// The Stop all barrier of the word's resolved project, separate from mutation keys.
+    word_project_stop: Option<String>,
+}
+
+pub(super) fn project_stop_key(project: &str) -> String {
+    format!("project-stop:{project}")
 }
 
 struct CallTrace {
@@ -106,6 +152,8 @@ struct CallTrace {
     caller: &'static str,
     known_op: bool,
     hook_status: bool,
+    /// The event number that the answer carries where its rows were read beside the store's lock.
+    read_at: Option<Seq>,
 }
 
 enum Execution {
@@ -122,7 +170,9 @@ enum Execution {
 struct ReplyEffects {
     written: Option<Written>,
     closed_tasks: Vec<crate::wire::tasks::TaskSummary>,
+    closing_ci_read: Option<crate::tasks::ci_receipts::ClosingRead>,
     return_stop: bool,
+    read_at: Option<Seq>,
 }
 
 impl Call {
@@ -138,7 +188,166 @@ impl Call {
         }
     }
 
-    pub(super) fn may_wait_on_platform(&self) -> bool {
+    /// Whether the request goes ahead of a press on the same object that is being tried again: what
+    /// a person types or answers to an agent, and the operations of class `read`.
+    pub(super) fn passes_a_held_press(&self) -> bool {
+        let op = self.trace.op.as_str();
+        matches!(
+            op.rsplit('.').next(),
+            Some("get" | "history" | "list" | "read" | "show" | "status")
+        ) || matches!(
+            op,
+            "account.client_icons"
+                | "account.detect"
+                | "account.model_options"
+                | "account.own_skills.preview"
+                | "account.probe_home"
+                | "account.resolve"
+                | "agent.answer"
+                | "agent.client_prompts"
+                | "agent.handover_pack"
+                | "agent.question"
+                | "agent.usage"
+                | "control.approval.decide"
+                | "control.approval.wait"
+                | "control.context"
+                | "core.autostart"
+                | "events.subscribe"
+                | "events.unsubscribe"
+                | "merge.check"
+                | "project.branches"
+                | "project.ci"
+                | "project.memory_preview"
+                | "project.plan"
+                | "search.query"
+                | "sprint.preview"
+                | "task.diff"
+                | "task.events"
+                | "task.report"
+                | "terminal.attach"
+                | "terminal.detach"
+                | "terminal.file"
+                | "terminal.input"
+                | "terminal.resize"
+                | "terminal.signal"
+                | "terminal.wait"
+                | "usage.limits"
+                | "usage.models"
+                | "usage.spend"
+                | "worktree.changes"
+                | "worktree.cleanup.log"
+                | "worktree.cleanup.plan"
+                | "worktree.commits"
+        )
+    }
+
+    /// Whether the request tells an agent something: the person's answer to its question, or their
+    /// yes or no to what it asked for.
+    pub(super) fn is_a_word_to_an_agent(&self) -> bool {
+        matches!(
+            self.decoded,
+            Ok(Request::AgentAnswer(_) | Request::ControlApprovalDecide(_))
+        )
+    }
+
+    pub(super) fn ends_an_agent(&self) -> bool {
+        matches!(
+            self.decoded,
+            Ok(Request::AgentStop(_) | Request::TerminalClose(_))
+        )
+    }
+
+    pub(super) fn project_of_stop_all(&self) -> Option<&str> {
+        match &self.decoded {
+            Ok(Request::ProjectAgentsStopAll(call)) => Some(&call.args.project_id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn word_targets_press(&self, names: &[String], object: &str) -> bool {
+        self.word_project_stop.as_deref() == Some(object) || names.iter().any(|name| name == object)
+    }
+
+    /// What the request changes, as far as its arguments name it: a role before its project. A
+    /// request that names nothing stands for its operation, and so does the choice of a default
+    /// account: it names the account chosen, and changes which one is the default.
+    pub(super) fn object(&self) -> String {
+        if matches!(self.decoded, Ok(Request::AccountSetDefault(_))) {
+            return self.trace.op.clone();
+        }
+        self.named_object().unwrap_or_else(|| self.trace.op.clone())
+    }
+
+    fn named_object(&self) -> Option<String> {
+        let named = |name: &str| self.args.get(name).and_then(Value::as_str);
+        let role = |name: &str| self.args.get("role")?.get(name)?.as_str();
+        if let Some(id) = named("role_id").or_else(|| role("id")) {
+            return Some(id.into());
+        }
+        if let (Some(project), Some(key)) = (named("project_id"), role("key")) {
+            return Some(format!("{project} {key}"));
+        }
+        [
+            "terminal_id",
+            "worktree_id",
+            "task_id",
+            "account_id",
+            "project_id",
+        ]
+        .into_iter()
+        .find_map(named)
+        .map(str::to_owned)
+    }
+
+    /// The request stood behind a press that the store refused, so it has been waiting for the same
+    /// program since it came.
+    pub(super) fn behind_a_held_press(mut self) -> Self {
+        self.refused_since.get_or_insert(self.trace.received_at);
+        self
+    }
+
+    pub(super) fn received_at(&self) -> Instant {
+        self.trace.received_at
+    }
+
+    #[cfg(test)]
+    pub(super) fn came(mut self, ago: std::time::Duration) -> Self {
+        self.trace.received_at -= ago;
+        self
+    }
+
+    /// The held store refused this request itself.
+    pub(super) fn refused(mut self) -> Self {
+        self.tried = true;
+        self
+    }
+
+    pub(super) fn was_tried(&self) -> bool {
+        self.tried
+    }
+
+    /// The word stands behind an earlier press on its agent, so its time counts until it is sent on.
+    pub(super) fn behind_a_press(mut self) -> Self {
+        self.stood_behind = true;
+        self
+    }
+
+    pub(super) fn stood_behind(&self) -> bool {
+        self.stood_behind
+    }
+
+    pub(super) fn turn(&self) -> Turn {
+        if !self.may_wait_on_platform() {
+            Turn::InOrder
+        } else if self.decoded.as_ref().is_ok_and(writes_once) {
+            Turn::Switch
+        } else {
+            // Independent repository turns share the connection's in-flight limit.
+            Turn::Beside
+        }
+    }
+
+    fn may_wait_on_platform(&self) -> bool {
         if let Ok(Request::ProposalSubmit(call)) = &self.decoded {
             return !call.args.media.is_empty();
         }
@@ -170,6 +379,7 @@ impl Call {
                 | Request::AccountGeneratorPreview(_)
                 | Request::AccountGeneratorLayer(_)
                 | Request::AccountCheckSignIn(_)
+                | Request::AccountPaceSet(_)
                 | Request::AccountReadLimits(_)
                 | Request::AccountSignIn(_)
                 | Request::AccountInstall(_)
@@ -198,6 +408,8 @@ impl Call {
                 | Request::WorktreeCleanupLog(_)
                 | Request::WorktreeChanges(_)
                 | Request::WorktreeCommits(_)
+                | Request::ProjectMemoryPreview(_)
+                | Request::ProjectMemoryConfirm(_)
                 | Request::ProjectBranches(_)
                 | Request::ProjectBranchPrepare(_)
                 | Request::TerminalFile(_)
@@ -206,6 +418,7 @@ impl Call {
                 | Request::TaskGet(_)
                 | Request::TaskDiff(_)
                 | Request::TaskDispatch(_)
+                | Request::MergeCheck(_)
                 | Request::MergeRecord(_)
                 | Request::ReviewSubmit(_)
                 | Request::ReviewResolve(_)
@@ -238,12 +451,17 @@ impl Call {
                 | Request::AgentHandoverPack(_)
                 | Request::AgentHandoverConfirm(_)
                 | Request::AgentStart(_)
+                | Request::CodexTaskSetup(_)
+                | Request::CodexTaskStartAction(_)
                 | Request::DialogueTurn(_)
+                | Request::AgentGoOn(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
                 | Request::RoleRemove(_)
                 | Request::ProjectRunStart(_)
                 | Request::ProjectRunStop(_)
+                | Request::ProjectAgentsStopAll(_)
+                | Request::ProjectAgentsStartAll(_)
                 | Request::TerminalCreate(_)
                 | Request::TerminalRespawn(_)
                 | Request::NotificationsConfigure(_)
@@ -309,6 +527,10 @@ impl Service {
             || (crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&op.as_str())
                 && !features.account_profile_recovery)
             || (crate::wire::accounts::PLAN_OPS.contains(&op.as_str()) && !features.account_plan)
+            || (matches!(
+                op.as_str(),
+                crate::accounts::limit_policy::GET | crate::accounts::limit_policy::SET
+            ) && !features.account_limit_policy)
             || (op == crate::wire::tasks::DIFF_OP && !features.task_diff)
             || (op == crate::wire::tasks::NOT_DONE_OP && !features.not_done)
             || (crate::wire::strictness::OPS.contains(&op.as_str()) && !features.strictness)
@@ -320,8 +542,11 @@ impl Service {
                 op.as_str(),
                 crate::wire::projects::BRANCHES_READ | crate::wire::projects::BRANCH_PREPARE
             ) && !features.project_branches)
+            || (crate::wire::projects::MEMORY_OPS.contains(&op.as_str())
+                && !features.project_memory)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
             || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
+            || (op == crate::wire::agents::GO_ON_OP && !features.letters_held)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -345,6 +570,25 @@ impl Service {
                             pointer: "/args/expected_task".into(),
                         });
                     }
+                    if !features.project_memory
+                        && match &request {
+                            Request::ProjectPlan(call) => matches!(
+                                &call.args,
+                                crate::wire::projects::PlanArgs::New { args } if args.set_up_memory
+                            ),
+                            Request::ProjectCreate(call) => matches!(
+                                &call.args,
+                                crate::wire::projects::CreateRequestArgs::New { args, .. }
+                                    if args.set_up_memory
+                            ),
+                            _ => false,
+                        }
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/args/set_up_memory".into(),
+                        });
+                    }
                     if !features.not_done
                         && match &request {
                             Request::TaskReturn(call) => call.args.not_done.is_some(),
@@ -355,6 +599,15 @@ impl Service {
                         return Err(DecodeError::InvalidArgument {
                             id,
                             pointer: "/args/not_done".into(),
+                        });
+                    }
+                    if !features.wait_end
+                        && matches!(&request,
+                            Request::EventWait(call) if call.args.ends_in_ms.is_some())
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/ends_in_ms".into(),
                         });
                     }
                     if !features.strictness
@@ -418,6 +671,7 @@ impl Service {
                 received_at,
                 caller: "outside",
                 hook_status: false,
+                read_at: None,
             },
             args,
             accounts,
@@ -427,24 +681,119 @@ impl Service {
             tasks,
             decoded,
             features,
+            refused_since: None,
+            tried: false,
+            stood_behind: false,
+            word_project_stop: None,
         })
     }
 
+    /// How requests name what this one is about: an agent by its role and by its terminal, and a yes
+    /// or no is about the agent that asked. Waits for the store.
+    pub(super) fn names_of(&self, call: &mut Call) -> Vec<String> {
+        let named = |name: &str| call.args.get(name).and_then(Value::as_str);
+        #[cfg(test)]
+        if let Some(approval) = named("approval_id") {
+            crate::pty::tests_hook::passes("the look for the agent of an approval", approval);
+        }
+        let asker = named("approval_id").and_then(|id| self.approvals.asker(id));
+        // The operation's name would make one agent of all whose approvals are decided.
+        let word = call.is_a_word_to_an_agent();
+        let object = if word {
+            call.named_object()
+        } else {
+            Some(call.object())
+        };
+        let mut names = Vec::from_iter(object);
+        let Some(store) = self.store_handle() else {
+            return names;
+        };
+        let store = store.lock().expect("store poisoned");
+        let named_role = asker.or_else(|| named("role_id").map(str::to_owned));
+        let by_role = named_role.is_some();
+        let role = named_role
+            .or_else(|| named("terminal_id").and_then(|id| store.role_id(id).ok().flatten()));
+        if let Some(role) = role {
+            if (by_role || word)
+                && let Ok(Some(target)) = store.role(&role)
+            {
+                if by_role {
+                    names.extend(target.terminal_id);
+                }
+                if word {
+                    call.word_project_stop = Some(project_stop_key(&target.project_id));
+                }
+            }
+            names.push(role);
+        }
+        names
+    }
+
+    /// Whether the request was refused before anything of it took place, so that the core may run
+    /// it again from its start. With an `op_id`, nothing has: no side effect stands before the
+    /// admission (core-ipc 2.8), and the store has none.
+    fn took_nothing(
+        &self,
+        call: &Call,
+        request: &Request,
+        executed: &Result<Execution, Error<ErrorCode>>,
+    ) -> bool {
+        let Err(refusal) = executed else {
+            return false;
+        };
+        if refusal.admitted
+            || !matches!(
+                refusal.code,
+                ErrorCode::Internal | ErrorCode::StoreUnavailable
+            )
+        {
+            return false;
+        }
+        let Some(op_id) = &call.trace.op_id else {
+            return writes_once(request);
+        };
+        // Closing the window has a turn and waits of its own.
+        if matches!(request, Request::CorePrepareWindowClose(_)) {
+            return false;
+        }
+        let (Ok(op_id), Some(store)) = (Uuid::parse_str(op_id), self.store_handle()) else {
+            return false;
+        };
+        let found = store
+            .lock()
+            .expect("store poisoned")
+            .operation(op_id, now());
+        matches!(found, Ok(OperationLookup::Missing))
+    }
+
+    /// Answers the request, or gives it back when another program's lock on the store refused it
+    /// and it is to be tried again (`turns`). Between two tries it holds nothing.
     pub(super) fn dispatch(
         self: &Arc<Self>,
         connection: ConnectionId,
         principal: &Principal,
         binding: &Binding,
         mut call: Call,
-    ) {
+    ) -> Option<Call> {
         let id = call.id;
         call.trace.caller = log_caller(principal);
+        if call.was_tried()
+            && call
+                .refused_since
+                .is_some_and(|since| since.elapsed() >= WRITE_RETRY_WINDOW)
+        {
+            self.finish_call(connection, id, call.trace, Err(held_store_refusal()));
+            return None;
+        }
         if principal.kind == PrincipalKind::Role
             && principal.via == crate::wire::common::AuthScheme::Peer
         {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             // The hook forwarder uses the core.status reply to confirm its report was processed.
             let result = match &call.decoded {
+                Ok(Request::AccountPaceSet(_)) => {
+                    Err(grants::denied(principal.set, &call.trace.op, "owner_only"))
+                }
                 Ok(Request::AdapterCompactionContext(request)) if call.control => {
                     if binding.admits_generation(&request.args.terminal_id, request.args.generation)
                     {
@@ -479,30 +828,44 @@ impl Service {
                     if let Some(delivery) = delivery {
                         let written = Some(delivery.after_write(self));
                         self.finish_answer(connection, id, call.trace, result, written);
-                        return;
+                        return None;
                     }
                     Ok(result)
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;
-                    if args.prompt_id.is_some()
-                        && principal
-                            .set
-                            .is_some_and(crate::agents::open_wait::hears_mail)
-                        && binding.admits_generation(&args.terminal_id, args.generation)
-                    {
+                    if !binding.admits_generation(&args.terminal_id, args.generation) {
+                        let result = object(crate::wire::agents::StopContextResult { text: None });
+                        self.finish_call(connection, id, call.trace, Ok(Some(result)));
+                        return None;
+                    }
+                    let received = now();
+                    let listens = principal
+                        .set
+                        .is_some_and(crate::agents::open_wait::hears_mail);
+                    let look = listens && args.prompt_id.is_some();
+                    let pending = principal
+                        .role_id
+                        .as_deref()
+                        .filter(|_| listens)
+                        .map_or_else(Vec::new, |role| {
+                            self.mail
+                                .claims
+                                .pending(role, &args.terminal_id, args.generation)
+                        });
+                    if look || !pending.is_empty() {
                         let (service, args, trace) = (self.clone(), args.clone(), call.trace);
                         tokio::spawn(async move {
-                            let text = service.pty.stop_request_after_look(&service, &args).await;
+                            let text = crate::pty::Manager::stop_request_after_wait(
+                                &service, args, received, look, pending,
+                            )
+                            .await;
                             let result = object(crate::wire::agents::StopContextResult { text });
                             service.finish_call(connection, id, trace, Ok(Some(result)));
                         });
-                        return;
+                        return None;
                     }
-                    let text = binding
-                        .admits_generation(&args.terminal_id, args.generation)
-                        .then(|| self.pty.stop_request(self, args))
-                        .flatten();
+                    let text = self.pty.stop_request_of(self, args, received);
                     Ok(object(crate::wire::agents::StopContextResult { text }))
                 }
                 Ok(Request::CoreStatus(_)) => {
@@ -518,7 +881,7 @@ impl Service {
                 }
             };
             self.finish_call(connection, id, call.trace, result.map(Some));
-            return;
+            return None;
         }
         if matches!(
             call.trace.op.as_str(),
@@ -528,7 +891,7 @@ impl Service {
         ) {
             let refusal = grants::denied(principal.set, &call.trace.op, "capability_required");
             self.finish_call(connection, id, call.trace, Err(refusal));
-            return;
+            return None;
         }
         let request = match &call.decoded {
             Ok(request) => request,
@@ -542,14 +905,14 @@ impl Service {
                 } else {
                     self.hub.close(connection, Fault::BadFrame("syntax"));
                 }
-                return;
+                return None;
             }
         };
         let caller = match binding.caller(self, principal) {
             Ok(caller) => caller,
             Err(fault) => {
                 self.hub.close(connection, fault);
-                return;
+                return None;
             }
         };
         let mut principal = principal.clone();
@@ -572,22 +935,33 @@ impl Service {
                     call.trace,
                     Err(Fault::ShuttingDown.into_error()),
                 );
-                return;
+                return None;
             };
             (None, Some(guard))
         };
         let mut effects = ReplyEffects::default();
-        let executed = self.execute(
-            connection,
-            &principal,
-            &caller,
-            &call,
-            request,
-            &mut effects,
-        );
+        let (mut executed, attempt) = store_attempt(|| {
+            self.execute(
+                connection,
+                &principal,
+                &caller,
+                &call,
+                request,
+                &mut effects,
+            )
+        });
+        call.trace.read_at = effects.read_at;
+        if attempt.held && !attempt.committed && self.took_nothing(&call, request, &executed) {
+            let since = *call.refused_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < WRITE_RETRY_WINDOW {
+                self.trace("request.store_held");
+                return Some(call.refused());
+            }
+            executed = Err(held_store_refusal());
+        }
         // A close's turn ends here, before its answer goes out: the owner's next request runs
         // beside this one and has to find the turn over.
-        let active = active.or_else(|| turn.and_then(|turn| turn.done()));
+        let mut active = active.or_else(|| turn.and_then(|turn| turn.done()));
         if let Caller::Role {
             terminal_id,
             generation,
@@ -620,7 +994,7 @@ impl Service {
                         result.map(|written| Some(object(InputResult { written }))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::Answer(wait)) => {
                 let service = self.clone();
@@ -635,7 +1009,7 @@ impl Service {
                         result.map(|result| Some(object(result))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::TerminalWait(wait)) => {
                 let service = self.clone();
@@ -651,7 +1025,7 @@ impl Service {
                         result.map(|result| Some(object(result))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::ApprovalWait(wait)) => {
                 let service = self.clone();
@@ -666,15 +1040,19 @@ impl Service {
                         result.map(|result| Some(object(result))),
                     );
                 });
-                return;
+                return None;
             }
             Ok(Execution::EventWait(wait)) => {
                 self.await_event(connection, id, call.trace, wait, call.features.owner_pages);
                 // A wait holds no request guard (tasks.md 4.2): the ordered
                 // stop answers it itself and never drains it.
-                return;
+                return None;
             }
             Ok(Execution::Reply(mut result)) => {
+                if let Some(read) = effects.closing_ci_read.take() {
+                    drop(active.take());
+                    read.wait();
+                }
                 if !call.features.owner_pages && call.trace.op.starts_with("mail.") {
                     if let Some(message) = result.get_mut("message").and_then(Value::as_object_mut)
                     {
@@ -694,6 +1072,16 @@ impl Service {
                 }
                 if !call.accounts {
                     crate::wire::accounts::strip_terminal_bindings(&mut result);
+                }
+                if !call.features.late_waits.refused_starts {
+                    refused_starts::strip_result(&mut result);
+                }
+                let kinds = (
+                    call.features.account_limit_policy,
+                    call.features.start_bound,
+                );
+                if kinds != (true, true) {
+                    crate::wire::accounts::for_page(&mut result, kinds.0, kinds.1);
                 }
                 if !call.features.worktree_cleanup {
                     crate::wire::worktrees::strip_pins(&mut result);
@@ -718,6 +1106,26 @@ impl Service {
                 Err(error)
             }
         };
+        let outcome = match &result {
+            Ok(Some(answer)) => {
+                let held = call.features.letters_held;
+                crate::tasks::outcome::Outcome::of(self, request, answer, held)
+            }
+            _ => None,
+        };
+        let result = match (outcome, result) {
+            (Some(outcome), Ok(Some(answer))) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let answer = outcome.finish(answer).await;
+                    service.finish_call(connection, id, trace, Ok(Some(answer)));
+                });
+                return None;
+            }
+            (_, result) => result,
+        };
         if effects.return_stop && matches!(result, Ok(Some(_))) {
             let (written, response) = tokio::sync::oneshot::channel();
             effects.written = Some(Box::new(move || {
@@ -741,6 +1149,7 @@ impl Service {
             (result, _) => self.finish_call(connection, id, call.trace, result),
         }
         self.spawn_closed_task_reap(&caller, effects.closed_tasks);
+        None
     }
 
     /// Owe the answer of an open wait to whoever comes first: the wait, or the
@@ -804,9 +1213,9 @@ impl Service {
         result: JsonObject,
         written: Option<Written>,
     ) {
-        let too_large =
-            self.hub
-                .respond_then(connection, id, |ev| Success::new(id, ev, result), written);
+        let at = trace.read_at;
+        let frame = |ev| Success::new(id, at.unwrap_or(ev), result);
+        let too_large = self.hub.respond_then(connection, id, frame, written);
         trace.emit(self, id, None, None, too_large);
     }
 
@@ -822,18 +1231,21 @@ impl Service {
             .err()
             .and_then(refusal_reason)
             .map(str::to_owned);
+        let at = trace.read_at;
         let (code, too_large) = match result {
             Ok(Some(result)) => (
                 None,
-                self.hub
-                    .respond(connection, id, |ev| Success::new(id, ev, result)),
+                self.hub.respond(connection, id, |ev| {
+                    Success::new(id, at.unwrap_or(ev), result)
+                }),
             ),
             // Subscribe and attach already queued their responses at the stream cut.
             Ok(None) => (None, false),
             Err(error) => (
                 Some(error.code),
-                self.hub
-                    .respond(connection, id, |ev| Failure::new(id, ev, error)),
+                self.hub.respond(connection, id, |ev| {
+                    Failure::new(id, at.unwrap_or(ev), error)
+                }),
             ),
         };
         trace.emit(self, id, code, reason.as_deref(), too_large);
@@ -884,13 +1296,30 @@ impl Service {
         let create_project = call.create_project;
         let tasks = call.tasks;
         let window_close = call.features.window_close;
+        let restore_next_check = call.features.restore_next_check;
         let late_waits = call.features.late_waits;
         let worktree_cleanup = call.features.worktree_cleanup;
         if crate::wire::project_run::OPS.contains(&op) && !call.features.project_run {
             return Err(unsupported(op));
         }
+        if !late_waits.refused_starts
+            && (crate::wire::agents::REFUSED_START_OPS.contains(&op)
+                || matches!(request, Request::AgentStart(call) if call.args.refusal_id.is_some()))
+        {
+            return Err(unsupported(op));
+        }
         let op_id = call.trace.op_id.as_deref();
         let args = &call.args;
+        if matches!(request, Request::AttachmentPut(_)) {
+            if !matches!(caller, Caller::Owner)
+                || !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            {
+                return Err(grants::denied(caller.seat(), op, "owner_only"));
+            }
+            if !call.features.attachments {
+                return Err(unsupported(op));
+            }
+        }
         let state = self.status_data();
         let core_only = matches!(request,
             Request::EventsSubscribe(call) if call.args.topics.as_slice() == [Topic::Core]);
@@ -1006,7 +1435,14 @@ impl Service {
         if receipt.is_some() || !matches!(caller, Caller::Owner) {
             let store = self.store_handle().ok_or_else(internal)?;
             if let Some(receipt) = &receipt {
-                let replay = receipt.check(&*store.lock().expect("store poisoned"));
+                let replay = {
+                    let store = store.lock().expect("store poisoned");
+                    let replay = receipt.check(&*store);
+                    if let Ok(Some(result)) = &replay {
+                        effects.closing_ci_read = self.closing_ci_read(request, result);
+                    }
+                    replay
+                };
                 if let Some(replay) = self.trace_control_refusal(principal, op, replay)? {
                     return Ok(Execution::Reply(replay));
                 }
@@ -1060,7 +1496,7 @@ impl Service {
                 .map(Execution::Reply);
         }
 
-        let result = match request {
+        let mut result = match request {
             Request::MeetingList(_)
             | Request::MeetingImport(_)
             | Request::MeetingGet(_)
@@ -1068,16 +1504,31 @@ impl Service {
             | Request::MeetingDelete(_)
             | Request::MeetingEdit(_) => self.dispatch_meeting(request)?,
             Request::CoreStatus(_) => object(StatusResult {
+                // Read before the summary: what settles in between is in the summary already.
+                restore_pending: (call.features.restore_limit_unknown || restore_next_check)
+                    && self.restore_pending(),
                 close_behavior: call
                     .features
                     .window_close
                     .then(|| self.close_behavior())
                     .flatten(),
-                restore_summary: call
-                    .features
-                    .window_close
+                restore_summary: (window_close || restore_next_check)
                     .then(|| self.restore_summary())
-                    .flatten(),
+                    .flatten()
+                    .map(|lines| {
+                        lines
+                            .into_iter()
+                            .map(|mut line| {
+                                if !restore_next_check {
+                                    line.next_check_at = None;
+                                }
+                                if !call.features.restore_limit_unknown {
+                                    line.entry = line.entry.before_limit_unknown();
+                                }
+                                line
+                            })
+                            .collect()
+                    }),
                 state,
                 limits: self.limits.clone(),
                 control: Some(self.control_availability.clone()),
@@ -1102,9 +1553,11 @@ impl Service {
                 self.set_close_behavior(principal, call.args.behavior)?;
                 object(json!({"behavior": call.args.behavior}))
             }
-            Request::CorePrepareWindowClose(_) => {
-                self.prepare_window_close(connection, receipt.as_ref().ok_or_else(internal)?)?
-            }
+            Request::CorePrepareWindowClose(call) => self.prepare_window_close(
+                connection,
+                receipt.as_ref().ok_or_else(internal)?,
+                call.args.restore.unwrap_or(true),
+            )?,
             Request::CoreCancelWindowClose(_) => {
                 self.cancel_window_close()?;
                 object(json!({}))
@@ -1192,6 +1645,7 @@ impl Service {
                                 accounts,
                                 create_project,
                                 window_close,
+                                restore_next_check,
                                 profile_recovery,
                                 late_waits,
                             ),
@@ -1301,6 +1755,11 @@ impl Service {
                     .attach(self, &store, connection, id, &call.args, principal)?;
                 return Ok(Execution::Replied);
             }
+            Request::AttachmentPut(call) => {
+                return self
+                    .attachments
+                    .put(self, connection, principal, &call.args);
+            }
             Request::TerminalInput(call) => {
                 return self
                     .pty
@@ -1329,13 +1788,12 @@ impl Service {
             Request::AccountDetect(call) => object(self.detect_accounts(&call.args)?),
             Request::AccountProbeHome(call) => object(self.probe_home(&call.args)?),
             Request::AccountMoveGet(call) => {
-                let store = self.store_handle().ok_or_else(internal)?;
-                let moved = store
-                    .lock()
-                    .expect("store poisoned")
-                    .account_move(&call.args.move_id)
-                    .map_err(|_| internal())?
-                    .ok_or_else(|| not_found("account_move", &call.args.move_id))?;
+                let id = &call.args.move_id;
+                let moved = self
+                    .read_rows(&mut effects.read_at, |store| {
+                        store.account_move(id).map_err(|_| internal())
+                    })?
+                    .ok_or_else(|| not_found("account_move", id))?;
                 object(crate::wire::accounts::MoveResult {
                     r#move: moved.view(),
                 })
@@ -1393,15 +1851,36 @@ impl Service {
                 object(result)
             }
             Request::AccountResolve(call) => {
-                object(self.resolve_account_gated(&call.args, Gates::Asked, false)?)
+                let mut result =
+                    self.resolve_account_gated(&call.args, Gates::of(principal), false)?;
+                result.paid_elsewhere = crate::pty::lifecycle::roles::resolved_codex_payer(
+                    self,
+                    &call.args,
+                    &result.binding,
+                );
+                object(result)
             }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;
-                object(if call.args.same_account == Some(true) {
-                    self.same_account(id, Some(principal))?
+                if call.args.same_account == Some(true) {
+                    object(self.same_account(id, Some(principal))?)
                 } else {
-                    self.check_sign_in(id, Some(principal))?
-                })
+                    object(self.check_sign_in(id, Some(principal))?)
+                }
+            }
+            Request::AccountPaceSet(request) => {
+                if !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                if !call.features.account_pace {
+                    return Err(error(
+                        ErrorCode::UnknownOp,
+                        "Unknown operation",
+                        false,
+                        json!({"op": op}),
+                    ));
+                }
+                object(self.set_account_pace(principal, &request.args)?)
             }
             Request::AccountReadLimits(call) => {
                 let result = self.read_account_limits(&call.args.account_id)?;
@@ -1422,11 +1901,13 @@ impl Service {
                     .answer(self, principal, &call.args)
                     .map(Execution::Answer);
             }
+            Request::AgentGoOn(call) => object(self.pty.let_go_on(self, principal, &call.args)?),
             Request::DialogueTurn(call) => {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }
             Request::DialogueRead(call) => {
-                object(self.read_dialogue(&call.args, matches!(caller, Caller::Owner))?)
+                let owner = matches!(caller, Caller::Owner);
+                object(self.read_dialogue(&call.args, owner, &mut effects.read_at)?)
             }
             Request::DialogueConfigureCodex(call) => {
                 if !matches!(caller, Caller::Owner) {
@@ -1454,10 +1935,13 @@ impl Service {
                         .set_role_recovery(self, &store, principal, &call.args)?,
                 )
             }
+            Request::ProjectRunShow(call) => self.read_rows(&mut effects.read_at, |store| {
+                crate::project_run::show(self, store, &call.args.project_id)
+            })?,
             Request::RoleRecoveryHistory(call) => {
-                let store = self.store_handle().ok_or_else(internal)?;
-                let store = store.lock().expect("store poisoned");
-                object(crate::supervisor::duty::history(&store, &call.args)?)
+                object(self.read_rows(&mut effects.read_at, |store| {
+                    crate::supervisor::duty::history(store, &call.args)
+                })?)
             }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -1471,7 +1955,15 @@ impl Service {
                 for role in &mut roles {
                     self.pty.live_role_view(&store, role);
                 }
-                object(RoleListResult { roles })
+                let held_work =
+                    if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
+                        store
+                            .held_work(call.args.project_id.as_deref())
+                            .map_err(|_| internal())?
+                    } else {
+                        Vec::new()
+                    };
+                object(RoleListResult { roles, held_work })
             }
             Request::AgentUsage(call) => {
                 let args = &call.args;
@@ -1486,15 +1978,17 @@ impl Service {
                     .as_ref()
                     .map(|key| usage_timestamp(&key.hour, "/args/after/hour"))
                     .transpose()?;
-                let store = self.store_handle().ok_or_else(internal)?;
-                let store = store.lock().expect("store poisoned");
-                object(
+                object(self.read_rows(&mut effects.read_at, |store| {
                     store
                         .usage(args, from, to, after, self.limits.max_frame_bytes)
-                        .map_err(|_| internal())?,
-                )
+                        .map_err(|_| internal())
+                })?)
             }
             Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
+            Request::UsageLimitsWatch(call) => {
+                self.watch_visible_limits(connection, &call.args)?;
+                object(json!({}))
+            }
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),
             Request::UsageModels(call) => self.usage_models(&call.args, tasks)?,
             Request::LocalModelsGet(_) => object(self.local_models.view()),
@@ -1555,7 +2049,13 @@ impl Service {
                     )?);
                 }
                 for terminal in &mut list.terminals {
-                    terminal.filter_features((agents, accounts, window_close, late_waits));
+                    terminal.filter_features((
+                        agents,
+                        accounts,
+                        window_close,
+                        restore_next_check,
+                        late_waits,
+                    ));
                 }
                 object(list)
             }
@@ -1570,15 +2070,129 @@ impl Service {
             }
             Request::AgentStart(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
-                self.pty.start_role_as(
+                let (start, attempt) = {
+                    let store = store.lock().expect("store poisoned");
+                    let start = refused_starts::prepared(&store, &call.args)?;
+                    let attempt = refused_starts::Attempt::start(&store, principal, caller, &start);
+                    (start, attempt)
+                };
+                let receipt = receipt.as_ref().ok_or_else(internal)?;
+                let approval = call
+                    .approval
+                    .as_ref()
+                    .map(|approval| approval.approval_id.as_str());
+                let mut result = self
+                    .pty
+                    .start_role_as(self, &store, receipt, caller, &start, approval);
+                if start.refusal_id.is_some()
+                    && start.task.is_some()
+                    && result.as_ref().is_err_and(|failure| !failure.admitted)
+                {
+                    let current = refused_starts::prepared(
+                        &store.lock().expect("store poisoned"),
+                        &call.args,
+                    );
+                    if let Ok(current) = current
+                        && current.task.is_none()
+                    {
+                        result = self
+                            .pty
+                            .start_role_as(self, &store, receipt, caller, &current, approval);
+                    }
+                }
+                if let Some(attempt) = attempt {
+                    attempt.finish(self, &store, &result);
+                }
+                result?
+            }
+            Request::AgentRelaunch(call) => {
+                if call.args.read_mail.is_some() && !late_waits.read_waiting_mail {
+                    return Err(error(
+                        ErrorCode::Unsupported,
+                        "This connection cannot ask an agent to read waiting mail",
+                        false,
+                        json!({"what": "read_waiting_mail"}),
+                    ));
+                }
+                let store = self.store_handle().ok_or_else(internal)?;
+                let attempt = call
+                    .args
+                    .read_mail
+                    .is_none()
+                    .then(|| {
+                        refused_starts::Attempt::relaunch(
+                            &store.lock().expect("store poisoned"),
+                            caller,
+                            &call.args,
+                        )
+                    })
+                    .flatten();
+                let result = self.pty.relaunch_role(
                     self,
                     &store,
                     receipt.as_ref().ok_or_else(internal)?,
-                    caller,
                     &call.args,
                     call.approval
                         .as_ref()
                         .map(|approval| approval.approval_id.as_str()),
+                );
+                if let Some(attempt) = attempt {
+                    attempt.finish(self, &store, &result);
+                }
+                result?
+            }
+            Request::AgentRefusedStartGet(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                let _access = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                refused_starts::get(&store, &call.args.refusal_id)?
+            }
+            Request::AgentRefusedStartDismiss(call) => {
+                let store = self.store_handle().ok_or_else(internal)?;
+                let store = store.lock().expect("store poisoned");
+                let _access = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                refused_starts::dismiss(self, &store, &call.args.refusal_id)?
+            }
+            Request::CodexTaskStarts(_) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                let store = shared.lock().expect("store poisoned");
+                let _access = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+                object(json!({"starts": crate::pty::list_codex_task_starts(&store)?}))
+            }
+            Request::CodexTaskStartAction(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                self.pty
+                    .codex_task_start_action(self, &shared, &call.args, principal)?;
+                JsonObject::new()
+            }
+            Request::CodexTaskSetup(call) => {
+                if !matches!(caller, Caller::Owner) {
+                    return Err(grants::denied(caller.seat(), op, "owner_only"));
+                }
+                let shared = self.store_handle().ok_or_else(internal)?;
+                self.pty.open_codex_task_setup(
+                    self,
+                    &shared,
+                    receipt.as_ref().ok_or_else(internal)?,
+                    &call.args.start_id,
                 )?
             }
             Request::RoleRemove(call) => {
@@ -1598,7 +2212,13 @@ impl Service {
                 self,
                 self.store_handle().ok_or_else(internal)?.as_ref(),
                 &call.args,
-                (agents, accounts, window_close, late_waits),
+                (
+                    agents,
+                    accounts,
+                    window_close,
+                    restore_next_check,
+                    late_waits,
+                ),
             )?),
             Request::TerminalWait(call) => {
                 return TerminalWait::prepare(self, &call.args, caller)
@@ -1651,6 +2271,11 @@ impl Service {
                 )?
             }
         };
+        if !restore_next_check
+            && let Some(terminal) = result.get_mut("terminal").and_then(Value::as_object_mut)
+        {
+            terminal.remove("next_check_at");
+        }
         Ok(Execution::Reply(result))
     }
 
@@ -1708,6 +2333,7 @@ impl Service {
         &self,
         args: &crate::wire::agents::DialogueReadArgs,
         owner: bool,
+        at: &mut Option<Seq>,
     ) -> Result<crate::wire::agents::DialogueReadResult, Error<ErrorCode>> {
         if args.before.is_some() && args.after.is_some() {
             return Err(error(
@@ -1717,7 +2343,8 @@ impl Service {
                 json!({"pointer": "/args/after"}),
             ));
         }
-        let target = self.dialogue_target(&args.terminal_id, owner)?;
+        let target =
+            self.read_rows(at, |store| dialogue_target(store, &args.terminal_id, owner))?;
         let read_error = |failure| match failure {
             crate::dialogue::ReadError::Expired => error(
                 ErrorCode::CursorExpired,
@@ -1758,51 +2385,11 @@ impl Service {
         terminal_id: &str,
         owner: bool,
     ) -> Result<(crate::claude::Generation, bool), Error<ErrorCode>> {
-        self.dialogue_target(terminal_id, owner)?
-            .role
-            .ok_or_else(|| not_found("role_tab", terminal_id))
-    }
-
-    fn dialogue_target(
-        &self,
-        terminal_id: &str,
-        owner: bool,
-    ) -> Result<DialogueTarget, Error<ErrorCode>> {
         let store = self.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
-        let terminal = store
-            .terminal(terminal_id)
-            .map_err(|_| internal())?
-            .filter(|terminal| terminal.closed_at.is_none())
-            .ok_or_else(|| not_found("terminal", terminal_id))?;
-        let Some(generation) = store
-            .claude_generation(&terminal.id, terminal.generation)
-            .map_err(|_| internal())?
-        else {
-            return Ok(DialogueTarget {
-                terminal_generation: terminal.generation,
-                role: None,
-            });
-        };
-        let mut managed = false;
-        if owner
-            && generation.binding.client == AccountClient::Codex
-            && generation.binding.session.verification == AdapterVerification::Pending
-            && let Some(binding) = store
-                .claude_account(&terminal.id, terminal.generation)
-                .map_err(|_| internal())?
-        {
-            managed = store
-                .account(&binding.account_id)
-                .map_err(|_| internal())?
-                .is_some_and(|record| {
-                    record.account.projection == crate::wire::accounts::Projection::Ade
-                });
-        }
-        Ok(DialogueTarget {
-            terminal_generation: terminal.generation,
-            role: Some((generation, managed)),
-        })
+        dialogue_target(&store, terminal_id, owner)?
+            .role
+            .ok_or_else(|| not_found("role_tab", terminal_id))
     }
 
     pub(super) fn overload(&self, connection: ConnectionId, principal: &Principal, mut call: Call) {
@@ -1818,6 +2405,23 @@ impl Service {
             None,
             too_large,
         );
+    }
+
+    /// Answers a word to an agent whose stop has not ended in time: the agent was told nothing.
+    pub(super) fn refuse_unheard(
+        &self,
+        connection: ConnectionId,
+        principal: &Principal,
+        mut word: Call,
+    ) {
+        word.trace.caller = log_caller(principal);
+        let refusal = error(
+            ErrorCode::Timeout,
+            "The agent is still being stopped",
+            true,
+            json!({"what": "stop", "after_ms": WORD_WAIT.as_millis() as u64}),
+        );
+        self.finish_call(connection, word.id, word.trace, Err(refusal));
     }
 
     pub(super) fn notification(
@@ -1930,6 +2534,46 @@ impl CallTrace {
     }
 }
 
+fn dialogue_target(
+    store: &Store,
+    terminal_id: &str,
+    owner: bool,
+) -> Result<DialogueTarget, Error<ErrorCode>> {
+    let terminal = store
+        .terminal(terminal_id)
+        .map_err(|_| internal())?
+        .filter(|terminal| terminal.closed_at.is_none())
+        .ok_or_else(|| not_found("terminal", terminal_id))?;
+    let Some(generation) = store
+        .claude_generation(&terminal.id, terminal.generation)
+        .map_err(|_| internal())?
+    else {
+        return Ok(DialogueTarget {
+            terminal_generation: terminal.generation,
+            role: None,
+        });
+    };
+    let mut managed = false;
+    if owner
+        && generation.binding.client == AccountClient::Codex
+        && generation.binding.session.verification == AdapterVerification::Pending
+        && let Some(binding) = store
+            .claude_account(&terminal.id, terminal.generation)
+            .map_err(|_| internal())?
+    {
+        managed = store
+            .account(&binding.account_id)
+            .map_err(|_| internal())?
+            .is_some_and(|record| {
+                record.account.projection == crate::wire::accounts::Projection::Ade
+            });
+    }
+    Ok(DialogueTarget {
+        terminal_generation: terminal.generation,
+        role: Some((generation, managed)),
+    })
+}
+
 fn log_caller(principal: &Principal) -> &'static str {
     use crate::wire::common::AuthScheme;
     match principal.kind {
@@ -1955,6 +2599,12 @@ fn dispatch_module(
             .list_accounts(&store.lock().expect("store poisoned"), call.args.client)
             .map(object)
             .map_err(|_| internal()),
+        Request::AccountLimitPolicyGet(call) => {
+            service.limit_policy_get(&store.lock().expect("store poisoned"), &call.args)
+        }
+        Request::AccountLimitPolicySet(call) => {
+            service.limit_policy_set(store, principal, &call.args)
+        }
         Request::AccountPlanGet(call) => service.account_plan_editor(
             &store.lock().expect("store poisoned"),
             call.args.project_id.as_deref(),
@@ -1964,6 +2614,10 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
+                (
+                    features.features.account_plan_all,
+                    features.features.account_limit_policy,
+                ),
             )?;
             if let Some(project) = &call.args.project_id {
                 service
@@ -2004,6 +2658,7 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
+                features.features.account_limit_policy,
             )
             .map(|result| {
                 service.pty.check_gates(
@@ -2201,7 +2856,14 @@ fn dispatch_module(
             git_response(listed)
         }),
         Request::ProjectPlan(call) => service.with_git_context(store, |context| {
-            git_response(crate::projects::create::plan(service, context, &call.args))
+            git_response(
+                crate::projects::create::plan(service, context, &call.args).map(|mut result| {
+                    if !features.features.project_memory {
+                        result.plan.memory_files.clear();
+                    }
+                    result
+                }),
+            )
         }),
         Request::ProjectCreate(call) => crate::projects::create::create(
             service,
@@ -2209,13 +2871,15 @@ fn dispatch_module(
             receipt.ok_or_else(internal)?,
             &call.args,
             features.features.strictness,
-        ),
+        )
+        .map_err(|cause| creation_refusal(cause, features.features.project_memory)),
         Request::ProjectCreateChooseAccount(call) => crate::projects::create::choose_account(
             service,
             store,
             receipt.ok_or_else(internal)?,
             &call.args,
-        ),
+        )
+        .map_err(|cause| creation_refusal(cause, features.features.project_memory)),
         Request::ProjectCreateCancel(call) => crate::projects::create::begin_cancel(
             service,
             store,
@@ -2224,6 +2888,13 @@ fn dispatch_module(
         ),
         Request::ProjectCreationDismiss(call) => {
             crate::projects::create::dismiss(service, store, &call.args)
+        }
+        Request::ProjectMemoryPreview(call) => {
+            project_memory::preview(service, store, principal, &call.args).map(object)
+        }
+        Request::ProjectMemoryConfirm(call) => {
+            project_memory::confirm(service, store, principal, &call.args)?;
+            Ok(JsonObject::new())
         }
         Request::ProjectRegister(call) => {
             let request = &receipt.ok_or_else(internal)?.request;
@@ -2319,15 +2990,6 @@ fn dispatch_module(
         Request::ControlOverageSet(call) => {
             consent::set(service, store, principal, &call.args).map(object)
         }
-        Request::AgentRelaunch(call) => service.pty.relaunch_role(
-            service,
-            store,
-            receipt.ok_or_else(internal)?,
-            &call.args,
-            call.approval
-                .as_ref()
-                .map(|approval| approval.approval_id.as_str()),
-        ),
         Request::AgentStop(call) => service.pty.stop_role(
             service,
             store,
@@ -2353,11 +3015,6 @@ fn dispatch_module(
         | Request::OwnerPagesImportPreview(_)
         | Request::OwnerPagesImportConfirm(_)
         | Request::OwnerPagesImportCancel(_) => Err(internal()),
-        Request::ProjectRunShow(call) => crate::project_run::show(
-            service,
-            &store.lock().expect("store poisoned"),
-            &call.args.project_id,
-        ),
         Request::ProjectRunSet(call) => crate::project_run::set(
             service,
             &mut store.lock().expect("store poisoned"),
@@ -2376,6 +3033,15 @@ fn dispatch_module(
         }
         Request::ProjectRunStop(call) => {
             crate::project_run::stop(service, store, receipt.ok_or_else(internal)?, &call.args)
+        }
+        Request::ProjectAgentsStopAll(call) | Request::ProjectAgentsStartAll(call) => {
+            service.pty.project_person_stop(
+                service,
+                store,
+                receipt.ok_or_else(internal)?,
+                &call.args.project_id,
+                matches!(request, Request::ProjectAgentsStopAll(_)),
+            )
         }
         Request::TerminalCreate(request) => service.pty.create(
             service,
@@ -2471,6 +3137,13 @@ pub(super) fn unsupported(op: &str) -> Error<ErrorCode> {
 
 fn git_response(result: Result<impl Serialize, Error>) -> Result<JsonObject, Error<ErrorCode>> {
     result.map(object).map_err(module_error)
+}
+
+fn creation_refusal(mut cause: Error<ErrorCode>, project_memory: bool) -> Error<ErrorCode> {
+    if !project_memory && let Some(Value::Object(plan)) = cause.details.get_mut("plan") {
+        plan.remove("memory_files");
+    }
+    cause
 }
 
 fn usage_timestamp(value: &str, pointer: &str) -> Result<i64, Error<ErrorCode>> {

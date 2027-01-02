@@ -264,6 +264,10 @@ impl Service {
             home,
             at,
         );
+        let limit_tabs = self
+            .pty
+            .limit_tabs_for_account(&store, id)
+            .map_err(store_error)?;
         historical.profile_retired = true;
         historical.touch(at);
         let result = object(json!({
@@ -290,6 +294,7 @@ impl Service {
         historical.account.home.state = HomeState::Missing;
         self.publish_account_snapshot(historical.account, false);
         self.publish_account_snapshot(fresh.account, true);
+        self.pty.refresh_limit_tabs(self, &store, &limit_tabs);
         self.publish_account_receipt(&store, &receipt);
         Ok(result)
     }

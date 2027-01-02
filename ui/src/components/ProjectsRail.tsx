@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { useControlActions } from "../core/ApprovalRows";
 import { comesBack, comesBackShort } from "../core/comes-back";
 import { FirstRun } from "../core/FirstRun";
+import { handedIn, handedInCard } from "../core/handed-in";
 import { NewProjectButton } from "../core/NewProject";
 import { useAway, useCore, useCut } from "../core/parts";
 import {
@@ -176,6 +177,13 @@ function ProjectLine(props: { project: Project }) {
       comesBack(named, actions()?.recovery(named.agent.role_id));
     return back && comesBackShort(back);
   };
+  /** ADE-1208: nor is an agent that handed its work in. */
+  const handed = () => {
+    const named = core && namedTerminal(core.terminals(props.project.id));
+    const hand =
+      named?.agent && handedIn(named, actions()?.recovery(named.agent.role_id));
+    return hand && handedInCard(hand);
+  };
   // The client shows as its mark, its name is read; the state is the words.
   return (
     <span
@@ -212,7 +220,8 @@ function ProjectLine(props: { project: Project }) {
               if (back) return back;
               if (firstMessage) return cardText.firstMessage;
               if (background) return cardText.background[background];
-              if (state !== "standalone") return cardText.agentState[state];
+              if (state !== "standalone")
+                return handed() ?? cardText.agentState[state];
               return singleAgentMode(props.project, Boolean(core))
                 ? strings.team.global.handStarted.toLocaleLowerCase(
                     strings.locale,
@@ -558,13 +567,13 @@ export function ProjectsRail(props: {
           }
         >
           <ul class="project-list" aria-label={text.listLabel}>
-            <For each={shown()}>
+            <For each={shown()} keyed={(project) => project.id}>
               {(project) => (
                 <li>
                   <ProjectItem
-                    project={project}
-                    selected={props.selectedId === project.id}
-                    href={props.href(project.id)}
+                    project={project()}
+                    selected={props.selectedId === project().id}
+                    href={props.href(project().id)}
                     onOpen={props.onOpen}
                   />
                 </li>

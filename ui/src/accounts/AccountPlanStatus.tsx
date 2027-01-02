@@ -1,30 +1,63 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { holdsHref } from "../core/holds";
+import { describeError } from "../core/errors";
 import {
   blockedByHold,
   blockedByOverload,
   blockedByReserve,
 } from "../core/moves";
 import { ErrorMessage } from "../core/parts";
+import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
+import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountPlan as Plan,
+  Common_AccountLimitWindow,
   Common_AccountPlanGate as Gate,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
+import { windowLabel } from "./limit-left";
 import { modelLine, switchLine } from "./switch-line";
 import { notCounted } from "./unmeasured";
 import "./account-plan.css";
 
 const text = strings.accounts.plan;
+export const PLAN_RETRY_MS = 1_500;
+export const SLOW_CHECK_MS = 500;
+
+export function planReadRefusal(
+  code: string,
+  details: Record<string, unknown>,
+  said: Pick<typeof text, "readTooLarge" | "readRefused"> = text,
+) {
+  if (code === "response_too_large") return said.readTooLarge;
+  const error = new CoreError({
+    code,
+    details,
+    message: "",
+    retryable: false,
+    admitted: false,
+  });
+  const words = describeError(error, true).text;
+  return words === strings.core.unexpected ? said.readRefused : words;
+}
 
 export function accountSettingsId(accountId: string) {
   return `account-${accountId}`;
@@ -37,6 +70,10 @@ export function roleTitle(title: string) {
 
 /** `client`: whose account it is, for a reason that names the client. */
 export function planReason(reason: string, client?: Common_AccountClient) {
+  return commonPlanReason(reason, client) ?? text.noCandidate;
+}
+
+function commonPlanReason(reason: string, client?: Common_AccountClient) {
   switch (reason) {
     case "primary_available":
       return text.primaryAvailable;
@@ -81,7 +118,13 @@ export function planReason(reason: string, client?: Common_AccountClient) {
     case "client_not_chosen":
       return client
         ? text.clientNotChosen(strings.accounts.clients[client])
-        : text.noCandidate;
+        : null;
+    case "antigravity_adc":
+    case "antigravity_settings":
+    case "antigravity_version":
+      return strings.core.unusable[reason] ?? text.billing;
+    case "antigravity_subscription_unverified":
+      return strings.accounts.antigravity.proof.missing;
     case "billing_unverified":
       return text.billing;
     case "account_held":
@@ -91,7 +134,33 @@ export function planReason(reason: string, client?: Common_AccountClient) {
     case "project_paused":
       return text.paused;
     default:
-      return text.noCandidate;
+      return null;
+  }
+}
+
+export function accountPlanReason(
+  reason: string,
+  client: Common_AccountClient,
+) {
+  switch (reason) {
+    case "limits_unknown":
+      return text.limitsUnknown;
+    case "no_room":
+      return text.noRoom;
+    case "reserve_reached":
+      return text.reserveReached;
+    case "new_worker_room":
+      return text.newWorkerRoom;
+    case "burst_cap":
+      return text.burstCap;
+    case "home_missing":
+      return text.homeMissing;
+    case "home_changed":
+      return text.homeChanged;
+    case "no_eligible_option":
+      return text.noEligibleOption;
+    default:
+      return commonPlanReason(reason, client);
   }
 }
 
@@ -111,64 +180,116 @@ export function usePlanPreview(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   roleId: () => string | undefined;
+  automaticAccounts?: boolean;
   plan?: () => Plan | undefined;
-  version: () => unknown;
+  terminalState?: () => Common_Terminal["state"] | undefined;
+  version: () => readonly unknown[];
 }) {
-  const [result, setResult] = createSignal<Result<"account.plan.preview">>();
-  const [error, setError] = createSignal<unknown>();
   const [loading, setLoading] = createSignal(false);
-  const scope = () => ({
-    actions: input.actions(),
-    project_id: input.projectId(),
-    role_id: input.roleId(),
-  });
-  let previousScope: ReturnType<typeof scope> | undefined;
-  createEffect(
-    () => ({
-      request: scope(),
-      plan: input.plan?.(),
-      version: input.version(),
-    }),
-    ({ request, plan }) => {
-      const { actions, project_id, role_id } = request;
-      if (
-        actions !== previousScope?.actions ||
-        project_id !== previousScope?.project_id ||
-        role_id !== previousScope?.role_id
-      ) {
-        setResult(undefined);
-      }
-      previousScope = request;
-      setError(undefined);
-      setLoading(!!actions && !!project_id && !!role_id);
-      if (!actions || !project_id || !role_id) return;
-      let active = true;
-      const timer = setTimeout(() => {
-        void actions
-          .previewPlan({ project_id, role_id, ...(plan ? { plan } : {}) })
-          .then(
-            (reply) => {
-              if (!active) return;
-              setResult(reply);
-              setLoading(false);
-            },
-            (problem: unknown) => {
-              // Without a core there is no answer; the next connection asks again.
-              if (!active || notConnected(problem)) return;
-              setResult(undefined);
-              setError(() => problem);
-              setLoading(false);
-            },
-          );
-      }, 200);
-      return () => {
-        active = false;
-        clearTimeout(timer);
-      };
+  /** What an answer is about. A draft is judged by the accounts of its moment, so they belong to it. */
+  const subject = createMemo(
+    () => {
+      const actions = input.actions();
+      const plan = input.plan?.();
+      return [
+        actions,
+        input.projectId(),
+        input.roleId(),
+        plan,
+        plan && actions?.list(),
+      ] as const;
     },
+    { equals: sameStamp },
   );
+  const [answered, setAnswered] = createSignal<{
+    subject: ReturnType<typeof subject>;
+    terminalState?: Common_Terminal["state"];
+    result?: Result<"account.plan.preview">;
+    error?: CoreError;
+  }>();
+  /** An answer to an older question is no answer to this one. */
+  const current = () => {
+    const held = answered();
+    return held?.subject === subject() ? held : undefined;
+  };
+  const result = () => current()?.result;
+  /** A notice tied to the terminal state needs a reply requested in that state. */
+  const resultForState = (state: Common_Terminal["state"]) => {
+    const held = current();
+    return held?.terminalState === state ? held.result : undefined;
+  };
+  const error = () => current()?.error;
+  const inputs = createMemo(
+    () => [subject(), input.terminalState?.(), ...input.version()] as const,
+    { equals: sameStamp },
+  );
+  let active = true;
+  let skippedDirtyReply = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const pacer = createPacer(200, async () => {
+    if (retry !== undefined) return;
+    const asked = untrack(inputs);
+    const [about, terminalState] = asked;
+    const [actions, project_id, role_id, plan] = about;
+    if (!actions || !project_id || (!role_id && !input.automaticAccounts))
+      return;
+    const stillWanted = () => active && untrack(subject) === about;
+    setLoading(true);
+    try {
+      const draft = plan ? { plan } : {};
+      const reply = await actions.previewPlan(
+        role_id
+          ? { project_id, role_id, ...draft }
+          : { project_id, target: "automatic_accounts", ...draft },
+      );
+      const latest = untrack(inputs);
+      if (!stillWanted()) return;
+      // A single change can wait for its own reply. During a stream of changes,
+      // let a completed preview through after at most one superseded reply.
+      // A draft stands on the page without a reply too, so its first one is no exception.
+      if (latest !== asked && (untrack(result) || plan) && !skippedDirtyReply) {
+        skippedDirtyReply = true;
+        return;
+      }
+      skippedDirtyReply = false;
+      setAnswered({ subject: about, terminalState, result: reply });
+      setLoading(false);
+    } catch (problem) {
+      if (!stillWanted() || notConnected(problem)) return;
+      const refusal = problem instanceof CoreError ? problem : undefined;
+      const retryable = refusal?.payload.retryable !== false;
+      if (!untrack(result) || !retryable)
+        setAnswered({ subject: about, error: refusal });
+      setLoading(!refusal);
+      if (retryable) {
+        retry = setTimeout(() => {
+          retry = undefined;
+          pacer.poke();
+        }, PLAN_RETRY_MS);
+      }
+    }
+  });
+  createEffect(inputs, ([about], previous) => {
+    const [actions, project, role] = about;
+    if (previous?.[0] !== about) {
+      skippedDirtyReply = false;
+      clearTimeout(retry);
+      retry = undefined;
+    }
+    if (retry === undefined) {
+      setLoading(
+        !!actions && !!project && (!!role || !!input.automaticAccounts),
+      );
+      pacer.poke();
+    }
+  });
+  onCleanup(() => {
+    active = false;
+    clearTimeout(retry);
+    pacer.stop();
+  });
   const accounts = () => input.actions()?.list() ?? [];
-  return { result, error, loading, accounts };
+  return { result, resultForState, error, loading, accounts };
 }
 
 export function AccountPlanStatus(props: {
@@ -177,19 +298,30 @@ export function AccountPlanStatus(props: {
   name: (account: string) => string;
   showUsage?: boolean;
   showBlocked?: boolean;
+  /** A more specific account-check message already explains the block. */
+  chargeBlockSaid?: boolean;
   /** A line beside this one says what the next start takes. */
   nextSaid?: boolean;
+  checkingSaid?: boolean;
   editHref?: string;
 }) {
   return (
     <div class="account-plan-status">
-      <Show when={props.preview.loading() && !props.preview.result()}>
+      <Show
+        when={
+          !props.checkingSaid &&
+          props.preview.loading() &&
+          !props.preview.result()
+        }
+      >
         <p class="muted" role="status">
           {text.checking}
         </p>
       </Show>
       <Show when={props.preview.error()}>
-        {(error) => <ErrorMessage error={error()} plain />}
+        {(error) => (
+          <ErrorMessage error={error()} plain texts={planReadRefusal} />
+        )}
       </Show>
       <Show when={props.preview.result()}>
         {(value) => {
@@ -198,8 +330,9 @@ export function AccountPlanStatus(props: {
               (row) => row.account_id === value().active?.account_id,
             );
           const reason = () =>
-            props.showBlocked !== false ||
-            activeLimit()?.gates.some((gate) => gate.gate.state === "at")
+            !props.chargeBlockSaid &&
+            (props.showBlocked !== false ||
+              activeLimit()?.gates.some((gate) => gate.gate.state === "at"))
               ? value().reason
               : undefined;
           const actionHref = () => {
@@ -235,7 +368,19 @@ export function AccountPlanStatus(props: {
                             gate.kind === "overflow_maximum",
                         )}
                       >
-                        {(gate) => <PlanGate value={gate} />}
+                        {(gate) => (
+                          <PlanGate
+                            value={gate}
+                            windows={
+                              props.preview
+                                .accounts()
+                                .find(
+                                  (account) =>
+                                    account.id === active().account_id,
+                                )?.limits?.windows
+                            }
+                          />
+                        )}
                       </For>
                     </Show>
                   </div>
@@ -314,45 +459,58 @@ export function AccountPlanStatus(props: {
   );
 }
 
-export function PlanGate(props: { value: Gate }) {
+export function PlanGate(props: {
+  value: Gate;
+  windows?: readonly Common_AccountLimitWindow[] | undefined;
+}) {
   const gate = () => props.value.gate;
   const amount = () => gate().percent;
-  const windowName = () =>
-    props.value.kind === "five_hour_share" ? text.shortWindow : text.weekWindow;
+  const matchedWindow = () =>
+    props.windows?.find((window) => window.name === gate().window);
+  const windowName = () => {
+    const window = matchedWindow();
+    if (window) return windowLabel(window, true);
+    const name = gate().window;
+    if (props.value.kind === "five_hour_share" || name === "five_hour")
+      return text.shortWindow;
+    if (props.value.kind === "project_share" || name === "seven_day")
+      return text.weekWindow;
+    return strings.usage.limits.names.other;
+  };
+  const totalWindow = () =>
+    matchedWindow() ? windowName() : windowName().toLowerCase();
+  const accountLeft = () => {
+    if (props.value.kind === "overflow_maximum") return null;
+    const window = matchedWindow();
+    const used = window ? window.used_percent : props.value.vendor_percent;
+    return used !== null || window?.reached
+      ? text.total(used ?? 0, totalWindow(), window?.reached)
+      : null;
+  };
+  const accountLine = () => {
+    const measured = amount();
+    if (measured === null) return null;
+    const cap = props.value.limit_percent;
+    const window = windowName();
+    if (props.value.kind !== "overflow_maximum")
+      return gate().state === "unknown"
+        ? null
+        : text.use(window, measured, cap);
+    return cap === null
+      ? text.total(measured, totalWindow())
+      : strings.quota.overflowUsed(measured, cap, window);
+  };
+  const note = () => {
+    if (gate().state === "at") return text.spent;
+    if (gate().state === "unknown") return text.noWindow;
+    if (amount() === null && notCounted(props.value))
+      return strings.accounts.unmeasured.notCounted;
+  };
   return (
     <div class="account-plan-usage">
-      <Show when={amount() !== null}>
-        <span>
-          {props.value.kind === "overflow_maximum"
-            ? text.total(amount() ?? 0)
-            : text.use(windowName(), amount() ?? 0, props.value.limit_percent)}
-        </span>
-      </Show>
-      <Show
-        when={
-          props.value.kind !== "overflow_maximum" &&
-          props.value.vendor_percent !== null
-        }
-      >
-        <span>{text.total(props.value.vendor_percent ?? 0)}</span>
-      </Show>
-      <Show
-        when={
-          gate().state === "at" ||
-          gate().state === "unknown" ||
-          amount() === null
-        }
-      >
-        <span>
-          {gate().state === "at"
-            ? text.spent
-            : gate().state === "unknown"
-              ? text.noWindow
-              : notCounted(props.value)
-                ? strings.accounts.unmeasured.notCounted
-                : text.unknown}
-        </span>
-      </Show>
+      <Show when={accountLine()}>{(line) => <span>{line()}</span>}</Show>
+      <Show when={accountLeft()}>{(line) => <span>{line()}</span>}</Show>
+      <Show when={note()}>{(line) => <span>{line()}</span>}</Show>
       <Show when={gate().resets_at}>
         {(at) => <span>{text.reset(strings.usage.moment(at()))}</span>}
       </Show>
@@ -371,6 +529,8 @@ type PlanInput = {
   projectId: () => string | undefined;
   /** A new value asks once more; the last answer stands until then. */
   asked?: () => unknown;
+  /** The live connection, when the surrounding view follows reconnects. */
+  version?: () => unknown;
 };
 
 export function usePlanMode(input: PlanInput): () => PlanMode {
@@ -392,71 +552,99 @@ const atLimitOf = (plan: Plan): PlanAtLimit => {
 };
 
 export function usePlanRead(input: PlanInput) {
-  const [read, setRead] = createSignal<{
-    project: string;
-    mode: PlanMode;
-    atLimit?: PlanAtLimit;
-  }>();
   const { projectId } = input;
-  createEffect(
+  const scope = createMemo(
     () => {
       const actions = input.actions();
-      const project = projectId();
-      return {
-        actions: actions?.planAvailable() ? actions : null,
-        project,
-        revision: project && actions?.projectRevision(project),
-        asked: input.asked?.(),
-      };
+      return [actions, projectId(), actions?.shownConnection()] as const;
     },
-    ({ actions, project }) => {
-      if (!project || !actions) {
-        setRead(undefined);
-        return;
-      }
-      let active = true;
-      const answer = (mode: PlanMode, plan?: Plan | null) => {
-        if (active)
-          setRead({
-            project,
-            mode,
-            atLimit: plan ? atLimitOf(plan) : undefined,
-          });
-      };
-      void actions.getPlan(project).then(
-        (saved) =>
-          saved.mode === "managed"
-            ? answer("managed", saved.plan)
-            : answer("none"),
-        (error: unknown) => {
-          if (!notConnected(error)) answer("unknown");
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
+    { equals: sameStamp },
   );
-  const mode = (): PlanMode => {
-    const project = projectId();
-    if (!project || !input.actions()?.planAvailable()) return "none";
+  const [read, setRead] = createSignal<{
+    scope: ReturnType<typeof scope>;
+    mode: PlanMode;
+    result?: Result<"account.plan.get">;
+    error?: CoreError;
+  }>();
+  const current = () => {
     const last = read();
-    return last?.project === project ? last.mode : "loading";
+    return last?.scope === scope() ? last : undefined;
+  };
+  let active = true;
+  const pacer = createPacer(LIMITS_MS, async () => {
+    const asked = untrack(scope);
+    const [actions, project] = asked;
+    if (!project || !actions?.planAvailable()) return;
+    const connection = untrack(() => input.version?.());
+    const wanted = () =>
+      active &&
+      untrack(scope) === asked &&
+      untrack(() => input.version?.()) === connection;
+    try {
+      const saved = await actions.getPlan(project);
+      if (!wanted()) return;
+      setRead({
+        scope: asked,
+        mode: saved.mode === "managed" ? "managed" : "none",
+        result: saved,
+      });
+    } catch (error) {
+      if (wanted() && !notConnected(error))
+        setRead({
+          scope: asked,
+          mode: "unknown",
+          result: untrack(current)?.result,
+          error: error instanceof CoreError ? error : undefined,
+        });
+    }
+  });
+  const inputs = createMemo(
+    () => {
+      const current = scope();
+      const [actions, project] = current;
+      return [
+        current,
+        project && actions?.projectRevision(project),
+        input.asked?.(),
+        input.version?.(),
+      ] as const;
+    },
+    { equals: sameStamp },
+  );
+  createEffect(inputs, ([[actions, project]]) => {
+    if (!project || !actions) setRead(undefined);
+    pacer.poke();
+  });
+  onCleanup(() => {
+    active = false;
+    pacer.stop();
+  });
+  const mode = (): PlanMode => {
+    if (!projectId() || !input.actions()?.planAvailable()) return "none";
+    return current()?.mode ?? "loading";
   };
   return {
     mode,
+    result: () => current()?.result,
+    error: () => current()?.error,
     /** Unknown while the plan is not read. */
-    atLimit: () => (mode() === "managed" ? read()?.atLimit : undefined),
+    atLimit: () => {
+      const plan = current()?.result?.plan;
+      return mode() === "managed" && plan ? atLimitOf(plan) : undefined;
+    },
   };
 }
 
 export function useRoleAccountPlan(input: {
   actions: () => AccountActions | null;
   terminal: () => Common_Terminal | undefined;
+  /** The project roster reads the mode once, without a role preview. */
+  projectId?: () => string | undefined;
   /** A refused press: the core knows more now than its last answer here says. */
   refusal: () => unknown;
 }) {
-  const projectId = () => input.terminal()?.project_id ?? undefined;
+  const projectId =
+    input.projectId ?? (() => input.terminal()?.project_id ?? undefined);
   const { mode, atLimit } = usePlanRead({
     actions: input.actions,
     projectId,
@@ -466,13 +654,13 @@ export function useRoleAccountPlan(input: {
     actions: input.actions,
     projectId: () => (enabled() ? projectId() : undefined),
     roleId: () => input.terminal()?.agent?.role_id,
+    terminalState: () => input.terminal()?.state,
     version: () => {
       const tab = input.terminal();
       return [
         input.actions()?.list(),
         projectId() && input.actions()?.projectRevision(projectId()!),
         tab?.generation,
-        tab?.state,
         tab?.agent?.session.verification,
         tab?.account_move_blocked?.block_id,
         tab && blockedByHold(tab),

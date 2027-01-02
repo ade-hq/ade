@@ -43,6 +43,7 @@ jobs:
       lane: ${{ steps.lane.outputs.lane }}
       browser: ${{ steps.browser.outputs.browser }}
       browser-jobs: ${{ steps.browser.outputs.browser-jobs }}
+      browser-omissions: ${{ steps.browser.outputs.browser-omissions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,8 +90,7 @@ jobs:
           node --test scripts/ci/fixtures/quick-browser.fixture.mjs
           node scripts/ci/quick-browser.mjs
 
-      # The script only reports: what it finds never fails this job.
-      - name: Report the new browser cases without a reason
+      - name: Check browser case routing and report missing reasons
         if: steps.lane.outputs.lane == 'quick'
         run: |
           node --test scripts/check-browser-cases.fixture.mjs
@@ -115,10 +115,14 @@ jobs:
           node scripts/check-policy.mjs
           node --test scripts/ci/fixtures/package-cache.fixture.mjs
 
+      - name: Prove page side runner routing
+        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
+        run: python3 scripts/ci/page-side-route.fixture.py
+
       # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
       - name: Prove the gate path map and required job results
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
-        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
+        run: node --test scripts/ci/fixtures/{full-gate-ref,gate-jobs,macos-launch,macos-tests,package-cache,quick-evidence,windows-cases,windows-tests}.fixture.mjs
 
   unit:
     name: ${{ matrix.name }}
@@ -134,12 +138,26 @@ jobs:
             name: Unit tests (core library)
           - suite: workspace
             name: Unit tests
-          - suite: core-control
-            name: Unit tests (core library control)
+          - suite: core-control-rest
+            name: Unit tests (core library control, rest)
+          - suite: core-control-open-wait
+            name: Unit tests (core library control, open wait)
+          - suite: core-control-account-plan
+            name: Unit tests (core library control, account plan)
+          - suite: core-standing
+            name: Unit tests (core library standing)
+          - suite: core-standing-stopped-work
+            name: Unit tests (core library standing, stopped work)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
             name: Unit tests (core library tasks, loopback)
+          - suite: loopback-open-wait
+            name: Unit tests (core library open wait, loopback)
+          - suite: loopback-account-plan
+            name: Unit tests (core library account plan, loopback)
+          - suite: loopback-standing
+            name: Unit tests (core library standing, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
     env:
@@ -193,16 +211,32 @@ jobs:
       - name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
-      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
-      # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
+      # `test:rust` runs in six parts and `test:rust:loopback` in six, every test in one of them. The
+      # loopback library's first part also runs claude_adapter (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
         timeout-minutes: 18
         run: bun run test:rust:library
-      - name: Run the core library's Rust tests of control
-        if: matrix.suite == 'core-control'
-        timeout-minutes: 15
-        run: bun run test:rust:library:control
+      - name: Run the core library's Rust tests of the rest of control
+        if: matrix.suite == 'core-control-rest'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-control-rest
+      - name: Run the core library's Rust tests of the open wait modules
+        if: matrix.suite == 'core-control-open-wait'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-control-open-wait
+      - name: Run the core library's Rust tests of the selected account plan modules
+        if: matrix.suite == 'core-control-account-plan'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-control-account-plan
+      - name: Run the core library's Rust tests of standing
+        if: matrix.suite == 'core-standing'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-standing
+      - name: Run the core library's Rust tests of stopped work
+        if: matrix.suite == 'core-standing-stopped-work'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-standing-stopped-work
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
@@ -213,8 +247,20 @@ jobs:
         run: bun run test:rust:loopback:library
       - name: Run the core library's Rust loopback tests of tasks
         if: matrix.suite == 'loopback-tasks'
-        timeout-minutes: 17
+        timeout-minutes: 20
         run: bun run test:rust:loopback:tasks
+      - name: Run the core library's Rust loopback tests of open wait
+        if: matrix.suite == 'loopback-open-wait'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs loopback-open-wait
+      - name: Run the core library's Rust loopback tests of the selected account plan modules
+        if: matrix.suite == 'loopback-account-plan'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs loopback-account-plan
+      - name: Run the core library's Rust loopback tests of standing
+        if: matrix.suite == 'loopback-standing'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs loopback-standing
       - name: Run the other Rust loopback tests and the desktop tests
         if: matrix.suite == 'features'
         timeout-minutes: 20
@@ -293,10 +339,16 @@ jobs:
         shell: bash
         env:
           FILES: ${{ matrix.files }}
+          BROWSER_SLICES: ${{ toJSON(matrix.slices) }}
           ADE_BROWSER_TIMINGS: "1"
         run: |
           read -ra files <<< "$FILES"
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"
+          selection=()
+          if [[ -n "$BROWSER_SLICES" && "$BROWSER_SLICES" != null ]]; then
+            node scripts/ci/quick-browser.mjs selection artifacts/quick-browser-selection.txt
+            selection+=(--test-list=artifacts/quick-browser-selection.txt)
+          fi
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${selection[@]}" "${files[@]}"
       - name: Upload browser screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -326,10 +378,14 @@ jobs:
           CHECK: ${{ needs.check.result }}
           UNIT: ${{ needs.unit.result }}
           BROWSER_FILES: ${{ needs.plan.outputs.browser }}
+          BROWSER_OMISSIONS: ${{ needs.plan.outputs.browser-omissions }}
           BROWSER: ${{ needs.browser.result }}
         run: |
           echo "lane: $LANE; plan: $PLAN; check: $CHECK; unit: $UNIT; browser: $BROWSER"
           echo "This is not the gate. The full gate runs on demand (scripts/ci/full-gate.mjs)."
+          if [[ -n "${BROWSER_OMISSIONS:-}" && "$BROWSER_OMISSIONS" != '[]' ]]; then
+            node -e 'console.log("### Browser cases left out\n\n" + JSON.parse(process.env.BROWSER_OMISSIONS).join("\n"))' >> "$GITHUB_STEP_SUMMARY"
+          fi
           [[ $PLAN == success ]]
           case $LANE in
             quick)

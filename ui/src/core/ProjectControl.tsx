@@ -11,6 +11,7 @@ import {
   onSettled,
 } from "solid-js";
 import { canPickFolder, pickFolder } from "../accounts/folderPicker";
+import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import { ClientName } from "../clients/ClientMark";
 import { CoreNotReady } from "../data/core-source";
 import type {
@@ -25,8 +26,14 @@ import type {
 import { Dropdown } from "../shell/Dropdown";
 import { ChevronDown } from "../shell/icons";
 import { useNotice } from "../shell/notice";
+import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { settingText } from "./settings-registry";
+import {
+  MemoryAdvanced,
+  MemoryDiscovery,
+  memoryAvailable,
+} from "./MemoryDiscovery";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./control.css";
 
@@ -54,36 +61,53 @@ function compactionText(value: unknown): string {
 export function ProjectCompaction(props: {
   projectId: string;
   core: CoreActions;
+  sandbox?: boolean;
 }) {
   const [opened, setOpened] = createSignal(false);
+  const [reopened, setReopened] = createSignal(0);
   return (
     <details
       class="settings-section compaction-project"
       onToggle={(event) => {
-        if (event.currentTarget.open) setOpened(true);
+        if (event.currentTarget.open) {
+          if (opened()) setReopened((value) => value + 1);
+          else setOpened(true);
+        }
       }}
     >
       <summary>
         <h4>
-          {text.role.rereadAfterCompaction}
+          {text.role.compactionSettings}
           <ChevronDown />
         </h4>
       </summary>
       <Show when={opened() && props.projectId} keyed>
         {(projectId) => (
-          <CompactionForm core={props.core} projectId={projectId} />
+          <CompactionForm
+            core={props.core}
+            projectId={projectId}
+            reopened={reopened()}
+            sandbox={props.sandbox}
+          />
         )}
       </Show>
     </details>
   );
 }
 
-function CompactionForm(props: { projectId: string; core: CoreActions }) {
+function CompactionForm(props: {
+  projectId: string;
+  core: CoreActions;
+  reopened: number;
+  sandbox?: boolean;
+}) {
   const action = createAction(props.core);
   const notice = useNotice();
   const idPrefix = createUniqueId();
   const [saved, setSaved] = createSignal<CompactionValues>();
   const [draft, setDraft] = createSignal<CompactionValues>();
+  const [revision, setRevision] = createSignal(0);
+  const discovery = () => !props.sandbox && memoryAvailable(props.core);
   const changed = (id: CompactionSettingId) => draft()?.[id] !== saved()?.[id];
   // Nobody pressed for the first reading, before which nothing is saved here.
   const answer = createAnswerView(
@@ -153,13 +177,14 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
         setSaved((previous) => previous && { ...previous, [id]: persisted });
         edit(id, persisted);
       }
+      setRevision((value) => value + 1);
       notice.say(text.role.rereadSaved);
     });
   }
 
   function chooseFolder() {
     void action.run(async () => {
-      const path = await pickFolder(text.projectCompaction.recordsFolder);
+      const path = await pickFolder(settingText(recordsDirectory, "label"));
       if (path !== null) edit(recordsDirectory, path);
     });
   }
@@ -173,75 +198,89 @@ function CompactionForm(props: { projectId: string; core: CoreActions }) {
       }}
     >
       <p class="settings-intro">{text.projectCompaction.intro}</p>
-      <Show
-        when={draft()}
-        fallback={
-          <Show when={!action.running()}>
-            <button type="button" onClick={() => void read()}>
-              {text.consents.retry}
-            </button>
-          </Show>
-        }
-      >
-        <fieldset disabled={action.running()}>
-          <For each={compactionSettings}>
-            {(setting) => {
-              const id = idPrefix + "-" + setting;
-              const hintId = id + "-hint";
-              const records = setting === recordsDirectory;
-              return (
-                <div class="compaction-project-field">
-                  <label for={id}>
-                    {records
-                      ? text.projectCompaction.recordsFolder
-                      : settingText(setting, "label")}
-                  </label>
-                  <Show when={!records}>
-                    <span class="muted" id={hintId}>
-                      {settingText(setting, "description")}
-                    </span>
-                  </Show>
-                  <Show
-                    when={setting === "compaction_rule_paths"}
-                    fallback={
-                      <div class="compaction-project-path">
-                        <input
-                          id={id}
-                          type="text"
-                          aria-describedby={records ? undefined : hintId}
-                          value={draft()?.[setting] ?? ""}
-                          onInput={(event) =>
-                            edit(setting, event.currentTarget.value)
-                          }
-                        />
-                        <Show when={records && canPickFolder()}>
-                          <button type="button" onClick={chooseFolder}>
-                            {text.projectCompaction.chooseFolder}
-                          </button>
-                        </Show>
-                      </div>
-                    }
-                  >
-                    <textarea
-                      class="core-textarea"
-                      id={id}
-                      aria-describedby={hintId}
-                      rows={2}
-                      value={draft()?.[setting] ?? ""}
-                      onInput={(event) =>
-                        edit(setting, event.currentTarget.value)
-                      }
-                    />
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
-          <button type="submit" disabled={!compactionSettings.some(changed)}>
-            {text.role.save}
-          </button>
-        </fieldset>
+      <p class="settings-intro">
+        {discovery()
+          ? text.projectCompaction.skipFiles
+          : text.projectCompaction.optional}
+      </p>
+      <Show when={discovery()}>
+        <MemoryDiscovery
+          core={props.core}
+          scope={{ project_id: props.projectId }}
+          revision={revision() + props.reopened}
+          disabled={
+            action.running() || !draft() || compactionSettings.some(changed)
+          }
+          onSaved={() => void read()}
+        />
       </Show>
+      <MemoryAdvanced discover={discovery()}>
+        <Show
+          when={draft()}
+          fallback={
+            <Show when={!action.running()}>
+              <button type="button" onClick={() => void read()}>
+                {text.consents.retry}
+              </button>
+            </Show>
+          }
+        >
+          <fieldset disabled={action.running()}>
+            <For each={compactionSettings}>
+              {(setting) => {
+                const id = idPrefix + "-" + setting;
+                const hintId = id + "-hint";
+                const records = setting === recordsDirectory;
+                return (
+                  <div class="compaction-project-field">
+                    <label for={id}>{settingText(setting, "label")}</label>
+                    <Show when={!records}>
+                      <span class="muted" id={hintId}>
+                        {settingText(setting, "description")}
+                      </span>
+                    </Show>
+                    <Show
+                      when={setting === "compaction_rule_paths"}
+                      fallback={
+                        <div class="compaction-project-path">
+                          <input
+                            id={id}
+                            type="text"
+                            aria-describedby={records ? undefined : hintId}
+                            value={draft()?.[setting] ?? ""}
+                            onInput={(event) =>
+                              edit(setting, event.currentTarget.value)
+                            }
+                          />
+                          <Show when={records && canPickFolder()}>
+                            <button type="button" onClick={chooseFolder}>
+                              {text.projectCompaction.chooseFolder}
+                            </button>
+                          </Show>
+                        </div>
+                      }
+                    >
+                      <textarea
+                        class="core-textarea"
+                        id={id}
+                        aria-describedby={hintId}
+                        rows={2}
+                        value={draft()?.[setting] ?? ""}
+                        onInput={(event) =>
+                          edit(setting, event.currentTarget.value)
+                        }
+                      />
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
+            <button type="submit" disabled={!compactionSettings.some(changed)}>
+              {text.role.save}
+            </button>
+          </fieldset>
+        </Show>
+      </MemoryAdvanced>
       <Show when={action.error()}>
         {(failure) => <ErrorMessage error={failure()} place={answer.place} />}
       </Show>
@@ -295,6 +334,7 @@ export function ProjectMode(props: {
             describedBy={hintId}
             value={mode()}
             disabled={busy()}
+            saving={busy()}
             options={(["single", "team"] as const).map((value) => ({
               value,
               label: text.mode[value],
@@ -333,6 +373,13 @@ function ConsentItem(props: {
 }) {
   const account = () => props.actions.account(props.consent.account_id);
   const label = () => account()?.label ?? text.consents.removedAccount;
+  const paidWork = strings.control.consents.paidWork;
+  const overage = () => {
+    const known = account();
+    return known?.kind === "subscription" ? known.overage : undefined;
+  };
+  const href = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(props.consent.account_id)}`;
   return (
     <li
       class="control-item settings-row"
@@ -347,30 +394,37 @@ function ConsentItem(props: {
               )}
             </Show>
           </span>
-          {/* ADE-167: a badge; its reason is the title a pointer shows, the
-              line below on a phone, and the text a screen reader reads. */}
           <Show when={!props.consent.in_force}>
-            <span
-              class="ov-badge"
-              data-status="warn"
-              title={text.consents.notInForceWhy}
-              aria-hidden="true"
-            >
+            <span class="ov-badge" data-status="warn">
               {text.consents.notInForceBadge}
             </span>
-            <span class="visually-hidden">{text.consents.notInForce}</span>
           </Show>
         </span>
         <span class="muted">
-          {strings.accounts.overage[props.consent.overage]}
-          {" · "}
-          {text.consents.since(props.consent.consented_at)}
+          <Show when={overage()}>
+            {(value) => (
+              <>
+                {paidWork[value()]}
+                <Show when={value() === "unknown"}>
+                  {". "}
+                  <a
+                    href={href()}
+                    onClick={(event) => followInApp(event, href())}
+                  >
+                    {paidWork.accountSettings}
+                  </a>
+                </Show>
+                {" · "}
+              </>
+            )}
+          </Show>
+          {text.consents.since(
+            props.consent.consented_at,
+            props.consent.in_force,
+          )}
         </span>
-        {/* A phone has no hover to show the badge's title. */}
         <Show when={!props.consent.in_force}>
-          <span class="muted control-item-why" aria-hidden="true">
-            {text.consents.notInForceWhy}
-          </span>
+          <span class="muted">{text.consents.notInForceWhy}</span>
         </Show>
       </span>
       <button
@@ -386,7 +440,7 @@ function ConsentItem(props: {
   );
 }
 
-/** «Траты сверх плана»: the project's consents, read each time the tab opens. */
+/** The project's paid-work permissions, read each time the tab opens. */
 export function ProjectConsents(props: {
   projectId: string;
   actions: ControlActions;

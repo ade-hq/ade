@@ -71,6 +71,43 @@ async fn a_start_somebody_asked_for_needs_no_reading_of_an_account_that_cannot_b
     }
 }
 
+/// Event: an account of another client, on every system, in a folder that holds an organisation's
+/// settings for Claude Code or none. Nobody asks Claude Code about such an account, so what stands
+/// in that question's way does not count: with unknown limits the start is refused, by its name and
+/// by the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_of_another_client_with_unknown_limits_is_refused() {
+    for settings in [true, false] {
+        eprintln!("ran: body of a codex account of unknown limits, settings {settings}");
+        let core = Core::start(FakeContainment::Cgroup);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let account =
+            Account::register(&core, &mut owner, "codex", AccountClient::Codex, false).await;
+        account.catalogue(&["gpt-6.2-sol"]);
+        of_an_organisation(&account, settings);
+        fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+        silent(&core, &account);
+        let project = core.project("codex-unknown");
+        plan(&core, &project, &[(&account, None)], &[], false);
+        let mut args = json!({"project_id": project, "role": {"key": "named", "title": "named"},
+            "client": "codex", "account_id": account.id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}});
+        let refused = owner
+            .mutation("agent.start", args.clone(), Uuid::now_v7())
+            .await;
+        assert_eq!(refused["error"]["code"], "account_unusable", "{refused}");
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], "vendor_limit_unknown", "{refused}");
+        args["role"] = json!({"key": "by-plan", "title": "by-plan"});
+        args.as_object_mut().unwrap().remove("account_id");
+        let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+        assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+        assert_first_account_reason(&refused, &account, "vendor_limit_unknown");
+        assert!(launches.try_recv().is_err());
+    }
+}
+
 /// Event: by the plan, an account with known room comes first, also where it stands later in the
 /// plan. When it is full, the one that cannot be asked takes the start, and not once a window of
 /// that one is known as used up.
@@ -99,6 +136,10 @@ async fn by_the_plan_known_room_comes_first_and_a_window_known_as_used_up_holds(
         let refused = named(&mut owner, &pair.project, "used-up-named", &pair.first).await;
         let details = &refused["error"]["details"];
         assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+        assert!(
+            details["confirm_full_limit"]["read_at"].is_string(),
+            "{refused}"
+        );
         assert_no_launch(&core);
     }
 }
@@ -195,7 +236,17 @@ async fn the_restore_of_the_window_looks_as_strictly_as_before() {
         let mut owner = core.owner().await;
         let status = owner.req("core.status", json!({})).await;
         let summary = &ok(&status)["restore_summary"];
-        assert_eq!(summary[0]["state"], "unavailable", "{summary}");
+        assert_eq!(summary[0]["state"], "waiting_limit", "{summary}");
+        assert_eq!(summary[0]["resets_at"], Value::Null, "{summary}");
+        let features: Vec<_> = FEATURES
+            .iter()
+            .copied()
+            .chain(["restore_limit_unknown"])
+            .collect();
+        let (mut page, _) = core.hello(core.owner_pid, None, &features).await;
+        let status = page.req("core.status", json!({})).await;
+        let summary = &ok(&status)["restore_summary"];
+        assert_eq!(summary[0]["state"], "limit_unknown", "{summary}");
         assert_no_launch(&core);
     }
 }
@@ -250,14 +301,15 @@ async fn a_queued_task_looks_as_strictly_as_before() {
         // The core stops the idle worker for the queued task, and the end of its generation takes
         // the idle mark with it, so the case waits for what becomes of the task.
         report_idle(&mut peer, &terminal, &launch).await;
+        let id = ok(&queued)["queued_dispatch"]["op_id"].as_str().unwrap();
         let entry = || -> (String, Option<String>) {
-            let row = "SELECT state, error FROM task_dispatch_queue";
+            let row = "SELECT state, error FROM task_dispatch_queue WHERE op_id = ?1";
             core.db()
-                .query_row(row, [], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_row(row, [id], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap()
         };
-        let (_, error) = wait("the end of the queued task", || {
-            Some(entry()).filter(|(state, _)| state == "refused")
+        let (_, error) = wait("the queued task to say why it waits", || {
+            Some(entry()).filter(|(state, error)| state == "queued" && error.is_some())
         })
         .await;
         assert!(
@@ -569,6 +621,45 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
         let _proof = verified_claude(&core, &current, &next, false).await;
         let response = confirming.await.unwrap();
         assert_eq!(response["ok"], true, "{response}");
+    }
+}
+
+/// Event: the vendor resets the account early, and the agent whose dialogue told the limit goes on
+/// with the person's next message. Nobody can ask that account, so its reading still says that it
+/// is full. The agent is not stopped by what it told itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_goes_on_before_the_announced_reset_is_not_stopped_by_its_own_limit() {
+    for &settings in ways() {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let accounts = [(&pair.first, None), (&pair.second, None)];
+        plan(&core, &pair.project, &accounts, &[], false);
+        let (mut role, refuse) =
+            at_work_in_dialogue(&core, &mut owner, &pair, &dialogue, settings).await;
+        let reset = now() / 1_000 * 1_000 + 60 * MINUTE;
+        refused_with(&dialogue, &mut role, refuse, refusal_at("five_hour", reset)).await;
+        wait("the limit on the account", || {
+            (reading_of(&core, &pair.first) != Value::Null).then_some(())
+        })
+        .await;
+        let next = json!({"prompt_id": "next", "prompt": "Go on"});
+        role.reports("UserPromptSubmit", next).await;
+        let stop = json!({"prompt_id": "next", "background_tasks": []});
+        role.reports("Stop", stop).await;
+        wait("the end of the next turn", || {
+            (role.state(&core) == "waiting_input").then_some(())
+        })
+        .await;
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+        check_gates(&core, &pair.project);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(role.state(&core), "waiting_input");
+        let window = window_of(&reading_of(&core, &pair.first), "five_hour");
+        assert_eq!(window["resets_at"], timestamp(reset));
     }
 }
 
@@ -945,6 +1036,7 @@ fn weekly_share(core: &Core, project: &str, account: &Account, cap: u8) {
         spend_cap: None,
     };
     let plan = AccountPlan {
+        accounts: None,
         auto_move: false,
         allowed: vec![AccountPlanEntry {
             account: entry,
@@ -1238,4 +1330,55 @@ async fn a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave()
             assert_eq!(window, Value::Null, "{reading}");
         }
     }
+}
+
+/// Event: the account is of a plan that Claude Code does not answer for, its session has told its
+/// numbers since, and then the person signs in a key outside adehq. A start that nobody pressed
+/// asks who is signed in and does not go by the stored sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_after_a_status_line_asks_who_is_signed_in() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        eprintln!(
+            "ran: DID NOTHING, a_start_after_a_status_line_asks_who_is_signed_in: on Windows no \
+             Claude account is asked about"
+        );
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::verified(&core, &mut owner, &pair).await;
+    plan_refused(&core, &pair.first);
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let terminal = worker.terminal["id"].as_str().unwrap();
+    let generation = worker.terminal["generation"].as_u64().unwrap();
+    let window = json!({"used_percentage": 30, "resets_at": (now() + 3_600_000) / 1_000});
+    let payload = json!({"rate_limits": {"five_hour": window}});
+    let row = {
+        let mut db = handle.lock().unwrap();
+        let payload = payload.as_object().unwrap();
+        let told = service.record_claude_limits(&mut db, terminal, generation, payload, now());
+        assert!(told.unwrap().is_some(), "the status line was not stored");
+        db.account(&pair.first.id).unwrap().unwrap()
+    };
+    client_says(&pair.first, "api_key");
+    let cwd = pair.first.home.clone();
+    let started = tokio::task::spawn_blocking(move || {
+        let env = ade_platform::Environment::new();
+        let billing = crate::accounts::moves::BillingCheck {
+            env: &env,
+            codex_openai_thread: false,
+        };
+        let started = service.check_new_session(&row, &cwd, billing);
+        started.map_err(|refusal| refusal.details)
+    })
+    .await
+    .unwrap();
+    let asked = questions(&pair.first);
+    eprintln!("ran: a start after a status line: {started:?}, asked {asked}");
+    assert!(
+        started.is_err(),
+        "a start that nobody pressed takes a key: {started:?}"
+    );
 }

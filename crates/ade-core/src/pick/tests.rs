@@ -127,7 +127,9 @@ fn account(id: &str, client: AccountClient, pool: Pool) -> PlanAccount {
         client,
         pool,
         unavailable: None,
+        vendor_off: false,
         ceiling: None,
+        full_until: None,
         hold_until: None,
         starts: Vec::new(),
         reading: Some(reading(client, NOW, 10.0, 10.0)),
@@ -356,6 +358,8 @@ fn holder(role: &str) -> TaskHolder {
 /// One work assignment. Its only generation ran models of these makers.
 fn work(vendors: &[TaskVendor]) -> TaskAssignment {
     TaskAssignment {
+        budget_round: None,
+        part: None,
         id: TASK.into(),
         task_id: TASK.into(),
         parent_id: None,
@@ -593,6 +597,7 @@ fn the_release_policy_lists_only_what_the_adapters_can_start() {
 
 fn managed_plan(allowed: &[&str], overflow: &[&str]) -> AccountPlan {
     AccountPlan {
+        accounts: None,
         auto_move: false,
         allowed: allowed
             .iter()
@@ -1655,7 +1660,13 @@ fn the_template_changes_gates_only_for_a_project_that_copies_it_at_creation() {
         .with(|store| store.effective_account_plan(NEW_PROJECT))
         .unwrap();
     assert_eq!(saved.source, AccountPlanSource::Project);
-    assert_eq!(saved.plan, template);
+    assert_eq!(
+        saved.plan,
+        AccountPlan {
+            auto_move: true,
+            ..template
+        }
+    );
     assert!(gates(NEW_PROJECT).iter().any(|check| {
         check.kind == LimitGateKind::ProjectShare && check.gate.state == LimitGateState::At
     }));
@@ -1867,6 +1878,8 @@ fn review_inputs(reviewer: &str) -> Inputs {
         head: "aaaa".into(),
     };
     let review = ReviewInput {
+        review_part: None,
+        continuing: false,
         task_id: TASK.into(),
         subject,
         reviewer: holder(reviewer),

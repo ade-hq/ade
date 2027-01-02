@@ -153,6 +153,7 @@ async fn a_recovery_on_another_account_fetches_the_claude_that_is_not_there() {
     let terminal = down.terminal["id"].as_str().unwrap();
     let start = core.service().pty.park_restart_of(terminal);
     let accounts = [(&pair.first, None), (&pair.second, None)];
+    approve_claude_copy(core, &pair.project, &[&pair.first, &pair.second]);
     plan(core, &pair.project, &accounts, &[], true);
     // A newer reading wakes the wait.
     under_lock(core, || {
@@ -229,6 +230,7 @@ async fn a_move_of_a_stopped_agent_fetches_the_claude_that_is_not_there() {
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let (started, launch, peer) = idle_agent(&core, &mut owner, &pair, &dialogue).await;
     let terminal = started["terminal"].clone();
     let reserved = now() + 120 * MINUTE;
@@ -269,6 +271,7 @@ async fn an_agent_whose_claude_cannot_be_fetched_stays_on_its_other_account() {
     let Some(dialogue) = Dialogue::install(&core).await else {
         return;
     };
+    approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
     let (started, launch, _peer) = idle_agent(&core, &mut owner, &pair, &dialogue).await;
     under_lock(&core, || {
         pair.first.reading(&core, 100, now() + 60 * MINUTE);

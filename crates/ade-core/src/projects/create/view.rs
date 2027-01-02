@@ -74,18 +74,25 @@ fn substeps(record: &CreationRecord, step: CreationStepName) -> Vec<(String, Opt
         CreationStepName::Repository if record.kind == CreationKind::Clone => vec![own("clone")],
         CreationStepName::Folder | CreationStepName::Repository => Vec::new(),
         CreationStepName::Register => vec![own("register")],
-        CreationStepName::Roles => record
-            .plan
-            .roles
-            .iter()
-            .map(|role| (format!("role:{}", role.key), Some(role.key.clone())))
-            .collect(),
+        CreationStepName::Roles => {
+            let mut substeps: Vec<_> = record
+                .plan
+                .roles
+                .iter()
+                .map(|role| (format!("role:{}", role.key), Some(role.key.clone())))
+                .collect();
+            if !record.plan.memory_files.is_empty() {
+                substeps.push(own("memory:connected"));
+            }
+            substeps
+        }
         CreationStepName::Start => record
             .plan
             .roles
             .iter()
             .filter(|role| role.start == CreateStart::Now)
             .map(|role| (format!("start:{}", role.key), Some(role.key.clone())))
+            .filter(|(substep, _)| !record.steps.removed.contains(substep))
             .collect(),
     }
 }

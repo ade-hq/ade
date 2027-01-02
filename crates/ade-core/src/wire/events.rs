@@ -111,6 +111,11 @@ pub enum SubscriptionData {
     AccountRemoved { account_id: Uuid7 },
     #[serde(rename = "account.project.updated")]
     AccountProjectUpdated { settings: AccountProjectSettings },
+    #[serde(rename = "account.limit_policy.updated")]
+    AccountLimitPolicyUpdated {
+        project_id: Option<Uuid7>,
+        revision: i64,
+    },
     #[serde(rename = "account.install.updated")]
     AccountInstallUpdated { install: AccountInstall },
     #[serde(rename = "account.move.updated")]
@@ -130,6 +135,8 @@ pub enum SubscriptionData {
     RoleRemoved { role_id: Uuid7, project_id: Uuid7 },
     #[serde(rename = "usage.changed")]
     UsageChanged(UsageChangedData),
+    #[serde(rename = "usage.limits.updated")]
+    UsageLimitsUpdated { account_id: Uuid7 },
     #[serde(rename = "control.approval.updated")]
     ControlApprovalUpdated(super::control::ApprovalResult),
     #[serde(rename = "control.session.updated")]

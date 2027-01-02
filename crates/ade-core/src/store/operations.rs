@@ -104,6 +104,20 @@ impl Store {
             OperationLookup::Future => return Ok(Admission::Future),
             OperationLookup::Missing => {}
         }
+        let id = request.op_id.to_string();
+        let held = self.codex_task_start(&id)?;
+        if let Some(held) = held
+            && (request.op != "agent.start"
+                || request.args_hash != held.args_hash
+                || request.principal != held.principal
+                || !changes.iter().any(|change| {
+                    matches!(
+                        change, Change::RemoveCodexTaskStart(held_id) if *held_id == id.as_str()
+                    )
+                }))
+        {
+            return Ok(Admission::Conflict);
+        }
 
         let target_kind = request.target.as_ref().map(|target| target.kind.as_str());
         let target_id = request.target.as_ref().map(|target| target.id.as_str());

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Generation, status_line::first_choice};
 use crate::{
-    accounts::gate::Gates,
+    accounts::gate::{Gates, StartLimitCheck},
     agents::{checkout::main_checkout, refused::Refused},
     ipc::{error, internal},
     supervisor::{Service, timestamp},
@@ -31,6 +31,7 @@ use crate::{
 };
 
 pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 234);
+
 const SETTINGS_FILE: &str = "claude-settings.json";
 const EVENTS: &[&str] = &[
     "SessionStart",
@@ -78,10 +79,11 @@ impl LaunchAccount {
         env: &Environment,
         gates: Gates,
         managed: bool,
+        prior_read: Option<StartLimitCheck<'_>>,
     ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
         let resolution = service
-            .resolve_account_gated(args, gates, managed)
+            .resolve_account_after_read(args, gates, managed, prior_read)
             .map_err(|failure| {
                 if failure.code == ErrorCode::AccountUnusable
                     && failure.details.get("reason").and_then(Value::as_str)
@@ -104,6 +106,14 @@ impl LaunchAccount {
             let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
+        } else if let Some(version) = prior_read
+            .filter(|read| read.account == Some(account.id.as_str()))
+            .and_then(|read| read.antigravity_version)
+        {
+            let program = crate::clients::start::find(platform, args.client, env)
+                .map_err(|_| client_not_installed(args.client))?;
+            let version = version.and_then(|read| read.for_program(platform, &program));
+            (program, version)
         } else {
             Self::program(service, args.client, cwd, env, client.launch_version_probe)?
         };
@@ -277,6 +287,7 @@ pub struct LaunchPlan {
     pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,
+    pub(crate) antigravity_pin: Option<crate::accounts::billing_route::AntigravityPin>,
 }
 
 impl LaunchPlan {
@@ -536,9 +547,14 @@ impl LaunchPlan {
                     profile: None,
                 },
                 generation,
+                vendor_gate_stopped_at: None,
+                vendor_prompt_at_stop: None,
+                vendor_quota_confirmed_at: None,
+                vendor_quota_turn: None,
                 failback_plan: None,
                 removed_from_plan: false,
                 stopped_by_person: false,
+                brought_back: false,
                 compaction_hooks: false,
                 compaction_observed_at: None,
                 compaction_reread: None,
@@ -551,6 +567,8 @@ impl LaunchPlan {
                 client_version: account.client_version.clone(),
                 confirmation: None,
                 clear_transcript_path: None,
+                ownership_copied_from: None,
+                copy_turn_finished: None,
                 quota_prompt: None,
                 success_prompt: None,
                 effects: Vec::new(),
@@ -559,6 +577,8 @@ impl LaunchPlan {
                 usage_incomplete: false,
                 leased_sessions: Default::default(),
                 prompt_passed: prompt.is_some(),
+                launch_mail: Vec::new(),
+                mail_resume_refusal: None,
                 ended_unreported: false,
                 reports_enabled: settings.is_some(),
                 clear_pending: false,
@@ -572,14 +592,21 @@ impl LaunchPlan {
                 overloads: Vec::new(),
                 failed_turn: None,
                 last_status: None,
+                observed_model: None,
                 quota_reset: None,
                 limit_input: None,
                 quota_mark: None,
                 limit_stop: None,
                 limit_refusal: None,
+                turn_after_limit: None,
+                over_before: None,
                 cut: Default::default(),
                 carried_limit: None,
+                left_limit: None,
+                released_undated_resume: false,
+                pressed_with_held_dispatch: false,
                 ended_in: None,
+                ended_at_limit_since: None,
                 continuation: None,
                 session_model: None,
                 model_before: None,
@@ -589,6 +616,7 @@ impl LaunchPlan {
             texts: Vec::new(),
             recorded,
             managed_prompt: None,
+            antigravity_pin: None,
         })
     }
 
@@ -745,21 +773,28 @@ fn settings(os: HostOs, forwarder: &str, owner_line: Option<&Value>) -> Value {
     json!({ "hooks": hooks, "statusLine": line })
 }
 
-/// The settings files the person can write, the strongest first, and whether each lies in the
-/// project. A repository's own `settings.local.json` is the one at its main checkout's root, for a
-/// linked worktree too; one in the starting folder counts below it (Claude Code 2.1.211).
-fn owner_files(home: &Path, cwd: &Path, env: &Environment) -> Vec<(PathBuf, bool)> {
-    const LOCAL: &str = ".claude/settings.local.json";
+pub(crate) const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
+
+/// The main checkout whose `LOCAL_SETTINGS` Claude Code reads for a start in `cwd`, for one in a
+/// linked worktree too (2.1.211). `None` where `cwd` is that checkout.
+pub(crate) fn local_settings_root(cwd: &Path, env: &Environment) -> Option<PathBuf> {
     // Not on Windows, and not for a repository that is the home directory itself.
-    let root = main_checkout(cwd).filter(|root| {
+    main_checkout(cwd).filter(|root| {
         root != cwd
             && host_os() != HostOs::Windows
             && env.get(OsStr::new("HOME")).map(Path::new) != Some(root)
-    });
-    root.map(|root| (root.join(LOCAL), true))
+    })
+}
+
+/// The settings files the person can write, the strongest first, and whether each lies in the
+/// project. A repository's own `LOCAL_SETTINGS` is the one at its main checkout's root; one in the
+/// starting folder counts below it.
+fn owner_files(home: &Path, cwd: &Path, env: &Environment) -> Vec<(PathBuf, bool)> {
+    local_settings_root(cwd, env)
+        .map(|root| (root.join(LOCAL_SETTINGS), true))
         .into_iter()
         .chain([
-            (cwd.join(LOCAL), true),
+            (cwd.join(LOCAL_SETTINGS), true),
             (cwd.join(".claude/settings.json"), true),
             (home.join("settings.json"), false),
         ])

@@ -1,7 +1,7 @@
 //! Windows process trees and survivors (contract 1.5): one job per tree, a waiter thread per root
 //! that owns the process handle, and identity by pid plus creation time.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -41,6 +41,8 @@ use crate::{
 };
 
 const POLL: Duration = Duration::from_millis(10);
+const MEMBER_ACCESS: PROCESS_ACCESS_RIGHTS =
+    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
 
 pub(crate) fn supervisor(
     ctx: &Arc<NativeContext>,
@@ -121,8 +123,7 @@ impl Host {
                         ExitStatus::Unknown
                     }
                 };
-                // Close our reference first: the job counts an ended process until the last
-                // handle to it is gone (1.5.1, "Unit empty").
+                // Release our reference before publishing exit so it cannot delay job accounting.
                 drop(process);
                 trace.emit(&tag, Some(pid), Stage::Exit(status.clone()));
                 exit.record(status);
@@ -174,6 +175,41 @@ pub(super) struct Tree {
     exit: Arc<Exit>,
 }
 
+/// One stop's observations, kept across the grace and kill phases.
+#[derive(Default)]
+struct StopMembers {
+    // A held handle pins its PID. None needs another lookup even after the PID leaves the list.
+    processes: HashMap<u32, Option<OwnedHandle>>,
+}
+
+impl StopMembers {
+    fn poll(&mut self, job: &Job, deadline: Instant) -> bool {
+        let complete = if let Ok((pids, complete)) = job.pids(deadline) {
+            for pid in pids {
+                self.processes.entry(pid).or_default();
+            }
+            complete
+        } else {
+            false
+        };
+        self.processes.retain(|&pid, process| {
+            if process.is_none() && Instant::now() <= deadline {
+                match open_job_member(job.raw(), pid) {
+                    Ok(Some(member)) => *process = Some(member),
+                    Ok(None) => return false,
+                    Err(_) => return true,
+                }
+            }
+            process.as_ref().is_none_or(|process| {
+                // SAFETY: the entry owns the process handle through the zero-timeout wait.
+                let result = unsafe { WaitForSingleObject(raw(process), 0) };
+                result != WAIT_OBJECT_0
+            })
+        });
+        complete
+    }
+}
+
 impl Tree {
     pub(super) fn emit(&self, stage: Stage) {
         self.trace.emit(&self.tag, Some(self.identity.pid), stage);
@@ -205,17 +241,21 @@ impl Tree {
             .map_err(|e| PlatformError::io("terminate the job", e))
     }
 
-    /// True once the root's status is recorded and the job counts no process, polled until
-    /// `deadline`.
-    pub(super) fn settle(&self, deadline: Instant) -> bool {
+    /// Proves the root, accounting and every observed member have settled within this phase.
+    fn settle(&self, deadline: Instant, members: &mut StopMembers) -> bool {
         loop {
-            if self.status().is_some() && matches!(self.job.active(), Ok(0)) {
+            // Read the count before collecting again, so accepting zero includes a list
+            // sampled after that count.
+            let empty = matches!(self.job.active(), Ok(0));
+            let complete = members.poll(&self.job, deadline);
+            if empty && complete && members.processes.is_empty() && self.status().is_some() {
                 return true;
             }
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return false;
             }
-            thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
+            thread::sleep(POLL.min(remaining));
         }
     }
 
@@ -315,19 +355,42 @@ impl Tree {
         }
     }
 
-    /// The piped stop of 1.6: nothing is sent first; up to `grace` for the root to end and the
-    /// job to empty, then the job is killed and given `KILL_WAIT`.
-    fn stop_piped(&self, grace: Duration) -> Result<StopReport, PlatformError> {
-        let mut forced = false;
-        if !self.settle(Instant::now() + grace) {
-            forced = true;
+    /// The shared job stop for piped children and PTYs. A PTY starts its console closer first.
+    pub(super) fn stop_job(&self, grace: Duration) -> Result<StopReport, PlatformError> {
+        let mut members = StopMembers::default();
+        let grace_deadline = Instant::now() + grace;
+        // Zero grace still makes one immediate check, so an already settled tree needs no kill.
+        let graceful = self.settle(grace_deadline, &mut members)
+            && (grace.is_zero() || Instant::now() <= grace_deadline);
+        let forced = !graceful;
+        let settled = if forced {
+            let deadline = Instant::now() + KILL_WAIT;
+            // TerminateJobObject can remove members from the list before their handles signal.
+            let pre_kill_list_complete = members.poll(&self.job, deadline);
             self.kill()?;
-            self.settle(Instant::now() + KILL_WAIT);
-        }
+            self.settle(deadline, &mut members)
+                && pre_kill_list_complete
+                && Instant::now() <= deadline
+        } else {
+            true
+        };
+        // Drop remaining references before the standalone unit check. It can still diagnose
+        // live members, but its accounting-only Empty cannot override the stop proof.
+        drop(members);
+        let unit = if settled {
+            UnitState::Empty
+        } else {
+            match self.unit() {
+                UnitState::Empty => UnitState::Unknown {
+                    reason: "the stop could not prove every job member had exited",
+                },
+                unit => unit,
+            }
+        };
         Ok(StopReport {
             root: self.status().unwrap_or(ExitStatus::Unknown),
             forced,
-            unit: self.unit(),
+            unit,
         })
     }
 
@@ -416,7 +479,7 @@ impl StopTree for PipedStop {
         if let Some(report) = &*done {
             return Ok(report.clone());
         }
-        let report = self.tree.stop_piped(grace)?;
+        let report = self.tree.stop_job(grace)?;
         *done = Some(report.clone());
         Ok(report)
     }
@@ -708,19 +771,26 @@ pub(super) fn member_identity(job: HANDLE, pid: u32) -> io::Result<Option<Proces
 /// `pid` from a job's list, opened with query access and checked as `member_identity` says:
 /// None when it has ended, is gone, or is not in `job`.
 fn open_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
-    let process = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
-        Ok(Some(process)) => process,
-        Ok(None) => return Ok(None),
-        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => return Ok(None),
-        Err(error) => return Err(error),
+    let process = match open_process(pid, MEMBER_ACCESS) {
+        Err(error) if is_code(&error, ERROR_ACCESS_DENIED) => None,
+        result => result?,
+    };
+    Ok(check_job_member(job, process)?.filter(|process| !signaled(raw(process))))
+}
+
+/// A job member, including one whose handle has signaled. None means gone or outside the job.
+fn open_job_member(job: HANDLE, pid: u32) -> io::Result<Option<OwnedHandle>> {
+    check_job_member(job, open_process(pid, MEMBER_ACCESS)?)
+}
+
+fn check_job_member(job: HANDLE, process: Option<OwnedHandle>) -> io::Result<Option<OwnedHandle>> {
+    let Some(process) = process else {
+        return Ok(None);
     };
     let mut inside = 0;
     // SAFETY: a process handle with query access, ADE's own job handle and an output BOOL.
     check(unsafe { IsProcessInJob(raw(&process), job, &mut inside) })?;
-    if inside == 0 || signaled(raw(&process)) {
-        return Ok(None);
-    }
-    Ok(Some(process))
+    Ok((inside != 0).then_some(process))
 }
 
 #[cfg(test)]
@@ -859,6 +929,76 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn settle_rechecks_a_gone_member_absent_from_the_job() {
+        let job = Job::new().expect("create a job");
+        let mut env = crate::Environment::new();
+        env.set(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").expect("SystemRoot"),
+        );
+        let cmd = spawn::system_file("cmd.exe").expect("the system command interpreter");
+        let spec = LaunchSpec {
+            program: PathBuf::from(OsString::from_wide(&cmd)),
+            args: vec!["/D".into(), "/C".into(), "exit".into(), "0".into()],
+            cwd: std::env::temp_dir(),
+            env,
+            tag: "windows-settle-gone".into(),
+            sandbox: None,
+        };
+        let stdio = [
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+        ];
+        let pipes = [raw(&stdio[0]), raw(&stdio[1]), raw(&stdio[2])];
+        let root = spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the root");
+        let pid = root.pid;
+        let context = NativeContext {
+            root_override: None,
+            instance_suffix: None,
+            paths_override: None,
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::default(),
+        };
+        let host = Host::new(&context).expect("create the process host");
+        let tree = host.adopt(&spec, job, root).expect("adopt the root");
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            tree.wait(ready_by.saturating_duration_since(Instant::now())),
+            Some(ExitStatus::WindowsCode { code: 0 }),
+            "the root exits and its waiter closes the original handle",
+        );
+        loop {
+            let (pids, complete) = tree.job.pids(ready_by).expect("list the job");
+            if complete
+                && pids.is_empty()
+                && tree.job.active().expect("read the job count") == 0
+                && open_process(pid, PROCESS_SYNCHRONIZE)
+                    .expect("look up the exited root")
+                    .is_none()
+            {
+                break;
+            }
+            let remaining = ready_by.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "setup: job or root PID is still present"
+            );
+            thread::sleep(POLL.min(remaining));
+        }
+
+        let mut members = StopMembers {
+            processes: HashMap::from([(pid, None)]),
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert!(
+            tree.settle(deadline, &mut members) && Instant::now() <= deadline,
+            "settle must clear gone PID {pid} from an empty job within grace",
+        );
+    }
+
     /// A pid taken from a job's list counts only while the process behind it is in that job
     /// (1.5.2): this process is not in the test's job, and a child assigned to it is.
     #[test]
@@ -987,6 +1127,179 @@ mod tests {
         assert!(
             !hosts.is_empty(),
             "no console host in the piped child's job"
+        );
+    }
+
+    struct SettleFixture {
+        directory: PathBuf,
+        member: Option<OwnedHandle>,
+    }
+
+    impl Drop for SettleFixture {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+
+            if let Some(member) = &self.member {
+                // SAFETY: this is the original process handle for the fixture we started.
+                unsafe {
+                    if WaitForSingleObject(raw(member), 0) == WAIT_TIMEOUT {
+                        let _ = TerminateProcess(raw(member), 1);
+                        let _ = WaitForSingleObject(raw(member), KILL_WAIT.as_millis() as u32);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    #[test]
+    fn piped_stop_waits_for_a_live_job_member() {
+        use std::fs::TryLockError;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+        const CASE: &str = "windows::process::tests::piped_stop_waits_for_a_live_job_member";
+        const MEMBER: &str = "ADE_TEST_WINDOWS_SETTLE_MEMBER";
+        const LIFE: &str = "member-life";
+        const MEMORY: usize = 256 * 1024 * 1024;
+
+        if std::env::var_os(MEMBER).is_some() {
+            let mut memory = vec![0u8; MEMORY];
+            for page in memory.iter_mut().step_by(4096) {
+                *page = 1;
+            }
+            std::hint::black_box(&memory);
+            let life = File::options()
+                .read(true)
+                .write(true)
+                .open(LIFE)
+                .expect("open the member's fixture");
+            life.lock().expect("hold the member's fixture");
+            thread::sleep(Duration::from_secs(30));
+            std::hint::black_box(&memory);
+            drop(life);
+            return;
+        }
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after the Unix epoch")
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("ade-settle-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&directory).expect("create the fixture directory");
+        let mut fixture = SettleFixture {
+            directory,
+            member: None,
+        };
+        let life = fixture.directory.join(LIFE);
+        drop(File::create_new(&life).expect("create the member's fixture"));
+
+        let job = Job::new().expect("create a job");
+        let stdio = [
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+            null_device().expect("NUL"),
+        ];
+        let pipes = [raw(&stdio[0]), raw(&stdio[1]), raw(&stdio[2])];
+        let mut env = crate::Environment::new();
+        env.set(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").expect("SystemRoot"),
+        );
+        let mut spec = LaunchSpec {
+            program: std::env::current_exe().expect("path to the test binary"),
+            args: vec!["--list".into(), "--exact".into(), CASE.into()],
+            cwd: fixture.directory.clone(),
+            env,
+            tag: "windows-settle".into(),
+            sandbox: None,
+        };
+        let root = spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the root");
+        spec.args = vec!["--exact".into(), CASE.into()];
+        spec.env.set(MEMBER, "1");
+        let member =
+            spawn::create(&spec, &job, ChildStdio::Pipes(pipes)).expect("start the job member");
+        let pid = member.pid;
+        let member_handle = raw(fixture.member.insert(member.process));
+
+        let context = NativeContext {
+            root_override: None,
+            instance_suffix: None,
+            paths_override: None,
+            probe_exe: None,
+            trace: Arc::new(Trace::new(Vec::new(), None)),
+            shared: Mutex::default(),
+        };
+        let host = Host::new(&context).expect("create the process host");
+        let tree = host.adopt(&spec, job, root).expect("adopt the root");
+        let process = ProcessHandle {
+            tree: tree.clone(),
+            stop: Arc::new(PipedStop {
+                tree,
+                done: Mutex::new(None),
+            }),
+        };
+
+        let ready_by = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            process
+                .wait(ready_by.saturating_duration_since(Instant::now()))
+                .expect("wait for the root"),
+            Some(ExitStatus::WindowsCode { code: 0 }),
+            "root fixture failed before stop",
+        );
+        loop {
+            // SAFETY: fixture owns the original process handle until after both return samples.
+            assert_eq!(
+                unsafe { WaitForSingleObject(member_handle, 0) },
+                WAIT_TIMEOUT,
+                "member {pid} exited before holding its fixture",
+            );
+            match File::open(&life)
+                .expect("open the fixture to check readiness")
+                .try_lock()
+            {
+                Err(TryLockError::WouldBlock) => break,
+                Err(error) => panic!("could not check fixture readiness: {error:?}"),
+                Ok(()) => {}
+            }
+            let remaining = ready_by.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "member {pid} never locked its fixture"
+            );
+            thread::sleep(POLL.min(remaining));
+        }
+
+        let stop_at = Instant::now();
+        let report = process
+            .stop(Signal::Terminate, Duration::from_secs(2))
+            .expect("stop the job");
+        // SAFETY: the member's original process handle is still owned by fixture.
+        let wait_at_return = unsafe { WaitForSingleObject(member_handle, 0) };
+        let lock_at_return = File::open(&life)
+            .map_err(TryLockError::Error)
+            .and_then(|file| file.try_lock());
+        let sampled_after = stop_at.elapsed();
+        eprintln!(
+            "Windows settle member {pid}: stop={report:?}, wait={wait_at_return:#x}, \
+             fixture lock={lock_at_return:?}, sampled {sampled_after:?} after calling stop",
+        );
+
+        assert!(
+            report.forced,
+            "the ready member should require the kill phase"
+        );
+        assert_eq!(report.unit, UnitState::Empty, "job did not settle");
+        assert_eq!(
+            wait_at_return, WAIT_OBJECT_0,
+            "settle returned Empty before member {pid}'s original handle signaled",
+        );
+        assert!(
+            lock_at_return.is_ok(),
+            "settle returned Empty with member {pid}'s fixture unavailable: {lock_at_return:?}",
         );
     }
 }

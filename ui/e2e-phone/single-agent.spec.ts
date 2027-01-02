@@ -54,7 +54,7 @@ async function openAgent(
 
 /** The role tab's header inside the agent's region. */
 const roleHeader = (agent: Locator) =>
-  agent.getByRole("region", { name: "Агент", exact: true });
+  agent.getByRole("region", { name: "Agent", exact: true });
 
 const roleState = (agent: Locator) =>
   roleHeader(agent).locator(".role-tab-state");
@@ -213,9 +213,8 @@ test("the agent works, then waits for you, with this run's tokens", async ({
   await expect(roleHeader(agent).getByText(/^1\s234$/)).toBeVisible();
 });
 
-// ADE-701: the page is published apart from the apps, so it can be older than
-// the app it opens. Its rule for the unread mark was still that of a dot, and it
-// squeezed the words of the app's mark out over the state.
+// ADE-701: an older pairing page still ships its unread-dot rule.
+// The app shows its own controls and the state beside them.
 test("an older page's styles do not reach the app, and draw the pairing again", async ({
   page,
   request,
@@ -277,14 +276,35 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       missingFonts.push(`${response.status()} ${pathname}`);
   });
 
-  await openAgent(page, request);
+  const agent = await openAgent(page, request);
   await page.setViewportSize({ width: 390, height: 844 });
+  const letters = { name: "Письма", exact: true };
+  const checkMenu = async (area: Locator) => {
+    const more = roleHeader(area).getByRole("button", { name: "Ещё действия" });
+    await openMore(area);
+    await expect(
+      roleHeader(area).getByRole("group", {
+        name: "Ещё действия",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      area.getByRole("button", letters).or(area.getByRole("link", letters)),
+    ).toHaveCount(0);
+    await more.click();
+  };
+  await expect(roleHeader(agent)).toBeVisible();
+  await checkMenu(agent);
   await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
-  const header = roleHeader(page.locator(".project-terminals"));
-  await expect(
-    header.getByRole("img", { name: "1 непрочитанное сообщение", exact: true }),
-  ).toHaveText("1 непрочитанное");
+  const terminals = page.locator(".project-terminals");
+  const header = roleHeader(terminals);
+  await expect(header.locator(".unread-mail-mark")).toHaveCount(0);
   await expect(header.locator(".role-tab-state")).toHaveText("Свободен");
+  await checkMenu(terminals);
+  const terminalView = page
+    .getByRole("group", { name: "Что показать у роли" })
+    .getByRole("button", { name: "Терминал", exact: true });
+  await expect(terminalView).toBeVisible();
   // The page's fonts are off with its styles: the app has to bring its own.
   const faces = await page.evaluate(async () => {
     const all = [...document.fonts];
@@ -309,14 +329,13 @@ PhoneStream.prototype.receive_frame = async function (limit) {
     animations: "disabled",
   });
   expect(olderPages, "the page came with the older rule").toBe(1);
-  const { spill, gap } = await header.evaluate((element) => {
-    const mark = element.querySelector(".unread-mail-mark")!;
+  const { spill, gap } = await terminalView.evaluate((button) => {
     const range = document.createRange();
-    range.selectNodeContents(mark);
+    range.selectNodeContents(button);
     const words = range.getBoundingClientRect();
-    const plate = mark.getBoundingClientRect();
-    const state = element
-      .querySelector(".role-tab-state")!
+    const plate = button.getBoundingClientRect();
+    const state = document
+      .querySelector(".project-terminals .role-tab-state")!
       .getBoundingClientRect();
     return {
       spill: Math.max(
@@ -333,8 +352,8 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       ),
     };
   });
-  expect(spill, "the words stay inside their mark").toBeLessThanOrEqual(0.5);
-  expect(gap, "the mark and the state stand apart").toBeGreaterThanOrEqual(0);
+  expect(spill, "the words stay inside their button").toBeLessThanOrEqual(0.5);
+  expect(gap, "the button and the state stand apart").toBeGreaterThanOrEqual(0);
   // A second request would leave the app without styles until its answer.
   expect(appStyles, "the app's styles are requested once").toHaveLength(1);
 
@@ -494,10 +513,11 @@ test("«Перезапустить с новой сессией» asks first whi
   await openMore(agent);
   await fresh.click();
   await expect(
-    question(agent).getByRole("button", {
-      name: "Да, перезапустить с новой сессией",
-    }),
+    question(agent).getByRole("button", { name: "Отмена" }),
   ).toBeFocused();
+  await expect(
+    question(agent).getByText("Аккаунт может быть платным.", { exact: true }),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(question(agent)).toHaveCount(0);
   await expect(roleState(agent)).toHaveAttribute("data-state", "running");
@@ -537,10 +557,11 @@ test("restarting the current session asks first while the agent works", async ({
     `«${restartSession}» остановит агента, и его текущий ответ прервётся.`,
   );
   await expect(
-    question(agent).getByRole("button", {
-      name: `Да, ${restartSession.toLocaleLowerCase("ru")}`,
-    }),
+    question(agent).getByRole("button", { name: "Отмена" }),
   ).toBeFocused();
+  await expect(
+    question(agent).getByText("Аккаунт может быть платным.", { exact: true }),
+  ).toBeVisible();
   // Confirming is not tried here: on CI the stopped run may keep its lease,
   // and Resume is then refused (adapters.md I4, ADE-58 N1).
   await question(agent).getByRole("button", { name: "Отмена" }).click();
@@ -561,7 +582,12 @@ test("a question asked before a restart from another connection sends nothing", 
   const yes = question(agent).getByRole("button", {
     name: "Да, перезапустить с новой сессией",
   });
-  await expect(yes).toBeFocused();
+  await expect(
+    question(agent).getByRole("button", { name: "Отмена" }),
+  ).toBeFocused();
+  await expect(
+    question(agent).getByText("Аккаунт может быть платным.", { exact: true }),
+  ).toBeVisible();
 
   // The owner restarts the agent from the core's other connection.
   const restart = await request.post("/_phone-e2e/agent/restart");

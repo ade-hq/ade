@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::program;
 use super::world::{ClosePhase, ResizeReq, State, Term, UnitId, World};
 use super::{CancelRace, CloseModel, InputModel, Instance, InterruptModel};
-use crate::api::process::{KILL_WAIT, StopReport};
+use crate::api::process::{KILL_WAIT, StopReport, UnitState};
 use crate::api::pty::{
     Delivery, INPUT_CLOSE_BOUND, OutputEnd, PtyChild, PtyControl, PtyInput, PtyOutput, PtySystem,
     RESIZE_BOUND, SPAWN_BOUND, Settled, TerminalState,
@@ -448,7 +448,8 @@ pub(crate) fn close(
 
     // 1. Hangup.
     inst.trace.emit(tag, None, Stage::Hangup);
-    match inst.faults().close {
+    let faults = inst.faults();
+    match faults.close {
         CloseModel::Unix => {
             world.lock().signal_members(unit, Signal::Hangup);
             world.notify();
@@ -517,7 +518,13 @@ pub(crate) fn close(
     let report = StopReport {
         root: state.root_status(unit).unwrap_or(ExitStatus::Unknown),
         forced: leftover,
-        unit: state.unit_state(unit),
+        unit: if faults.close_unit_unknown {
+            UnitState::Unknown {
+                reason: "the final unit check failed",
+            }
+        } else {
+            state.unit_state(unit)
+        },
     };
     let input = term(&mut state, unit).input;
     if let Some(chan) = state.chans.get_mut(&input) {

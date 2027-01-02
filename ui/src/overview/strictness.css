@@ -30,6 +30,7 @@
 @container (max-width: 30rem) {
   .ov-strictness .ov-row-end {
     margin-block: 0;
+    margin-inline-start: auto;
   }
 }
 
@@ -105,14 +106,33 @@
 
 .ov-strictness-branches {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
-  margin-block-start: var(--space-2);
 }
 
-.ov-strictness-branches > h4 {
-  margin: 0;
-  font-size: var(--text-md);
-  font-weight: 650;
+.ov-strictness-branches > .ov-button {
+  justify-self: start;
+  max-inline-size: 100%;
+  padding-inline: 0;
+  white-space: normal;
+  text-align: start;
+}
+
+.ov-strictness-branches .settings-row > .dropdown {
+  min-inline-size: 0;
+}
+
+.ov-strictness-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.ov-strictness-add > .settings-row {
+  flex: 1 1 22rem;
+  min-inline-size: 0;
 }
 
 .ov-strictness-branch {

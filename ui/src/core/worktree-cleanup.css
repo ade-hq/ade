@@ -8,42 +8,9 @@
   font-size: var(--text-sm);
 }
 
-.wt-cleanup p,
-.wt-cleanup h4,
-.wt-cleanup h5 {
-  margin: 0;
-}
-
 .wt-cleanup p {
+  margin: 0;
   overflow-wrap: anywhere;
-}
-
-.wt-cleanup h5 {
-  padding-block: var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-/* ADE-610: the heading of a long list opens it, as the shell's collapsible row
-   does, in the size of the other headings here. */
-.wt-cleanup .row-heading {
-  padding-block: 0;
-}
-
-.wt-cleanup .row-toggle {
-  min-block-size: var(--touch-target);
-  padding: 0;
-  font-size: inherit;
-  font-weight: inherit;
-}
-
-.wt-cleanup-note {
-  padding-block-end: var(--space-2);
-  color: var(--text-muted);
-}
-
-.wt-cleanup ul + .wt-cleanup-note {
-  padding-block-start: var(--space-4);
 }
 
 .wt-cleanup ul {
@@ -52,8 +19,15 @@
   list-style: none;
 }
 
-.wt-cleanup-outcome:focus {
+.wt-cleanup-outcome:focus,
+.wt-cleanup-summary:focus {
   outline: none;
+}
+
+.wt-cleanup .wt-cleanup-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
 }
 
 .wt-cleanup-row {
@@ -78,9 +52,19 @@
   min-inline-size: 0;
 }
 
+.wt-cleanup-name .muted {
+  font-weight: 400;
+}
+
 .wt-cleanup-name > input,
 .wt-pin input {
   flex: none;
+}
+
+/* Here a folder is called by its task, in the history by its path. */
+label.wt-cleanup-name {
+  font-family: inherit;
+  font-weight: 600;
 }
 
 label.wt-cleanup-name,
@@ -100,14 +84,24 @@ label.wt-cleanup-name,
 .wt-cleanup .wt-cleanup-asked {
   flex: 1 1 100%;
   min-inline-size: 0;
-  max-block-size: 12rem;
+  max-block-size: 24rem;
   overflow: auto;
-  font-family: var(--font-terminal);
   overflow-wrap: anywhere;
 }
 
-.wt-cleanup-remove {
-  justify-self: start;
+.wt-cleanup-history {
+  font-size: var(--text-sm);
+}
+
+.wt-cleanup-history p,
+.wt-cleanup-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wt-cleanup-history > p {
+  padding-block-end: var(--space-2);
 }
 
 .wt-cleanup-history > summary {
@@ -119,11 +113,26 @@ label.wt-cleanup-name,
 }
 
 .wt-pin {
+  position: relative;
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 var(--space-3);
+}
+
+/* On the line of the checkbox, also where the badge stands under it. */
+.wt-pin > .saving-mark {
+  inset-block-start: calc(var(--touch-target) / 2);
+}
+
+/* On a phone the line would lie over the badge, which says what was saved before. */
+.wt-pin:has(> .saving-mark) > .badge {
+  visibility: hidden;
+}
+
+.wt-pin > label:has(> [aria-disabled="true"]) {
+  opacity: 0.6;
 }
 
 .wt-pin > label {
@@ -135,9 +144,5 @@ label.wt-cleanup-name,
 @container (max-width: 36rem) {
   .wt-cleanup-row {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .wt-cleanup-remove {
-    inline-size: 100%;
   }
 }

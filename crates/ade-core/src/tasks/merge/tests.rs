@@ -7,6 +7,10 @@ use super::*;
 use crate::wire::{common::Principal, tasks::TaskHolder};
 
 mod no_checks_tests;
+mod opening;
+mod review_parts;
+#[path = "tests/task_step.rs"]
+mod task_step;
 
 const ORIGIN: &str = "https://github.com/ade-hq/ade.git";
 
@@ -25,6 +29,10 @@ struct Repo {
 
 impl Repo {
     async fn new() -> Self {
+        Self::with_git_pause(None).await
+    }
+
+    async fn with_git_pause(pause: Option<Arc<opening::GitPause>>) -> Self {
         let core = Core::start_with_ci(true);
         let root = core.root.path().canonicalize().unwrap();
         let path = root.join("shop");
@@ -34,6 +42,11 @@ impl Repo {
         core.machine.register_program(
             root.join("git-fixture"),
             Arc::new(move |ctx: ProcCtx, args| {
+                if let Some(pause) = &pause
+                    && args.iter().any(|arg| arg == "ls-remote")
+                {
+                    pause.wait();
+                }
                 if args.ends_with(&["remote".into(), "get-url".into(), "origin".into()]) {
                     ctx.write_out(format!("{ORIGIN}\n").as_bytes()).unwrap();
                     ctx.exit(0);
@@ -838,6 +851,26 @@ fn merge_guard_agrees_on_five_historical_merges_and_an_ungated_head() {
             const endpoint = args.find(arg => arg.startsWith("repos/"));
             if (endpoint.includes("/check-runs?")) {
                 return JSON.stringify([{ check_runs: rows.map(row => row.check) }]);
+            }
+            // These merges predate the Claude path check. Both replies below are synthetic.
+            if (rows.length) {
+                const { run } = rows[0];
+                const actions = "repos/ade-hq/ade/actions";
+                const branch = encodeURIComponent(run.head_branch);
+                const query = `branch=${branch}&event=push&head_sha=${run.head_sha}&per_page=100`;
+                const id = run.id + 1;
+                if (endpoint === `${actions}/workflows/claude-real.yml/runs?${query}`) {
+                    return JSON.stringify({ workflow_runs: [{
+                        ...run, id, path: ".github/workflows/claude-real.yml", conclusion: "success",
+                    }] });
+                }
+                if (endpoint === `${actions}/runs/${id}/jobs?filter=latest&per_page=100`) {
+                    return JSON.stringify({ jobs: [{
+                        name: "Claude Code paths", head_sha: run.head_sha,
+                        status: "completed", conclusion: "success",
+                        steps: [{ name: "Claude Code not needed", conclusion: "success" }],
+                    }] });
+                }
             }
             const kind = endpoint.includes("/actions/jobs/") ? "job" : "run";
             const id = Number(endpoint.split("/").at(-1));

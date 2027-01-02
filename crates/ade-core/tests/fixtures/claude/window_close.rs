@@ -100,14 +100,29 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         ok(fixture.read("core.set_close_behavior", json!({"behavior":"stop"})))["behavior"],
         "stop"
     );
-    fixture.account();
+    let account = fixture.account();
     fixture
         .db()
         .execute("UPDATE projects SET agent_mode='team'", [])
         .unwrap();
     let continued = start(&mut fixture, "continue", "Continued");
     let interrupted = start(&mut fixture, "interrupted", "Interrupted");
+    // A new answer with room would also release Limited on the shared account.
+    let home = fixture.account_home.with_file_name("limited-home");
+    fs::create_dir_all(home.join("projects/fixture")).unwrap();
+    let separate = ok(fixture.write(
+        "account.register",
+        json!({
+            "client":"claude_code","path":home,"kind":"subscription","label":"Limited",
+        }),
+    ))["account"]["id"]
+        .clone();
+    ok(fixture.read("account.set_default", json!({"account_id":separate})));
+    let previous = std::mem::replace(&mut fixture.account_home, home);
     let limited = start(&mut fixture, "limited", "Limited");
+    assert_eq!(limited["terminal"]["accounts"][0]["account_id"], separate);
+    fixture.account_home = previous;
+    ok(fixture.read("account.set_default", json!({"account_id":account})));
     let fresh = start(&mut fixture, "fresh", "Fresh");
     let removed = start(&mut fixture, "removed", "Removed");
     // This agent worked normally after an earlier rate limit. The adapter
@@ -202,10 +217,37 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
         [removed["role"]["id"].as_str().unwrap()],
     )
     .unwrap();
+    let now = chrono::Utc::now();
+    let room = json!({
+        "source":"claude_usage_control","read_at":now.to_rfc3339(),"asked_at":now.timestamp_millis(),
+        "verdict":"room","windows":[{"name":"five_hour","used_percent":20,
+        "resets_at":(now + chrono::TimeDelta::hours(4)).to_rfc3339(),"window_minutes":300,"reached":false}]
+    });
+    db.execute(
+        "INSERT INTO account_readings(account_id,reading,read_at) VALUES (?1,?2,?3)
+        ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+        params![
+            account.as_str().unwrap(),
+            room.to_string(),
+            now.timestamp_millis()
+        ],
+    )
+    .unwrap();
     drop(db);
 
     restart(&mut fixture);
-    let after = status(&mut fixture);
+    let until = Instant::now() + BOUND;
+    let after = loop {
+        let after = status(&mut fixture);
+        if after["restore_summary"]
+            .as_array()
+            .is_some_and(|entries| entries.len() == 5)
+            || Instant::now() >= until
+        {
+            break after;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(after["close_behavior"], "stop");
     let summary = after["restore_summary"].as_array().unwrap();
     assert_eq!(summary.len(), 5, "{summary:?}");
@@ -257,6 +299,7 @@ fn deliberate_stop_reopens_same_tabs_without_sending_the_prompt_again() {
             assert_eq!(tab["agent"]["session"]["id"], *original_id);
         }
     }
+    ok(fixture.read("account.set_default", json!({"account_id":separate})));
     let refusal = failed(
         fixture.relaunch(&limited, "resume", json!({})),
         "account_unusable",
@@ -553,7 +596,26 @@ fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
         "UPDATE account_readings SET reading=json_set(reading,'$.read_at',?2), read_at=?3 WHERE account_id=?1",
         params![account, old.to_rfc3339(), old.timestamp_millis()],
     ).unwrap();
-    ok(fixture.relaunch(&first, "resume", json!({})));
+    let offer = failed(
+        fixture.relaunch(&first, "resume", json!({})),
+        "account_unusable",
+        false,
+    );
+    assert_eq!(offer["reason"], "vendor_limit_reached");
+    let terms = &offer["confirm_full_limit"];
+    assert_eq!(terms["may_charge_extra"], true);
+    assert_eq!(terms["stale_undated"], true);
+    let shown = chrono::DateTime::parse_from_rfc3339(terms["read_at"].as_str().unwrap())
+        .unwrap()
+        .to_utc();
+    assert_eq!(shown, old);
+    let read_at = shown.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    ok(fixture.relaunch(
+        &first,
+        "resume",
+        json!({"expect_account_id":account,
+               "confirm_full_limit":{"read_at":read_at,"confirm_extra_charge":true}}),
+    ));
 }
 
 #[test]
@@ -595,4 +657,86 @@ fn a_window_close_leaves_a_begun_line_and_stops_the_role_once_it_is_sent() {
     let result = prepare(&mut fixture, Uuid::now_v7());
     assert_eq!(result["failures"], json!([]));
     assert_eq!(result["stopped"][0]["interrupted"], false);
+}
+
+#[test]
+fn a_shared_account_stop_keeps_its_reset_for_both_tabs_after_close() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    let account = fixture.account();
+    fixture
+        .db()
+        .execute("UPDATE projects SET agent_mode='team'", [])
+        .unwrap();
+    let neighbour = start(&mut fixture, "neighbour", "Neighbour");
+    let limited = start(&mut fixture, "limited", "Limited");
+    for role in [&neighbour, &limited] {
+        assert_eq!(role["terminal"]["accounts"][0]["account_id"], account);
+    }
+    hook_with(
+        &mut fixture,
+        &limited,
+        "UserPromptSubmit",
+        json!({"prompt":"Fix the build"}),
+    );
+    hook(&mut fixture, &limited, "StopFailure");
+    let reset = chrono::DateTime::parse_from_rfc3339(RESET).unwrap();
+    let payload = json!({
+        "session_id":limited["terminal"]["agent"]["session"]["id"],"prompt_id":"fixture-limit",
+        "rate_limits":{"five_hour":{"used_percentage":100,"resets_at":reset.timestamp()}}
+    });
+    fixture.core.write(&mut *fixture.connection, &json!({
+        "t":"ntf","op":"adapter.report","args":{
+            "terminal_id":terminal_id(&limited),"generation":1,"source":"claude_statusline",
+            "event":null,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false
+        }
+    }));
+    let tabs = fixture.listed();
+    let stopped = tabs
+        .iter()
+        .find(|tab| tab["id"] == terminal_id(&limited))
+        .unwrap();
+    assert_eq!(stopped["agent"]["limit"]["resets_at"], RESET, "{stopped}");
+    let result = prepare(&mut fixture, Uuid::now_v7());
+    assert_eq!(result["failures"], json!([]));
+    fixture.core.stop(&mut *fixture.connection);
+    let db = fixture.db();
+    let marked: i64 = db.query_row(
+        "SELECT resets_at FROM recovery_marks WHERE terminal_id=?1 AND generation=1 AND at_limit=1",
+        [terminal_id(&limited)], |row| row.get(0)).unwrap();
+    assert_eq!(marked, reset.timestamp_millis());
+    db.execute(
+        "DELETE FROM account_readings WHERE account_id=?1",
+        [account.as_str().unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    restart(&mut fixture);
+    let until = Instant::now() + BOUND;
+    let summary = loop {
+        let after = status(&mut fixture);
+        if after["restore_summary"]
+            .as_array()
+            .is_some_and(|entries| entries.len() == 2)
+        {
+            break after;
+        }
+        assert!(Instant::now() < until, "{after}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let tabs = fixture.listed();
+    for role in [&limited, &neighbour] {
+        let id = terminal_id(role);
+        let line = summary["restore_summary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["terminal_id"] == id)
+            .unwrap();
+        assert_eq!(line["state"], "waiting_limit", "{line}");
+        assert_eq!(line["resets_at"], RESET, "{line}");
+        let tab = tabs.iter().find(|tab| tab["id"] == id).unwrap();
+        assert_eq!(tab["generation"], 1);
+        assert_ne!(tab["state"], "running");
+    }
+    fixture.core.stop(&mut *fixture.connection);
 }

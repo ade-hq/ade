@@ -8,19 +8,20 @@
 //! unknown. Other failures give no answer (accounts.md 1.5).
 
 use std::{
-    fs,
-    io::Read,
+    ffi::OsStr,
+    fs::{self, Metadata},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use ade_platform::{Environment, LaunchSpec, Platform};
+use ade_platform::{CanonicalPath, Environment, FileId, LaunchSpec, Platform, same_file_revision};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Number;
 
 use super::{detection, home_state, launch::apply_environment, vendor_output};
 use crate::{
-    agents::{antigravity::KEY_AND_ADC_VARIABLES, claude::version_at_least},
+    agents::{antigravity, claude::version_at_least},
     store::AccountRecord,
     supervisor::timestamp,
     wire::accounts::{AccountClient, AccountKind, AccountLimitWindow, HomeState},
@@ -30,7 +31,6 @@ use crate::{
 /// page: "In Antigravity CLI `v1.5.22` and later").
 const MIN_VERSION: (u32, u32, u32) = (1, 5, 22);
 const OUTPUT_BYTES: u64 = 256 * 1024;
-const SETTINGS_BYTES: u64 = 1024 * 1024;
 const MAX_WINDOWS: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
 const WEEK_MINUTES: u64 = 10_080;
@@ -79,28 +79,216 @@ pub(super) enum Answer {
     AuthenticationRequired,
 }
 
+/// One in-flight start can keep the quota answer it asked for. Nothing of this proof is stored.
+pub(crate) struct Proof {
+    account: String,
+    home: CanonicalPath,
+    home_file: FileId,
+    program: CanonicalPath,
+    program_file: FileId,
+    revision: Metadata,
+    env: Environment,
+    version: String,
+    windows: Vec<AccountLimitWindow>,
+}
+
+/// The adapter can read its capabilities from the same version check as billing.
+pub(crate) struct LaunchVersion {
+    program: CanonicalPath,
+    file: FileId,
+    revision: Metadata,
+    version: String,
+}
+
+impl LaunchVersion {
+    pub(super) fn supports_subscription_proof(&self) -> bool {
+        antigravity::supported(Some(self.version.trim_start_matches('v')))
+    }
+
+    pub(crate) fn for_program(&self, platform: &Platform, program: &Path) -> Option<String> {
+        let program = platform.paths.canonicalize(program).ok()?;
+        let path = program.as_path();
+        (program == self.program
+            && platform.paths.file_id(path).ok().as_ref() == Some(&self.file)
+            && fs::metadata(path)
+                .is_ok_and(|revision| same_file_revision(&revision, &self.revision)))
+        .then(|| self.version.clone())
+    }
+}
+
+impl Proof {
+    pub(super) fn windows_for<'a>(
+        &'a self,
+        platform: &Platform,
+        row: &AccountRecord,
+        program: &CanonicalPath,
+        env: &Environment,
+    ) -> Option<&'a [AccountLimitWindow]> {
+        (self.account == row.account.id
+            && self.home == row.canonical
+            && self.home_file == row.file_id
+            && self.program == *program
+            && platform.paths.file_id(program.as_path()).ok().as_ref() == Some(&self.program_file)
+            && fs::metadata(program.as_path())
+                .is_ok_and(|revision| same_file_revision(&revision, &self.revision))
+            && self.env.len() == env.len()
+            && self
+                .env
+                .iter()
+                .all(|(name, value)| env.get(name) == Some(value))
+            && antigravity::supported(Some(self.version.trim_start_matches('v'))))
+        .then_some(&self.windows)
+    }
+}
+
 /// One run of `agy usage --json` gives the sign-in and the reading together (accounts.md 1.5).
 /// A missing or old client, a failed run or an incomplete report gives no answer.
 /// The command runs from an empty directory, in the base environment minus the variables
 /// that send the CLI to a key or to Cloud credentials (accounts.md 1.7): it is the Google
 /// sign-in that is being asked.
-pub(super) fn read(platform: &Platform, row: &AccountRecord, timeout: Duration) -> Option<Answer> {
+#[derive(Default)]
+pub(super) struct LaunchInspection {
+    pub proof: Option<Proof>,
+    pub version: Option<LaunchVersion>,
+    pub unanswered: bool,
+}
+
+pub(super) fn read_for_check(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+    keep: Option<&mut Option<Proof>>,
+) -> Option<Answer> {
+    inspect(platform, row, timeout, keep, None, true)
+}
+
+pub(super) fn inspect(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+    keep: Option<&mut Option<Proof>>,
+    adapter_version: Option<&mut Option<LaunchVersion>>,
+    read_quota: bool,
+) -> Option<Answer> {
+    let (env, program) = command_environment(platform, row)?;
+    let until = Instant::now() + timeout;
+    let inspected = || {
+        let path = platform.paths.canonicalize(&program).ok()?;
+        let file = platform.paths.file_id(path.as_path()).ok()?;
+        let revision = fs::metadata(path.as_path()).ok()?;
+        Some((path, file, revision))
+    };
+    let identity = (keep.is_some() || adapter_version.is_some())
+        .then(inspected)
+        .flatten();
+    let proof_env = keep.as_ref().map(|_| env.clone());
+    let version = detection::version(platform, &env, &program, timeout)?;
+    if let (Some(version_slot), Some((program, file, revision))) = (adapter_version, &identity) {
+        *version_slot = Some(LaunchVersion {
+            program: program.clone(),
+            file: file.clone(),
+            revision: revision.clone(),
+            version: version.clone(),
+        });
+    }
+    if !read_quota || !version_at_least(version.trim_start_matches('v'), MIN_VERSION) {
+        return None;
+    }
+    let answer = read_usage(platform, env, program, until)?;
+    if let (
+        Some(keep),
+        Some((program, program_file, revision)),
+        Some(env),
+        Answer::Windows(windows),
+    ) = (keep, identity, proof_env, &answer)
+    {
+        *keep = Some(Proof {
+            account: row.account.id.clone(),
+            home: row.canonical.clone(),
+            home_file: row.file_id.clone(),
+            program,
+            program_file,
+            revision,
+            env,
+            version,
+            windows: windows.clone(),
+        });
+    }
+    Some(answer)
+}
+
+pub(super) fn command_environment(
+    platform: &Platform,
+    row: &AccountRecord,
+) -> Option<(Environment, PathBuf)> {
     if !eligible(row) {
         return None;
     }
     let mut env = platform.shells.base_environment(false).ok()?.env;
     let program = detection::program(platform, AccountClient::Antigravity, &env)?;
     let program = platform.paths.canonicalize(&program).ok()?;
-    for variable in KEY_AND_ADC_VARIABLES {
-        env.remove(std::ffi::OsStr::new(variable));
-    }
+    command_overrides(&mut env);
     apply_environment(&mut env, row);
+    Some((env, program.as_path().to_owned()))
+}
+
+pub(super) fn command_overrides(env: &mut Environment) {
+    for variable in antigravity::KEY_AND_ADC_VARIABLES {
+        env.remove(OsStr::new(variable));
+    }
+    // ADE adds these for the interactive terminal, not for choosing a vendor account.
+    let terminal: Vec<_> = env
+        .names()
+        .filter(|name| Environment::is_reserved(name))
+        .map(OsStr::to_owned)
+        .collect();
+    for variable in terminal {
+        env.remove(&variable);
+    }
+    for variable in ["TERM", "COLORTERM", "TERM_PROGRAM", "DISABLE_UPDATES"] {
+        env.remove(OsStr::new(variable));
+    }
+    env.set("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+}
+
+/// Use the quota command without saving a sign-in or giving out launch proof.
+pub(super) fn display_usage(
+    service: &crate::supervisor::Service,
+    row: &AccountRecord,
+) -> Option<Answer> {
+    let (env, program) = command_environment(&service.platform, row)?;
+    let program = service
+        .platform
+        .paths
+        .canonicalize(&program)
+        .ok()?
+        .as_path()
+        .to_owned();
+    let timeout = service.accounts.vendor_timeout;
     let until = Instant::now() + timeout;
-    let version = detection::version(platform, &env, program.as_path(), timeout)?;
+    let version = super::versions::verified_program(
+        service,
+        AccountClient::Antigravity,
+        program.clone(),
+        &env,
+        timeout,
+    )?;
     if !version_at_least(version.trim_start_matches('v'), MIN_VERSION) {
         return None;
     }
-    let spec = launch_spec(platform, env, program.as_path().to_owned())?;
+    if !service.usage.visible.wants(&row.account.id) || service.require_account_home(row).is_err() {
+        return None;
+    }
+    read_usage(&service.platform, env, program, until)
+}
+
+pub(super) fn read_usage(
+    platform: &Platform,
+    env: Environment,
+    program: PathBuf,
+    until: Instant,
+) -> Option<Answer> {
+    let spec = launch_spec(platform, env, program, ["usage", "--json"], "agy_usage")?;
     let (code, bytes) = vendor_output(
         platform,
         &spec,
@@ -110,17 +298,19 @@ pub(super) fn read(platform: &Platform, row: &AccountRecord, timeout: Duration) 
     answer(code, &bytes)
 }
 
-fn launch_spec(
+pub(super) fn launch_spec<const N: usize>(
     platform: &Platform,
     env: Environment,
-    program: std::path::PathBuf,
+    program: PathBuf,
+    args: [&str; N],
+    operation: &str,
 ) -> Option<LaunchSpec> {
     Some(LaunchSpec {
         program,
-        args: ["usage", "--json"].map(Into::into).to_vec(),
+        args: args.map(Into::into).to_vec(),
         cwd: platform.paths.empty_dir().ok()?,
         env,
-        tag: format!("account.agy_usage:{}", uuid::Uuid::now_v7()),
+        tag: format!("account.{operation}:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     })
 }
@@ -131,6 +321,16 @@ fn eligible(row: &AccountRecord) -> bool {
     row.account.client == AccountClient::Antigravity
         && row.account.kind == AccountKind::Subscription
         && home_state(row.canonical.as_path()) == HomeState::Ok
+}
+
+pub(super) fn credits_at(home: &Path) -> std::io::Result<bool> {
+    if home_state(home) != HomeState::Ok {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Antigravity account home unavailable",
+        ));
+    }
+    antigravity::credits_enabled(home)
 }
 
 fn answer(code: u32, bytes: &[u8]) -> Option<Answer> {
@@ -206,30 +406,6 @@ fn windows(envelope: &Envelope) -> Option<Vec<AccountLimitWindow>> {
     (!windows.is_empty()).then_some(windows)
 }
 
-/// Whether the CLI's own settings file turns AI credits on: `useG1Credits: true` "Uses your AI
-/// credits for model requests after your plan's quota runs out" ([CLI
-/// reference](https://antigravity.google/docs/cli/reference)). A setting, not a credential
-/// (accounts.md 1.4). Only that one key is kept.
-pub(super) fn credits_on(row: &AccountRecord) -> bool {
-    if row.account.client != AccountClient::Antigravity {
-        return false;
-    }
-    let Ok(file) = fs::File::open(row.canonical.as_path().join("settings.json")) else {
-        return false;
-    };
-    let mut bytes = Vec::new();
-    if file
-        .take(SETTINGS_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() as u64 > SETTINGS_BYTES
-    {
-        return false;
-    }
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .is_ok_and(|settings| settings.get("useG1Credits") == Some(&serde_json::Value::Bool(true)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::parse;
@@ -255,6 +431,88 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    enum DifferentAttempt {
+        Account,
+        Executable,
+        Environment,
+    }
+
+    /// A successful quota reply belongs to one selected account and one exact process route.
+    fn proof_rejects(change: DifferentAttempt) {
+        use super::*;
+        use crate::accounts::{Home, new_account};
+        use crate::wire::accounts::HomeLocation;
+        use ade_platform::fake::{FakeConfig, platform};
+
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let home = root.path();
+        let canonical = platform.paths.canonicalize(home).unwrap();
+        let mut account = new_account(
+            AccountClient::Antigravity,
+            "subscription".into(),
+            AccountKind::Subscription,
+            Home {
+                path: canonical.as_str().into(),
+                file_id: platform.paths.file_id(home).unwrap(),
+                canonical,
+                location: HomeLocation::ClientDefault,
+            },
+            0,
+        );
+        let signed_in = home.join("signed-in-agy");
+        fs::write(&signed_in, "first binary").unwrap();
+        let mut program = platform.paths.canonicalize(&signed_in).unwrap();
+        let mut env = Environment::new();
+        env.set("HOME", home);
+        let proof = Proof {
+            account: account.account.id.clone(),
+            home: account.canonical.clone(),
+            home_file: account.file_id.clone(),
+            program: program.clone(),
+            program_file: platform.paths.file_id(&signed_in).unwrap(),
+            revision: fs::metadata(&signed_in).unwrap(),
+            env: env.clone(),
+            version: "1.5.32".into(),
+            windows: parse(0, RECORDED.as_bytes()).unwrap(),
+        };
+        assert!(
+            proof
+                .windows_for(&platform, &account, &program, &env)
+                .is_some()
+        );
+        match change {
+            DifferentAttempt::Account => account.account.id = "another-account".into(),
+            DifferentAttempt::Executable => {
+                let alternate = home.join("another-agy");
+                fs::write(&alternate, "second binary").unwrap();
+                program = platform.paths.canonicalize(&alternate).unwrap();
+            }
+            DifferentAttempt::Environment => env.set("HOME", home.join("another-home")),
+        }
+        assert!(
+            proof
+                .windows_for(&platform, &account, &program, &env)
+                .is_none(),
+            "a reply from another attempt does not prove this launch"
+        );
+    }
+
+    #[test]
+    fn an_antigravity_reply_cannot_prove_another_account() {
+        proof_rejects(DifferentAttempt::Account);
+    }
+
+    #[test]
+    fn an_antigravity_reply_cannot_prove_another_executable() {
+        proof_rejects(DifferentAttempt::Executable);
+    }
+
+    #[test]
+    fn an_antigravity_reply_cannot_prove_another_environment() {
+        proof_rejects(DifferentAttempt::Environment);
     }
 
     #[test]

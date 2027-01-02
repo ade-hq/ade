@@ -1,6 +1,179 @@
 {
   "cases": [
     {
+      "name": "return the saved common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "message": {
+        "t": "res",
+        "id": 813,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 3,
+          "default_revision": 3,
+          "override": {
+            "used_percent": 99,
+            "action": "move"
+          },
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "return the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_response",
+      "message": {
+        "t": "res",
+        "id": 811,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 2,
+          "default_revision": 2,
+          "override": {
+            "used_percent": 95,
+            "action": "wait_for_reset"
+          },
+          "effective": {
+            "used_percent": 95,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "read the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_request",
+      "message": {
+        "t": "req",
+        "id": 811,
+        "op": "account.limit_policy.get",
+        "args": {}
+      }
+    },
+    {
+      "name": "read the effective policy of a project",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_request",
+      "message": {
+        "t": "req",
+        "id": 812,
+        "op": "account.limit_policy.get",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001"
+        }
+      }
+    },
+    {
+      "name": "read a project that inherits its subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_get_response",
+      "message": {
+        "t": "res",
+        "id": 812,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 0,
+          "default_revision": 2,
+          "override": null,
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "change the common subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "message": {
+        "t": "req",
+        "id": 813,
+        "op": "account.limit_policy.set",
+        "args": {
+          "expected_revision": 2,
+          "policy": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
+      "name": "save a project subscription limit override",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "message": {
+        "t": "req",
+        "id": 814,
+        "op": "account.limit_policy.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "expected_revision": 0,
+          "policy": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "clear a project subscription limit override",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_request",
+      "message": {
+        "t": "req",
+        "id": 815,
+        "op": "account.limit_policy.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "expected_revision": 1,
+          "policy": null
+        }
+      }
+    },
+    {
+      "name": "return the saved project subscription limit override",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "message": {
+        "t": "res",
+        "id": 814,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 1,
+          "default_revision": 3,
+          "override": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          },
+          "effective": {
+            "used_percent": 87,
+            "action": "wait_for_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "return to the inherited subscription limit policy",
+      "ref": "accounts.schema.json#/$defs/limit_policy_set_response",
+      "message": {
+        "t": "res",
+        "id": 815,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "revision": 2,
+          "default_revision": 3,
+          "override": null,
+          "effective": {
+            "used_percent": 99,
+            "action": "move"
+          }
+        }
+      }
+    },
+    {
       "name": "adopt a reduced pin with a weekly quota",
       "ref": "accounts.schema.json#/$defs/import_preview_request",
       "message": {
@@ -43,6 +216,25 @@
         "op": "account.plan.get",
         "args": {
           "project_id": "01a254bc-f780-7000-8000-5eed00000001"
+        }
+      }
+    },
+    {
+      "name": "work on all connected subscriptions",
+      "ref": "accounts.schema.json#/$defs/plan_set_request",
+      "message": {
+        "t": "req",
+        "id": 803,
+        "op": "account.plan.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "revision": 5,
+          "plan": {
+            "accounts": "all",
+            "auto_move": true,
+            "allowed": [],
+            "overflow": []
+          }
         }
       }
     },
@@ -1726,6 +1918,42 @@
       }
     },
     {
+      "name": "account.move.blocked event for a client that does not say who is signed in",
+      "ref": "events.schema.json#/$defs/account_move_blocked",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 1,
+        "name": "account.move.blocked",
+        "data": {
+          "block": {
+            "block_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000005",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "evidence": {
+              "signal": "slowed",
+              "detail": "The client of the account that could take this agent did not say who is signed in",
+              "reading": null
+            },
+            "skipped": [
+              {
+                "account_id": "019c0000-0000-7000-8000-000000000004",
+                "reason": "reading_unknown",
+                "until": "2026-01-01T00:01:00.000Z",
+                "unanswered": {
+                  "client": "claude_code",
+                  "since": "2026-01-01T00:00:00.000Z"
+                }
+              }
+            ],
+            "created_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
       "name": "account.move.blocked event for an account that is still unread after its reserve",
       "ref": "events.schema.json#/$defs/account_move_blocked",
       "message": {
@@ -1750,6 +1978,71 @@
                 "account_id": "019c0000-0000-7000-8000-000000000004",
                 "reason": "reading_unknown",
                 "until": "2026-01-01T00:30:00.000Z"
+              }
+            ],
+            "created_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "account.move.blocked event for an account that is looked at again after its reserve",
+      "ref": "events.schema.json#/$defs/account_move_blocked",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 1,
+        "name": "account.move.blocked",
+        "data": {
+          "block": {
+            "block_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000005",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "evidence": {
+              "signal": "slowed",
+              "detail": "The account that could take this agent keeps the rest of its limit",
+              "reading": null
+            },
+            "skipped": [
+              {
+                "account_id": "019c0000-0000-7000-8000-000000000004",
+                "reason": "reading_unknown",
+                "until": "2026-01-01T00:30:00.000Z",
+                "unread_since": "2026-01-01T00:15:00.000Z"
+              }
+            ],
+            "created_at": "2026-01-01T00:00:00.000Z"
+          }
+        }
+      }
+    },
+    {
+      "name": "account.move.blocked event for an account that is unread for an hour after its reserve",
+      "ref": "events.schema.json#/$defs/account_move_blocked",
+      "message": {
+        "t": "evt",
+        "sub": 1,
+        "ev": 1,
+        "name": "account.move.blocked",
+        "data": {
+          "block": {
+            "block_id": "019c0000-0000-7000-8000-000000000003",
+            "terminal_id": "019c0000-0000-7000-8000-000000000002",
+            "role_id": "019c0000-0000-7000-8000-000000000005",
+            "client": "claude_code",
+            "from_account_id": "019c0000-0000-7000-8000-000000000001",
+            "evidence": {
+              "signal": "slowed",
+              "detail": "The limits of the account that could take this agent are unknown",
+              "reading": null
+            },
+            "skipped": [
+              {
+                "account_id": "019c0000-0000-7000-8000-000000000004",
+                "reason": "reading_unknown",
+                "unread_since": "2026-01-01T00:15:00.000Z"
               }
             ],
             "created_at": "2026-01-01T00:00:00.000Z"
@@ -1792,6 +2085,59 @@
           "details": {
             "account_id": "019c0000-0000-7000-8000-000000000001",
             "reason": "home_missing"
+          }
+        }
+      }
+    },
+    {
+      "name": "no_account with a full-limit Codex conversation payer offer",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "no_account",
+          "message": "The project account plan has no eligible launch on Codex",
+          "retryable": true,
+          "admitted": false,
+          "details": {
+            "client": "codex",
+            "account_id": "019c0000-0000-7000-8000-000000000001",
+            "resets_at": "2026-01-01T05:00:00.000Z",
+            "confirm_full_limit": {
+              "read_at": "2026-01-01T00:00:00.000Z",
+              "paid_elsewhere": { "kind": "way" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "account_unusable with an unknown-limit Codex conversation payer offer",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "account_unusable",
+          "message": "The account's current vendor limit is unknown",
+          "retryable": false,
+          "admitted": false,
+          "details": {
+            "account_id": "019c0000-0000-7000-8000-000000000001",
+            "client": "codex",
+            "reason": "vendor_limit_unknown",
+            "limit_percent": 100,
+            "confirm_unknown_limit": {
+              "offer_id": "019c0000-0000-7000-8000-000000000002",
+              "account_name": "Codex Work",
+              "may_charge_extra": true,
+              "paid_elsewhere": { "kind": "way" }
+            }
           }
         }
       }
@@ -2138,6 +2484,79 @@
         "ev": 1,
         "ok": true,
         "result": {}
+      }
+    },
+    {
+      "name": "enable full account pace",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "full"
+        }
+      }
+    },
+    {
+      "name": "restore slowed account pace",
+      "ref": "accounts.schema.json#/$defs/pace_set_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.pace.set",
+        "args": {
+          "account_id": "019c0000-0000-7000-8000-000000000001",
+          "pace": "slowed"
+        }
+      }
+    },
+    {
+      "name": "account pace cannot read the weekly reset",
+      "ref": "envelope.schema.json#/$defs/error_response_v1",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 0,
+        "ok": false,
+        "error": {
+          "code": "pace_reset_unknown",
+          "message": "The account's next weekly reset is unknown",
+          "retryable": true,
+          "admitted": false,
+          "details": {
+            "account_id": "019c0000-0000-7000-8000-000000000001",
+            "why": "no_reset"
+          }
+        }
+      }
+    },
+    {
+      "name": "full account pace with its weekly end",
+      "ref": "accounts.schema.json#/$defs/pace_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "pace": "full",
+          "until": "2026-12-31T12:00:00.000Z"
+        }
+      }
+    },
+    {
+      "name": "slowed account pace with no end",
+      "ref": "accounts.schema.json#/$defs/pace_set_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "pace": "slowed"
+        }
       }
     },
     {

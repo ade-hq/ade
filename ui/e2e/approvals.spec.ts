@@ -13,16 +13,20 @@ import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  agentTerminal,
   consents,
   controlOnline,
   controlRequests,
   eachReason,
   mainAccount,
   nightAccount,
+  roles,
   sessions,
   singleId,
   spareAccount,
   teamId,
+  teamProject,
+  terminals,
   tenPending,
   withLongBrief,
   workerRole,
@@ -31,7 +35,38 @@ import {
 } from "./support/control-core";
 import { offCentre } from "./support/labels";
 
+test.describe.configure({ mode: "parallel" });
+
 const widths = [390, 1440] as const;
+
+test("@webkit the role permissions menu identifies the Agent set by name", async ({
+  page,
+}) => {
+  await open(
+    page,
+    390,
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    {
+      waiting: {
+        projects: [{ ...teamProject, agent_mode: "single" }],
+        terminals: terminals.filter(({ project_id }) => project_id === teamId),
+        proposals: [],
+        questions: [],
+        tasks: [],
+        checks: {},
+        permissions: {},
+        failing: [],
+      },
+    },
+  );
+  const header = page.locator(".project-terminals .role-tab-header");
+  await header.getByRole("button", { name: "Ещё действия" }).click();
+  await header.getByRole("button", { name: "Права в adehq" }).click();
+  const form = header.getByRole("form", { name: "Права в adehq" });
+  const agent = form.getByRole("radio", { name: /^Agent\b/ });
+  await expect(agent).toBeVisible();
+  await expect(agent).toHaveAttribute("value", "agent");
+});
 
 for (const width of [390, 1024, 1200, 1440]) {
   test(`compaction reread settings open in a popover at ${width}px`, async ({
@@ -48,7 +83,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     }
     const header = page.locator(".project-terminals .role-tab-header");
     const more = header.getByRole("button", { name: "Ещё действия" });
-    const name = "Перечитывание после сжатия";
+    const name = "Память после длинного разговора";
     const compaction = header.getByRole("button", { name, exact: true });
     await more.click();
     await expect(compaction).toHaveCount(0);
@@ -56,7 +91,7 @@ for (const width of [390, 1024, 1200, 1440]) {
     const permissions = header.getByRole("form", {
       name: "Права в adehq",
     });
-    await permissions.getByRole("radio", { name: /^Лид/ }).check();
+    await permissions.getByRole("radio", { name: /^Lead/ }).check();
     await permissions.getByRole("button", { name: "Сохранить" }).click();
     await expect(compaction).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
@@ -68,19 +103,19 @@ for (const width of [390, 1024, 1200, 1440]) {
     const dialog = header.getByRole("dialog", { name });
     const form = dialog.getByRole("form", { name });
     const reread = form.getByRole("checkbox", {
-      name: "Перечитывать после сжатия",
+      name: "Возвращать файлы после пересказа",
     });
     await expect(reread).toBeFocused();
     await reread.check();
     await form
-      .getByRole("textbox", { name: "Файл инструкций для продолжения" })
+      .getByRole("textbox", { name: "Где остановился: текущие дела" })
       .fill("ops/lead/SESSION-STATE.md");
     await form
-      .getByRole("textbox", { name: "Файл поправок" })
+      .getByRole("textbox", { name: "Ваши замечания" })
       .fill("ops/lead/CORRECTIONS.md");
     const checkboxBox = await reread.boundingBox();
     const labelBox = await form
-      .getByText("Перечитывать после сжатия", { exact: true })
+      .getByText("Возвращать файлы после пересказа", { exact: true })
       .boundingBox();
     if (!checkboxBox || !labelBox)
       throw new Error("The checkbox or its label is missing");
@@ -108,28 +143,32 @@ for (const width of [390, 1024, 1200, 1440]) {
 
 const compactionCopy = {
   ru: {
-    summary: "Перечитывать после сжатия",
+    summary: "Память после длинного разговора",
     mode: "Режим проекта",
     intro:
-      "После сжатия контекста агент заново прочитает эти файлы, чтобы не забыть правила проекта.",
-    rules: "Файлы правил после сжатия",
-    decisions: "Файл решений после сжатия",
+      "Когда разговор с агентом становится слишком длинным, программа сжимает его в краткий пересказ, и часть договорённостей может потеряться. Если память включена, после пересказа adehq передаёт Claude Code выдержки из выбранных файлов, чтобы агент вспомнил правила и то, на чём остановился.",
+    optional:
+      "Эти поля можно оставить пустыми. Claude Code сам перечитывает CLAUDE.md из корня рабочей папки.",
+    rules: "Файлы дополнительных правил",
+    decisions: "Файл последних решений",
     records: "Папка с записями команды, если она лежит вне проекта",
     choose: "Выбрать…",
     save: "Сохранить",
-    saved: "Настройки перечитывания сохранены.",
+    saved: "Настройки памяти сохранены.",
   },
   en: {
-    summary: "Reread after compaction",
+    summary: "Memory after a long conversation",
     mode: "Project mode",
     intro:
-      "After context is compacted, the agent rereads these files to remember the project rules.",
-    rules: "Compaction rule files",
-    decisions: "Compaction decisions file",
+      "When a conversation gets too long, the program shortens it to a summary, and some of what was agreed can be lost. If memory is on, adehq gives Claude Code excerpts from the selected files after the summary to help the agent remember the rules and where it left off.",
+    optional:
+      "You can leave these fields blank. Claude Code reloads CLAUDE.md from the working folder’s root on its own.",
+    rules: "Additional rule files",
+    decisions: "Latest decisions file",
     records: "Team records folder if it’s outside the project",
     choose: "Choose…",
     save: "Save",
-    saved: "Compaction reread settings saved.",
+    saved: "Memory settings saved.",
   },
 };
 
@@ -185,6 +224,9 @@ for (const locale of ["ru", "en"] as const) {
       expect(await compactionTitle.evaluate(titleStyle)).toEqual(modeStyle);
       await expect(
         section.getByText(text.intro, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        section.getByText(text.optional, { exact: true }),
       ).toBeVisible();
       await expect(rules).toHaveValue("docs/ROLE-RULES.md");
       await expect(decisions).toHaveValue("docs/DECISIONS.md");
@@ -248,7 +290,467 @@ for (const locale of ["ru", "en"] as const) {
   }
 }
 
+test("@chromium settings search focuses the open team records folder field", async ({
+  page,
+}) => {
+  const { summary, records } = compactionCopy.ru;
+  await addCompactionSettingsReplies(page, "ru", false);
+  await open(page, 390, `/?project=${teamId}&tab=settings`);
+  await page.getByText(summary, { exact: true }).click();
+  const folder = page.getByRole("textbox", { name: records, exact: true });
+  await expect(folder).toBeVisible();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Палитра команд" });
+  await palette.getByRole("combobox").fill("записями команды");
+  await palette.getByRole("option", { name: records, exact: true }).click();
+  await expect(folder).toBeFocused();
+});
+
+test(
+  "memory proposals save only the confirmed files",
+  { tag: "@nightly-webkit" },
+  async ({ page }, info) => {
+    await addCompactionSettingsReplies(page, "en", false);
+    const teamRules = {
+      path: "team/TEAM.md",
+      kind: "rules",
+      state: "suggested",
+    } as const;
+    const extra = {
+      path: "TEAM.md",
+      kind: "rules",
+      state: "suggested",
+    } as const;
+    await open(page, 390, `/?project=${teamId}&tab=settings`, {
+      memory: {
+        before: {
+          files: [teamRules, extra],
+          required: [],
+          configured: false,
+        },
+        after: {
+          files: [{ ...teamRules, state: "unavailable" }],
+          required: [],
+          configured: true,
+        },
+        rejectFirst: true,
+      },
+    });
+    await page
+      .getByText("Memory after a long conversation", { exact: true })
+      .click();
+    const panel = page.locator(".compaction-project");
+    const confirm = panel.getByRole("button", { name: "Use selected files" });
+    const applies = async () =>
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "project.memory_confirm",
+      );
+    await expect(
+      panel.getByRole("checkbox", { name: /team\/TEAM\.md/ }),
+    ).toBeChecked();
+    await expect(
+      panel.getByRole("checkbox", { name: "Team rules TEAM.md", exact: true }),
+    ).toBeChecked();
+    await expect(
+      panel.getByRole("textbox", { name: "Additional rule files" }),
+    ).toHaveCount(0);
+    expect(await applies()).toEqual([]);
+
+    await panel
+      .getByRole("checkbox", { name: "Team rules TEAM.md", exact: true })
+      .uncheck();
+    await confirm.click();
+    await expect(panel.getByRole("alert")).toHaveText(
+      "Could not save these files. Check for them again.",
+    );
+    await shot(page, {
+      path: info.outputPath("ade-1058-confirm-failed-en-390.png"),
+      animations: "disabled",
+    });
+    await panel.getByRole("button", { name: "Retry" }).click();
+    await expect(
+      panel.getByRole("checkbox", { name: "Team rules TEAM.md", exact: true }),
+    ).not.toBeChecked();
+    await confirm.click();
+    await expect(
+      page
+        .getByRole("status")
+        .getByText("Memory settings saved.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      panel.getByText("Memory settings saved.", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      panel.getByText("File unavailable. The agent continues without it."),
+    ).toBeVisible();
+    expect(await applies()).toEqual(
+      Array.from({ length: 2 }, () => ({
+        op: "project.memory_confirm",
+        args: { scope: { project_id: teamId }, paths: ["team/TEAM.md"] },
+      })),
+    );
+    await noSideScroll(page, 390);
+    await shot(page, {
+      path: info.outputPath("ade-1058-confirm-done-en-390.png"),
+      animations: "disabled",
+    });
+    await panel.getByText("Advanced", { exact: true }).click();
+    await expect(
+      panel.getByRole("textbox", { name: "Additional rule files" }),
+    ).toBeVisible();
+  },
+);
+
+test(
+  "adding a project offers its memory before writing any settings",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addCompactionSettingsReplies(page, "en", false);
+    const project = {
+      ...teamProject,
+      id: "01a254bc-f780-7001-8001-5eed00000019",
+      key: "new-team",
+      name: "New team",
+      path: "/projects/new-team",
+      canonical_path: "/projects/new-team",
+    };
+    await open(page, 390, "/", {
+      memory: {
+        before: {
+          files: [{ kind: "rules", path: "team/TEAM.md", state: "suggested" }],
+          required: [],
+          configured: false,
+        },
+        after: { files: [], required: [], configured: true },
+        registered: project,
+      },
+    });
+    await page.locator("[data-new-project]").click();
+    const add = page.getByRole("dialog", { name: "Add existing" });
+    await add
+      .getByRole("textbox", { name: "Project folder path" })
+      .fill(project.path);
+    await add.getByRole("button", { name: "Add", exact: true }).click();
+    const offer = page.getByRole("dialog", {
+      name: "Memory after a long conversation",
+    });
+    await expect(
+      offer.getByRole("checkbox", { name: /team.*TEAM\.md/ }),
+    ).toBeChecked();
+    await offer.getByRole("button", { name: "Continue to project" }).click();
+    await expect(offer).toHaveCount(0);
+    const requests = await controlRequests(page);
+    expect(
+      requests.filter(({ op }) => op === "project.memory_preview"),
+    ).toEqual([
+      { op: "project.memory_preview", args: { project_id: project.id } },
+    ]);
+    expect(
+      requests.filter(({ op }) => op === "project.memory_confirm"),
+    ).toEqual([]);
+  },
+);
+
 /** Extend the control bridge with project settings and the desktop picker. */
+
+const noMemory = { files: [], required: [], configured: false };
+const teamMemory = {
+  kind: "rules",
+  path: "team/TEAM.md",
+  state: "suggested",
+} as const;
+const memoryTitle = "Memory after a long conversation";
+
+async function memoryRolePanel(page: Page, width: number, connected = false) {
+  const corrections = "notes/corrections.md";
+  const restart = "notes/restart.md";
+  const preview: NonNullable<ControlSetup["memory"]>["before"] = connected
+    ? {
+        ...noMemory,
+        configured: true,
+        files: [
+          { kind: "corrections", path: corrections, state: "connected" },
+          { kind: "restart", path: restart, state: "connected" },
+        ],
+      }
+    : { ...noMemory, required: ["corrections", "restart"] };
+  await addCompactionSettingsReplies(page, "en", false);
+  await open(
+    page,
+    width,
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+    {
+      roles: roles.map((role) =>
+        role.id === workerRole && role.control
+          ? {
+              ...role,
+              client: "claude_code",
+              control: {
+                ...role.control,
+                set: "lead",
+                idle_compaction: connected,
+                ...(connected && {
+                  corrections_path: corrections,
+                  restart_path: restart,
+                }),
+              },
+            }
+          : role,
+      ),
+      memory: { before: preview, after: preview },
+    },
+  );
+  const header = page.locator(".project-terminals .role-tab-header");
+  await header.getByRole("button", { name: "More actions" }).click();
+  await header.getByRole("button", { name: memoryTitle, exact: true }).click();
+  return header.getByRole("dialog", { name: memoryTitle });
+}
+
+test(
+  "a role saves manual memory paths under Advanced with memory on",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const panel = await memoryRolePanel(page, 1440);
+    await expect(
+      panel.getByText(
+        "No memory files found. They are optional: the agent works without them.",
+      ),
+    ).toBeVisible();
+    const feature = panel.getByRole("checkbox", {
+      name: "Bring files back after a summary",
+    });
+    await feature.check();
+    await expect(
+      panel.getByRole("textbox", {
+        name: "Where the agent left off: current work",
+      }),
+    ).toBeVisible();
+    await expect(
+      panel.getByRole("textbox", { name: "Your feedback" }),
+    ).toBeVisible();
+    const restart = "notes/restart.md";
+    const corrections = "notes/corrections.md";
+    await panel
+      .getByRole("textbox", { name: "Where the agent left off: current work" })
+      .fill(restart);
+    await panel
+      .getByRole("textbox", { name: "Your feedback" })
+      .fill(corrections);
+    await panel.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(panel).toHaveCount(0);
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "role.set_control",
+      ),
+    ).toEqual([
+      {
+        op: "role.set_control",
+        args: {
+          role_id: workerRole,
+          idle_compaction: true,
+          restart_path: restart,
+          corrections_path: corrections,
+        },
+      },
+    ]);
+  },
+);
+
+test("ADE-1058 requires both manual role files before saving @webkit", async ({
+  page,
+}) => {
+  const panel = await memoryRolePanel(page, 390);
+  await expect(
+    panel.getByText(
+      "No memory files found. They are optional: the agent works without them.",
+    ),
+  ).toBeVisible();
+  const toggle = panel.getByRole("checkbox", {
+    name: "Bring files back after a summary",
+  });
+  const first = panel.getByRole("textbox", {
+    name: "Where the agent left off: current work",
+  });
+  const second = panel.getByRole("textbox", { name: "Your feedback" });
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const calls = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "role.set_control");
+  await toggle.check();
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  await panel.getByText("Advanced", { exact: true }).click();
+  await expect(first).toBeHidden();
+  for (const field of [first, second]) {
+    await save.click();
+    await expect(field).toBeFocused();
+    const reason = panel.getByRole("alert");
+    await expect(reason).toBeVisible();
+    await expect(reason).toHaveText(
+      "Set both files: where the agent left off and your corrections.",
+    );
+    expect(await calls()).toEqual([]);
+    await field.fill(
+      field === first ? "notes/restart.md" : "notes/corrections.md",
+    );
+  }
+  await save.click();
+  await expect(panel).toHaveCount(0);
+  expect(await calls()).toEqual([
+    {
+      op: "role.set_control",
+      args: {
+        role_id: workerRole,
+        idle_compaction: true,
+        restart_path: "notes/restart.md",
+        corrections_path: "notes/corrections.md",
+      },
+    },
+  ]);
+});
+
+test(
+  "confirmed memory stays visible as connected after reloading",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addCompactionSettingsReplies(page, "en", false);
+    await open(page, 1440, "/?project=" + teamId + "&tab=settings", {
+      memory: {
+        before: { ...noMemory, files: [teamMemory] },
+        after: {
+          ...noMemory,
+          files: [{ ...teamMemory, state: "connected" }],
+          configured: true,
+        },
+        persistConfirmation: true,
+      },
+    });
+    const panel = page.locator(".compaction-project");
+    await page.getByText(memoryTitle, { exact: true }).click();
+    await panel.getByRole("button", { name: "Use selected files" }).click();
+    await expect(panel.getByText("Connected", { exact: false })).toBeVisible();
+    await page.reload();
+    if (!(await panel.evaluate((element) => element.matches("[open]")))) {
+      await page.getByText(memoryTitle, { exact: true }).click();
+    }
+    await expect(
+      panel.getByText("team/TEAM.md", { exact: true }),
+    ).toBeVisible();
+    await expect(panel.getByText("Connected", { exact: false })).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Use selected files" }),
+    ).toHaveCount(0);
+    expect(
+      (await controlRequests(page)).filter(
+        ({ op }) => op === "project.memory_confirm",
+      ),
+    ).toEqual([]);
+  },
+);
+
+test(
+  "a saved key-like memory file keeps its path and reason",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addCompactionSettingsReplies(page, "en", false);
+    const sensitive = {
+      ...noMemory,
+      files: [{ ...teamMemory, state: "sensitive" as const }],
+      configured: true,
+    };
+    await open(page, 1440, "/?project=" + teamId + "&tab=settings", {
+      memory: { before: sensitive, after: sensitive },
+    });
+    await page.getByText(memoryTitle, { exact: true }).click();
+    const panel = page.locator(".compaction-project");
+    const reason = panel.locator("p").filter({
+      hasText:
+        "This file seems to contain a key or a password. adehq does not pass it to the agent.",
+    });
+    await expect(reason).toContainText("team/TEAM.md");
+    await expect(panel.getByRole("checkbox", { name: /TEAM.md/ })).toHaveCount(
+      0,
+    );
+    await expect(
+      panel.getByRole("button", { name: "Use selected files" }),
+    ).toHaveCount(0);
+  },
+);
+
+test("@webkit the 390 px role memory panel keeps the switch outside Advanced", async ({
+  page,
+}, info) => {
+  const panel = await memoryRolePanel(page, 390, true);
+  const toggle = panel.getByRole("checkbox", {
+    name: "Bring files back after a summary",
+  });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeChecked();
+  await expect(panel.getByText("Connected", { exact: false })).toHaveCount(2);
+  expect(
+    await toggle.evaluate(
+      (element) => element.closest("[data-memory-advanced]") === null,
+    ),
+  ).toBe(true);
+  await expect(
+    panel.getByRole("textbox", { name: "Your feedback" }),
+  ).toHaveCount(0);
+  await noSideScroll(page, 390);
+  await shot(page, {
+    path: info.outputPath("ade-1058-role-connected-en-390.png"),
+    animations: "disabled",
+  });
+  await toggle.uncheck();
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  expect(
+    (await controlRequests(page)).filter(({ op }) => op === "role.set_control"),
+  ).toEqual([
+    {
+      op: "role.set_control",
+      args: { role_id: workerRole, idle_compaction: false },
+    },
+  ]);
+});
+
+test(
+  "adding a project with no choices opens no memory dialog",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addCompactionSettingsReplies(page, "en", false);
+    const project = {
+      ...teamProject,
+      id: "01a254bc-f780-7001-8001-5eed00000020",
+      key: "empty-memory",
+      name: "Empty memory",
+      path: "/projects/empty-memory",
+      canonical_path: "/projects/empty-memory",
+    };
+    await open(page, 1440, "/", {
+      memory: { before: noMemory, after: noMemory, registered: project },
+    });
+    await page.locator("[data-new-project]").click();
+    const add = page.getByRole("dialog", { name: "Add existing" });
+    await add
+      .getByRole("textbox", { name: "Project folder path" })
+      .fill(project.path);
+    await add.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(add).toHaveCount(0);
+    await expect
+      .poll(
+        async () =>
+          (await controlRequests(page)).filter(
+            ({ op }) => op === "project.memory_preview",
+          ).length,
+      )
+      .toBe(1);
+    await expect(page.getByRole("dialog", { name: memoryTitle })).toHaveCount(
+      0,
+    );
+  },
+);
+
 async function addCompactionSettingsReplies(
   page: Page,
   locale: "ru" | "en",
@@ -494,7 +996,7 @@ const approvalRow = (scope: Locator, id: string) =>
   approvalItem(scope, id).locator(".approval-row");
 
 const why: Record<string, string> = {
-  overage_account: "Подписка может тратить сверх плана",
+  overage_account: "Платная работа после лимита",
   api_account: "Аккаунт с оплатой за использование",
   standing_role: "Новая постоянная роль",
   external_worktree: "Папка вне раскладки adehq",
@@ -506,7 +1008,7 @@ const why: Record<string, string> = {
 
 /** The same reasons, short, as the closed row names them. */
 const tags: Record<string, string> = {
-  overage_account: "сверх плана",
+  overage_account: "Платная работа после лимита",
   api_account: "оплата за использование",
   standing_role: "постоянная роль",
   external_worktree: "папка вне adehq",
@@ -631,14 +1133,14 @@ for (const width of widths) {
           why[reason]!,
         );
         await expect(
-          item.getByRole("button", { name: "Разрешить" }),
+          item.getByRole("button", { name: "Разрешить", exact: true }),
         ).toBeVisible();
         await expect(
           item.getByRole("button", { name: "Отклонить" }),
         ).toBeVisible();
         // 5.4: a consent exists only for a subscription's overage.
         const consent = item.getByRole("button", {
-          name: "Разрешать в этом проекте",
+          name: "Разрешить платную работу после лимита",
         });
         await expect(consent).toHaveCount(reason === "overage_account" ? 1 : 0);
         if (reason === "overage_account") {
@@ -703,7 +1205,7 @@ for (const width of widths) {
     // The second button: the consent, then the approval.
     await approvalRow(card, overage.id).click();
     await approvalItem(card, overage.id)
-      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .getByRole("button", { name: "Разрешить платную работу после лимита" })
       .click();
     await expect(card.locator(".approval")).toHaveCount(0);
     await expect(card.getByRole("heading", { name: /Ждёт вас/ })).toBeFocused();
@@ -741,10 +1243,10 @@ test(
     const item = approvalItem(waitingCard(page), overage.id);
     await approvalRow(waitingCard(page), overage.id).click();
     await item
-      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .getByRole("button", { name: "Разрешить платную работу после лимита" })
       .click();
     await expect(item.getByRole("alert")).toHaveText(
-      "Согласие не сохранено, запрос не разрешён. Попробуйте ещё раз.",
+      "Разрешение не сохранено, запрос не разрешён. Попробуйте ещё раз.",
     );
     expect((await writes(page)).map(({ op }) => op)).toEqual([
       "control.overage.set",
@@ -763,16 +1265,16 @@ test("a consent saved before its approval failed stays said", async ({
   const card = waitingCard(page);
   await approvalRow(card, overage.id).click();
   await approvalItem(card, overage.id)
-    .getByRole("button", { name: "Разрешать в этом проекте" })
+    .getByRole("button", { name: "Разрешить платную работу после лимита" })
     .click();
   // The approval expired and its row left; the consent stays in force.
   await expect(approvalItem(card, overage.id)).toHaveCount(0);
   const kept = card.locator(".approval-kept");
   await expect(kept).toContainText(
-    "Согласие на траты сверх плана для «Claude, основной» сохранено, а сам запрос не разрешён.",
+    "Разрешение на платную работу после лимита для «Claude, основной» сохранено, а сам запрос не разрешён.",
   );
   await expect(kept).toContainText(
-    "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+    "Запретить её можно в настройках проекта, «Платная работа после лимита».",
   );
   expect((await writes(page)).map(({ op }) => op)).toEqual([
     "control.overage.set",
@@ -798,21 +1300,21 @@ test(
     const card = waitingCard(page);
     await approvalRow(card, overage.id).click();
     await approvalItem(card, overage.id)
-      .getByRole("button", { name: "Разрешать в этом проекте" })
+      .getByRole("button", { name: "Разрешить платную работу после лимита" })
       .click();
     const kept = card.locator(".approval-kept");
     await expect(kept).toContainText(
-      "Согласие на траты сверх плана для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
+      "Разрешение на платную работу после лимита для «Claude, основной» сохранено. Ответ на сам запрос пропал вместе со связью: разрешён ли он, станет видно, когда связь с ядром вернётся.",
     );
     await expect(kept).not.toContainText("не разрешён");
     await expect(kept).toContainText(
-      "Отозвать согласие можно в настройках проекта, «Траты сверх плана».",
+      "Запретить её можно в настройках проекта, «Платная работа после лимита».",
     );
     // Back in reach, the window reads the approval from the core and says
     // what became of it.
     await controlOnline(page);
     await expect(kept).toContainText(
-      "Согласие на траты сверх плана для «Claude, основной» сохранено, и сам запрос разрешён.",
+      "Разрешение на платную работу после лимита для «Claude, основной» сохранено, и сам запрос разрешён.",
       // The window retries the core after 1, 2, 4 and 8 s while it is away.
       { timeout: 15_000 },
     );
@@ -833,7 +1335,7 @@ test(
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { overage_account: overage } = eachReason();
-    // The card shows «траты сверх плана не проверены»; the account now can spend.
+    // The card shows «adehq не знает, включена ли оплата»; the account now can spend.
     await open(page, 1440, `/?project=${teamId}`, {
       approvals: [overage],
       overage: { [mainAccount]: "possible" },
@@ -841,15 +1343,54 @@ test(
     const item = approvalItem(waitingCard(page), overage.id);
     await approvalRow(waitingCard(page), overage.id).click();
     await expect(
-      item.getByRole("button", { name: "Разрешать в этом проекте" }),
+      item.getByRole("button", {
+        name: "Разрешить платную работу после лимита",
+      }),
     ).toHaveCount(0);
     await expect(item.locator(".approval-facts")).toContainText(
-      "траты сверх плана не проверены · сейчас: может тратить сверх плана",
+      "adehq не знает, включена ли оплата · сейчас: Возможна доплата после лимита",
     );
     await expect(item.locator(".approval-changed")).toContainText(
-      "Условия изменились после запроса: у «Claude, основной» теперь «может тратить сверх плана».",
+      "Условия изменились после запроса: у «Claude, основной» теперь «Возможна доплата после лимита».",
     );
     expect(await writes(page)).toEqual([]);
+  },
+);
+
+test(
+  "a subscription that became an API key says that work can cost money",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description:
+        "The visible consent wording runs in Chromium in quick and in WebKit at night.",
+    },
+  },
+  async ({ page }) => {
+    const { overage_account, api_account } = eachReason();
+    const request = {
+      ...overage_account,
+      subject: {
+        ...overage_account.subject,
+        account_label: api_account.subject.account_label,
+        terms: {
+          ...overage_account.subject.terms,
+          client: api_account.subject.terms.client,
+          account_id: api_account.subject.terms.account_id,
+        },
+      },
+    };
+    await open(page, 1440, `/?project=${teamId}`, { approvals: [request] });
+    const card = waitingCard(page);
+    await approvalRow(card, request.id).click();
+    const item = approvalItem(card, request.id);
+    await expect(item.locator(".approval-changed")).toContainText(
+      "теперь «работа на этом аккаунте может стоить денег».",
+    );
+    await expect(
+      item.locator(".approval-actions").getByRole("button"),
+    ).toHaveText(["Отклонить"]);
   },
 );
 
@@ -957,18 +1498,18 @@ for (const width of widths) {
     page,
   }, info) => {
     await open(page, width, `/?project=${teamId}&tab=agents`);
+    await page.locator(".row-fold-toggle").click();
     const worker = page
       .locator(".roster-item")
       .filter({ hasText: "Разработчик 2" });
     const line = worker.locator(".roster-launch");
     await expect(line).toHaveAttribute("data-launch", "unverified");
-    const identity = worker.locator(".agent-row-identity");
+    const identity = worker.locator(".agent-row-line");
     await expect(identity.locator(".role-control")).toHaveAttribute(
       "data-set",
       "worker",
     );
-    await expect(identity).toContainText("Исполнитель");
-    await expect(identity).toContainText("Запустил «Лид»");
+    await expect(identity).toContainText("Worker");
     await expect(identity).toContainText("Не убирать");
     await expect(line).toContainText("Запуск не подтверждён");
     // The lead never started: its row still names its set and starter.
@@ -982,10 +1523,7 @@ for (const width of widths) {
       path: info.outputPath(`roster-unverified-${String(width)}.png`),
       animations: "disabled",
     });
-    const openTab = line.getByRole("button", {
-      name: "Открыть вкладку «Разработчик 2»",
-    });
-    await tabTo(page, openTab);
+    await tabTo(page, worker.locator(".agent-row"));
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/tab=terminals/);
   });
@@ -1027,10 +1565,8 @@ for (const width of widths) {
 
     await change.click();
     // A team project offers no `agent` set (6.2).
-    await expect(form.getByRole("radio", { name: /^Один агент/ })).toHaveCount(
-      0,
-    );
-    await form.getByRole("radio", { name: /^Ревьюер/ }).check();
+    await expect(form.getByRole("radio", { name: /^Agent\b/ })).toHaveCount(0);
+    await form.getByRole("radio", { name: /^Reviewer/ }).check();
     await shot(form, {
       path: info.outputPath(`role-set-form-${String(width)}.png`),
       animations: "disabled",
@@ -1137,17 +1673,17 @@ for (const width of widths) {
     page,
   }, info) => {
     await open(page, width, `/?project=${teamId}&tab=settings`, { consents });
-    const group = page.getByRole("group", { name: /Траты сверх плана/ });
+    const group = page.getByRole("group", {
+      name: /Платная работа после лимита/,
+    });
     await expect(group.locator(".control-item")).toHaveCount(2);
     await expect(group).toContainText("Claude, ночной");
     await expect(group).toContainText("Не действует");
-    // ADE-167: a phone has no hover, so the badge's reason shows as a line.
     const why = group.getByText(
-      "Оказалось, что подписка может тратить сверх плана.",
+      "Условия аккаунта изменились после разрешения.",
       { exact: true },
     );
-    if (width < 600) await expect(why).toBeVisible();
-    else await expect(why).toBeHidden();
+    await expect(why).toBeVisible();
     const mode = page.getByRole("combobox", { name: "Режим проекта" });
     await expect(mode).toContainText("Команда");
     await noSideScroll(page, width);
@@ -1183,17 +1719,17 @@ for (const width of widths) {
       animations: "disabled",
     });
     const revoke = group.getByRole("button", {
-      name: "Отозвать согласие для «Claude, ночной»",
+      name: "Запретить платную работу после лимита для «Claude, ночной»",
     });
     await tabTo(page, revoke);
     await page.keyboard.press("Enter");
     await expect(group.locator(".control-item")).toHaveCount(1);
     await group
       .getByRole("button", {
-        name: "Отозвать согласие для «Claude, резервный»",
+        name: "Запретить платную работу после лимита для «Claude, резервный»",
       })
       .click();
-    await expect(group).toContainText("Согласий нет.");
+    await expect(group).toContainText("Разрешений нет.");
     await shot(group, {
       path: info.outputPath(`consents-empty-${String(width)}.png`),
       animations: "disabled",
@@ -1266,7 +1802,7 @@ for (const width of widths) {
       page.getByRole("combobox", { name: "Режим проекта" }),
     ).toHaveCount(0);
     await expect(
-      page.getByRole("group", { name: /Траты сверх плана/ }),
+      page.getByRole("group", { name: /Платная работа после лимита/ }),
     ).toHaveCount(0);
     expect(await controlRequests(page)).toEqual([]);
 
@@ -1309,13 +1845,65 @@ test(
       menu.getByRole("button", { name: "Восстановление" }),
     ).toBeVisible();
     await expect(
-      menu.getByRole("button", { name: "Перечитывание после сжатия" }),
+      menu.getByRole("button", { name: "Память после длинного разговора" }),
     ).toBeVisible();
     await expect(
       menu.getByRole("button", { name: "Права в adehq" }),
     ).toHaveCount(0);
   },
 );
+
+test("@chromium a standing Codex agent has no memory item in its menu or search", async ({
+  page,
+}) => {
+  const terminal = terminals.find(({ id }) => id === agentTerminal)!;
+  const agent = terminal.agent!;
+  const role = roles.find(({ id }) => id === agent.role_id)!;
+  await open(page, 390, `/?project=${singleId}`, {
+    terminals: [
+      {
+        ...terminal,
+        accounts: [],
+        agent: {
+          ...agent,
+          client: "codex",
+          model: null,
+          session: { ...agent.session, client: "codex" },
+        },
+      },
+    ],
+    roles: [{ ...role, client: "codex", model: null }],
+  });
+  const header = page.locator(".project-panel-overview .role-tab-header");
+  await expect(header.locator(".role-control")).toHaveAttribute(
+    "data-set",
+    "agent",
+  );
+  const more = header.getByRole("button", { name: "Ещё действия" });
+  await more.click();
+  const menu = header.getByRole("group", { name: "Ещё действия" });
+  const memory = "Память после длинного разговора";
+  const recovery = "Восстановление";
+  await expect(
+    menu.getByRole("button", { name: recovery, exact: true }),
+  ).toBeVisible();
+  await expect(
+    menu.getByRole("button", { name: memory, exact: true }),
+  ).toHaveCount(0);
+  await more.click();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Палитра команд" });
+  const search = palette.getByRole("combobox");
+  await search.fill(recovery);
+  await expect(
+    palette.getByRole("option", { name: recovery, exact: true }),
+  ).toBeVisible();
+  await search.fill(memory);
+  await expect(
+    palette.getByRole("option", { name: memory, exact: true }),
+  ).toHaveCount(0);
+});
 
 type PermissionState = {
   frame: number | null;
@@ -1846,14 +2434,14 @@ const answers = {
     card: "Ждёт вас",
     approve: "Разрешить",
     deny: "Отклонить",
-    allow: "Разрешать в этом проекте",
+    allow: "Разрешить платную работу после лимита",
     next: "По этому запросу запуск уже не пройдёт. Отклоните его. Если запуск ещё нужен, попросите отправить новый запрос: в нём будут текущие условия.",
   },
   en: {
     card: "Waiting for you",
     approve: "Approve",
     deny: "Deny",
-    allow: "Allow in this project",
+    allow: "Allow paid work after the limit",
     next: "A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.",
   },
 };
@@ -1927,3 +2515,26 @@ for (const language of ["ru", "en"] as const) {
     });
   }
 }
+
+test(
+  "ADE-938 paid work terms also appear on another subscription approval",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const approval = eachReason().standing_role;
+    approval.subject.terms.overage = "possible";
+    await open(page, 390, `/?project=${teamId}`, { approvals: [approval] });
+    const card = waitingCard(page);
+    await approvalRow(card, approval.id).click();
+    const item = approvalItem(card, approval.id);
+    const fact = item.locator("dt").filter({
+      hasText: /^Платная работа после лимита$/,
+    });
+    await expect(
+      fact,
+      "subscription uses the same paid-work label",
+    ).toBeVisible();
+    await expect(fact.locator("..").locator("dd")).toContainText(
+      "Возможна доплата после лимита",
+    );
+  },
+);

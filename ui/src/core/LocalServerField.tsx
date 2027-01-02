@@ -148,9 +148,11 @@ export function LocalServerField(props: {
           <label for={addressId}>{local.address}</label>
           <input
             id={addressId}
+            class="role-input"
             type="url"
             autocomplete="off"
             spellcheck={false}
+            aria-describedby={`${addressId}-hint`}
             disabled={busy()}
             value={address()}
             onInput={(event) => {
@@ -160,7 +162,7 @@ export function LocalServerField(props: {
               reset();
             }}
           />
-          <p>{local.example}</p>
+          <p id={`${addressId}-hint`}>{local.example}</p>
         </div>
         <div class="single-agent-field">
           <label for={keyId}>{local.key}</label>
@@ -169,6 +171,7 @@ export function LocalServerField(props: {
               key = input;
             }}
             id={keyId}
+            class="role-input"
             type="password"
             autocomplete="new-password"
             disabled={busy()}
@@ -229,11 +232,13 @@ export function LocalServerField(props: {
                   when={answer().models}
                   fallback={
                     <>
-                      <p>{local.noList}</p>
+                      <p id={`${modelId}-hint`}>{local.noList}</p>
                       <input
                         id={modelId}
+                        class="role-input"
                         autocomplete="off"
                         spellcheck={false}
+                        aria-describedby={`${modelId}-hint`}
                         disabled={busy()}
                         value={model()}
                         onInput={(event) =>

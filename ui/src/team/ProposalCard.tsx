@@ -18,17 +18,27 @@ import type {
 import { language, strings } from "../strings";
 import { KeyText } from "./parts";
 import { createAnswerView } from "../core/parts";
+import { useNotice } from "../shell/notice";
+import { useWaiting } from "../waiting/waiting";
+import { HeldAnswerLine } from "./HeldAnswerLine";
+import { followAnswer } from "./answer-way";
+import { createHeldAnswer } from "./held-answer";
+import { showWithButton } from "./line-view";
 
 const text = strings.ownerPages;
 
-/** The areas with a name in the interface; the roles' names where they match. */
-const topicNames: Record<string, string> = {
+/**
+ * The areas with a name in the interface; the roles' names where they match.
+ * Read at each call, since the language can change.
+ */
+const topicNames = (): Record<string, string> => ({
   ...strings.team.roleForm.areas,
   product: text.product,
-};
+});
 
 export function ownerTopicName(topic: string) {
-  if (Object.hasOwn(topicNames, topic)) return topicNames[topic]!;
+  const names = topicNames();
+  if (Object.hasOwn(names, topic)) return names[topic]!;
   return topic.charAt(0).toUpperCase() + topic.slice(1).replaceAll("-", " ");
 }
 
@@ -68,6 +78,23 @@ export type VerdictOperation = ReturnType<
   typeof prepareOperation<"proposal.verdict">
 >;
 
+/**
+ * The answers that the core has not replied to yet. The card of a proposal moves to
+ * another list once it is answered, which can come before the reply, and is made
+ * anew there.
+ */
+const [sending, setSending] = createSignal<ReadonlySet<VerdictOperation>>(
+  new Set<VerdictOperation>(),
+);
+function onItsWay(operation: VerdictOperation, goes: boolean) {
+  setSending((previous) => {
+    const next = new Set(previous);
+    if (goes) next.add(operation);
+    else next.delete(operation);
+    return next;
+  });
+}
+
 export function ProposalCard(props: {
   proposal(): Proposal | undefined;
   client(): CoreClient;
@@ -90,16 +117,32 @@ export function ProposalCard(props: {
     const round = props.proposal()?.current_round;
     return round && `${round.number}:${round.verdict?.revision ?? 0}`;
   };
-  const savedDraft = props.draft.get(id);
+  const isStale = (draft: Draft | undefined) =>
+    Boolean(draft && (draft.changed || draft.roundKey !== roundKey()));
+  // The person's own answer, still on its way, has made the round another one.
   const [changed, setChanged] = createSignal(
-    Boolean(
-      savedDraft && (savedDraft.changed || savedDraft.roundKey !== roundKey()),
-    ),
+    !props.pending() && isStale(props.draft.get(id)),
   );
   const [problem, setProblem] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const answer = createAnswerView(problem, busy);
   const pending = props.pending;
+  const busy = () => {
+    const operation = pending();
+    return !!operation && sending().has(operation);
+  };
+  const answer = createAnswerView(problem, busy);
+  const notice = useNotice();
+  const waiting = useWaiting();
+  const askerTab = () => {
+    const proposal = props.proposal();
+    const role = proposal?.asked_by.role_id;
+    return proposal && role
+      ? waiting?.roleTab(proposal.project_id, role)
+      : undefined;
+  };
+  // An answer that is sent once more names what was read before the first press.
+  const held = createHeldAnswer(() => (pending() ? undefined : askerTab()));
+  let saves: HTMLButtonElement | undefined;
+  const lineId = createUniqueId();
   const [history, setHistory] = createSignal<Result<"proposal.get">>();
   const [historyLoading, setHistoryLoading] = createSignal(false);
   const [historyProblem, setHistoryProblem] = createSignal(false);
@@ -127,7 +170,19 @@ export function ProposalCard(props: {
     previous = revision;
   });
 
+  let waited = false;
+  createEffect(pending, (operation) => {
+    if (waited && !operation) {
+      // Perhaps another card of this proposal has sent it.
+      const draft = props.draft.get(id);
+      setWords(draft?.words ?? "");
+      setChanged(isStale(draft));
+    }
+    waited = !!operation;
+  });
+
   async function save() {
+    const shown = held.shown();
     if (busy()) return;
     const proposal = props.proposal();
     if (!proposal) return;
@@ -148,13 +203,25 @@ export function ProposalCard(props: {
         expected_verdict_revision: round.verdict?.revision ?? 0,
         option_id: option.id,
         words: words(),
+        ...(shown ? { held_shown: shown } : {}),
       });
       props.setPending(operation);
     }
-    setBusy(true);
+    const role = proposal.asked_by.role_id;
+    const way = followAnswer({
+      client: () => waiting?.client(),
+      tab: () =>
+        role ? waiting?.roleTab(proposal.project_id, role) : undefined,
+      isIt: ({ proposal_verdict: verdict }) =>
+        verdict?.proposal_id === proposal.id &&
+        verdict.round === round.number &&
+        verdict.revision > (round.verdict?.revision ?? 0),
+      notice,
+    });
+    onItsWay(operation, true);
     setProblem("");
     try {
-      await operation.attempt(props.client());
+      const { kept, letters_held } = await operation.attempt(props.client());
       props.setPending(undefined);
       props.draft.delete(id);
       if (active) {
@@ -162,8 +229,11 @@ export function ProposalCard(props: {
         setWords("");
         setChanged(false);
       }
+      if (kept) way.waits({ kept, held: letters_held });
+      else way.ends();
       props.onChanged();
     } catch (error) {
+      way.ends();
       if (error instanceof CoreError) {
         props.setPending(undefined);
         if (
@@ -178,7 +248,7 @@ export function ProposalCard(props: {
         setProblem(text.retryVerdict);
       }
     } finally {
-      if (active) setBusy(false);
+      onItsWay(operation, false);
     }
   }
 
@@ -282,6 +352,7 @@ export function ProposalCard(props: {
                           setSelected(option.id);
                           setProblem("");
                           storeDraft(words(), false);
+                          if (held.line()) showWithButton(lineId, saves);
                         }}
                       >
                         {/* One item of the button's flex row. */}
@@ -310,9 +381,14 @@ export function ProposalCard(props: {
                 <p role="status">{text.stale}</p>
               </Show>
               <button
+                ref={(element) => {
+                  saves = element;
+                  held.pressedBy(element);
+                }}
                 type="button"
                 class="owner-page-button owner-page-primary"
                 disabled={busy() || (!pending() && !selected())}
+                aria-describedby={held.line() ? lineId : undefined}
                 onClick={() => void save()}
               >
                 {busy()
@@ -321,6 +397,8 @@ export function ProposalCard(props: {
                     ? text.retrySave
                     : text.saveVerdict}
               </button>
+              {/* Below it, so that the button stays where the finger goes. */}
+              <HeldAnswerLine id={lineId} held={held} />
               <Show when={problem()}>
                 {(message) => (
                   <p class="press-answer" role="alert" ref={answer.place}>

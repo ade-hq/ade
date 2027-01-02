@@ -9,15 +9,16 @@ import type {
 } from "../src/ipc/wire.generated";
 import {
   addControlCore,
+  publishRole,
   roles,
   teamId,
   terminals,
 } from "./support/control-core";
+import { shot } from "./support/core-build";
 
 const at = "2026-12-24T14:20:00.000Z";
 
 test.use({ timezoneId: "UTC" });
-test.skip(({ browserName }) => browserName !== "chromium", "one engine");
 
 const title = "Лид";
 const tab: Common_Terminal = {
@@ -32,8 +33,12 @@ const tab: Common_Terminal = {
 };
 
 /** The lead that rereads its files, and how its last compaction went. */
-async function open(page: Page, compaction: Common_CompactionEvidence) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function open(
+  page: Page,
+  compaction: Common_CompactionEvidence,
+  width = 390,
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   const role: Common_AdapterRole = {
     ...roles[1]!,
     title,
@@ -58,6 +63,7 @@ async function open(page: Page, compaction: Common_CompactionEvidence) {
     roles: [role],
   });
   await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tab.id}`);
+  return role;
 }
 
 const headerOf = (page: Page) =>
@@ -66,18 +72,22 @@ const lineOf = (page: Page) => headerOf(page).locator("[data-reread]");
 
 test("the header tells of missed files, and over midnight adds the day", async ({
   page,
+  browserName,
 }) => {
+  test.skip(browserName !== "chromium", "one engine");
   await page.clock.install({ time: Date.parse("2026-12-24T23:59:30.000Z") });
   await open(page, { observed_at: at, reread: "missed" });
   await expect(lineOf(page)).toBeVisible();
-  await expect(lineOf(page)).toContainText("В 14:20 после сжатия контекста");
+  await expect(lineOf(page)).toContainText("В 14:20 после пересказа разговора");
   await page.clock.fastForward("01:00");
-  await expect(lineOf(page)).toContainText("24 дек., 14:20 после сжатия");
+  await expect(lineOf(page)).toContainText("24 дек., 14:20 после пересказа");
 });
 
 test("a compaction that brought every file back has no line", async ({
   page,
+  browserName,
 }) => {
+  test.skip(browserName !== "chromium", "one engine");
   await page.clock.setFixedTime(Date.parse("2026-12-24T18:00:00.000Z"));
   await open(page, {
     context_used_percent: 37,
@@ -89,3 +99,47 @@ test("a compaction that brought every file back has no line", async ({
   ).toBeVisible();
   await expect(lineOf(page)).toHaveCount(0);
 });
+
+for (const locale of ["ru", "en"] as const)
+  for (const width of [390, 1200])
+    test(`@webkit memory notices at ${width}px in ${locale}`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(Date.parse("2026-12-24T18:00:00.000Z"));
+      await page.addInitScript((language) => {
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
+      const role = await open(
+        page,
+        { observed_at: at, reread: "missed" },
+        width,
+      );
+      const line = lineOf(page);
+      await expect(line).toContainText(
+        locale === "ru"
+          ? "агент не получил выбранные файлы"
+          : "the agent did not get the selected files",
+      );
+      await page.evaluate(() => document.fonts.ready);
+      await shot(page, {
+        path: info.outputPath(`ade-1058-missed-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+
+      await publishRole(page, {
+        ...role,
+        control: {
+          ...role.control!,
+          compaction: { observed_at: at, reread: "partial" },
+        },
+      });
+      await expect(line).toContainText(
+        locale === "ru"
+          ? "агент получил выбранные файлы не полностью"
+          : "the agent received only part of the selected material",
+      );
+      await shot(page, {
+        path: info.outputPath(`ade-1058-partial-${locale}-${width}.png`),
+        animations: "disabled",
+      });
+    });

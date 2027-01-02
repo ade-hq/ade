@@ -14,7 +14,7 @@ use super::{
     },
 };
 use crate::{
-    supervisor::timestamp,
+    supervisor::{recovery_reason::RecoveryLaunch, timestamp},
     wire::{
         agents::{
             AccountClient, RecoveryAuthority, RecoveryCause, RecoveryHistoryEntry,
@@ -159,6 +159,17 @@ impl Episode {
             _ => None,
         }
     }
+
+    pub(crate) fn finish_charge_wait(&mut self, at: Millis) {
+        if self.wait_reason.as_deref() != Some(crate::pty::EXTRA_CHARGES_UNANSWERED) {
+            return;
+        }
+        if let Some(started) = self.wait_started_at.take() {
+            let elapsed = at.saturating_sub(started.max(self.opened_at)).max(0);
+            self.deadline_at = self.deadline_at.saturating_add(elapsed);
+        }
+        self.probe = 0;
+    }
 }
 
 /// One history row. The store numbers it within its role when it is written.
@@ -199,6 +210,34 @@ impl HistoryRow {
     }
 }
 
+/// The waits that end only when a person acts.
+fn ends_by_a_person(reason: &str) -> bool {
+    matches!(
+        reason,
+        "project_paused" | "invalid_pick_policy" | "session_open" | "sign_in"
+    )
+}
+
+impl RoleRecovery {
+    /// Whether adehq itself starts this agent, which does not run, so that nobody is asked to: the
+    /// same answer as in the agent's tab (`adehqReturns` in ui/src/core/comes-back.ts).
+    pub(crate) fn adehq_starts(&self) -> bool {
+        match self.state {
+            RecoveryState::Starting | RecoveryState::Verifying => {
+                self.authority != RecoveryAuthority::Outside
+            }
+            RecoveryState::Waiting => {
+                self.authority == RecoveryAuthority::Ade
+                    && !self
+                        .waiting
+                        .as_deref()
+                        .is_some_and(|reason| ends_by_a_person(reason) || reason == "try_failed")
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Episode {
     /// A person has to act before any start: its wait ends only then, or it gave up on that.
     pub(crate) fn waits_for_a_person(&self) -> bool {
@@ -207,10 +246,7 @@ impl Episode {
             EpisodeState::Failed => &self.reason,
             _ => return false,
         };
-        matches!(
-            reason.as_deref(),
-            Some("project_paused" | "invalid_pick_policy" | "session_open" | "sign_in")
-        )
+        reason.as_deref().is_some_and(ends_by_a_person)
     }
 
     /// Its wait is said before the word of a failed try: a person has to act first, or a hold
@@ -218,7 +254,14 @@ impl Episode {
     pub(crate) fn says_its_own_wait(&self) -> bool {
         self.waits_for_a_person()
             || self.state == EpisodeState::Waiting
-                && self.wait_reason.as_deref() == Some("account_held")
+                && matches!(
+                    self.wait_reason.as_deref(),
+                    Some(
+                        "account_held"
+                            | "claude_copy_approval"
+                            | crate::pty::EXTRA_CHARGES_UNANSWERED
+                    )
+                )
     }
 }
 
@@ -304,6 +347,32 @@ impl Store {
         )
     }
 
+    /// Live roles whose current recovery policy still waits for an answer on this account.
+    /// With no account filter, the first row of each account is its oldest live waiter.
+    pub(crate) fn extra_charge_waiters(
+        &self,
+        account: Option<&str>,
+    ) -> Result<Vec<Episode>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT e.* FROM recovery_episodes e
+             JOIN roles r ON r.id = e.role_id AND r.removed_at IS NULL
+             JOIN projects p ON p.id = e.project_id AND p.removed_at IS NULL
+             JOIN role_recovery policy ON policy.role_id = e.role_id
+             WHERE e.closed_at IS NULL AND e.state = 'waiting' AND e.wait_reason = ?2
+               AND e.account_id IS NOT NULL AND (?1 IS NULL OR e.account_id = ?1)
+               AND policy.revision = e.revision AND policy.authority IN ('ade', 'duty')
+               AND CASE e.cause
+                     WHEN 'reboot' THEN policy.on_reboot
+                     WHEN 'reset' THEN policy.on_reset
+                     WHEN 'crash' THEN policy.on_crash
+                   END = 1
+             ORDER BY e.opened_at, e.id",
+            params![account, crate::pty::EXTRA_CHARGES_UNANSWERED],
+            episode,
+        )
+    }
+
     pub(crate) fn episode_of(
         &self,
         role: &str,
@@ -374,7 +443,7 @@ impl Store {
     ) -> Result<RecoveryMark, StoreError> {
         Ok(read_one(
             &self.connection,
-            "SELECT stop_reason, at_limit, resets_at FROM recovery_marks
+            "SELECT stop_reason, at_limit, CASE WHEN at_limit THEN resets_at END FROM recovery_marks
              WHERE terminal_id = ?1 AND generation = ?2",
             params![terminal, sqlite_integer(generation)?],
             |row| {
@@ -388,12 +457,49 @@ impl Store {
         .unwrap_or_default())
     }
 
-    /// Failed episodes whose owner notification was allocated and not yet delivered.
+    /// Keep the date of this live stop while its full reading can still be seen. `at_limit`
+    /// remains false until the generation ends, and a later stop has a different `since`.
+    pub(crate) fn remember_live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+        reset: Millis,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO recovery_marks (terminal_id, generation, resets_at, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (terminal_id, generation) DO UPDATE
+             SET resets_at = excluded.resets_at, recorded_at = excluded.recorded_at
+             WHERE NOT recovery_marks.at_limit AND (recovery_marks.resets_at IS NOT excluded.resets_at
+                 OR recovery_marks.recorded_at <> excluded.recorded_at)",
+            params![terminal, sqlite_integer(generation)?, reset, since],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn live_limit_reset(
+        &self,
+        terminal: &str,
+        generation: u64,
+        since: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        Ok(read_one(
+            &self.connection,
+            "SELECT resets_at FROM recovery_marks
+             WHERE terminal_id = ?1 AND generation = ?2 AND recorded_at = ?3 AND NOT at_limit",
+            params![terminal, sqlite_integer(generation)?, since],
+            |row| row.get(0).map_err(StoreError::from),
+        )?
+        .flatten())
+    }
+
+    /// Closed episodes whose owner notification was allocated and not yet delivered.
     pub(crate) fn undelivered_owner_notices(&self) -> Result<Vec<Episode>, StoreError> {
         read_many(
             &self.connection,
             "SELECT * FROM recovery_episodes
-             WHERE state = 'failed' AND notice_id IS NOT NULL AND notified_at IS NULL",
+             WHERE state IN ('failed', 'recovered') AND notice_id IS NOT NULL AND notified_at IS NULL",
             [],
             episode,
         )
@@ -403,22 +509,6 @@ impl Store {
         self.connection.execute(
             "UPDATE recovery_episodes SET notified_at = ?2 WHERE id = ?1",
             params![id, at],
-        )?;
-        Ok(())
-    }
-
-    /// Before an orderly stop ends a running role generation.
-    pub(crate) fn record_drain(
-        &self,
-        terminal: &str,
-        generation: u64,
-        at: Millis,
-        at_limit: bool,
-    ) -> Result<(), StoreError> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO recovery_drains (terminal_id, generation, recorded_at, at_limit)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![terminal, sqlite_integer(generation)?, at, at_limit],
         )?;
         Ok(())
     }
@@ -468,6 +558,7 @@ impl Store {
             &self.connection,
             "SELECT s.to_generation, s.at, EXISTS (SELECT 1 FROM recovery_history d
                  WHERE d.role_id = s.role_id AND d.episode_id = s.episode_id
+                   AND d.to_generation = s.to_generation AND d.seq > s.seq
                    AND d.kind = 'continuation' AND d.reason = 'delivered')
              FROM recovery_history s
              WHERE s.role_id = ?1 AND s.episode_id = ?2
@@ -479,18 +570,63 @@ impl Store {
     }
 
     /// The reset for which a standing role was last given the line (recovery.md, a role that
-    /// stands at its limit). Its rows belong to no episode.
+    /// stands at its limit). Its rows belong to no episode, and a line for room alone has no
+    /// reset.
     pub(crate) fn told_reset(&self, role: &str) -> Result<Option<Millis>, StoreError> {
         Ok(read_one(
             &self.connection,
             "SELECT due_at FROM recovery_history
              WHERE role_id = ?1 AND episode_id IS NULL
-               AND kind = 'continuation' AND reason = 'sent'
+               AND kind = 'continuation' AND reason = 'sent' AND due_at IS NOT NULL
              ORDER BY seq DESC LIMIT 1",
             params![role],
             |row| Ok(row.get(0)?),
         )?
         .flatten())
+    }
+
+    /// When the core last made this standing role go on because room alone had ended its limit,
+    /// and in which generation.
+    pub(crate) fn went_on_for_room(&self, role: &str) -> Result<Option<(Millis, u64)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT at, to_generation FROM recovery_history
+             WHERE role_id = ?1 AND episode_id IS NULL
+               AND kind = 'continuation' AND reason = 'sent' AND cause = 'reset'
+               AND source = 'core' AND due_at IS NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![role],
+            |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
+        )
+    }
+
+    /// The launch recorded for the generation whose recovery is being confirmed.
+    pub(crate) fn recovery_launch_reason(
+        &self,
+        episode: &Episode,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(target) = episode.target_generation else {
+            return Ok(None);
+        };
+        Ok(read_one(
+            &self.connection,
+            "SELECT reason FROM recovery_history
+             WHERE role_id = ?1 AND episode_id = ?2 AND kind = 'attempt' AND to_generation = ?3
+             ORDER BY seq DESC LIMIT 1",
+            params![episode.role_id, episode.id, sqlite_integer(target)?],
+            |row| Ok(row.get(0)?),
+        )?
+        .flatten())
+    }
+
+    /// The launches that an episode has made.
+    pub(crate) fn launches_of(&self, episode: &str) -> Result<u32, StoreError> {
+        let count: i64 = self.connection.query_row(
+            "SELECT count(*) FROM recovery_history WHERE episode_id = ?1 AND kind = 'attempt'",
+            [episode],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     /// Whether the role was already told to go on after the reset at `reset`, by a restart of a
@@ -516,6 +652,22 @@ impl Store {
             |row| Ok(row.get::<_, i64>(0)?),
         )?;
         Ok(waited.is_some())
+    }
+
+    /// The accounts that the history of this episode names, each with its reason.
+    pub(crate) fn told_in_episode(
+        &self,
+        episode: &Episode,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut rows = self.connection.prepare(
+            "SELECT DISTINCT account_id, reason FROM recovery_history
+             WHERE role_id = ?1 AND episode_id = ?2 AND kind = 'waiting'
+               AND account_id IS NOT NULL AND reason IS NOT NULL",
+        )?;
+        let rows = rows.query_map(params![episode.role_id, episode.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// When the core last restarted this role because it stood after a limit reset. A line in a
@@ -607,7 +759,10 @@ impl Store {
     ) -> Result<(Vec<RecoveryHistoryEntry>, bool), StoreError> {
         let mut entries = read_many(
             &self.connection,
-            "SELECT * FROM recovery_history WHERE role_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            "SELECT h.*, e.reason AS launch_reason FROM recovery_history h
+             LEFT JOIN recovery_episodes e ON e.id = h.episode_id
+               AND h.kind = 'recovered' AND e.state = 'recovered'
+             WHERE h.role_id = ?1 AND h.seq > ?2 ORDER BY h.seq LIMIT ?3",
             params![role, sqlite_integer(after)?, i64::from(limit) + 1],
             history_entry,
         )?;
@@ -620,6 +775,19 @@ impl Store {
     /// try by time has failed, adehq promises no start: the reason is the mark's, unless a person
     /// has to act before any start, which says more. The episode keeps its own reason.
     fn shown_wait(&self, episode: &Episode) -> Result<Option<String>, StoreError> {
+        if episode.is_window_restore() && episode.state == EpisodeState::Waiting {
+            return Ok(Some(
+                if episode
+                    .wait_due_at
+                    .is_some_and(|reset| reset > crate::supervisor::now())
+                {
+                    "limit"
+                } else {
+                    "reading"
+                }
+                .into(),
+            ));
+        }
         let Some(reason) = episode
             .wait_reason
             .as_deref()
@@ -642,12 +810,38 @@ impl Store {
         let Some(policy) = self.recovery_policy(role)? else {
             return Ok(None);
         };
-        let open = self.open_episode(role)?;
+        let mut open = self.open_episode(role)?;
+        if open.as_ref().is_some_and(Episode::is_window_restore)
+            && self.person_stop(role)?.is_some()
+        {
+            open = None;
+        }
         let last = self.last_episode(role)?.and_then(|episode| {
+            let successor_charges =
+                crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(
+                    episode.reason.as_deref(),
+                );
+            let launch = RecoveryLaunch::from_stored_reason(episode.reason.as_deref());
+            let fresh_session = launch.and_then(RecoveryLaunch::fresh_session);
+            let replacement_generation = launch
+                .filter(|launch| !matches!(launch, RecoveryLaunch::Resume))
+                .and(episode.target_generation);
             Some(RecoveryLast {
                 outcome: episode.outcome()?,
                 cause: episode.cause,
-                reason: episode.reason.clone(),
+                reason: if successor_charges.is_some() {
+                    Some(crate::wire::agents::RecoverySuccessorCharges::display_reason().into())
+                } else if matches!(
+                    launch,
+                    Some(RecoveryLaunch::Resume | RecoveryLaunch::Fresh(_))
+                ) {
+                    None
+                } else {
+                    episode.reason
+                },
+                successor_charges,
+                fresh_session,
+                replacement_generation,
                 at: timestamp(episode.closed_at?),
             })
         });
@@ -656,8 +850,20 @@ impl Store {
             .map(|episode| self.shown_wait(episode))
             .transpose()?
             .flatten();
-        // The look that follows a failed try brings no start by itself, so no time is shown for it.
-        let timeless = waiting.as_deref() == Some("try_failed");
+        let mut other_reset = None;
+        if waiting.as_deref() == Some("limit")
+            && let Some(episode) = open.as_ref()
+            && episode.state == EpisodeState::Waiting
+            && let (Some(account), Some(reset)) = (&episode.account_id, episode.wait_due_at)
+            && let Some(own) =
+                self.claude_account(&episode.terminal_id, episode.current_generation)?
+            && own.account_id != *account
+        {
+            other_reset = Some((account, reset));
+        }
+        // A check cannot start the role until the person acts.
+        let needs_account = matches!(waiting.as_deref(), Some("sign_in" | "claude_copy_approval"));
+        let timeless = needs_account || waiting.as_deref() == Some("try_failed");
         Ok(Some(RoleRecovery {
             on_reboot: policy.on_reboot,
             on_reset: policy.on_reset,
@@ -676,29 +882,29 @@ impl Store {
             cause: open.as_ref().map(|episode| episode.cause),
             attempts: open.as_ref().map_or(0, |episode| episode.attempts),
             waiting,
-            // A wait for a sign-in has no time: only the person ends it.
             next_check_at: open
                 .as_ref()
-                .filter(|episode| !for_sign_in(episode) && !timeless)
+                .filter(|_| !timeless)
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
-            deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),
+            deadline_at: open
+                .as_ref()
+                .filter(|episode| {
+                    episode.wait_reason.as_deref() != Some(crate::pty::EXTRA_CHARGES_UNANSWERED)
+                })
+                .map(|episode| timestamp(episode.deadline_at)),
             last,
             restarted_at: self.last_restart(role)?.map(timestamp),
             waiting_account_id: open
                 .as_ref()
-                .filter(|episode| for_sign_in(episode))
+                .filter(|_| needs_account)
                 .and_then(|episode| episode.account_id.clone()),
+            waiting_reset_account_id: other_reset.map(|(account, _)| account.clone()),
+            waiting_reset_at: other_reset.map(|(_, reset)| timestamp(reset)),
         }))
     }
 }
 
-fn for_sign_in(episode: &Episode) -> bool {
-    episode.state == EpisodeState::Waiting && episode.wait_reason.as_deref() == Some("sign_in")
-}
-
-/// The adapter held a verified limit when this generation ended; written in
-/// the generation's end transaction, before the adapter's end clears it.
 /// The verified vendor limit a generation held when it ended, with its reset
 /// when the vendor named one (recovery.md, qualifying stops).
 pub(crate) fn held_limit(adapter: &crate::claude::Generation) -> Option<Option<Millis>> {
@@ -712,6 +918,22 @@ pub(crate) fn held_limit(adapter: &crate::claude::Generation) -> Option<Option<M
                 .and_then(crate::wire::accounts::parse_limit_timestamp)
         },
     )
+}
+
+/// Save the orderly drain in the same transaction as the generation's end.
+pub(super) fn put_drain(
+    connection: &Connection,
+    terminal: &str,
+    generation: u64,
+    at: Millis,
+    at_limit: bool,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO recovery_drains (terminal_id, generation, recorded_at, at_limit)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (terminal_id, generation) DO NOTHING",
+        params![terminal, sqlite_integer(generation)?, at, at_limit],
+    )?;
+    Ok(())
 }
 
 pub(super) fn put_limit_mark(
@@ -800,6 +1022,7 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
              account_id = excluded.account_id, wait_reason = excluded.wait_reason,
              wait_due_at = excluded.wait_due_at, wait_started_at = excluded.wait_started_at,
              probe = excluded.probe, due_at = excluded.due_at, op_id = excluded.op_id,
+             deadline_at = excluded.deadline_at,
              target_generation = excluded.target_generation,
              confirmed_at = excluded.confirmed_at, reason = excluded.reason,
              mail_id = excluded.mail_id, notice_id = excluded.notice_id,
@@ -960,20 +1183,31 @@ fn episode(row: &Row<'_>) -> Result<Episode, StoreError> {
 }
 
 fn history_entry(row: &Row<'_>) -> Result<RecoveryHistoryEntry, StoreError> {
+    let launch_reason: Option<String> = row.get("launch_reason")?;
+    let fresh_session = RecoveryLaunch::from_stored_reason(launch_reason.as_deref())
+        .and_then(RecoveryLaunch::fresh_session);
     let optional = |column: &str| -> Result<Option<u64>, StoreError> {
         row.get::<_, Option<i64>>(column)?.map(unsigned).transpose()
     };
+    let kind = from_text(row, "kind")?;
+    let mut reason: Option<String> = row.get("reason")?;
+    if kind == RecoveryHistoryKind::Attempt
+        && RecoveryLaunch::from_stored_reason(reason.as_deref()).is_some()
+    {
+        reason = None;
+    }
     Ok(RecoveryHistoryEntry {
         seq: unsigned(row.get("seq")?)?,
         episode_id: row.get("episode_id")?,
         at: timestamp(row.get("at")?),
-        kind: from_text(row, "kind")?,
+        kind,
         source: from_text(row, "source")?,
         cause: optional_text(row, "cause")?,
         from_generation: optional("from_generation")?,
         to_generation: optional("to_generation")?,
         account_id: row.get("account_id")?,
-        reason: row.get("reason")?,
+        reason,
+        fresh_session,
         due_at: row.get::<_, Option<i64>>("due_at")?.map(timestamp),
         op_id: row.get("op_id")?,
     })

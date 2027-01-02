@@ -33,4 +33,25 @@ impl Room {
             Purpose::Move => MOVE_PERCENT,
         })
     }
+
+    /// Vendor-off proof removes only the default start reserve. The vendor stop is inclusive.
+    pub(crate) fn full_for(self, purpose: Purpose, used: f64, proved_off: bool) -> bool {
+        if self.to_vendor_stop(purpose, proved_off) {
+            used >= 100.0
+        } else {
+            self.full(purpose, used)
+        }
+    }
+
+    pub(crate) fn percent_for(self, purpose: Purpose, proved_off: bool) -> u8 {
+        if self.to_vendor_stop(purpose, proved_off) {
+            100
+        } else {
+            self.percent(purpose)
+        }
+    }
+
+    fn to_vendor_stop(self, purpose: Purpose, proved_off: bool) -> bool {
+        self.0.is_none() && purpose == Purpose::Start && proved_off
+    }
 }

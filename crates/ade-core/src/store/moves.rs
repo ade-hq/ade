@@ -1,5 +1,7 @@
 //! Account moves and their departures (accounts.md 5.3, 5.4, section 7).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -17,8 +19,8 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountLimitMove, AccountMove, AccountMoveBlocked,
-            AccountMoveEvidence, MoveLoss, MoveOutcome, MoveSkipReason, MoveState, MoveTrigger,
-            ResolvedBy,
+            AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipReason, MoveState,
+            MoveTrigger, ResolvedBy, SignInQuestion,
         },
         common::Error,
     },
@@ -95,6 +97,69 @@ pub struct Departure<'a> {
 const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.role_key) AS has_role
                      FROM account_moves m";
 
+/// A skip as the store keeps it, with what nobody else is told.
+#[derive(Serialize, Deserialize)]
+struct StoredSkip {
+    #[serde(flatten)]
+    skip: AccountMoveSkip,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asking: Option<SignInQuestion>,
+}
+
+fn stored_skips(skipped: &[AccountMoveSkip]) -> Result<String, StoreError> {
+    let stored = skipped.iter().map(|skip| StoredSkip {
+        asking: (skip.unanswered.as_ref()).and_then(|unanswered| unanswered.asking.clone()),
+        skip: skip.clone(),
+    });
+    to_json(&stored.collect::<Vec<_>>())
+}
+
+fn read_skips(row: &Row<'_>) -> Result<Vec<AccountMoveSkip>, StoreError> {
+    let stored: Vec<StoredSkip> = from_json(row, "skipped")?;
+    let read = stored.into_iter().map(|StoredSkip { mut skip, asking }| {
+        if let Some(unanswered) = &mut skip.unanswered {
+            unanswered.asking = asking;
+        }
+        skip
+    });
+    Ok(read.collect())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveSkipBilling {
+    Key(AccountClient),
+    PossibleOverage,
+    UncheckedOverage,
+}
+
+pub(crate) type MoveBilling = BTreeMap<String, MoveSkipBilling>;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveCoverage {
+    NoSpare,
+    Weighed,
+    Unknown,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct MoveLetter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) coverage: Option<MoveCoverage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) billing: MoveBilling,
+}
+
+// Persist the letter's facts beside the evidence. The skip list and IPC keep their own shapes.
+#[derive(Serialize)]
+struct WrittenEvidence<'a> {
+    #[serde(flatten)]
+    evidence: &'a AccountMoveEvidence,
+    #[serde(flatten)]
+    letter: &'a MoveLetter,
+}
+
 fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
     Ok(AccountMoveBlocked {
         block_id: row.get("block_id")?,
@@ -103,17 +168,28 @@ fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
         client: from_text(row, "client")?,
         from_account_id: row.get("from_account_id")?,
         evidence: from_json(row, "evidence")?,
-        skipped: from_json(row, "skipped")?,
+        skipped: read_skips(row)?,
         created_at: timestamp(row.get("created_at")?),
     })
 }
 
 impl Store {
+    #[cfg(test)]
     pub(crate) fn record_move_block(
         &self,
         block: &AccountMoveBlocked,
         role_key: &str,
         at: Millis,
+    ) -> Result<(), StoreError> {
+        self.record_move_block_with_letter(block, role_key, at, &MoveLetter::default())
+    }
+
+    pub(crate) fn record_move_block_with_letter(
+        &self,
+        block: &AccountMoveBlocked,
+        role_key: &str,
+        at: Millis,
+        letter: &MoveLetter,
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "INSERT INTO account_move_blocks
@@ -121,7 +197,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 block.block_id, block.terminal_id, role_key, enum_text(block.client)?,
-                block.from_account_id, to_json(&block.evidence)?, to_json(&block.skipped)?, at
+                block.from_account_id,
+                to_json(&WrittenEvidence { evidence: &block.evidence, letter })?,
+                stored_skips(&block.skipped)?, at
             ],
         )?;
         Ok(())
@@ -149,6 +227,19 @@ impl Store {
         )
     }
 
+    /// The decision the letter refers to, even if it is no longer the active wait.
+    pub(crate) fn move_block_for_letter(
+        &self,
+        id: &str,
+    ) -> Result<Option<(AccountMoveBlocked, MoveLetter)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM account_move_blocks WHERE block_id = ?1",
+            [id],
+            |row| Ok((move_block(row)?, from_json(row, "evidence")?)),
+        )
+    }
+
     /// The block as people and agents see it: an account that the project would not move the agent
     /// to now has no time of a next try (accounts.md 5.3). The stored block keeps that time, so
     /// automatic moves that are switched on again before it still bring the try.
@@ -156,7 +247,12 @@ impl Store {
         &self,
         mut block: AccountMoveBlocked,
     ) -> Result<AccountMoveBlocked, StoreError> {
-        if !(block.skipped.iter()).any(|skip| skip.keeps_reserve() && skip.until.is_some()) {
+        let tried_again = |skip: &AccountMoveSkip| {
+            skip.keeps_reserve() && skip.until.is_some()
+                || skip.client_version.is_some()
+                || skip.unread_since.is_some()
+        };
+        if !block.skipped.iter().any(tried_again) {
             return Ok(block);
         }
         let project = self
@@ -174,6 +270,8 @@ impl Store {
             });
             if skip.keeps_reserve() && !goes_there {
                 skip.until = None;
+                skip.client_version = None;
+                skip.unread_since = None;
             }
         }
         Ok(block)
@@ -200,7 +298,26 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1",
-            params![block.block_id, to_json(&block.skipped)?],
+            params![block.block_id, stored_skips(&block.skipped)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn update_move_block_with_letter(
+        &self,
+        block: &AccountMoveBlocked,
+        letter: &MoveLetter,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE account_move_blocks SET skipped = ?2, evidence = ?3 WHERE block_id = ?1",
+            params![
+                block.block_id,
+                stored_skips(&block.skipped)?,
+                to_json(&WrittenEvidence {
+                    evidence: &block.evidence,
+                    letter
+                })?,
+            ],
         )?;
         Ok(())
     }
@@ -222,6 +339,17 @@ impl Store {
             return Ok(saved.plan.auto_move);
         }
         Ok(self.project_accounts(project)?.auto_move)
+    }
+
+    /// An automatic prompt move needs a saved pool. An enabled pool with no usable
+    /// spare still classifies the stop and tells the dispatcher why nobody can take it.
+    pub(crate) fn moves_from_limit_prompt(&self, project: &str) -> Result<bool, StoreError> {
+        let saved = self.effective_account_plan(project)?;
+        let plan = saved.plan;
+        let managed = saved.source == super::account_plan::AccountPlanSource::Project;
+        Ok(plan.auto_move
+            && (!plan.allowed.is_empty()
+                || managed && (plan.accounts.is_some() || !plan.overflow.is_empty())))
     }
 
     /// The move of a role that has not finished, if any: one per role.
@@ -306,6 +434,51 @@ impl Store {
             [role_key, account],
             |row| Ok(row.get::<_, Option<i64>>("until")?),
         )
+    }
+
+    /// Every account the role has a departure from, held or not.
+    pub fn departures(&self, role_key: &str) -> Result<Vec<String>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT account_id FROM account_departures WHERE role_key = ?1",
+            [role_key],
+            |row| Ok(row.get("account_id")?),
+        )
+    }
+
+    /// When the role left `account`: the later of its last move from there and the end of its last
+    /// generation on it, as after a recovery or a handover. `None` when neither is kept.
+    pub fn left_at(&self, role_key: &str, account: &str) -> Result<Option<Millis>, StoreError> {
+        let moved: Option<Millis> = self.connection.query_row(
+            "SELECT MAX(finished_at) FROM account_moves
+             WHERE role_key = ?1 AND from_account_id = ?2 AND outcome = 'moved'",
+            [role_key, account],
+            |row| row.get(0),
+        )?;
+        let ended: Option<Millis> = self.connection.query_row(
+            "SELECT MAX(g.ended_at) FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             WHERE (t.role_id = ?1 OR t.id = ?1)
+             AND json_extract(g.launch, '$.account_id') = ?2",
+            [role_key, account],
+            |row| row.get(0),
+        )?;
+        Ok(moved.max(ended))
+    }
+
+    /// The last generation of the terminal before `before` that ran on `account`.
+    pub fn last_generation_on(
+        &self,
+        terminal_id: &str,
+        account: &str,
+        before: u64,
+    ) -> Result<Option<u64>, StoreError> {
+        let n: Option<i64> = self.connection.query_row(
+            "SELECT MAX(n) FROM generations WHERE terminal_id = ?1 AND n < ?2
+             AND json_extract(launch, '$.account_id') = ?3",
+            params![terminal_id, sqlite_integer(before)?, account],
+            |row| row.get(0),
+        )?;
+        n.map(unsigned).transpose()
     }
 
     /// Qwen Code: a successful subscription turn on `account` ends every departure from it that

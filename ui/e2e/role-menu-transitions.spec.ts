@@ -94,7 +94,7 @@ async function openRoleMenu(
 }
 
 test(
-  "@chromium role menu offers one replacement away from a limit",
+  "role menu offers one replacement away from a limit",
   { tag: "@nightly-webkit" },
   async ({ page }, info) => {
     const { header, menu } = await openRoleMenu(page, "working");
@@ -115,7 +115,7 @@ test(
 );
 
 test(
-  "@chromium role menu offers replacement and move at a movable limit",
+  "role menu offers replacement and move at a movable limit",
   { tag: "@nightly-webkit" },
   async ({ page }, info) => {
     const { header, menu } = await openRoleMenu(page, "movable");
@@ -157,7 +157,7 @@ test("@webkit role menu shows the blocked move reason above the new-session line
 });
 
 test(
-  "@chromium English account search offers the move at a movable limit",
+  "English account search offers the move at a movable limit",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     await page.addInitScript(() =>

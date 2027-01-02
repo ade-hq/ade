@@ -120,6 +120,9 @@ async fn a_pause_between_the_check_and_the_stop_leaves_the_agent_running() {
         })
         .await;
 
+        if session == "resume" {
+            approve_claude_copy(&core, &pair.project, &[&pair.second]);
+        }
         let extra = json!({"session":session, "account_id":pair.second.id, "wait_ms":60_000});
         let args = role.args(1, extra);
         let op = Uuid::now_v7();

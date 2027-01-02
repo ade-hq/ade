@@ -1,3 +1,6 @@
+import { refusedStartText } from "../core/RefusedStartRows";
+import { ReadWaitingMailButton } from "../core/ReadWaitingMail";
+import { followInApp } from "../shell/section-list";
 // The rows of «Ждёт вас» over all projects. A proposal, a question and a
 // permission request of a role's dialogue open in place and are answered
 // there, with the card and the form their own screens use. What else an agent
@@ -40,16 +43,24 @@ import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
+import { moveBlockedText, waitsForTry } from "../core/moves";
 import {
-  blockedByOverload,
-  blockedByReserve,
-  moveBlockedText,
-} from "../core/moves";
-import { restartObstacle, waitTitle } from "./agent-wait";
+  letterLine,
+  letterWait,
+  refusedAgain,
+  rowReason,
+  unreadOpensLetters,
+  waitTitle,
+} from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
-import type { LostProvider } from "./project-reads";
+import type { ClaudeCopyApproval, LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
-import { answeredInDialogue, waitsSince, type Waiting } from "./waiting";
+import {
+  answeredInDialogue,
+  waitsSince,
+  type RefusedWaitingRow,
+  type Waiting,
+} from "./waiting";
 import "./waiting.css";
 
 const text = strings.waiting;
@@ -57,8 +68,10 @@ const strictness = strings.overview.strictness;
 
 /** Where a row leads that is not answered in place. */
 export interface WaitingOpeners {
+  role(projectId: string, roleId: string): void;
   task(projectId: string, taskKey: string): void;
-  terminal(projectId: string, terminalId: string): void;
+  terminal(projectId: string, terminalId: string, reveal?: boolean): void;
+  letters(projectId: string, terminal: Common_Terminal): void;
   /** The project's own «Обзор». */
   project(projectId: string): void;
 }
@@ -174,21 +187,27 @@ function LinkRow(props: {
   icon: JSX.Element;
   title: string;
   whole?: boolean;
+  /** In a narrow row the small line goes on under the time: it holds whole sentences. */
+  wide?: boolean;
   where: readonly (string | undefined | null | false)[];
   at: string;
   action: string;
   marked?: boolean;
+  mail?: Common_Terminal;
   onOpen: () => void;
 }) {
+  let opener: HTMLButtonElement | undefined;
   return (
     <li
       class="waiting-item"
       data-waiting={props.id}
+      data-wide={props.wide ? "" : undefined}
       data-from-notice={props.marked ? "" : undefined}
     >
       <button
         type="button"
         class="ov-row waiting-row"
+        ref={(element) => (opener = element)}
         title={`${props.title}. ${props.action}`}
         onClick={(event) => {
           keepRow(event.currentTarget);
@@ -207,7 +226,63 @@ function LinkRow(props: {
           <ArrowRight />
         </span>
       </button>
+      <ReadWaitingMailButton
+        terminal={props.mail}
+        onGone={() => opener?.focus({ preventScroll: true })}
+      />
     </li>
+  );
+}
+
+export function StoppedMailRow(props: {
+  terminal: Common_Terminal;
+  task?: string;
+  role: string;
+  project?: string;
+  start: () => void;
+}) {
+  return (
+    <div
+      class="ov-row waiting-row waiting-stopped"
+      data-waiting={props.terminal.id}
+    >
+      <RowText
+        title={
+          props.task
+            ? strings.personStop.waiting(props.task)
+            : text.readMail.work(props.role)
+        }
+        where={[props.task && props.role, props.project]}
+        whole
+      />
+      <button type="button" class="ov-button" onClick={props.start}>
+        {text.readMail.start}
+      </button>
+    </div>
+  );
+}
+
+export function RefusedRow(props: {
+  row: RefusedWaitingRow;
+  project: string;
+  open: WaitingOpeners;
+}) {
+  return (
+    <LinkRow
+      id={props.row.id}
+      icon={<TerminalIcon />}
+      title={refusedStartText(props.row.line, false)}
+      where={[props.project, props.row.line.new_role?.title ?? props.row.title]}
+      action={strings.refusedStart.open}
+      at={props.row.line.at}
+      wide
+      whole
+      onOpen={() => {
+        const { projectId, terminalId } = props.row;
+        if (terminalId) props.open.terminal(projectId, terminalId);
+        else props.open.project(projectId);
+      }}
+    />
   );
 }
 
@@ -283,7 +358,8 @@ export function QuestionRow(props: {
       <div class="ov-question-body">
         <AnswerForm
           session={{
-            answer: (_id, body) => props.waiting.answer(props.mail, body),
+            answer: (_id, body, heldShown) =>
+              props.waiting.answer(props.mail, body, heldShown),
             questionMail: () => props.mail,
           }}
           questionId={props.mail.id}
@@ -310,15 +386,12 @@ export function QuestionRow(props: {
 
 /** What a press on the row of a role that does not read opens. */
 export function unreadAction(tab: Common_Terminal | undefined): string {
-  if (!tab) return text.openTask;
-  return answeredInDialogue(tab)
-    ? text.openDialogue
-    : strings.overview.waiting.openTerminal;
+  return tab ? text.openLetters : text.openTask;
 }
 
 /**
- * A role that does not read what happened to its tasks: its tab shows what
- * holds it. A session from outside has none, so its oldest event's task opens.
+ * A role that does not read what happened to its tasks opens its Letters.
+ * A session from outside has no Letters panel, so its oldest event's task opens.
  */
 export function UnreadRow(props: {
   row: UnreadCase;
@@ -339,11 +412,12 @@ export function UnreadRow(props: {
       where={[props.project, !tab() && taskKey()]}
       at={waitsSince.unread(props.row)}
       action={unreadAction(tab())}
+      mail={tab()}
       marked={props.waiting.isMarked(props.row.id)}
       onOpen={() => {
         const { projectId } = props.row;
         const [terminal, key] = [tab(), taskKey()];
-        if (terminal) props.open.terminal(projectId, terminal.id);
+        if (terminal) props.open.letters(projectId, terminal);
         else if (key) props.open.task(projectId, key);
         else props.open.project(projectId);
       }}
@@ -370,17 +444,37 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
   limit_reset: TerminalIcon,
   unread: InboxIcon,
   try_failed: TerminalIcon,
+  payer_changed: TerminalIcon,
 };
 
 /**
  * What an agent's tab waits with. A request of its dialogue is answered here;
  * everything else opens the tab, where alone it can be dealt with.
  */
-export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
+export function AgentRow(
+  props: AgentRowProps & { wait: Common_Waits; accountWaits?: number },
+) {
   const asks = () =>
     props.wait.reason === "permission" || props.wait.reason === "question";
+  const unread = () => props.wait.reason === "unread";
+  const opensLetters = () => unreadOpensLetters(props.wait);
   const inDialogue = () => answeredInDialogue(props.terminal);
+  const action = () =>
+    opensLetters()
+      ? text.openLetters
+      : asks() || props.wait.reason === "hooks_question"
+        ? text.answerInTerminal
+        : inDialogue()
+          ? text.openDialogue
+          : strings.overview.waiting.openTerminal;
   const Icon = () => waitIcon[props.wait.reason]();
+  const title = () => {
+    const count = props.accountWaits;
+    if (count === undefined) return waitTitle(props.terminal, props.wait);
+    return count > 1
+      ? text.undatedLimit.many(count)
+      : `${props.terminal.title}, ${props.project}`;
+  };
   return (
     <Show
       when={asks() && inDialogue()}
@@ -388,23 +482,33 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
         <LinkRow
           id={props.terminal.id}
           icon={<Icon />}
-          title={waitTitle(props.terminal, props.wait)}
-          // What to do is its last word.
-          whole={props.wait.reason === "unread"}
+          title={title()}
+          // What to do is the last word of a changed payer's row.
+          whole={unread() || props.wait.reason === "payer_changed"}
+          mail={unread() ? props.terminal : undefined}
           where={[
-            props.project,
-            restartObstacle(props.wait, props.terminal.agent?.client),
+            props.accountWaits === undefined ? props.project : undefined,
+            // Where the title says it, no reason under it says it again.
+            refusedAgain(props.wait)
+              ? undefined
+              : letterWait(props.wait)
+                ? letterLine(props.terminal)
+                : rowReason(props.terminal, props.wait),
           ]}
+          wide={Boolean(props.wait.paid_elsewhere) || letterWait(props.wait)}
           at={props.wait.since}
-          action={
-            asks() || props.wait.reason === "hooks_question"
-              ? text.answerInTerminal
-              : inDialogue()
-                ? text.openDialogue
-                : strings.overview.waiting.openTerminal
-          }
+          action={action()}
           marked={props.waiting.isMarked(props.terminal.id, props.wait.id)}
-          onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
+          onOpen={() => {
+            if (opensLetters())
+              props.open.letters(props.projectId, props.terminal);
+            else
+              props.open.terminal(
+                props.projectId,
+                props.terminal.id,
+                action() === strings.overview.waiting.openTerminal,
+              );
+          }}
         />
       }
     >
@@ -441,25 +545,95 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
 }
 
 export function MoveRow(props: AgentRowProps) {
+  // A running agent in the managed dialogue has no terminal view: the press opens its dialogue.
+  const action = () => {
+    const { state } = props.terminal;
+    const running = state !== "exited" && state !== "lost";
+    return running && answeredInDialogue(props.terminal)
+      ? text.openDialogue
+      : strings.overview.waiting.openTerminal;
+  };
   return (
     <LinkRow
       id={props.terminal.id}
       icon={<UnplugIcon />}
       title={moveBlockedText(props.terminal)}
       // The time of the next try is its last word.
-      whole={
-        (blockedByOverload(props.terminal) ??
-          blockedByReserve(props.terminal)) !== undefined
-      }
+      whole={waitsForTry(props.terminal)}
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
-      action={strings.overview.waiting.openTerminal}
+      action={action()}
       marked={props.waiting.isMarked(
         props.terminal.id,
         props.terminal.account_move_blocked?.block_id,
       )}
-      onOpen={() => props.open.terminal(props.projectId, props.terminal.id)}
+      onOpen={() =>
+        props.open.terminal(
+          props.projectId,
+          props.terminal.id,
+          action() === strings.overview.waiting.openTerminal,
+        )
+      }
     />
+  );
+}
+
+export function ClaudeCopyRow(props: {
+  row: ClaudeCopyApproval;
+  waiting: Waiting;
+  project?: string;
+}) {
+  const planHref = () =>
+    `/?project=${encodeURIComponent(props.row.projectId)}&tab=settings#project-account-plan`;
+  const words = strings.accounts.choice;
+  const [state, setState] = createSignal<"sending" | "failed">();
+  const answer = async (allowed: boolean) => {
+    if (state() === "sending") return;
+    setState("sending");
+    try {
+      await props.waiting.answerCopyApproval(props.row, allowed);
+      setState(undefined);
+    } catch {
+      setState("failed");
+    }
+  };
+  return (
+    <PanelRow
+      id={props.row.id}
+      waiting={props.waiting}
+      icon={<ShieldIcon />}
+      title={words.claudeCopyAsk(props.waiting.copyLabels(props.row))}
+      whole
+      where={[props.project]}
+    >
+      <div class="account-choice-buttons">
+        <button
+          type="button"
+          class="ov-button primary"
+          disabled={state() === "sending"}
+          onClick={() => void answer(true)}
+        >
+          {words.claudeCopyAllow}
+        </button>
+        <button
+          type="button"
+          class="ov-button quiet"
+          disabled={state() === "sending"}
+          onClick={() => void answer(false)}
+        >
+          {words.claudeCopyDecline}
+        </button>
+        <a
+          href={planHref()}
+          onClick={(event) => followInApp(event, planHref())}
+        >
+          {strings.overview.limits.projectAccounts}
+        </a>
+      </div>
+      <Show when={state() === "failed"}>
+        <p role="alert">{strings.windowClose.saveFailed}</p>
+      </Show>
+    </PanelRow>
   );
 }
 

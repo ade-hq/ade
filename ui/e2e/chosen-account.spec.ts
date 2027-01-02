@@ -47,7 +47,7 @@ function account(n: number, state: "signed_in" | "signed_out" = "signed_in") {
     label: `Codex ${String(n)}`,
     client: "codex",
     is_default: false,
-    sign_in: { ...source.sign_in, state },
+    sign_in: { ...source.sign_in, method: "chatgpt", state },
   } satisfies Common_Account;
 }
 const own = account(1);
@@ -301,6 +301,7 @@ for (const language of ["ru", "en"] as const)
     }, info) => {
       await page.setViewportSize({ width, height });
       await open(page, language, theme, `/?project=${teamId}&tab=agents`);
+      await page.locator(".row-fold-toggle").click();
       const list = page.locator(".project-body .roster-table[data-live]");
       const row = (role: Common_AdapterRole) =>
         list.locator(`[data-role-key="${role.key}"]`);

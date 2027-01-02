@@ -44,19 +44,22 @@ Arguments are `ProjectCreateArgs` (section 2.1). Client names map `claude` to `c
 
 ### 1.1 The introductions
 
-Each role of a team starts from an introduction, its first message: who the role is, the `ade` commands for tasks, roles, mail, proposals and decisions, and where the project's rules are. There is one text per kind of role: PM, lead, worker and reviewer (`ui/src/i18n/introductions/`), each under 250 words, since it is sent once and stays in the role's context.
+A team role gets its working instructions on every launch (adapters.md 4.6). The PM, lead, worker and reviewer each have a default in `ui/src/i18n/introductions/` under 250 words. The person can choose and edit the text. On creation or Add Role the core distinguishes two uses of «Первое задание».
 
-- The PM gets the PM's text and the lead the lead's. For an added role the person picks the worker's or the reviewer's text. The pick chooses the text only: the role's control set stays the one its key gives it.
+- A text beginning with the opening paragraph of a current or former built-in in English or Russian sets the standing rules. An exact built-in closing paragraph, wherever it stands as a paragraph, goes only in the first message. The remaining text is passed as instructions. An edit keeps the person's words. An exact former default uses the current English text. The role keeps its chosen kind, including a reviewer with worker permissions. A promotion to lead uses the lead rules.
+- Other text is a first task. The person sends it once as written. An empty field sends no message and starts no turn. Both use the default rules from the first launch. Without a saved choice the control set supplies the kind. Duty and agent have no team rules.
+- The core saves a person's standing text with the role in the same transaction. Only a team role uses it. A temporary first prompt held for a Codex task is a brief. No agent's brief, task, letter or handover becomes standing text, even with a built-in opening.
+
 - The agents step shows the text in «Первое задание», where the person can change or empty it. An emptied text sends no `prompt`, and the role starts with no first message. Beside the text of a role that starts with the creation, the step says that the role reads it at once and answers, which uses the account's limit; with the field emptied it says that the role waits for the person to write. The plan step shows each text that will be sent under its role; the plan itself holds only the `prompt_sha256`.
 - The PM's text asks for one first step: look at the project read-only, greet the owner, ask one question and wait. Before the owner answers, the PM is told to start no roles and to create or change nothing.
-- The PM checks the team with `ade role list`. If the lead is missing or waiting to start, `ade role start lead --as lead --main --brief FILE` gives a new lead the lead set or starts the waiting lead with its set. The lead takes tasks from the PM, or from the owner when the team has no PM, and agrees proposals with the PM when there is one.
+- During work, the PM's text points to `ade mail send --to owner --question --text-file FILE` for a question that needs the owner's answer, including in a turn begun by team mail. The question appears on Overview. The lead's text says to ask the PM quick questions through mail and use a proposal for choices the owner must make.
+- The PM checks the team with `ade role list`. The PM reuses an idle lead or starts the waiting lead. With no lead, `ade role start ROLE --as lead [--task KEY --for lead]` asks the owner to promote an eligible idle or stopped worker. If no worker fits, `ade role start lead --as lead --main --brief FILE` starts a new lead. The lead takes tasks from the PM, or from the owner when the team has no PM, and agrees proposals with the PM when there is one.
 - The text goes out as `roles[].prompt` and in no other way. The start of a role that starts now carries it, and a role that waits keeps it for its first start from the «Агенты» tab (section 5: `ade role start` brings a brief or a task in its place). A repeated or continued creation sends it once.
-- The text is in the interface's language at the time of the plan. `introduction()` in `ui/src/team/first-message.ts` is the one place that chooses it; a language of the role's own belongs there.
 - Every command in the texts stands between backticks, and a unit test of `crates/ade-core/src/cli` runs each through the parser of `ade`, so a renamed command or flag fails it.
 - Where the core does not offer the feature `control` (control.md 3.3), it refuses every `ade` command, so no introduction is used: the field starts empty, nothing is sent unless the person types a text, and the choice between the worker's and the reviewer's text is not shown. The last `welcome` decides; a dropped connection changes nothing.
 - With `control`, «Добавить роль» asks «Кто это в команде». The choice gives the role its set and the starting text of «Первое задание». PM comes first while the team has no live PM by set. «Добавить ПМ» on «Обзор» or «Агенты» opens the form with PM selected. Otherwise «Разработка» selects lead while the team has no lead by set, and the other choices of area select worker. A manual pick survives a change of area. PM and lead take the key `pm` or `lead` while it is free among live roles. Other starts use `role-<area>-<id>`. The request carries `control.set` only when the key would give another set (control.md 4). Without `control` the form offers only the empty first task.
-- The text in the field goes out as `prompt` of `agent.start`, so the agent reads it right after the start and answers, which uses the account's limit; the line under the field says so. With the field emptied no `prompt` goes and the agent waits for the person to write. Another pick replaces the text only while the person has not changed it, and an emptied text counts as changed. The fields are not shown when the form goes on with an existing session (`resume_from_session`), which takes no `prompt`, or makes the project's single agent. Every client takes the text: how each one gets it is in adapters.md 4 and 6.8.
-- A role that an agent starts gets no introduction from ADE: a start with a task carries the task's own message (`tasks/chain.rs`), and one without a task the brief that its starter wrote.
+- The field goes out as the `prompt` of `agent.start`. The role reads and answers a first message at once, using the account's limit. With the field empty it waits for the person. Another pick replaces the text only while the person has not changed it, and an emptied text counts as changed. The fields are not shown when the form goes on with an existing session (`resume_from_session`), which takes no `prompt`, or makes the project's single agent. Every client takes the text: how each one gets it is in adapters.md 4 and 6.8.
+- A role that an agent starts gets no built-in first message from ADE. A start with a task carries the task's own message (`tasks/chain.rs`), and one without a task carries the starter's brief if supplied. The regular launch instructions still apply.
 - The single agent's introduction is another kind of text (1.2).
 
 ### 1.2 The introduction of a single agent
@@ -106,7 +109,7 @@ Rules: `single` has exactly one role, key `agent`. `team` has a role with key `p
 - `root` and `target` (display and canonical), `root_missing` (the root will be created, section 4), `kind`, and `found`: for `new` or `clone` `none` or `empty_dir`, and for a continue also `own_leftover` (section 7.2); for `folder` `repository`.
 - For `new`: `branch` `main` **[owner]** and `identity`, the author and committer of the first commit (section 3). For `folder`: the repository's evidence that the register step checks again (section 7.1): the canonical top level and its file id, the canonical common directory and its file id, the checked-out branch (null when detached) and the `HEAD` commit (null before the first commit). A `clone` plan gives `clone_url` after validation and has `branch: null`. An invalid URL is omitted from the plan and gives `invalid_argument` at `/code/url` with `reason: "clone_url"`.
 - `key`, `name`, `agent_mode`.
-- `roles`: each role as given, with `prompt` replaced by `prompt_sha256` and `introduction` by `introduction_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). For a role with `start: "later"`, `account_id` is the given one or null.
+- `roles`: each role as given, with `prompt` replaced by `prompt_sha256` and `introduction` by `introduction_sha256`. For each role with `start: "now"`, `account_id` is the account the start will use: the role's own `account_id` when given, else an account of the list that the new project will get (accounts.md 3.4: the template, else all connected subscriptions), chosen as a start in that project chooses it, else, where the project gets no list, the account `account.resolve` names now (accounts.md 3.1); the start passes exactly that id (section 5). A program's default account outside that list is never taken by itself, a paid key among them. Where the list has no account for the role, the problem is the refusal of such a start, `no_account` with `details.client`, `details.reason`, `details.candidates` and `details.retry_at`: a time means that the accounts are only full and says when one is free again, null that there is none to wait for. `details.by_hand` is the account that starts once the person names it, if there is one (accounts.md 3.4). A limit that nobody has read yet is no problem here, since the launch reads it. An account that the person then names for the role is theirs and stays allowed for it outside the list. For a role with `start: "later"`, `account_id` is the given one or null.
 - `writes`: every write in order, each `{step, what, path?, key?}`: `root` (only when the root is missing), `dir`, `git_init` and `commit` (with its message) for `new`, or `clone` for `clone`, then `register`, `role` per key, `start` per key with `start: "now"`. ADE writes nothing outside this list (section 4).
 - `problems`: `[{code, pointer?, details}]`, the refusals of section 2.2, in the order of the checks.
 
@@ -349,3 +352,31 @@ Card S5a-3, clone from a URL:
 - The earlier new-project design behind the wizard: one «Да» bound to a plan fingerprint, a changed plan needing a new «Да», continue without duplicates, a cancel that deletes no folder. Its tooling outside ADE does not carry over: ADE does not depend on Orca, and the PM's own setup is S5b.
 - The review of this contract, round 1 (findings B1-B7, N1-N2) and the lead's decisions on them.
 - [git-init](https://git-scm.com/docs/git-init) (`-b`, `--template`), [git-commit](https://git-scm.com/docs/git-commit) (`--allow-empty`, `-m` paragraphs as trailers), [git environment variables](https://git-scm.com/docs/git#_environment_variables) (`GIT_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL`, `GIT_TERMINAL_PROMPT`), [gitcredentials](https://git-scm.com/docs/gitcredentials#_requesting_credentials) (`GIT_ASKPASS`, `core.askPass`, `SSH_ASKPASS`).
+
+### Memory files in a creation plan
+
+An owner connection with `project_memory_discovery` can pass `args.set_up_memory: true` to
+`project.plan` and `project.create`. Without the negotiated feature, either request refuses a
+true value with `invalid_argument` at `/args/args/set_up_memory`. An omitted or false value
+preserves the existing behavior. For a new checkout created by ADE with eligible Claude Code
+roles, the plan lists `team/TEAM.md`, `team/<role>/CORRECTIONS.md` and
+`team/<role>/SESSION-STATE.md` in `memory_files` before
+approval. Each row contains the project-relative path, exact UTF-8 template contents, kind and,
+for a role file, its role key. The list participates in the plan hash. An existing checkout,
+pre-existing target or clone receives no memory writes.
+
+Approving Create authorizes the listed paths and templates. Continue and
+`project.create_choose_account` use the exact memory paths and contents stored in that approved
+plan, including when called from a connection without `project_memory_discovery`. Answers to
+such a connection omit `memory_files` and use the hash of the complete plan.
+
+After the new repository's usual empty initial commit and before starting roles, ADE
+exclusively creates the files. The roles
+step journals that progress and saves the project and role paths with their provenance in one
+transaction before the starts. It adds the rules path once and fills a live role's paths only
+when both are empty. Existing settings and removed roles keep their saved state. If the project
+moves or is removed before connection, the creation finishes as failed. The files remain
+untracked. A retry accepts an already journaled file only if its bytes still equal the approved
+template. A collision or changed file stops the
+creation with the affected path. Existing files are preserved. Generated roles with memory on
+get the paths for recording corrections and current work in their launch instructions.

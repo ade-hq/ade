@@ -352,6 +352,10 @@
   display: none;
 }
 
+.wizard-agent-fields > .wizard-role-fields {
+  display: contents;
+}
+
 /* On a phone a role's summary takes the row's whole width, and «Настроить»
    sits beside the name instead of squeezing the lines below it. */
 @container (max-width: 43.99rem) {
@@ -420,12 +424,10 @@
   gap: var(--space-2);
 }
 
-.wizard-problem-actions:has(> .wizard-defer) {
-  align-items: start;
-}
-
+/* On a line of its own, so its hint keeps the left edge beside any number of buttons. */
 .wizard-defer {
   display: grid;
+  flex: 1 0 100%;
   justify-items: start;
   gap: var(--space-2);
   min-width: 0;
@@ -453,9 +455,48 @@
   width: 100%;
 }
 
+@media (width < 44rem) {
+  .saved-role-start[data-legacy-account-check] {
+    /* Two answer lines, the button, the gap and both card paddings. */
+    min-block-size: calc(2lh + var(--touch-target) + 3 * var(--space-2));
+  }
+}
+
+.saved-role-account-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  inline-size: 100%;
+  min-inline-size: 0;
+  gap: var(--space-2);
+}
+
+.saved-role-account-check > p {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.saved-role-account-check:has(> button) {
+  /* An answered card has a text line, the row gap and an action. */
+  min-block-size: calc(1lh + var(--space-2) + var(--touch-target));
+}
+
+.saved-role-account-check > button {
+  flex: none;
+}
+
+.saved-role-account-check > [data-check-wait] {
+  visibility: hidden;
+}
+
 /* ADE-817: the model of a role that has none; a typed identifier is long. */
 .saved-role-start > .single-agent-field {
   inline-size: min(100%, 24rem);
+}
+
+/* The card around it has the side padding already. */
+.single-agent-idle > .saved-role-start {
+  padding-inline: 0;
 }
 
 .agent-row-waiting > .saved-role-start {

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -31,6 +33,18 @@ pub struct LoadAttribution {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adehq: Option<ProcessLoad>,
     pub other: ProcessLoad,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_attribution: Option<MachineRamAttribution>,
+}
+
+/// A bounded estimate of the RAM owned by ADE, distinct from per-process RSS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineRamAttribution {
+    pub projects: BTreeMap<Uuid7, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adehq_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unassigned_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

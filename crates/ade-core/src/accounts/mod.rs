@@ -1,11 +1,21 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
-mod agy_usage;
+pub(crate) mod agy_usage;
 pub(crate) mod billing_route;
-mod claude_question;
+mod claude_introduction;
+mod claude_key;
+pub(crate) mod claude_question;
 pub(crate) mod claude_usage;
 pub mod codex;
+#[allow(
+    dead_code,
+    reason = "The reset service awaits its approved IPC and schema join"
+)]
+mod codex_reset;
+pub(crate) mod departure;
 mod detection;
+pub(crate) mod display_limits;
+pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
@@ -16,6 +26,7 @@ pub(crate) mod icons;
 pub(crate) mod import;
 pub(crate) mod install;
 mod launch;
+pub(crate) mod limit_policy;
 pub(crate) mod model_catalog;
 mod models;
 #[cfg(test)]
@@ -23,18 +34,24 @@ mod own_home_tests;
 mod own_skills;
 mod plan_editor;
 mod profile_recovery;
-pub(crate) use launch::{CODEX_OVERRIDES, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home};
+pub(crate) use launch::{
+    CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE, QWEN_RUNTIME_VARIABLE, is_account_variable, plain_home,
+};
 pub(crate) use models::{model_id, valid_effort};
 pub(crate) use profile_recovery::ProfileRoleChoice;
 pub(crate) mod limits;
 pub(crate) mod moves;
+mod pace;
 pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
+pub(crate) mod recovery_payer;
+pub(crate) mod restore_proof;
 pub mod scan;
 use home_binding::HomeBindingError;
 use probe::vendor_output;
 mod sign_in;
+pub(crate) mod sign_in_mark;
 mod versions;
 pub(crate) mod whole_run;
 pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
@@ -48,7 +65,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_platform::{CanonicalPath, FileId, PlatformError};
+use ade_platform::{CanonicalPath, Environment, FileId, PlatformError};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -76,15 +93,19 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
+pub(crate) mod unknown_limit;
+
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
+    pub(crate) unknown_limits: unknown_limit::Offers,
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
     // The folders in which Claude Code runs now for a reading or a check (accounts.md 1.5).
     pub(crate) folders: Arc<whole_run::Folders>,
     pub(crate) proofs: claude_question::Proofs,
+    restore_proofs: restore_proof::RestoreProofs,
     pub(crate) answers: claude_question::Answers,
     imports: import::Previews,
     profile_reviews: profile_recovery::Reviews,
@@ -106,6 +127,7 @@ struct SeenHome {
     state: HomeState,
     changed: bool,
     signed_in_as: Option<String>,
+    antigravity_google_cloud: bool,
 }
 
 impl SeenHome {
@@ -113,13 +135,15 @@ impl SeenHome {
         state: HomeState::Ok,
         changed: false,
         signed_in_as: None,
+        antigravity_google_cloud: false,
     };
 
-    fn of(home: &AccountHome) -> Self {
+    fn of(account: &Account) -> Self {
         Self {
-            state: home.state,
-            changed: home.changed,
-            signed_in_as: home.signed_in_as.clone(),
+            state: account.home.state,
+            changed: account.home.changed,
+            signed_in_as: account.home.signed_in_as.clone(),
+            antigravity_google_cloud: account.antigravity_google_cloud,
         }
     }
 }
@@ -138,10 +162,12 @@ impl Default for Registry {
         Self {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
+            unknown_limits: unknown_limit::Offers::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             folders: Arc::default(),
             proofs: claude_question::Proofs::default(),
+            restore_proofs: restore_proof::RestoreProofs::default(),
             answers: claude_question::Answers::default(),
             imports: import::Previews::default(),
             profile_reviews: profile_recovery::Reviews::default(),
@@ -164,9 +190,22 @@ struct Home {
 }
 
 impl Service {
+    /// The selected launcher, or the program found by account detection.
+    fn codex_check_program(&self, env: &Environment) -> Option<PathBuf> {
+        self.preferred_codex_launcher()
+            .or_else(|| detection::program(&self.platform, AccountClient::Codex, env))
+    }
+
+    fn client_version_program(&self, client: AccountClient, env: &Environment) -> Option<PathBuf> {
+        match client {
+            AccountClient::Codex => self.codex_check_program(env),
+            _ => detection::program(&self.platform, client, env),
+        }
+    }
+
     pub(crate) fn observed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?;
-        let program = detection::program(&self.platform, client, &env.env)?;
+        let program = self.client_version_program(client, &env.env)?;
         self.accounts
             .versions
             .observed(self.platform.paths.as_ref(), client, &program)
@@ -176,10 +215,7 @@ impl Service {
     /// with no account.
     pub(crate) fn installed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?.env;
-        let program = (client == AccountClient::Codex)
-            .then(|| self.preferred_codex_launcher())
-            .flatten()
-            .or_else(|| detection::program(&self.platform, client, &env))?;
+        let program = self.client_version_program(client, &env)?;
         let budget = model_catalog::CODEX_VERSION_BUDGET;
         versions::verified_program(self, client, program, &env, budget)
     }
@@ -330,6 +366,7 @@ impl Service {
         store: &mut Store,
         principal: &Principal,
         settings: &AccountProjectSettings,
+        knows_limit_policy: bool,
     ) -> Result<AccountProjectResult> {
         validate_project(store, &settings.project_id)?;
         if store
@@ -346,6 +383,7 @@ impl Service {
         let saved = store
             .project_accounts(&settings.project_id)
             .map_err(store_error)?;
+        let changes_action = settings.auto_move != saved.auto_move;
         let mut settings = settings.clone();
         let mut seen = std::collections::HashSet::new();
         for (index, entry) in settings.allowed.iter_mut().enumerate() {
@@ -373,6 +411,9 @@ impl Service {
             }
             entry.client = Some(account.client);
         }
+        if knows_limit_policy && changes_action {
+            return Err(limit_policy::legacy_switch("/args/auto_move"));
+        }
         if settings != saved {
             let _pass = self
                 .lan
@@ -382,10 +423,16 @@ impl Service {
             store
                 .replace_project_accounts(&settings)
                 .map_err(store_error)?;
-            crate::supervisor::duty::look_again_waiting(store, |_, episode| {
-                episode.project_id == settings.project_id
-            })
-            .map_err(store_error)?;
+            if changes_action {
+                let project = settings.project_id.as_str();
+                let policy = store.limit_policy(Some(project)).map_err(store_error)?;
+                self.limit_policy_changed(store, Some(project), &policy, &[project]);
+            } else {
+                crate::supervisor::duty::look_again_waiting(store, |_, episode| {
+                    episode.project_id == settings.project_id
+                })
+                .map_err(store_error)?;
+            }
             self.hub.publish(
                 SubscriptionData::AccountProjectUpdated {
                     settings: settings.clone(),
@@ -414,11 +461,41 @@ impl Service {
         gates: gate::Gates,
         managed_claude: bool,
     ) -> Result<ResolveResult> {
+        self.resolve_account_after_read(args, gates, managed_claude, None)
+    }
+
+    pub(crate) fn resolve_account_after_read(
+        &self,
+        args: &ResolveArgs,
+        gates: gate::Gates,
+        managed_claude: bool,
+        prior_read: Option<gate::StartLimitCheck<'_>>,
+    ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
+            let (id, resolved_by) = match select(&store, args) {
+                Ok(selected) => selected,
+                Err(mut refusal) => {
+                    drop(store);
+                    if gates.direct_press()
+                        && refusal.code == ErrorCode::NoAccount
+                        && refusal
+                            .details
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("no_default")
+                    {
+                        self.offer_full_without_default(
+                            args,
+                            &mut refusal,
+                            prior_read.unwrap_or_default(),
+                        )?;
+                    }
+                    return Err(refusal);
+                }
+            };
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -435,6 +512,7 @@ impl Service {
                     resolved_by,
                 },
                 account,
+                paid_elsewhere: None,
             }
         };
         if !managed_claude {
@@ -443,11 +521,12 @@ impl Service {
                 .shells
                 .base_environment(false)
                 .map_err(|cause| platform_error(&cause, "account.resolve"))?;
-            if args.client != AccountClient::OpenCode2
-                && detection::program(&self.platform, args.client, &env.env).is_none()
-                && !(args.client == AccountClient::Codex
-                    && self.preferred_codex_launcher().is_some())
-            {
+            let installed = match args.client {
+                AccountClient::OpenCode2 => true,
+                AccountClient::Codex => self.codex_check_program(&env.env).is_some(),
+                _ => detection::program(&self.platform, args.client, &env.env).is_some(),
+            };
+            if !installed {
                 return Err(unusable(&account.account.id, "client_not_installed"));
             }
         }
@@ -455,9 +534,72 @@ impl Service {
         // named the account, with no fall-through (accounts.md 4.4).
         if gates != gate::Gates::Skipped {
             let project = args.project_id.as_deref();
-            self.check_start_gates(&account.binding.account_id, project, gates)?;
+            let id = account.binding.account_id.as_str();
+            self.check_start_gates_with_read(id, project, gates, prior_read.unwrap_or_default())?;
         }
         Ok(account)
+    }
+
+    /// Where no account was selected, offer a full account only if nothing can start now.
+    fn offer_full_without_default(
+        &self,
+        args: &ResolveArgs,
+        refusal: &mut Error<ErrorCode>,
+        prior_read: gate::StartLimitCheck<'_>,
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut asked = prior_read
+            .account
+            .map(|id| (id.to_owned(), prior_read.fresh.map(str::to_owned)));
+        loop {
+            let store = handle.lock().expect("store poisoned");
+            let at = now();
+            let mut offers = Vec::new();
+            for row in store.registered_accounts().map_err(store_error)? {
+                if row.account.client != args.client
+                    || row.profile_retired
+                    || unusable_reason(&row.account).is_some()
+                    || gate::refuse_held(&store, &row.account.id).is_err()
+                {
+                    continue;
+                }
+                let Some(found) = gate::asked_refusal(
+                    self,
+                    &store,
+                    &row,
+                    args.project_id.as_deref(),
+                    at,
+                    gate::Gates::Pressed,
+                )
+                .map_err(store_error)?
+                else {
+                    return Ok(());
+                };
+                if found.details.contains_key("confirm_full_limit") {
+                    offers.push((row, found));
+                }
+            }
+            match offers.as_mut_slice() {
+                [] => {}
+                [(row, offer)] => {
+                    if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
+                        let id = row.account.id.clone();
+                        drop(store);
+                        let read_at = self.read_limits_for_press(&id, prior_read.wait);
+                        asked = Some((id, read_at));
+                        continue;
+                    }
+                    if let Some((id, fresh)) = &asked
+                        && *id == row.account.id
+                    {
+                        gate::mark_full_offer_fresh(offer, fresh.as_deref());
+                    }
+                    gate::copy_full_offer(refusal, args.client, offer);
+                }
+                [(_, first), (_, second), ..] => gate::note_ambiguous_full(refusal, first, second),
+            }
+            return Ok(());
+        }
     }
 
     pub(crate) fn register_account(
@@ -556,7 +698,7 @@ impl Service {
         row.account.projection = projection;
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         let registered = store.registered_accounts().map_err(store_error)?;
         row.account.is_default = !registered
             .iter()
@@ -592,7 +734,8 @@ impl Service {
         )?;
         self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -667,7 +810,7 @@ impl Service {
         row.account.id = id;
         row.account.home.origin = HomeOrigin::Created;
         row.account.projection = Projection::Ade;
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
             || args.make_default == Some(true);
         let previous = clear_previous(&live, &row, at);
@@ -683,7 +826,8 @@ impl Service {
         )?;
         self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -756,6 +900,7 @@ impl Service {
             };
         }
         let original = row.account.clone();
+        let original_charges = row.charges.clone();
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -783,18 +928,38 @@ impl Service {
             row.account.limit_ceiling_percent = None;
         }
         if let Some(overage) = args.overage {
-            row.account.overage = overage;
+            row.set_person_overage(overage);
         }
-        // The owner's `none` does not outlast the setting that spends credits (1.4); with the
-        // setting off the owner's word stands.
-        if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
-            row.account.overage = AccountOverage::Possible;
+        if let Some(answer) = args.codex_top_up {
+            if row.account.client != AccountClient::Codex
+                || row.account.kind != crate::wire::accounts::AccountKind::Subscription
+            {
+                return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
+            }
+            row.charges.set_codex_top_up(&row.account, answer);
         }
+        if row.account.client == AccountClient::Antigravity
+            && row.account.kind == AccountKind::Subscription
+        {
+            // Off is a condition of the automatic launch, not an answer on the account.
+            if agy_usage::credits_at(row.canonical.as_path()).is_ok_and(|on| on) {
+                row.charges.evidence.program =
+                    Some(extra_usage::Observation::antigravity_credits_on(at));
+                row.charges.contradicted = true;
+            } else if args.overage.is_some() {
+                // A new answer can replace an old contradiction if the settings do not say on.
+                row.charges.evidence.program = None;
+                row.charges.contradicted = false;
+            }
+        }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }
         // A second handover of the same folder changes nothing in the row itself.
         if row.account != original
+            || row.charges != original_charges
             || row.sole_writer_confirmed_at != confirmation
             || adoption.is_some()
         {
@@ -805,6 +970,18 @@ impl Service {
                 .fence
                 .pass(principal)
                 .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            // An all-accounts project loses this subscription as soon as the write commits.
+            let departing_tabs = if original.kind == AccountKind::Subscription
+                && row.account.kind != AccountKind::Subscription
+            {
+                Some(
+                    self.pty
+                        .limit_tabs_for_account(&store, &row.account.id)
+                        .map_err(store_error)?,
+                )
+            } else {
+                None
+            };
             // A row in ADE mode must always have its baseline. If the SQL write
             // fails, the review stays usable and the next attempt appends a baseline.
             let adoption = adoption
@@ -813,11 +990,26 @@ impl Service {
                         .map(|baseline| (baseline, inputs))
                 })
                 .transpose()?;
-            store
-                .change_accounts(&[Change::PutAccount(&row)])
-                .map_err(store_error)?;
+            let healed_codex_payer = row.account.client == AccountClient::Codex
+                && original_charges.codex_scope_broken()
+                && !row.charges.codex_scope_broken();
+            if healed_codex_payer {
+                store
+                    .save_codex_payer(&mut row, true)
+                    .map_err(store_error)?;
+            } else {
+                store
+                    .change_accounts(&[Change::PutAccount(&row)])
+                    .map_err(store_error)?;
+            }
             let canonical = row.canonical.clone();
-            let mut account = self.publish_account(row, false);
+            let mut account = if let Some(tabs) = departing_tabs {
+                let account = self.publish_account(row, false);
+                self.pty.refresh_limit_tabs(self, &store, &tabs);
+                account
+            } else {
+                self.publish_account_after_limit_answer(&store, row)
+            };
             if adoption.is_some() {
                 self.clear_generator_review(&account.id);
             }
@@ -888,6 +1080,11 @@ impl Service {
             ));
         }
         let projects = store.account_affected_projects(id).map_err(store_error)?;
+        let refusal_anchors = store.refusal_anchors_for_account(id).map_err(store_error)?;
+        let limit_tabs = self
+            .pty
+            .limit_tabs_for_account(&store, id)
+            .map_err(store_error)?;
         let at = now();
         row.account.is_default = false;
         row.removed_at = Some(at);
@@ -916,6 +1113,8 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        store.discard_account_pace(id);
+        self.usage.visible.forget_account(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
         self.accounts.model_catalogs.lists.remove(paths, id);
@@ -933,6 +1132,10 @@ impl Service {
         for settings in projects {
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
+        }
+        self.pty.refresh_limit_tabs(self, &store, &limit_tabs);
+        for role in refusal_anchors {
+            self.pty.publish_refusal(self, &store, &role);
         }
         Ok(result)
     }
@@ -1006,9 +1209,28 @@ impl Service {
         })
     }
 
-    fn account_view(&self, row: AccountRecord) -> Account {
+    /// A key that the client has named is only remembered (accounts.md 4.4), and what is shown says
+    /// so. A lost sign-in stays what it is.
+    fn shows_a_key(&self, row: &mut AccountRecord) {
+        let lost = matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        );
+        if !lost && let Some(live) = self.accounts.proofs.named_key(row) {
+            row.account.sign_in = live;
+            if row.account.client == AccountClient::Codex
+                && let Some(charges) = &mut row.account.extra_charges
+            {
+                charges.ask_codex_top_up = false;
+            }
+        }
+    }
+
+    fn account_view(&self, mut row: AccountRecord) -> Account {
         let binding = self.check_account_home(&row);
+        self.shows_a_key(&mut row);
         let mut account = row.account;
+        self.show_antigravity_billing(&mut account);
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
         account.ceiling = gate::ceiling(account.limit_ceiling_percent, account.limits.as_ref(), at);
@@ -1021,7 +1243,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned");
-        let seen = SeenHome::of(&account.home);
+        let seen = SeenHome::of(&account);
         let news = observed.get(&account.id).unwrap_or(&SeenHome::USABLE) != &seen;
         observed.insert(account.id.clone(), seen);
         if news {
@@ -1035,9 +1257,19 @@ impl Service {
         account
     }
 
-    fn publish_account(&self, row: AccountRecord, added: bool) -> Account {
+    fn publish_account_after_limit_answer(&self, store: &Store, row: AccountRecord) -> Account {
+        let account = self.publish_account(row, false);
+        // The prior answer can age while reading the stored row. Compare the resulting view
+        // with the last one the hub sent, not with a newly reconciled account.
+        self.pty.follow_limit_account(self, store, &account.id);
+        account
+    }
+
+    fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
+        self.shows_a_key(&mut row);
         let mut account = row.account;
+        self.show_antigravity_billing(&mut account);
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
             account.limits.as_ref(),
@@ -1045,6 +1277,20 @@ impl Service {
         );
         self.show_home(&mut account, &row.canonical, binding);
         self.publish_account_snapshot(account, added)
+    }
+
+    fn notify_extra_charges(&self, previous: AccountOverage, account: &Account) {
+        if previous != AccountOverage::Possible && account.overage == AccountOverage::Possible {
+            self.notifications
+                .extra_usage_enabled(self, &account.id, &account.label);
+        }
+    }
+
+    fn show_antigravity_billing(&self, account: &mut Account) {
+        account.antigravity_google_cloud = account.client == AccountClient::Antigravity
+            && account.kind == AccountKind::Subscription
+            && crate::agents::antigravity::adc_enabled(self.platform.paths.home())
+                .is_ok_and(|enabled| enabled);
     }
 
     fn show_home(
@@ -1075,7 +1321,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned")
-            .insert(account.id.clone(), SeenHome::of(&account.home));
+            .insert(account.id.clone(), SeenHome::of(&account));
         let event = if added {
             SubscriptionData::AccountAdded {
                 account: account.clone(),
@@ -1094,6 +1340,19 @@ impl Service {
             self.publish_account(previous, false);
         }
         self.publish_account(row.clone(), true);
+    }
+
+    // Registration can answer signed out synchronously. Only consider the account
+    // for stopped tabs after that answer has been applied, or the probe had no answer.
+    fn follow_added_limit_account(&self, id: &str) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if get(&store, id).is_ok_and(|row| crate::supervisor::duty::limit_successor_eligible(&row))
+        {
+            self.pty.follow_limit_account(self, &store, id);
+        }
     }
 
     fn finish_account_write(
@@ -1232,6 +1491,8 @@ fn new_account(
             kind,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),
@@ -1250,6 +1511,7 @@ fn new_account(
             created_at: timestamp(at),
             updated_at: timestamp(at),
         },
+        charges: Default::default(),
         limit_failure: None,
         canonical: home.canonical,
         file_id: home.file_id,

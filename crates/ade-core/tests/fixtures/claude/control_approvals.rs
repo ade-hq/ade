@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn connect_control(fixture: &Fixture, auth: Value) -> Box<dyn IpcStream> {
@@ -73,9 +74,50 @@ fn open_session(
     connect_control(fixture, json!({"scheme":"cli-approval","proof":proof}))
 }
 
+fn enable_natural_exit(fixture: &Fixture) {
+    fs::write(fixture._root.path().join("fixture-natural-exit"), b"").unwrap();
+}
+
+fn finish_generation(fixture: &mut Fixture, started: &Value) {
+    let terminal = &started["terminal"];
+    let mut connection = connect_control(fixture, json!({"scheme":"peer"}));
+    let attached = ok(move_by_hand::mv_request(
+        &fixture.core,
+        &mut *connection,
+        30,
+        "terminal.attach",
+        json!({"terminal_id":terminal["id"], "mode":"control"}),
+    ));
+    assert_eq!(
+        move_by_hand::mv_frame(&fixture.core, &mut *connection)["name"],
+        "stream.snapshot"
+    );
+    ok(move_by_hand::mv_request(
+        &fixture.core,
+        &mut *connection,
+        31,
+        "terminal.input",
+        json!({"stream":attached["stream"], "expect_generation":terminal["generation"],
+            "data":STANDARD.encode(b"exit fixture\n")}),
+    ));
+    let deadline = Instant::now() + BOUND;
+    while !fixture.listed().iter().any(|tab| {
+        tab["id"] == terminal["id"]
+            && tab["generation"] == terminal["generation"]
+            && tab["state"] == "exited"
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "fixture generation did not exit: {terminal}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn launch_gate_and_consent_precede_the_owner_card() {
     let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    enable_natural_exit(&fixture);
     let account = fixture.account();
     allowed(&mut fixture, &account);
     let project = fixture.project.clone();
@@ -145,11 +187,11 @@ fn launch_gate_and_consent_precede_the_owner_card() {
     );
     assert_eq!(fixture.listed().len(), 1);
 
-    ok(fixture.write("agent.stop", target(&started)));
+    finish_generation(&mut fixture, &started);
     let mut session = open_session(&fixture, &mut *owner, &mut *outside);
     let next = ok(send(&fixture, &mut *session, "agent.start", &args, None));
     assert_eq!(next["terminal"]["generation"], 2);
-    ok(fixture.write("agent.stop", target(&next)));
+    finish_generation(&mut fixture, &next);
     ok(fixture.read(
         "account.update",
         json!({"account_id":account,"overage":"possible"}),
@@ -209,6 +251,9 @@ fn a_pending_card_does_not_block_start_when_its_only_reason_goes_away() {
 fn every_account_resolution_input_is_bound_to_the_launch_approval() {
     for changed in ["saved", "project", "default", "overage"] {
         let mut fixture = Fixture::new(FakeContainment::Cgroup);
+        if changed == "saved" {
+            enable_natural_exit(&fixture);
+        }
         let initial = fixture.account();
         let alternative_home = fixture.account_home.with_file_name("alternative");
         fs::create_dir(&alternative_home).unwrap();
@@ -221,7 +266,7 @@ fn every_account_resolution_input_is_bound_to_the_launch_approval() {
             let mut explicit = fixture.start_args();
             explicit["account_id"] = initial.clone();
             let started = ok(fixture.write("agent.start", explicit));
-            ok(fixture.write("agent.stop", target(&started)));
+            finish_generation(&mut fixture, &started);
             Some(started["role"]["id"].clone())
         } else {
             None
@@ -1082,4 +1127,602 @@ fn an_account_move_from_worktree_to_off_restores_worktree_after_rollback() {
         ok(fixture.read("role.list", json!({})))["roles"][0]["sandbox"],
         "worktree"
     );
+}
+
+/// A sandbox the core takes for a real one, so that it builds the mounts. Nothing is contained: the
+/// wrapper hands back the simulated client's own launch and keeps what was mounted for writing.
+#[derive(Default)]
+struct MountingSandbox {
+    launches: Mutex<Vec<Vec<PathBuf>>>,
+}
+
+impl ade_platform::Sandbox for MountingSandbox {
+    fn capability(&self) -> ade_platform::SandboxCapability {
+        ade_platform::SandboxCapability::Bubblewrap {
+            program: PathBuf::from("fixture-bwrap"),
+            version: "fixture".into(),
+        }
+    }
+
+    fn worktree_unavailable(
+        &self,
+        _: &dyn ade_platform::PtySystem,
+        _: bool,
+    ) -> Option<&'static str> {
+        None
+    }
+
+    fn is_socket(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn wrap(
+        &self,
+        spec: &ade_platform::LaunchSpec,
+        profile: &ade_platform::SandboxProfile,
+    ) -> Result<ade_platform::LaunchSpec, PlatformError> {
+        let writable = profile.mounts.iter().filter_map(|mount| match mount {
+            ade_platform::SandboxMount::Bind {
+                source,
+                access: ade_platform::MountAccess::ReadWrite,
+                ..
+            } => Some(source.clone()),
+            _ => None,
+        });
+        self.launches.lock().unwrap().push(writable.collect());
+        Ok(spec.clone())
+    }
+
+    fn confirm(
+        &self,
+        _: &ade_platform::LaunchSpec,
+        _: &dyn ade_platform::ProcessTree,
+    ) -> Result<Option<u32>, PlatformError> {
+        Ok(None)
+    }
+}
+
+const GIT_FOLDER: &str = "ADE_FIXTURE_GIT_FOLDER";
+
+/// A fake program is not told its working folder, and Git answers by it.
+struct GitFolder(Arc<dyn ade_platform::ProcessSupervisor>);
+
+impl ade_platform::ProcessSupervisor for GitFolder {
+    fn recorded_cgroup_contains(&self, path: &str, pid: u32) -> Option<bool> {
+        self.0.recorded_cgroup_contains(path, pid)
+    }
+
+    fn spawn_piped(
+        &self,
+        spec: &ade_platform::LaunchSpec,
+        stdio: ade_platform::PipedStdio,
+    ) -> Result<ade_platform::PipedChild, PlatformError> {
+        let mut spec = spec.clone();
+        spec.env.set(GIT_FOLDER, &spec.cwd);
+        self.0.spawn_piped(&spec, stdio)
+    }
+
+    fn find_survivors(
+        &self,
+        recorded: &[ade_platform::RecordedTree],
+    ) -> Result<Vec<ade_platform::Survivors>, PlatformError> {
+        self.0.find_survivors(recorded)
+    }
+
+    fn kill_survivor(
+        &self,
+        survivor: &ade_platform::ExactSurvivor,
+    ) -> Result<ade_platform::KillOutcome, PlatformError> {
+        self.0.kill_survivor(survivor)
+    }
+
+    fn current(&self) -> Result<ade_platform::ProcessIdentity, PlatformError> {
+        self.0.current()
+    }
+
+    fn boot_id(&self) -> BootId {
+        self.0.boot_id()
+    }
+
+    fn current_user(&self) -> ade_platform::UserId {
+        self.0.current_user()
+    }
+
+    fn processes_in(
+        &self,
+        dir: &ade_platform::CanonicalPath,
+    ) -> Option<Vec<ade_platform::ProcessIn>> {
+        self.0.processes_in(dir)
+    }
+}
+
+fn host_git(folder: &Path, args: &[&str]) {
+    let output = std::process::Command::new("/usr/bin/git")
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "Git fixture failed at {args:?}");
+}
+
+struct MountingRestart {
+    fixture: Fixture,
+    sandbox: Arc<MountingSandbox>,
+    /// The repository's common directory and the role's linked worktree.
+    common: PathBuf,
+    work: PathBuf,
+    /// Generation 1, working, with the sandbox off.
+    first: Value,
+}
+
+/// A working role in a real linked worktree, under `MountingSandbox`, with its sandbox still off.
+fn mounting_restart() -> MountingRestart {
+    let sandbox = Arc::new(MountingSandbox::default());
+    let mut checkout = None;
+    let mut fixture = Fixture::with_core(
+        FakeContainment::Cgroup,
+        None,
+        |_| {},
+        None,
+        |mut platform, machine, bin| {
+            let paths = platform.paths.clone();
+            let db = Connection::open(paths.dirs().state.join("ade.sqlite3")).unwrap();
+            let (project, main): (String, String) = db
+                .query_row("SELECT id, canonical_path FROM projects", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+            let main = PathBuf::from(main);
+            let work = main.with_file_name(".worktrees").join("fixture/sandbox");
+            host_git(&main, &["init", "-b", "main"]);
+            host_git(&main, &["commit", "--allow-empty", "-m", "fixture"]);
+            host_git(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    "sandbox-fixture",
+                    work.to_str().unwrap(),
+                ],
+            );
+            let canonical = paths.canonicalize(&work).unwrap();
+            let common = paths.canonicalize(&main.join(".git")).unwrap();
+            let admin = paths
+                .canonicalize(&common.as_path().join("worktrees/sandbox"))
+                .unwrap();
+            let tree = Uuid::now_v7().to_string();
+            // Seen after `git worktree add`: an older time makes reconciliation replace the row.
+            let seen = chrono::Utc::now().timestamp_millis();
+            db.execute(
+                "INSERT INTO worktrees (id, project_id, path, canonical_path, file_id, admin_dir, location, origin, branch, state, created_at, updated_at, seen_at)
+                 VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'sibling', 'ade', 'sandbox-fixture', 'ready', 1, ?6, ?6)",
+                params![
+                    tree,
+                    project,
+                    canonical.as_str(),
+                    paths.file_id(canonical.as_path()).unwrap().as_str(),
+                    admin.as_str(),
+                    seen,
+                ],
+            )
+            .unwrap();
+            // The mounts name real files: the client, and the endpoint's socket below.
+            fs::create_dir_all(bin).unwrap();
+            for name in ["claude", "git"] {
+                fs::write(bin.join(name), b"").unwrap();
+            }
+            machine.register_program(
+                bin.join("git"),
+                Arc::new(|process, args| {
+                    let env = process.environment();
+                    let output = std::process::Command::new("/usr/bin/git")
+                        .current_dir(env.get(OsStr::new(GIT_FOLDER)).unwrap())
+                        .env_clear()
+                        .envs(env.iter())
+                        .env("PATH", "/usr/bin:/bin")
+                        .args(args)
+                        .output()
+                        .unwrap();
+                    let _ = process.write_out(&output.stdout);
+                    process.exit(output.status.code().unwrap_or(1) as u32);
+                }),
+            );
+            let ade_platform::EndpointAddress::UnixSocket(socket) = platform.ipc.address().unwrap()
+            else {
+                panic!("the Linux fixture listens on a Unix socket");
+            };
+            checkout = Some((
+                tree,
+                common.as_path().to_owned(),
+                canonical.as_path().to_owned(),
+                socket,
+            ));
+            platform.processes = Arc::new(GitFolder(platform.processes));
+            platform.sandbox = sandbox.clone();
+            Core::start(platform, machine.another_instance())
+        },
+    );
+    let (tree, common, work, socket) = checkout.unwrap();
+    // The fake listener holds its address in memory; the sandbox mounts the path.
+    fs::write(socket, b"").unwrap();
+    fixture.account();
+    let mut args = fixture.start_args();
+    args["cwd"] = json!({"kind":"worktree","worktree_id":tree});
+    let first = ok(fixture.write("agent.start", args));
+    assert_eq!(first["terminal"]["agent"]["sandbox"], "off");
+    fixture.verify(&first, "startup");
+    let session = &first["terminal"]["agent"]["session"]["id"];
+    sandbox_report(
+        &mut fixture,
+        &first["terminal"],
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit","session_id":session}),
+    );
+    until("generation 1 at work", || {
+        (fixture.listed()[0]["agent"]["state"] == "running").then_some(())
+    });
+    MountingRestart {
+        fixture,
+        sandbox,
+        common,
+        work,
+        first,
+    }
+}
+
+#[test]
+fn a_restart_into_the_sandbox_mounts_the_linked_worktree_in_generation_two() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return; // The mounts are Bubblewrap's.
+    }
+    let MountingRestart {
+        mut fixture,
+        sandbox,
+        common,
+        work,
+        first,
+    } = mounting_restart();
+    let restarted = ok(fixture.relaunch(&first, "new", json!({"sandbox":"worktree"})));
+    assert_eq!(restarted["terminal"]["generation"], 2);
+    assert_eq!(restarted["terminal"]["agent"]["sandbox"], "worktree");
+    assert_eq!(restarted["role"]["sandbox"], "worktree");
+    assert_eq!(fixture.listed()[0]["state"], "running");
+    let launches = sandbox.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    for source in [work, common.join("logs/refs/remotes")] {
+        assert!(launches[0].contains(&source), "{source:?}: {launches:?}");
+    }
+}
+
+#[test]
+fn a_restart_into_the_sandbox_refuses_a_linked_mount_source_and_keeps_the_role_working() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return; // The mounts are Bubblewrap's.
+    }
+    let MountingRestart {
+        mut fixture,
+        sandbox,
+        common,
+        first,
+        ..
+    } = mounting_restart();
+    let elsewhere = fixture.account_home.with_file_name("redirected-remotes");
+    fs::create_dir(&elsewhere).unwrap();
+    ade_platform::fixture_fs::link_directory(&elsewhere, &common.join("logs/refs/remotes"))
+        .unwrap();
+
+    let refused = fixture.relaunch(&first, "new", json!({"sandbox":"worktree"}));
+    assert_eq!(
+        refused["error"]["message"],
+        "A sandbox path was moved or redirected"
+    );
+    failed(refused, "spawn_failed", false);
+    fixture.assert_identity(&first, &first);
+    let tab = fixture.listed().remove(0);
+    assert_eq!(tab["state"], "running");
+    assert_eq!(tab["process"], first["terminal"]["process"]);
+    assert_eq!(tab["agent"]["state"], "running");
+    assert_eq!(tab["agent"]["sandbox"], "off");
+    assert_eq!(
+        ok(fixture.read("role.list", json!({})))["roles"][0]["sandbox"],
+        "off"
+    );
+    assert!(sandbox.launches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_restart_within_the_sandbox_rebuilds_mounts_in_generation_three() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return; // The mounts are Bubblewrap's.
+    }
+    let MountingRestart {
+        mut fixture,
+        sandbox,
+        common,
+        work,
+        first,
+    } = mounting_restart();
+    let second = ok(fixture.relaunch(&first, "new", json!({"sandbox":"worktree"})));
+    assert_eq!(second["terminal"]["generation"], 2);
+    assert_eq!(second["terminal"]["agent"]["sandbox"], "worktree");
+    assert_eq!(second["role"]["sandbox"], "worktree");
+    fixture.verify(&second, "startup");
+    let session = &second["terminal"]["agent"]["session"]["id"];
+    sandbox_report(
+        &mut fixture,
+        &second["terminal"],
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit","session_id":session}),
+    );
+    until("generation 2 at work in the sandbox", || {
+        let tab = &fixture.listed()[0];
+        (tab["generation"] == 2
+            && tab["state"] == "running"
+            && tab["agent"]["state"] == "running"
+            && tab["agent"]["sandbox"] == "worktree")
+            .then_some(())
+    });
+    assert_eq!(sandbox.launches.lock().unwrap().len(), 1);
+    let remotes = common.join("logs/refs/remotes");
+    fs::remove_dir(&remotes).unwrap();
+
+    let third = ok(fixture.relaunch(&second, "new", json!({})));
+    assert_eq!(third["terminal"]["generation"], 3);
+    assert_eq!(third["terminal"]["agent"]["sandbox"], "worktree");
+    assert_eq!(third["role"]["sandbox"], "worktree");
+    assert_eq!(fixture.listed()[0]["state"], "running");
+    fixture.assert_identity(&second, &third);
+    let launches = sandbox.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert!(remotes.is_dir());
+    for mounted in launches.iter() {
+        for source in [&work, &remotes] {
+            assert!(mounted.contains(source), "{source:?}: {mounted:?}");
+        }
+    }
+}
+
+const HANDOVER_TRANSCRIPT: &str = "Continue with the work already in this checkout.";
+
+fn mounting_handover() -> MountingRestart {
+    let case = mounting_restart();
+    let account = &case.first["terminal"]["accounts"][0]["account_id"];
+    sandbox_reading(&case.fixture, account, false, "claude_statusline");
+    let line = json!({"type":"user","message":{"content":HANDOVER_TRANSCRIPT}});
+    fs::write(case.fixture.transcript(&case.first), format!("{line}\n")).unwrap();
+    case
+}
+
+fn sandbox_handover_args(first: &Value) -> Value {
+    json!({
+        "role_id": first["role"]["id"],
+        "expect_generation": first["terminal"]["generation"],
+        "session": "new",
+        "sandbox": "worktree",
+        "handover": {"note":"skip","confirm":false},
+    })
+}
+
+fn redirect_handover_mount(case: &MountingRestart) {
+    let elsewhere = case
+        .fixture
+        ._root
+        .path()
+        .join("handover-redirected-remotes");
+    fs::create_dir(&elsewhere).unwrap();
+    ade_platform::fixture_fs::link_directory(&elsewhere, &case.common.join("logs/refs/remotes"))
+        .unwrap();
+}
+
+fn assert_handover_mount_failure(reply: Value, admitted: bool) {
+    assert_eq!(
+        reply["error"]["details"]["platform_code"], "sandbox_launch_failed",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["error"]["message"], "A sandbox path was moved or redirected",
+        "{reply}"
+    );
+    failed(reply, "spawn_failed", admitted);
+}
+
+fn handover_generations_after(case: &MountingRestart, generation: i64) -> i64 {
+    let terminal = case.first["terminal"]["id"].as_str().unwrap();
+    case.fixture
+        .db()
+        .query_row(
+            "SELECT count(*) FROM generations WHERE terminal_id = ?1 AND n > ?2",
+            params![terminal, generation],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn assert_handover_source_running(case: &mut MountingRestart) {
+    case.fixture.assert_identity(&case.first, &case.first);
+    let source = &case.first["terminal"];
+    let tab = case.fixture.listed().remove(0);
+    assert_eq!(tab["state"], "running", "{tab}");
+    assert_eq!(tab["process"], source["process"], "{tab}");
+    let pid = source["process"]["pid"]
+        .as_u64()
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(case.fixture.machine.identity_of(pid).is_some());
+    assert_eq!(
+        tab["agent"]["session"]["id"],
+        source["agent"]["session"]["id"]
+    );
+    assert_eq!(tab["agent"]["session"]["verification"], "verified");
+    assert_eq!(tab["agent"]["sandbox"], "off");
+    assert_eq!(handover_generations_after(case, 1), 0);
+    assert!(case.sandbox.launches.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_handover_into_the_sandbox_refuses_a_redirected_mount_before_admission() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let mut case = mounting_handover();
+    redirect_handover_mount(&case);
+    let reply = case
+        .fixture
+        .write("agent.relaunch", sandbox_handover_args(&case.first));
+
+    assert_handover_mount_failure(reply, false);
+    assert_handover_source_running(&mut case);
+    let role = case.first["role"]["id"].as_str().unwrap();
+    let handovers: i64 = case
+        .fixture
+        .db()
+        .query_row(
+            "SELECT count(*) FROM role_handovers WHERE role_id = ?1",
+            [role],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(handovers, 0);
+    let roles = ok(case.fixture.read("role.list", json!({})));
+    assert_eq!(roles["roles"][0]["sandbox"], "off");
+    assert!(roles["roles"][0]["handover"].is_null());
+}
+
+#[test]
+fn a_handover_into_the_sandbox_starts_one_successor_when_mounts_are_intact() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    let mut case = mounting_handover();
+    let result = ok(case
+        .fixture
+        .write("agent.relaunch", sandbox_handover_args(&case.first)));
+
+    let handover = &result["handover"];
+    assert_eq!(handover["phase"], "done", "{result}");
+    assert_eq!(handover["from"]["generation"], 1);
+    assert_eq!(handover["to"]["generation"], 2);
+    assert_eq!(handover["pack_kept"], true);
+    let id = handover["id"].as_str().unwrap();
+    let pack = case.work.join(".adehq/handover").join(id);
+    let transcript = fs::read_to_string(pack.join("transcript.md")).unwrap();
+    assert!(transcript.contains(HANDOVER_TRANSCRIPT), "{transcript}");
+
+    case.fixture.assert_identity(&case.first, &result);
+    let tab = case.fixture.listed().remove(0);
+    assert_eq!(tab["generation"], 2);
+    assert_eq!(tab["state"], "running");
+    assert_ne!(tab["process"], case.first["terminal"]["process"]);
+    assert!(tab["agent"]["session"]["id"].is_string(), "{tab}");
+    assert_ne!(
+        tab["agent"]["session"]["id"],
+        case.first["terminal"]["agent"]["session"]["id"]
+    );
+    assert_eq!(tab["agent"]["sandbox"], "worktree");
+    assert_eq!(result["role"]["sandbox"], "worktree");
+    assert_eq!(handover_generations_after(&case, 2), 0);
+
+    let launches = case.sandbox.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    for source in [case.work, case.common.join("logs/refs/remotes")] {
+        assert!(launches[0].contains(&source), "{source:?}: {launches:?}");
+    }
+}
+
+#[cfg(feature = "test-loopback")]
+struct ReleaseHandoverStop(PathBuf);
+
+#[cfg(feature = "test-loopback")]
+impl Drop for ReleaseHandoverStop {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, b"");
+    }
+}
+
+#[cfg(feature = "test-loopback")]
+#[test]
+fn a_handover_into_the_sandbox_keeps_the_source_if_a_mount_changes_after_admission() {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        return;
+    }
+    const PAUSE: &str = "ADE_HANDOVER_MOUNT_PAUSE";
+    let point = "handover_stopping";
+    let Some(pause) = std::env::var_os(PAUSE) else {
+        let pause = tempfile::tempdir().unwrap();
+        let test = format!(
+            "{}::a_handover_into_the_sandbox_keeps_the_source_if_a_mount_changes_after_admission",
+            module_path!().split_once("::").unwrap().1,
+        );
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(PAUSE, pause.path())
+            .env(
+                "ADE_TEST_CREATE_FAULT",
+                format!("{point}=pause:{}", pause.path().display()),
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    };
+    let pause = PathBuf::from(pause);
+    let mut case = mounting_handover();
+    let mut sender = connect_control(&case.fixture, json!({"scheme":"peer"}));
+    let release = ReleaseHandoverStop(pause.join(format!("{point}.go")));
+    write(
+        &case.fixture,
+        &mut *sender,
+        "agent.relaunch",
+        &sandbox_handover_args(&case.first),
+        None,
+        Uuid::now_v7(),
+    );
+    until("the handover stop fence", || {
+        pause
+            .join(format!("{point}.reached"))
+            .is_file()
+            .then_some(())
+    });
+    assert_handover_source_running(&mut case);
+    let roles = ok(case.fixture.read("role.list", json!({})));
+    let held = &roles["roles"][0]["handover"];
+    assert_eq!(held["phase"], "stopping", "{held}");
+    assert_eq!(held["running"], "outgoing", "{held}");
+    assert_eq!(held["input_held"], true, "{held}");
+    redirect_handover_mount(&case);
+    drop(release);
+
+    let reply = case.fixture.core.read(&mut *sender);
+    assert_handover_mount_failure(reply, true);
+    let roles = ok(case.fixture.read("role.list", json!({})));
+    let failed = &roles["roles"][0]["handover"];
+    assert_eq!(failed["phase"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["phase"], "stopping", "{failed}");
+    assert_eq!(failed["failure"]["code"], "spawn_failed", "{failed}");
+    assert_eq!(
+        failed["failure"]["reason"], "sandbox_launch_failed",
+        "{failed}"
+    );
+    assert_eq!(failed["running"], "outgoing", "{failed}");
+    assert_eq!(failed["input_held"], false, "{failed}");
+    assert!(failed["to"]["generation"].is_null(), "{failed}");
+    assert_eq!(roles["roles"][0]["sandbox"], "off");
+    assert_handover_source_running(&mut case);
 }

@@ -39,9 +39,16 @@ pub(crate) struct FakePaths {
     dirs: AdeDirs,
 }
 
+/// The person's home below `root`, as the system names it. On Windows a test's canonicalized root has
+/// the `\\?\` form, which `SHGetKnownFolderPath` never gives for a home.
+pub(super) fn home_below(root: &Path) -> PathBuf {
+    let plain = (root.to_str()).and_then(|root| portable::strip_final_path(root).ok());
+    plain.map_or(root, Path::new).join("home")
+}
+
 impl FakePaths {
     pub(crate) fn new(inst: Arc<Instance>) -> Self {
-        let home = inst.root.join("home");
+        let home = inst.home();
         let dirs = portable::override_dirs(&inst.root.join("ade"));
         FakePaths {
             source: Source::Fake(inst),
@@ -313,9 +320,10 @@ impl Paths for FakePaths {
         }
         #[cfg(not(unix))]
         {
-            // Without a stable file index in std, the fakes use the canonical path: links and
-            // case aliases agree, hard links do not.
-            let _ = meta;
+            // A published file and its staging name can be hard links to the same object.
+            if meta.is_file() {
+                return crate::windows::file_id(path);
+            }
             let canonical =
                 std::fs::canonicalize(path).map_err(|e| PlatformError::io("read a file id", e))?;
             Ok(FileId::new(format!("path:{}", canonical.display())))
@@ -414,6 +422,17 @@ impl Paths for FakePaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_below_a_canonicalized_root_is_an_ordinary_path() {
+        for (root, plain) in [
+            (r"\\?\C:\scene", r"C:\scene"),
+            (r"C:\scene", r"C:\scene"),
+            ("/tmp/scene", "/tmp/scene"),
+        ] {
+            assert_eq!(home_below(Path::new(root)), Path::new(plain).join("home"));
+        }
+    }
 
     /// 4.8: `sync_file` takes a file open only for reading, on Windows too, as the store's
     /// install passes one.

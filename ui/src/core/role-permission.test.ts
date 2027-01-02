@@ -38,7 +38,7 @@ const texts = {
       "adehq не удалось узнать права из настроек Codex, поэтому сессия не продолжена: в ней могли остаться прежние права. Попробуйте ещё раз или начните новую сессию.",
     full: "Права: Полный доступ",
     client: "Права: Как у агента",
-    language: "Язык ответов: Русский",
+    language: "Язык общения с вами: Русский",
   },
   en: {
     next: "Applies on next start",
@@ -51,7 +51,7 @@ const texts = {
       "adehq could not read the permissions in Codex's settings, so the session was not resumed: it may still have the earlier ones. Try again or start a new session.",
     full: "Permissions: Full access",
     client: "Permissions: As the agent has it",
-    language: "Answer language: Russian",
+    language: "Language used with you: Russian",
   },
 };
 

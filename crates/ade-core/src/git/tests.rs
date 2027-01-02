@@ -307,6 +307,124 @@ fn remove_args(id: &str) -> RemoveArgs {
 }
 
 #[test]
+fn worktree_list_uses_three_git_launches_for_1800_linked_checkouts() {
+    let Some(f) = Fixture::new() else {
+        return;
+    };
+    const LINKED: usize = 1800;
+    let (_guard, store, project) = f.store();
+    let context = f.context(&store);
+    let paths = f.runner.platform.paths.as_ref();
+    assert_eq!(f.list(&context, &project).worktrees.len(), 1);
+    let main = store
+        .lock()
+        .unwrap()
+        .worktrees(&project.id)
+        .unwrap()
+        .remove(0);
+    let head = main.head.as_deref().unwrap();
+
+    // The repository has an empty tree. Materialize the Git layout of detached linked
+    // checkouts without running 1,800 setup commands, then seed their observed registry rows.
+    let admin_root = project.common_dir.as_path().join("worktrees");
+    fs::create_dir(&admin_root).unwrap();
+    let mut rows = Vec::with_capacity(LINKED);
+    for number in 0..LINKED {
+        let task = format!("checkout-{number:04}");
+        let path = f.projects.as_path().join(&task);
+        let admin = admin_root.join(&task);
+        fs::create_dir(&path).unwrap();
+        fs::create_dir(&admin).unwrap();
+        fs::write(path.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", path.join(".git").display()),
+        )
+        .unwrap();
+        fs::write(admin.join("commondir"), "../..\n").unwrap();
+        fs::write(admin.join("HEAD"), format!("{head}\n")).unwrap();
+
+        let admin_dir = paths.canonicalize(&admin).unwrap();
+        rows.push(crate::store::WorktreeRecord {
+            id: Uuid::now_v7().to_string(),
+            path: path.to_str().unwrap().into(),
+            canonical_path: Some(paths.canonicalize(&path).unwrap()),
+            file_id: Some(paths.file_id(&path).unwrap()),
+            seen_at: Some(registry::seen_now(Some(&admin_dir))),
+            admin_dir: Some(admin_dir),
+            location: crate::wire::worktrees::Location::External,
+            task: None,
+            branch: None,
+            ..main.clone()
+        });
+    }
+    {
+        let mut writer = store.lock().unwrap();
+        let changes: Vec<_> = rows.iter().map(Change::PutWorktree).collect();
+        writer.apply(&changes).unwrap();
+    }
+    let before = store.lock().unwrap().worktrees(&project.id).unwrap();
+    let list_and_count = || {
+        f.traced.0.lock().unwrap().clear();
+        let listed = f.list(&context, &project);
+        let launches = f
+            .traced
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                event.tag.starts_with("git:read:") && event.stage == Stage::ProcessCreated
+            })
+            .count();
+        assert_eq!(listed.worktrees.len(), LINKED + 1);
+        assert_eq!(listed.worktrees.first().unwrap().id, main.id);
+        assert!(listed.worktrees.iter().all(|row| row.state == State::Ready));
+        assert_eq!(
+            store.lock().unwrap().worktrees(&project.id).unwrap(),
+            before
+        );
+        launches
+    };
+    assert_eq!(
+        list_and_count(),
+        3,
+        "two project identity reads and one list"
+    );
+
+    let first = &rows[0];
+    let admin = first.admin_dir.as_ref().unwrap().as_path();
+    let dot_git = Path::new(&first.path).join(".git");
+    // Git resolves this absolute spelling to the same admin directory.
+    fs::write(
+        &dot_git,
+        format!(
+            "gitdir: {}\n",
+            admin_root
+                .join("..")
+                .join("worktrees")
+                .join(admin.file_name().unwrap())
+                .display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        list_and_count(),
+        4,
+        "forward pointer required checkout discovery"
+    );
+    fs::write(&dot_git, format!("gitdir: {}\n", admin.display())).unwrap();
+
+    // Git also accepts its reverse path without the usual newline.
+    fs::write(admin.join("gitdir"), dot_git.to_str().unwrap()).unwrap();
+    assert_eq!(
+        list_and_count(),
+        4,
+        "back pointer required checkout discovery"
+    );
+}
+
+#[test]
 fn native_porcelain_preserves_literal_paths_and_lock_reasons() {
     let Some(f) = Fixture::new() else {
         return;

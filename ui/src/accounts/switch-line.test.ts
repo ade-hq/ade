@@ -141,12 +141,23 @@ describe("beside the last switch", () => {
     expect(failed({ transition: "handover" })).toBe(text.handoverFailed);
   });
 
+  test("a return before the announced reset says so", () => {
+    const early = switched(day, { early_return: true });
+    expect(line(onNight(undefined, early))).toBe(text.returnedEarly);
+    expect(ru.accounts.plan.returnedEarly).toBe(
+      "Вернулся раньше срока: лимит аккаунта снова свободен",
+    );
+    expect(en.accounts.plan.returnedEarly).toBe(
+      "Back early: the account's limit has room again",
+    );
+  });
+
   test("a switch without a slowdown keeps its words", () => {
     expect(line(onNight(undefined, switched(day)))).toBe(
       text.switched("NIGHT", "DAY"),
     );
     expect(line(onNight(undefined, switched(day, { share_percent: 30 })))).toBe(
-      text.switchedShare("NIGHT", "DAY", 30),
+      text.switched("NIGHT", "DAY"),
     );
   });
 });

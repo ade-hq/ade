@@ -3,6 +3,8 @@
 
 mod client_prompts;
 mod codex_rights;
+mod codex_storage;
+mod gate_restart;
 mod gates;
 mod handovers;
 pub(crate) mod managed_plan;
@@ -14,9 +16,17 @@ mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
 mod worktree_sandbox;
+pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
-pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN};
+pub(super) use roles::First;
+pub(crate) use roles::codex_task_start::{
+    list as list_codex_task_starts, watch as watch_codex_task_starts,
+};
+pub(crate) use roles::recovery::{
+    ANTIGRAVITY_PROOF, Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT,
+    SESSION_OPEN, SIGN_IN_CHECK,
+};
 pub(crate) use roles::window_close;
 
 pub(super) use gates::Returns;
@@ -24,12 +34,17 @@ pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
+pub(crate) use moves::paid_elsewhere;
+pub(super) use moves::{check_own_account_pays, has_another_payer, payers, pays_now};
 
 use std::{
     collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -45,19 +60,21 @@ use crate::{
     agents::opencode::server::Lease,
     claude::LaunchPlan,
     clients::start,
+    homes::codex_process::{self, ProcessStamp, Recorded, Shape},
     ipc::{Receipt, error, internal, not_found, object, operation_view},
     notifications::Language,
     store::{
-        Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
-        OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
-        saved_session,
+        AccountRecord, Change, Completion, EndReason, GenerationRecord, GenerationState,
+        OperationLookup, OperationProgress, OperationScope, OperationTarget, ProjectRecord, Store,
+        TerminalRecord, UnitKind, WorktreeRecord, saved_session, store_attempt,
     },
     supervisor::{Service, now, project_view},
     wire::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
         agents::{
-            AdapterNote, DialogueUpdated, LaunchResult, SandboxMode, StopOutcome, StopResult,
+            AccountClient, AdapterNote, AdapterSessionMode, AdapterVerification, DialogueUpdated,
+            LaunchResult, SandboxMode, StopOutcome, StopResult,
         },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
@@ -70,7 +87,8 @@ use crate::{
 };
 
 use super::{
-    Failure, Manager, Result, Running, Session, Writer, ensure_open, expect_generation, invalid,
+    Failure, LateCodexLaunch, Manager, Result, Running, Session, Writer, ensure_open,
+    expect_generation, invalid,
     output::{Mark, Sink},
     pty_size, store_failure, terminal, wire_failure,
 };
@@ -81,6 +99,15 @@ const DEFAULT_SIZE: Size = Size {
 };
 const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RECORD_INTERVAL: Duration = Duration::from_secs(10);
+/// How long a tab waits after a failed adapter update, and a timer of the core after a pass that met
+/// a held database, from its end. Where another program holds the database, the work has waited for
+/// it under the core's store lock, and one that tried again at once would keep that lock from
+/// everybody else.
+pub(crate) const REFUSED_PAUSE: Duration = Duration::from_secs(1);
+/// The pause between two tries for the end of a tab doubles up to this one where no other program is
+/// to blame. The tries go on, since a full disk passes too, and a tab whose end is not in the store
+/// stands as running.
+const LONGEST_END_PAUSE: Duration = Duration::from_secs(60);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
@@ -107,6 +134,7 @@ enum Accounts {
     Disabled,
     Shell(Option<Vec<AccountBinding>>),
     SignIn(AccountBinding),
+    CodexSetup(Box<crate::store::codex_task_starts::HeldStart>),
 }
 
 enum Target {
@@ -119,21 +147,29 @@ struct Spawn {
     generation: GenerationRecord,
     spec: LaunchSpec,
     role: Option<LaunchPlan>,
+    threshold_permission: Option<crate::accounts::gate::threshold::Permission>,
     sandbox: SandboxMode,
     save_sandbox: Option<crate::wire::agents::SandboxPreference>,
     save_profile: Option<crate::wire::agents::RoleProfileInput>,
     trust_project: Option<CanonicalPath>,
     assignment_id: Option<String>,
+    unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
+    /// The launch resumes a conversation that adehq copied to another account by the plan.
+    plan_copy: bool,
     account_pick: Option<Arc<managed_plan::Pick>>,
+    held_payment: Option<roles::codex_task_start::HeldPayment>,
     /// The project whose pause refuses this launch: the person did not ask for it.
     unless_paused: Option<String>,
     /// The owner's rules about models refuse this launch, on an account that no picker weighed.
     unless_banned: Option<managed_plan::Launching>,
     /// Who wrote the launch prompt, when the person did not.
     prompt_from: Option<crate::wire::tasks::TaskActor>,
+    /// An unattended continuation whose payer was proved before this spawn.
+    admitted_prompt: bool,
+    clears_person_stop: Option<(String, String)>,
 }
 
 impl Manager {
@@ -294,6 +330,88 @@ impl Manager {
         )
     }
 
+    pub(crate) fn open_codex_task_setup(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        receipt: &Receipt,
+        id: &str,
+    ) -> Result<JsonObject> {
+        use crate::store::codex_task_starts::State as HeldState;
+
+        let read = |store: &Store| {
+            store
+                .codex_task_start(id)
+                .map_err(store_failure)?
+                .filter(|start| {
+                    matches!(start.state, HeldState::Waiting | HeldState::Declined)
+                        || (start.state == HeldState::Checking
+                            && roles::codex_task_start::has_proof_blocker(start))
+                })
+                .ok_or_else(|| not_found("Codex start", id))
+        };
+        let start = read(&store.lock().expect("store poisoned"))?;
+        let role_turn = self.role_turn(&start.args.project_id, &start.args.role.key);
+        let _role = role_turn.lock().expect("role turn poisoned");
+        let home_turn = self.role_turn("", &start.home);
+        let _home = home_turn.lock().expect("Codex setup poisoned");
+        let start = {
+            let mut store = store.lock().expect("store poisoned");
+            if let Some(result) = receipt.check(&*store)? {
+                return Ok(result);
+            }
+            let start = read(&store)?;
+            if let Some(terminal_id) = store.codex_task_setup(&start).map_err(store_failure)? {
+                let row = terminal(&store, &terminal_id)?;
+                let receipt = scoped_receipt(receipt, &row, Some(start.task_id));
+                let result = object(crate::wire::terminals::TerminalResult {
+                    terminal: self.load_view(service, &store, row)?,
+                });
+                let saved = receipt.admit_completed(
+                    &mut store,
+                    &progress("finished"),
+                    &[],
+                    &Completion::Succeeded(result.clone()),
+                )?;
+                publish_receipt(service, &store, &receipt)?;
+                return Ok(saved.unwrap_or(result));
+            }
+            start
+        };
+        let account_lock = start.account_id.as_ref().map(|id| service.account_lock(id));
+        let _account = account_lock
+            .as_ref()
+            .map(|lock| lock.lock().expect("account poisoned"));
+        let args = if start.scoped {
+            let paths = &service.platform.paths;
+            let data = paths
+                .canonicalize(&paths.dirs().data)
+                .map_err(|_| internal())?;
+            crate::homes::codex_hooks::session_flags(data.as_path())
+        } else {
+            Vec::new()
+        };
+        self.start(
+            service,
+            store,
+            receipt,
+            Start {
+                cwd: start.cwd.clone(),
+                shell: Some(ShellArgs {
+                    program: Some(start.program.clone()),
+                    args: Some(args),
+                }),
+                env: Vec::new(),
+                accounts: Accounts::CodexSetup(Box::new(start)),
+                project_run: None,
+                target: Target::New {
+                    title: Some("Codex".into()),
+                    size: DEFAULT_SIZE,
+                },
+            },
+        )
+    }
+
     fn start(
         &self,
         service: &Arc<Service>,
@@ -314,6 +432,10 @@ impl Manager {
         }
         let sign_in = match &start.accounts {
             Accounts::SignIn(binding) => Some(binding),
+            _ => None,
+        };
+        let codex_setup = match &start.accounts {
+            Accounts::CodexSetup(start) => Some(start.as_ref()),
             _ => None,
         };
         let (shell, mut spec) = launch_spec(service, start.shell, sign_in)?;
@@ -385,12 +507,21 @@ impl Manager {
                     prior_bindings,
                 )?,
                 Accounts::SignIn(binding) => vec![binding.clone()],
+                Accounts::CodexSetup(start) => start
+                    .account_id
+                    .iter()
+                    .map(|id| AccountBinding {
+                        client: AccountClient::Codex,
+                        account_id: id.clone(),
+                        resolved_by: ResolvedBy::Explicit,
+                    })
+                    .collect(),
             };
             (row, location.task, bindings, location.common_dir)
         };
         let signing_in = sign_in.is_some();
         let new_tab = row.generation == 1;
-        if !signing_in {
+        if !signing_in && codex_setup.is_none() {
             service.refresh_shell_bindings(
                 store,
                 &spec.env,
@@ -420,6 +551,12 @@ impl Manager {
         }
         let progress = progress("spawning");
         let generation = spawning(service, &row, Some(&receipt));
+        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
+        let staged = if let Accounts::Past(selection) = &start.accounts {
+            selection.stage_for_shell(service, store)
+        } else {
+            None
+        };
         {
             let mut store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -468,8 +605,20 @@ impl Manager {
                 }
             }
             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
+            if let Some(setup) = codex_setup {
+                if store
+                    .codex_task_start(&setup.op_id)
+                    .map_err(store_failure)?
+                    .is_none()
+                    || (setup.account_id.is_some()
+                        && spec.env.get(OsStr::new("CODEX_HOME")) != Some(OsStr::new(&setup.home)))
+                {
+                    return Err(roles::codex_task_start::changed());
+                }
+                spec.env.set("CODEX_HOME", &setup.home);
+            }
             if let Accounts::Past(selection) = &start.accounts {
-                selection.check_shell(service, &store, &row, &mut spec.env)?;
+                selection.check_shell(service, &store, &row, &mut spec.env, staged)?;
             } else if let Some(session) = saved_session(&row.shell) {
                 // A tab that starts again keeps its arguments, and another tab or an agent can have
                 // its session by now.
@@ -486,6 +635,13 @@ impl Manager {
                 Change::SetTerminalAccounts(&row.id, &bindings),
                 Change::PutGeneration(&generation),
             ];
+            if let Some(setup) = codex_setup {
+                changes.push(Change::SetCodexTaskSetup {
+                    home: &setup.home,
+                    revision: &setup.hook_revision,
+                    terminal: &row.id,
+                });
+            }
             let run = start
                 .project_run
                 .map(|run| run.admission(service, &store, &row))
@@ -527,13 +683,19 @@ impl Manager {
                 save_profile: None,
                 trust_project: None,
                 assignment_id: None,
+                unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
                 handover: None,
                 recovery: None,
+                plan_copy: false,
                 account_pick: None,
+                held_payment: None,
                 unless_paused: None,
                 unless_banned: None,
                 prompt_from: None,
+                admitted_prompt: false,
+                clears_person_stop: None,
+                threshold_permission: None,
             },
         )
     }
@@ -550,28 +712,55 @@ impl Manager {
             mut generation,
             mut spec,
             mut role,
+            threshold_permission,
             sandbox,
             save_sandbox,
             save_profile,
             trust_project,
             assignment_id,
+            unread_dispatch_after_reset,
             sign_in_account,
             mut handover,
             recovery,
+            plan_copy,
             account_pick,
+            held_payment,
             unless_paused,
             unless_banned,
             prompt_from,
+            admitted_prompt,
+            clears_person_stop,
         }: Spawn,
     ) -> Result<JsonObject> {
         let signing_in = sign_in_account.is_some();
+        let claude_resume = role.as_ref().filter(|plan| {
+            plan.generation.binding.client == AccountClient::ClaudeCode
+                && plan.generation.binding.session_mode == AdapterSessionMode::Resume
+        });
+        let ownership_dialog = super::claude_ownership::Ownership::for_launch(
+            claude_resume.and_then(|plan| {
+                plan.spec.args.windows(2).find_map(|pair| {
+                    (pair[0] == "--")
+                        .then(|| pair[1].to_str())
+                        .flatten()
+                        .map(str::to_owned)
+                })
+            }),
+            recovery.is_some() || plan_copy,
+        );
+        let claude_resume = claude_resume.is_some();
         // homes.md 3.3: a Codex role's launch records its native process N.
         let codex_account = role
             .as_ref()
             .filter(|plan| {
                 plan.generation.binding.client == crate::wire::accounts::AccountClient::Codex
             })
-            .map(|plan| plan.recorded["account_id"].as_str().map(str::to_owned));
+            .map(|plan| {
+                (
+                    plan.recorded["account_id"].as_str().map(str::to_owned),
+                    plan.generation.codex_scoped_hooks,
+                )
+            });
         let launched_program = spec.program.clone();
         let progress = handover.as_ref().map_or_else(
             || progress("spawning"),
@@ -638,8 +827,17 @@ impl Manager {
                     .ok()
                     .flatten()
             })
-            .map(|limit| limit.resets_at);
+            .and_then(|limit| limit.resets_at);
         let agent = project_name.and_then(|project| {
+            let legacy_title = row.title_user.as_deref().and_then(|title| {
+                crate::role_titles::alias(title)?;
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .legacy_tab_title(&row.id, title)
+                    .ok()
+                    .flatten()
+            });
             crate::notifications::Agent::launch(
                 service,
                 &row,
@@ -655,6 +853,7 @@ impl Manager {
                             .contains(&crate::wire::agents::AdapterNote::ManagedDialogue)
                     }),
                 ),
+                legacy_title,
             )
         });
 
@@ -740,7 +939,10 @@ impl Manager {
                     let store = store.lock().expect("store poisoned");
                     let account = pick.recheck_admitted(service, &store, admitted_at)?;
                     drop(store);
-                    pick.check_billing(service, &account, &spec)?;
+                    let previous = role
+                        .as_ref()
+                        .and_then(|plan| plan.generation.previous.as_ref());
+                    pick.check_billing(service, &account, &spec, previous)?;
                 }
                 let profile = if let Some(plan) = &role {
                     store
@@ -841,6 +1043,9 @@ impl Manager {
                 let mut spawn = |spec: &LaunchSpec| {
                     // The last step: the records above keep the program as it was found.
                     let spec = &*start::expand(&service.platform, spec).map_err(spawn_failure)?;
+                    if let Some(held) = &held_payment {
+                        held.recheck(service, &store.lock().expect("store poisoned"))?;
+                    }
                     if let Some(plan) = role.as_ref().filter(|plan| {
                         plan.generation
                             .binding
@@ -868,9 +1073,10 @@ impl Manager {
                         check_profile()?;
                         let transcript = transcript.map_err(|_| internal())?;
                         queue.recover(transcript.as_ref().map(|record| record.path.as_path()));
-                        if let Some(prompt) = &plan.managed_prompt {
-                            queue.initial(prompt, prompt_from.clone());
-                        }
+                        let initial = plan
+                            .managed_prompt
+                            .as_ref()
+                            .and_then(|prompt| queue.insert_initial(prompt, prompt_from.clone()));
                         let (child, mut runtime) = Runtime::spawn(
                             &service.platform,
                             spec,
@@ -881,6 +1087,9 @@ impl Manager {
                             None,
                         )
                         .map_err(spawn_failure)?;
+                        if admitted_prompt && let Some(id) = initial {
+                            runtime.admit_initial(id);
+                        }
                         runtime.hold(limit_left);
                         managed_runtime = Some(runtime);
                         return Ok(child);
@@ -1068,17 +1277,31 @@ impl Manager {
             )
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
+        // From the launch, since a handover stores the account of its new session only later. Before the
+        // first message, so that nothing which comes during its work counts as there from the start.
+        let payer = super::brought_back::Payer::at_start(
+            service,
+            &store.lock().expect("store poisoned"),
+            role.as_ref()
+                .and_then(|plan| plan.recorded["account_id"].as_str()),
+            row.cwd_canonical.as_path(),
+        );
         if let Some(monitor) = &opencode
             && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
         {
             monitor.send_first(message);
         }
+        *session
+            .threshold_permission
+            .lock()
+            .expect("PTY threshold permission poisoned") =
+            threshold_permission.map(|permission| (row.generation, permission));
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
             server: Mutex::new(server),
             managed: Mutex::new(managed_runtime),
             codex_role: codex_account.is_some(),
-            codex_native: std::sync::OnceLock::new(),
+            codex_native: Default::default(),
             generation: row.generation,
             tag: spec.tag.clone(),
             tree: child.tree,
@@ -1093,6 +1316,8 @@ impl Manager {
             resize: Mutex::new(()),
             resize_unsettled: false.into(),
             agent,
+            claude_resume,
+            ownership_dialog: Mutex::new(ownership_dialog),
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             hand_session: (role.is_none() && sign_in_account.is_none()).then(Default::default),
@@ -1106,8 +1331,14 @@ impl Manager {
                     .is_some_and(|plan| plan.generation.prompt_passed()),
             )),
             mail_wake: Default::default(),
+            payer,
             gate_pending: false.into(),
+            start_bound_move: false.into(),
             returns: Mutex::default(),
+            end_started: false.into(),
+            ending: Mutex::default(),
+            told: Mutex::default(),
+            owed_reports: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -1117,6 +1348,17 @@ impl Manager {
             let mut store = store.lock().expect("store poisoned");
             // Rename can run while the shell is spawning.
             row.title_user = terminal(&store, &row.id)?.title_user;
+            let refusal_anchor = role.as_ref().and_then(|plan| {
+                let role = store
+                    .role(&plan.generation.binding.role_id)
+                    .ok()
+                    .flatten()?;
+                store
+                    .refusal_anchor(&role.project_id, &role.key)
+                    .ok()
+                    .flatten()
+                    .filter(|anchor| anchor != &role.id)
+            });
             let settled = if let Some(commit) = &mut handover {
                 if let Some(control) = &mut commit.role.control {
                     control.launch = launch_view;
@@ -1124,11 +1366,22 @@ impl Manager {
                 self.record_handover(service, &mut store, receipt, &row, &generation, commit)
             } else {
                 let role_plan = &role;
-                let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
+                let mut view =
+                    self.view_with_generation(service, &store, row.clone(), &generation)?;
+                view.refused_starts.retain(|line| {
+                    line.new_role.is_some()
+                        || line
+                            .generation
+                            .is_some_and(|generation| generation >= row.generation)
+                });
+                view.sync_refused_start_wait();
                 let mut changes = vec![
                     Change::PutGeneration(&generation),
                     Change::PutTerminal(&row),
                 ];
+                if let Some((role, operation)) = &clears_person_stop {
+                    changes.push(Change::ClearPersonStop(role, operation));
+                }
                 let result = if signing_in {
                     object(SignInResult {
                         terminal_id: row.id.clone(),
@@ -1171,6 +1424,7 @@ impl Manager {
                         handover: None,
                         r#move: None,
                         assignment_id,
+                        unread_dispatch_after_reset,
                     })
                 } else {
                     object(TerminalResult { terminal: view })
@@ -1219,7 +1473,7 @@ impl Manager {
                         row.updated_at = at;
                         apply_end(
                             &mut generation,
-                            end,
+                            &end,
                             EndReason::SpawnFailed,
                             session.ring.head(),
                             at,
@@ -1241,17 +1495,33 @@ impl Manager {
                 }
             };
             *session.running.lock().expect("PTY generation poisoned") = Some(process.clone());
-            if let Some(account_id) = codex_account.clone() {
+            if let Some(account) = codex_account {
+                let pty_root = process.tree.identity();
+                let root = inner_pid.unwrap_or(pty_root.pid);
+                // Reuse the spawn record's stamp of the confirmed sandbox inner process.
+                // If it was missed, the poll still runs but a late hook cannot qualify R.
+                let identity = if root == pty_root.pid {
+                    Some(pty_root)
+                } else {
+                    generation
+                        .tree
+                        .as_ref()
+                        .and_then(|tree| tree.members.iter().find(|member| member.pid == root))
+                };
                 record_codex(
                     service,
                     &process,
                     &row.id,
-                    account_id,
-                    launched_program.clone(),
-                    inner_pid,
+                    launched_program,
+                    root,
+                    identity.and_then(|identity| identity.started.parse().ok()),
+                    account,
                 );
             }
             self.publish_updated(service, &store, row.clone())?;
+            if let Some(anchor) = refusal_anchor {
+                self.publish_refusal(service, &store, &anchor);
+            }
             if let Some(plan) = &role {
                 if let Some(project) = row.project_id.as_deref()
                     && crate::project_run::pickup(service, &mut store, project).is_err()
@@ -1338,6 +1608,7 @@ impl Manager {
                 handover: Some(handover),
                 r#move: None,
                 assignment_id: None,
+                unread_dispatch_after_reset: None,
             }))
         };
         if let Some(receipt) = receipt {
@@ -1438,7 +1709,7 @@ impl Manager {
             } else {
                 EndReason::Closed
             };
-            apply_end(current, end, reason, final_seq, at);
+            apply_end(current, &end, reason, final_seq, at);
             let process = process.expect("the stopped generation is still retained");
             self.remember(&session, current, process);
             changed_generation = Some(current.clone());
@@ -1557,24 +1828,130 @@ impl Manager {
         exit: (EndReason, Option<ExitStatus>, Duration),
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
+        self.finalize_with(
+            service,
+            store,
+            session,
+            process,
+            exit,
+            EndWriter::Other(stop_receipt),
+        )
+    }
+
+    fn finalize_with(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        exit: (EndReason, Option<ExitStatus>, Duration),
+        writer: EndWriter<'_>,
+    ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let mut end = if let Some(status) = status
-            && session.ring.is_closed()
-            && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
-        {
-            process.control.detach_output();
-            process.writer.stop();
-            End {
-                tree: process.tree.record().ok(),
-                stop: StopReport {
-                    root: status,
-                    forced: false,
-                    unit: UnitState::Empty,
-                },
+        self.finish_generation(
+            service,
+            store,
+            session,
+            &process,
+            || {
+                let end = if let Some(status) = status
+                    && session.ring.is_closed()
+                    && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
+                {
+                    process.control.detach_output();
+                    process.writer.stop();
+                    End {
+                        tree: process.tree.record().ok(),
+                        stop: StopReport {
+                            root: status,
+                            forced: false,
+                            unit: UnitState::Empty,
+                        },
+                    }
+                } else {
+                    stop_generation(&process, grace)
+                };
+                StoppedGeneration {
+                    end,
+                    reason,
+                    record_drain: false,
+                    continue_gate: false,
+                }
+            },
+            writer,
+        )
+    }
+
+    fn finish_generation(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Arc<Running>,
+        stopped: impl FnOnce() -> StoppedGeneration,
+        writer: EndWriter<'_>,
+    ) -> Result<Option<JsonObject>> {
+        let kept = process.ending.lock().expect("PTY end poisoned").take();
+        #[cfg(test)]
+        if kept.is_some() {
+            super::tests_hook::passes("after taking retained end", &session.id);
+        }
+        let mut ending = kept.unwrap_or_else(|| {
+            let stopped = stopped();
+            process.end_started.store(true, Ordering::Release);
+            #[cfg(test)]
+            super::tests_hook::passes("after stopping before end write", &session.id);
+            let mut ending = self.end_processes(service, store, session, process, stopped);
+            if let EndWriter::Mail(mail_stop) = &writer {
+                ending.mail_stop = Some(*mail_stop);
             }
-        } else {
-            stop_generation(&process, grace)
-        };
+            ending
+        });
+        #[cfg(test)]
+        if ending.record_drain {
+            super::tests_hook::passes("before replay at orderly stop", &session.id);
+        }
+        let (result, attempt) = store_attempt(|| {
+            if !self.hear_out(service, store, session, process) {
+                return Err(internal());
+            }
+            #[cfg(test)]
+            if ending.record_drain {
+                super::tests_hook::passes("before the atomic orderly end", &session.id);
+            }
+            self.write_end(
+                service,
+                store,
+                session,
+                process.clone(),
+                &mut ending,
+                writer,
+            )
+        });
+        if result.is_err() {
+            if ending.refused(attempt.held) {
+                service.trace("terminal.end_refused");
+            }
+            *process.ending.lock().expect("PTY end poisoned") = Some(ending);
+        }
+        result
+    }
+
+    /// Ends what the generation runs. This happens once, however often its end has to be written.
+    fn end_processes(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+        stopped: StoppedGeneration,
+    ) -> Ending {
+        let StoppedGeneration {
+            mut end,
+            reason,
+            record_drain,
+            continue_gate,
+        } = stopped;
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
             .control_roles
@@ -1592,22 +1969,48 @@ impl Manager {
                 .is_ok_and(|state| state.is_some_and(|state| state.profile.current()))
         };
         // Check before taking the monitor lock. Its writers run under the store lock.
-        if opencode_current()
-            && let Some(monitor) = process
-                .opencode
-                .lock()
-                .expect("OpenCode monitor poisoned")
-                .as_ref()
-        {
-            monitor.reconcile_at_exit();
+        if opencode_current() {
+            let mut monitor = process.opencode.lock().expect("OpenCode monitor poisoned");
+            let last_look = monitor
+                .as_mut()
+                .and_then(crate::agents::opencode::monitor::Monitor::reconcile_at_exit);
+            drop(monitor);
+            if let Some(look) = last_look {
+                look.wait();
+            }
         }
-        end_server(&process, &mut end);
+        end_server(process, &mut end);
         service.control_roles.end(
             service,
             &session.id,
             process.generation,
             end.stop.unit.proves_empty(),
         );
+        Ending {
+            end,
+            reason,
+            final_seq,
+            at: now(),
+            record_drain,
+            continue_gate,
+            mail_stop: None,
+            limited: None,
+            captured: None,
+            again: Instant::now(),
+            pause: None,
+        }
+    }
+
+    fn write_end(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        ending: &mut Ending,
+        mut writer: EndWriter<'_>,
+    ) -> Result<Option<JsonObject>> {
+        let (reason, final_seq) = (ending.reason, ending.final_seq);
         let mut store = store.lock().expect("store poisoned");
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
@@ -1617,15 +2020,22 @@ impl Manager {
         if generation.ended_at.is_some() {
             return Ok(None);
         }
-        let at = now();
-        let mut captured = None;
+        let at = ending.at;
+        let record_drain =
+            ending.record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
+        let mut drain_at_limit = false;
+        let continue_gate = ending.continue_gate;
+        let mut stopped_adapter = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
-        let mut limited = None;
+        let mut limited = ending.limited;
         if let Some(mut adapter) = store
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
         {
+            drain_at_limit = crate::store::held_limit(&adapter).is_some();
+            let previous_stop =
+                crate::wire::accounts::parse_limit_timestamp(&adapter.binding.state_since);
             let before_drain = adapter.clone();
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
@@ -1641,8 +2051,12 @@ impl Manager {
                 }
                 _ => store.sync_claude_usage(&row.id, &mut adapter, true),
             };
-            if usage.is_err() {
+            if let Err(cause) = usage {
                 service.trace("adapter.usage.drain_failed");
+                // The end is written with its usage once the other program lets the store go.
+                if cause.busy() {
+                    return Err(store_failure(cause));
+                }
                 if !adapter
                     .binding
                     .notes
@@ -1657,16 +2071,49 @@ impl Manager {
                     .sync_claude_usage(&row.id, &mut adapter, true)
                     .map_err(store_failure)?;
             }
-            captured = handovers::capture(service, &store, &row, &adapter)?;
+            if ending.captured.is_none() {
+                ending.captured = Some(handovers::capture(service, &store, &row, &adapter)?);
+            }
+            process
+                .told
+                .lock()
+                .expect("PTY signals poisoned")
+                .tell(&mut adapter);
             if adapter.profile.current() {
-                limited = crate::store::held_limit(&adapter);
-                adapter.read_turn_end();
+                drain_at_limit |= crate::store::held_limit(&adapter).is_some();
+                adapter.read_turn_end_through(at);
+                if record_drain || ending.limited.is_none() {
+                    limited = store
+                        .limit_at_end(&row.id, &adapter)
+                        .map_err(store_failure)?;
+                    ending.limited = limited;
+                }
+                if adapter.binding.client == AccountClient::Codex {
+                    drain_at_limit = limited.is_some()
+                        || (drain_at_limit
+                            && previous_stop.is_none_or(|since| {
+                                adapter.ended_well_at().is_none_or(|done| done <= since)
+                            }));
+                }
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
-            adapter.end(at);
-            store
-                .save_claude(&row.id, &adapter)
-                .map_err(store_failure)?;
+            if matches!(ending.mail_stop, Some(MailStop::SilentCodex))
+                && super::unread::verified_resume_source(&adapter).is_some()
+            {
+                adapter.end_silent_codex_mail(at);
+            } else {
+                adapter.end(at);
+            }
+            let mail_stop = ending.mail_stop.is_some();
+            if mail_stop {
+                adapter.mail_resume_refusal =
+                    Some(crate::wire::terminals::MailResumeRefusal::Start);
+            }
+            if !(record_drain || continue_gate || mail_stop) {
+                store
+                    .save_claude(&row.id, &adapter)
+                    .map_err(store_failure)?;
+            }
             // The drained batch moves the project's share (accounts.md 4.4).
             if adapter.profile.current()
                 && let Some(binding) = store
@@ -1675,9 +2122,12 @@ impl Manager {
             {
                 self.usage_committed(&binding.account_id);
             }
+            if record_drain || continue_gate || mail_stop {
+                stopped_adapter = Some(adapter);
+            }
         }
         let since = store.task_max_event().map_err(store_failure)?;
-        apply_end(&mut generation, end, reason, final_seq, at);
+        apply_end(&mut generation, &ending.end, reason, final_seq, at);
         let after = crate::supervisor::duty::after_exit(
             &store,
             &generation,
@@ -1691,11 +2141,29 @@ impl Manager {
             State::Exited
         };
         row.updated_at = at;
-        let mut changes = vec![
+        let mut changes = Vec::new();
+        if let Some(adapter) = &stopped_adapter {
+            // The adapter end travels with the drain, gate continuation or mailbox stop.
+            changes.push(Change::PutAdapterState(&row.id, adapter));
+        }
+        if record_drain {
+            // Save the drain and the end together. If either write fails, the next
+            // core reconciles the generation that is still recorded as running.
+            changes.push(Change::RecoveryDrain {
+                terminal: &row.id,
+                generation: process.generation,
+                at,
+                at_limit: drain_at_limit,
+            });
+        }
+        changes.extend([
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
-        ];
-        if let Some(handover) = &captured {
+        ]);
+        if continue_gate {
+            changes.push(Change::RecordGateContinuation(&row.id, generation.n));
+        }
+        if let Some(Some(handover)) = &ending.captured {
             changes.push(Change::PutHandover(handover));
         }
         if let Some(resets_at) = limited {
@@ -1710,7 +2178,7 @@ impl Manager {
             session.ring.diagnostic_tail()
         })?;
         crate::project_run::changes(&run, &mut changes);
-        let result = if let Some((receipt, progress)) = stop_receipt {
+        let result = if let EndWriter::Other(Some((receipt, progress))) = writer {
             let view = self.view_with_generation(service, &store, row.clone(), &generation)?;
             let agent = view.agent.as_ref().ok_or_else(internal)?;
             let mut role = store
@@ -1744,9 +2212,31 @@ impl Manager {
             )?;
             Some(result)
         } else {
-            store.apply(&changes).map_err(store_failure)?;
+            store
+                .apply(&changes)
+                .inspect_err(|_| {
+                    if record_drain {
+                        service.trace("recovery.drain_commit_failed");
+                    }
+                })
+                .map_err(store_failure)?;
             None
         };
+        // A retry has no live gate to continue the stop. A window close that
+        // began during the stop also leaves that decision to duty or startup.
+        if continue_gate {
+            match &mut writer {
+                EndWriter::Other(_) | EndWriter::Mail(_) => {
+                    service.defer_gate_move(&row.id, generation.n);
+                }
+                EndWriter::Gate(moving) if service.window_close_pending() => {
+                    service.defer_gate_move(&row.id, generation.n);
+                    drop(moving.take());
+                    self.publish_limit_answer_change(service, &store, &row.id);
+                }
+                EndWriter::Gate(_) => {}
+            }
+        }
         crate::tasks::publish(service, &store, since);
         for task in service.warnings.ended(&row.id, process.generation) {
             crate::tasks::ended::show(service, &store, &task);
@@ -1754,6 +2244,7 @@ impl Manager {
         if run.is_some() {
             crate::tasks::mail::flush(service, &store);
         }
+        service.attachments.ended(service, &row.id, generation.n);
         self.remember(session, &generation, process);
         if generation.survivors == Survivors::None {
             store.clean_claude_directory(
@@ -1780,7 +2271,7 @@ impl Manager {
             publish_role(service, &store, view.project_id.as_deref(), &agent.role_id);
         }
         publish_project(service, &store, view.project_id.as_deref());
-        if let Some((receipt, _)) = stop_receipt {
+        if let EndWriter::Other(Some((receipt, _))) = writer {
             publish_receipt(service, &store, receipt)?;
         }
         Ok(result)
@@ -1800,52 +2291,81 @@ impl Manager {
             .map_err(store_failure)
     }
 
-    pub(crate) fn stop_all(&self, service: &Service) {
+    pub(crate) fn stop_all(&self, service: &Service) -> bool {
         service.trace("terminals.stop");
         let Some(store) = service.store_handle() else {
-            return;
+            return false;
         };
+        let stopped = AtomicBool::new(true);
         std::thread::scope(|scope| {
             for session in self.all() {
                 let store = &store;
+                let stopped = &stopped;
                 scope.spawn(move || {
-                    let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-                    // recovery.md: the orderly drain's intent, saved before
-                    // the process ends, for the next start to consume once. A
-                    // window close is the owner's stop: its restore plan decides.
-                    if !service.window_close_pending()
-                        && let Some(process) = session.running()
-                    {
-                        let store = store.lock().expect("store poisoned");
-                        let at_limit = store
-                            .claude_generation(&session.id, process.generation)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|adapter| {
-                                adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
-                                    || adapter.binding.limit.is_some()
-                            });
-                        if store.role_id(&session.id).ok().flatten().is_some()
-                            && store
-                                .record_drain(&session.id, process.generation, now(), at_limit)
-                                .is_err()
-                        {
-                            service.trace("recovery.drain_failed");
+                    // A watcher can hold the lifecycle fence while waiting for the store.
+                    // Start native close on the current generation before waiting for it.
+                    let closing = session.running().and_then(|process| {
+                        if process.ending.lock().expect("PTY end poisoned").is_some() {
+                            return None;
                         }
-                    }
-                    if let Some(process) = session.running()
-                        && self
-                            .finalize(
-                                service,
-                                store,
-                                &session,
-                                process,
-                                (EndReason::CoreStop, None, self.grace),
-                                None,
-                            )
-                            .is_err()
-                    {
-                        service.trace("terminal.stop_failed");
+                        let end = stop_generation(&process, self.grace);
+                        Some((process, end))
+                    });
+                    let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    if let Some(process) = session.running() {
+                        let generation = process.generation;
+                        let mut closing = closing;
+                        let mut stopped_generation = || {
+                            let end = match closing.take() {
+                                Some((closed, end)) if Arc::ptr_eq(&closed, &process) => end,
+                                // An operation already in flight may have published a successor.
+                                _ => stop_generation(&process, self.grace),
+                            };
+                            StoppedGeneration {
+                                end,
+                                reason: EndReason::CoreStop,
+                                record_drain: !service.window_close_pending(),
+                                continue_gate: false,
+                            }
+                        };
+                        let mut write = || {
+                            store_attempt(|| {
+                                self.finish_generation(
+                                    service,
+                                    store,
+                                    &session,
+                                    &process,
+                                    &mut stopped_generation,
+                                    EndWriter::Other(None),
+                                )
+                            })
+                        };
+                        let (mut result, mut attempt) = write();
+                        let deadline = Instant::now() + crate::store::WRITE_RETRY_WINDOW;
+                        while result.is_err() && attempt.held {
+                            let pause = crate::store::WRITE_RETRY_DELAY;
+                            if deadline.saturating_duration_since(Instant::now()) <= pause {
+                                break;
+                            }
+                            std::thread::sleep(pause);
+                            if Instant::now() >= deadline {
+                                break;
+                            }
+                            (result, attempt) = write();
+                        }
+                        if result.is_err() {
+                            service.trace("terminal.stop_failed");
+                            stopped.store(false, Ordering::Relaxed);
+                        }
+                        if session.running().is_some()
+                            || self
+                                .survivors
+                                .lock()
+                                .expect("PTY survivors poisoned")
+                                .contains_key(&(session.id.clone(), generation))
+                        {
+                            stopped.store(false, Ordering::Relaxed);
+                        }
                     }
                     let final_seq = session.ring.head();
                     session.lock_streams().end(
@@ -1859,6 +2379,7 @@ impl Manager {
         // A move's thread ends at its next step, with nothing written: the
         // next start settles the move (accounts.md 5.4).
         self.join_moves();
+        stopped.load(Ordering::Relaxed)
     }
 }
 
@@ -1912,7 +2433,7 @@ fn sandbox_error(message: &str) -> Failure {
         ErrorCode::SpawnFailed,
         message,
         false,
-        json!({"platform_code": "sandbox_setup_failed"}),
+        json!({"platform_code": "sandbox_launch_failed"}),
     )
 }
 
@@ -2040,11 +2561,65 @@ fn prepare_sandbox(
     plan: &LaunchPlan,
     spec: &mut LaunchSpec,
 ) -> Result<worktree_sandbox::Prepared> {
-    let platform = &service.platform;
-    let paths = platform.paths.as_ref();
-    let client = plan.generation.binding.client;
-    let (project, tree, account) = {
-        let db = store.lock().expect("store poisoned");
+    let target = SandboxTarget::read(&store.lock().expect("store poisoned"), row, plan)?;
+    sandbox_bindings(
+        service,
+        row,
+        plan,
+        spec,
+        &target,
+        |bindings, checkout, spec| {
+            let platform = &service.platform;
+            platform
+                .paths
+                .ensure_private_dir(bindings.generation)
+                .map_err(spawn_failure)?;
+            bindings
+                .prepare(platform, &service.git, checkout, spec)
+                .map_err(sandbox_io)
+        },
+    )
+}
+
+fn check_restart_sandbox(
+    service: &Service,
+    store: &Store,
+    mode: SandboxMode,
+    row: &TerminalRecord,
+    plan: &LaunchPlan,
+) -> Result<()> {
+    if !real_sandbox(service, mode) {
+        return Ok(());
+    }
+    let target = SandboxTarget::read(store, row, plan)?;
+    let mut spec = plan.spec.clone();
+    spec.cwd = row.cwd_canonical.as_path().into();
+    crate::ipc::control::callers::cli_environment(
+        &service.platform.paths.dirs().data,
+        &mut spec.env,
+    );
+    sandbox_bindings(
+        service,
+        row,
+        plan,
+        &mut spec,
+        &target,
+        |bindings, checkout, spec| {
+            bindings
+                .check(&service.platform, checkout, spec)
+                .map_err(sandbox_io)
+        },
+    )
+}
+
+struct SandboxTarget {
+    project: ProjectRecord,
+    tree: WorktreeRecord,
+    account: Option<AccountRecord>,
+}
+
+impl SandboxTarget {
+    fn read(db: &Store, row: &TerminalRecord, plan: &LaunchPlan) -> Result<Self> {
         let tree = db
             .worktree(row.worktree_id.as_deref().ok_or_else(internal)?)
             .map_err(store_failure)?
@@ -2061,18 +2636,47 @@ fn prepare_sandbox(
                     .ok_or_else(|| sandbox_error("The selected account is missing"))
             })
             .transpose()?;
-        (project, tree, account)
-    };
+        Ok(Self {
+            project,
+            tree,
+            account,
+        })
+    }
+}
+
+fn sandbox_bindings<T>(
+    service: &Service,
+    row: &TerminalRecord,
+    plan: &LaunchPlan,
+    spec: &mut LaunchSpec,
+    SandboxTarget {
+        project,
+        tree,
+        account,
+    }: &SandboxTarget,
+    use_bindings: impl FnOnce(
+        worktree_sandbox::Bindings<'_>,
+        &worktree_sandbox::Checkout<'_>,
+        &mut LaunchSpec,
+    ) -> Result<T>,
+) -> Result<T> {
+    let platform = &service.platform;
+    let paths = platform.paths.as_ref();
+    let client = plan.generation.binding.client;
     if tree.state != worktrees::State::Ready
         || tree.location == worktrees::Location::Main
         || row.project_id.as_deref() != Some(project.id.as_str())
     {
         return Err(sandbox_error("The selected linked worktree changed"));
     }
-    let checkout = sandbox_checkout(service, &project, &tree)?;
-    let storage = match account {
+    let checkout = sandbox_checkout(service, project, tree)?;
+    let plain_codex = client == crate::wire::agents::AccountClient::Codex
+        && account
+            .as_ref()
+            .is_none_or(|record| crate::accounts::plain_home(&record.account));
+    let mut storage = match account {
         Some(record) if record.account.client == client => record
-            .sandbox_storage(paths, &spec.env, service.shared_history(&record).as_deref())
+            .sandbox_storage(paths, &spec.env, service.shared_history(record).as_deref())
             .map_err(|_| sandbox_error("The selected client home or shared storage changed"))?,
         Some(_) => {
             return Err(sandbox_error(
@@ -2081,15 +2685,19 @@ fn prepare_sandbox(
         }
         None => vec![default_sandbox_home(paths, client)?],
     };
+    if plain_codex {
+        let linked = codex_storage::linked_grants(platform, &storage[0], spec)?;
+        storage.extend(linked.directories);
+        if let Some(setting) = linked.sqlite_override {
+            spec.args.splice(0..0, ["-c".into(), setting.into()]);
+        }
+    }
     let ade_platform::EndpointAddress::UnixSocket(socket) =
         platform.ipc.address().map_err(spawn_failure)?
     else {
         return Err(sandbox_error("The ADE socket is unavailable"));
     };
     let directory = generation_directory(service, row);
-    paths
-        .ensure_private_dir(&directory)
-        .map_err(spawn_failure)?;
     let mut executables = vec![ade_platform::own_exe().map_err(sandbox_io)?.to_owned()];
     if let Some(cli) = spec.env.get(OsStr::new("ADE_CLI")) {
         executables.push(PathBuf::from(cli));
@@ -2100,17 +2708,19 @@ fn prepare_sandbox(
             executables.push(hook);
         }
     }
-    worktree_sandbox::Bindings {
-        client,
-        owner: paths.home(),
-        storage: &storage,
-        generation: &directory,
-        state: &sandbox_state(service, &row.id, row.generation),
-        socket: &socket,
-        executables: &executables,
-    }
-    .prepare(platform, &service.git, &checkout, spec)
-    .map_err(sandbox_io)
+    use_bindings(
+        worktree_sandbox::Bindings {
+            client,
+            owner: paths.home(),
+            storage: &storage,
+            generation: &directory,
+            state: &sandbox_state(service, &row.id, row.generation),
+            socket: &socket,
+            executables: &executables,
+        },
+        &checkout,
+        spec,
+    )
 }
 
 pub(crate) fn finish_sandbox(service: &Service, terminal: &str, generation: u64) {
@@ -2182,6 +2792,11 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
             let session = session.clone();
             let process = process.clone();
             let result = tokio::task::spawn_blocking(move || {
+                #[cfg(test)]
+                if process.ending.lock().expect("PTY end poisoned").is_some() {
+                    super::tests_hook::passes("before monitor retries end", &session.id);
+                }
+                let _ = moves::answer_waiting_ownership(&service, &store, &session, &process);
                 let Some(_fence) = session.lifecycle.try_lock().ok() else {
                     return Some((
                         exit,
@@ -2202,9 +2817,35 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     return None;
                 }
-                if service
+                let owed = process
+                    .ending
+                    .lock()
+                    .expect("PTY end poisoned")
+                    .as_ref()
+                    .map(|ending| ending.again);
+                if let Some(again) = owed {
+                    if Instant::now() >= again
+                        && finish(&service, &store, &session, process, exit.as_ref(), _fence)
+                    {
+                        return None;
+                    }
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        limit_tries,
+                    ));
+                }
+                // Its reports come before decisions that depend on the observed state.
+                let heard = service
                     .pty
-                    .try_return_stop(&service, &store, &session, &process)
+                    .write_owed_reports(&service, &store, &session, &process, false);
+                if heard
+                    && service
+                        .pty
+                        .try_return_stop(&service, &store, &session, &process)
                 {
                     return None;
                 }
@@ -2244,6 +2885,7 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     {
                         agent.permission_asked(&service);
                     }
+                    let mut refused = false;
                     match update_adapter(
                         &service,
                         &store,
@@ -2259,16 +2901,24 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                                 service.pty.usage_committed(&account);
                             }
                         }
-                        Err(_) => service.trace("adapter.update_failed"),
+                        Err(_) => {
+                            refused = true;
+                            service.trace("adapter.update_failed");
+                        }
                     }
                     if process
                         .look_at_processes(&service, &store, &session.id)
                         .is_err()
                     {
+                        refused = true;
                         service.trace("adapter.update_failed");
                     }
                     read_calls(&service, &session.id, &process);
-                    next_adapter = time + Duration::from_millis(250);
+                    next_adapter = if refused {
+                        Instant::now() + REFUSED_PAUSE
+                    } else {
+                        time + Duration::from_millis(250)
+                    };
                 }
                 let poll_exit = true;
                 #[cfg(test)]
@@ -2294,36 +2944,30 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     .expect("OpenCode monitor poisoned")
                     .as_ref()
                     .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
-                if local_failed
+                let over = local_failed
                     || process.writer.unsettled()
                     || exit
                         .as_ref()
-                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
-                {
-                    let status = exit.map(|(_, status)| status);
-                    let sign_in_account = process.sign_in_account.clone();
-                    let sign_in_status = status.clone();
-                    let finalized = service
-                        .pty
-                        .finalize(
-                            &service,
-                            &store,
-                            &session,
-                            process,
-                            (EndReason::Exited, status, service.pty.grace),
-                            None,
-                        )
-                        .is_ok();
-                    drop(_fence);
-                    if !finalized {
-                        service.trace("terminal.finalize_failed");
-                    } else if let Some(id) = sign_in_account {
-                        service.sign_in_tab_exited(&id, sign_in_status.as_ref());
+                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed());
+                if over {
+                    // Shutdown owns the orderly end once it has started native close.
+                    if service.pty.check_stopping().is_err() {
+                        return None;
                     }
-                    return None;
+                    if finish(&service, &store, &session, process, exit.as_ref(), _fence) {
+                        return None;
+                    }
+                    return Some((
+                        exit,
+                        next_record,
+                        published_title,
+                        next_title,
+                        next_adapter,
+                        limit_tries,
+                    ));
                 }
                 drop(_fence);
-                if adapter_tick && exit.is_none() && !left_by_person {
+                if heard && adapter_tick && exit.is_none() && !left_by_person {
                     service.pty.observe_automatic_move(
                         &service,
                         &store,
@@ -2355,6 +2999,56 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
     });
 }
 
+/// Writes the end of the watched generation. False while the store refuses it: the watch goes on and
+/// writes it later, or the tab would count as running until the core's next start.
+fn finish(
+    service: &Service,
+    store: &Mutex<Store>,
+    session: &Session,
+    process: Arc<Running>,
+    exit: Option<&(Instant, ExitStatus)>,
+    fence: MutexGuard<'_, ()>,
+) -> bool {
+    let status = exit.map(|(_, status)| status.clone());
+    let sign_in_account = process.sign_in_account.clone();
+    let end = (EndReason::Exited, status.clone(), service.pty.grace);
+    let finalized = service
+        .pty
+        .finalize(service, store, session, process, end, None)
+        .is_ok();
+    drop(fence);
+    if !finalized {
+        service.trace("terminal.finalize_failed");
+    } else if let Some(id) = sign_in_account {
+        service.sign_in_tab_exited(&id, status.as_ref());
+    }
+    finalized
+}
+
+/// What the running program itself has said and the store has not taken yet. The program says each
+/// of it once.
+#[derive(Default)]
+pub(super) struct Told {
+    overloads: Vec<crate::agents::overload::Overload>,
+    limit: Option<(crate::agents::claude::LimitRefusal, i64)>,
+    permission: Option<crate::agents::managed::Permission>,
+}
+
+impl Told {
+    pub(super) fn pending(&self) -> bool {
+        !self.overloads.is_empty() || self.limit.is_some() || self.permission.is_some()
+    }
+
+    fn tell(&self, adapter: &mut crate::claude::Generation) {
+        for overload in &self.overloads {
+            adapter.overloaded(overload.clone());
+        }
+        if let Some((refusal, at)) = &self.limit {
+            adapter.refused_at_limit(refusal.clone(), *at);
+        }
+    }
+}
+
 /// Refresh the generation's adapter state. Returns the account to check the
 /// gates of when the generation's usage grew, and whether the agent stands at a limit at which a
 /// person had stopped it: the plan leaves it there.
@@ -2377,7 +3071,19 @@ fn update_adapter(
                 )
             })
             .unwrap_or_default();
+    #[cfg(test)]
+    {
+        let pause = session.before_adapter_store.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
     let mut store = store.lock().expect("store poisoned");
+    let mut told = process.told.lock().expect("PTY signals poisoned");
+    told.overloads.extend(overloads);
+    told.limit = limit.map(|refusal| (refusal, now())).or(told.limit.take());
+    told.permission = permission.or(told.permission);
+    let permission = told.permission;
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
         .map_err(store_failure)?
@@ -2389,11 +3095,14 @@ fn update_adapter(
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    if adapter.profile.current() {
+    let turn_started = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
-        crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        let turn_started = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
-    }
+        turn_started
+    } else {
+        None
+    };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }
@@ -2428,20 +3137,45 @@ fn update_adapter(
             .map_err(store_failure)?;
     }
     // These come from the running process too.
-    for overload in overloads {
-        adapter.overloaded(overload);
+    told.tell(&mut adapter);
+    let ownership_waiting = process.ownership_waits();
+    if ownership_waiting
+        && !matches!(
+            process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .delivery,
+            super::claude_ownership::Delivery::None
+        )
+    {
+        adapter.mark_ownership_delivery_unconfirmed();
     }
-    if let Some(refusal) = limit {
-        adapter.refused_at_limit(refusal, now());
-    }
+    // It is put to work now, whatever pays for it.
+    adapter.brought_back &= !process.person_wrote();
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
-    if adapter != before {
-        store
-            .save_claude(&session.id, &adapter)
-            .map_err(store_failure)?;
+    {
+        let mut managed = process.managed.lock().expect("managed transport poisoned");
+        let runtime = managed.as_mut();
+        if let Some(model) = runtime
+            .as_deref()
+            .and_then(|runtime| runtime.observed_model())
+        {
+            adapter.observed_model = Some(model.to_owned());
+        }
+        if adapter != before {
+            store
+                .save_claude(&session.id, &adapter)
+                .map_err(store_failure)?;
+        }
+        if let Some(runtime) = runtime {
+            runtime.model_recorded();
+        }
     }
+    *told = Told::default();
+    drop(told);
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
     if reread_changed {
@@ -2453,14 +3187,32 @@ fn update_adapter(
         .expect("OpenCode monitor poisoned")
         .as_ref()
         .and_then(crate::agents::opencode::monitor::Monitor::took_first);
-    // The evidence comes before the bound: an answer read at its end still counts.
+    let used_tokens = adapter.binding.usage.as_ref().is_some_and(|usage| {
+        usage.input_tokens > 0
+            || usage.cache_read_tokens > 0
+            || usage.cache_write_tokens > 0
+            || usage.output_tokens > 0
+    });
+    // The evidence comes before the bound: a report read at its end still counts.
     let launch_changed = process
         .launch
         .lock()
         .expect("PTY launch poisoned")
         .as_mut()
         .is_some_and(|launch| {
-            let confirmed = taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            let mut confirmed =
+                taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            if adapter.profile.current()
+                && adapter.binding.session.verification == AdapterVerification::Verified
+                && !ownership_waiting
+                && !adapter.ownership_delivery_unconfirmed()
+            {
+                confirmed = confirmed
+                    || turn_started.is_some_and(|at| {
+                        launch.confirm_from(process.generation, "turn_start", at)
+                    })
+                    || (used_tokens && launch.confirm_from(process.generation, "usage", now()));
+            }
             launch.expire(Instant::now()) || confirmed
         });
     // One request can follow another with the state unchanged.
@@ -2475,6 +3227,7 @@ fn update_adapter(
         .swap(false, std::sync::atomic::Ordering::AcqRel)
         || asks_anew
         || adapter.binding != before.binding
+        || adapter.observed_model != before.observed_model
         || adapter.session_model != before.session_model
         || reread_changed
         || launch_changed
@@ -2528,7 +3281,7 @@ fn update_adapter(
                 &mut store,
                 &session.id,
                 process.generation,
-                adapter.limit_reset(now()),
+                adapter.stands_until(now()),
             )
             .map_err(store_failure)?,
         false => None,
@@ -2698,6 +3451,59 @@ struct End {
     tree: Option<ade_platform::RecordedTree>,
 }
 
+enum EndWriter<'a> {
+    Gate(&'a mut Option<gates::GateMove>),
+    Other(Option<(&'a Receipt, &'a OperationProgress)>),
+    Mail(MailStop),
+}
+
+#[derive(Clone, Copy)]
+enum MailStop {
+    Ordinary,
+    /// The writer closed a silent Codex resume with the person's mark still at zero.
+    SilentCodex,
+}
+
+struct StoppedGeneration {
+    end: End,
+    reason: EndReason,
+    record_drain: bool,
+    continue_gate: bool,
+}
+
+/// The end of a generation until the store has it. The processes are gone by then, so a refused
+/// write is repeated from here: the reason and the time stay those of the end itself.
+pub(super) struct Ending {
+    end: End,
+    reason: EndReason,
+    final_seq: u64,
+    at: i64,
+    record_drain: bool,
+    continue_gate: bool,
+    mail_stop: Option<MailStop>,
+    /// Saved before a non-shutdown end clears the adapter's live limit.
+    limited: Option<Option<i64>>,
+    /// Read once: this takes the outgoing agent's note out of its folder.
+    captured: Option<Option<crate::store::HandoverRecord>>,
+    again: Instant,
+    /// The last pause, unless a held store was the reason for it.
+    pause: Option<Duration>,
+}
+
+impl Ending {
+    /// Sets the next try. True for the first one in a row that the store refused although nobody
+    /// holds it.
+    fn refused(&mut self, held: bool) -> bool {
+        let last = self.pause.take();
+        if !held {
+            let longer = last.map_or(REFUSED_PAUSE, |last| (last * 2).min(LONGEST_END_PAUSE));
+            self.pause = Some(longer);
+        }
+        self.again = Instant::now() + self.pause.unwrap_or(REFUSED_PAUSE);
+        !held && last.is_none()
+    }
+}
+
 fn stop_generation(process: &Running, grace: Duration) -> End {
     // Capture live members before close can empty the unit.
     let tree = process.tree.record().ok();
@@ -2757,7 +3563,7 @@ fn unit_kind(containment: &Containment) -> UnitKind {
 
 fn apply_end(
     generation: &mut GenerationRecord,
-    end: End,
+    end: &End,
     reason: EndReason,
     final_seq: u64,
     at: i64,
@@ -2765,10 +3571,10 @@ fn apply_end(
     generation.state = GenerationState::Ended;
     generation.ended_at = Some(at);
     generation.end_reason = Some(reason);
-    generation.exit_status = Some(end.stop.root);
+    generation.exit_status = Some(end.stop.root.clone());
     generation.forced = Some(end.stop.forced);
     generation.final_seq = Some(final_seq);
-    generation.tree = end.tree.or_else(|| generation.tree.take());
+    generation.tree = end.tree.clone().or_else(|| generation.tree.take());
     generation.survivors = if end.stop.unit.proves_empty() {
         Survivors::None
     } else {
@@ -3161,29 +3967,35 @@ fn record_codex(
     service: &Arc<Service>,
     process: &Arc<Running>,
     terminal_id: &str,
-    account_id: Option<String>,
-    program: std::path::PathBuf,
-    inner_pid: Option<u32>,
+    program: PathBuf,
+    root: u32,
+    root_start: Option<u64>,
+    (account_id, scoped_hooks): (Option<String>, bool),
 ) {
-    use crate::{homes::codex_process, wire::agents::AdapterNote};
     let processes = service.codex_processes();
     // Observing the host may outlast the generation. Keep the instance lock
     // and PTY handles out of the poll so the core can finish stopping.
     let service = Arc::downgrade(service);
     let terminal_id = terminal_id.to_owned();
-    let root = inner_pid.unwrap_or_else(|| process.tree.identity().pid);
     let process = Arc::downgrade(process);
     std::thread::spawn(move || {
-        let recorded = codex_process::record(
-            processes.as_ref(),
-            root,
-            &codex_process::shape(&program),
-            &std::thread::sleep,
-        );
+        let shape = codex_process::shape(&program);
+        let recorded = codex_process::record(processes.as_ref(), root, &shape, &std::thread::sleep);
         let Some(process) = process.upgrade() else {
             return;
         };
-        let recorded = *process.codex_native.get_or_init(|| recorded);
+        if recorded == Recorded::LaunchShape
+            && shape != Shape::Unresolved
+            && let Some(start) = root_start
+        {
+            let _ = process.codex_native.late_launch.set(LateCodexLaunch {
+                root: ProcessStamp { pid: root, start },
+                shape,
+                account_id: account_id.clone(),
+                scoped_hooks,
+            });
+        }
+        let recorded = *process.codex_native.poll.get_or_init(|| recorded);
         let Some(service) = service.upgrade() else {
             return;
         };
@@ -3193,18 +4005,13 @@ fn record_codex(
         let Some(store) = service.store_handle() else {
             return;
         };
-        let launch_hooks = store
-            .lock()
-            .expect("store poisoned")
-            .claude_generation(&terminal_id, process.generation)
-            .is_ok_and(|state| state.is_some_and(|state| state.codex_scoped_hooks));
         let mut notes = Vec::new();
-        if recorded == codex_process::Recorded::LaunchShape {
+        if recorded == Recorded::LaunchShape {
             notes.extend([AdapterNote::LaunchShape, AdapterNote::HooksPending]);
         }
         if account_id
             .as_deref()
-            .is_some_and(|account_id| service.codex_trust_pending(account_id, launch_hooks))
+            .is_some_and(|account_id| service.codex_trust_pending(account_id, scoped_hooks))
         {
             notes.push(AdapterNote::HooksPending);
         }
@@ -3212,6 +4019,9 @@ fn record_codex(
             return;
         }
         let mut store = store.lock().expect("store poisoned");
+        if process.codex_native.get() != Some(&recorded) {
+            return;
+        }
         if let Ok(Some(mut state)) = store.claude_generation(&terminal_id, process.generation) {
             let before = state.binding.notes.clone();
             for note in notes {

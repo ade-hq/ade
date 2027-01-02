@@ -359,7 +359,7 @@ for (const [language, width] of [
       [
         "at work",
         "running",
-        "41",
+        "59",
         { terminals, limits: { [mainAccount]: reading } },
       ],
     ] as const)
@@ -722,7 +722,7 @@ for (const [language, width] of [
         });
         await expect(form).toHaveCount(0);
         await toggle.click();
-        await expect(language).toHaveText("Как у агента");
+        await expect(language).toHaveText("Русский, как в интерфейсе");
       });
 
       test("the start form says that the chosen session is gone", async ({
@@ -809,12 +809,12 @@ for (const [language, width] of [
           task: form.getByLabel("Первое задание", { exact: true }),
         };
         await typed.name.fill(name);
-        await pick(page, typed.kind, "Ревьюер");
+        await pick(page, typed.kind, "Reviewer");
         await typed.task.fill(task);
 
         await tenSecondsAway(page);
         await expect(typed.name).toHaveValue(name);
-        await expect(typed.kind).toHaveText("Ревьюер");
+        await expect(typed.kind).toHaveText("Reviewer");
         await expect(typed.task).toHaveValue(task);
         await frame(page, info.outputPath("ade-670-role-ru-390.png"));
       });
@@ -915,6 +915,8 @@ for (const [language, width] of [
         test.skip(browserName !== "chromium", "one browser checks the forms");
         await open(page, `/?project=${teamId}&tab=agents`, {
           launches: ["started"],
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
         });
         const panel = page.getByRole("tabpanel", { name: "Агенты" });
         const add = panel.getByRole("button", {
@@ -934,12 +936,12 @@ for (const [language, width] of [
         const task = "Сверь выгрузку за декабрь с отчётом.";
         await add.click();
         await typed.name.fill(name);
-        await pick(page, typed.kind, "Ревьюер");
+        await pick(page, typed.kind, "Reviewer");
         await typed.task.fill(task);
 
         await page.reload();
         await expect(typed.name).toHaveValue(name);
-        await expect(typed.kind).toHaveText("Ревьюер");
+        await expect(typed.kind).toHaveText("Reviewer");
         await expect(typed.task).toHaveValue(task);
         await frame(page, info.outputPath("ade-673-role-ru-390.png"));
 
@@ -960,6 +962,8 @@ for (const [language, width] of [
         test.skip(browserName !== "chromium", "one browser checks the forms");
         await open(page, `/?project=${teamId}&tab=agents`, {
           launches: ["spawn_failed", "started"],
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
         });
         const panel = page.getByRole("tabpanel", { name: "Агенты" });
         const form = panel.getByRole("form", { name: "Добавить роль" });

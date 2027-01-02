@@ -46,7 +46,7 @@ fn tell_start(
         let ended = limit.as_ref().map(|limit| TaskWorkerEnded {
             at: stopped.at.clone(),
             ..Stop {
-                until: Some(timestamp(limit.resets_at)),
+                until: limit.resets_at.map(timestamp),
                 ..Stop::new(
                     TaskWorkerEndedReason::AtLimit,
                     TaskWorkerEndedEvidence::AdapterState,
@@ -63,7 +63,7 @@ fn tell_start(
         let notice = match chain::dispatcher(&assignments, assignment) {
             Some(to) if by_person => Some(PlainNotice {
                 project_id: task.summary.project_id.clone(),
-                task_id: task.summary.id.clone(),
+                task_id: Some(task.summary.id.clone()),
                 at: now(),
                 notice: Notice {
                     to: Some(to),

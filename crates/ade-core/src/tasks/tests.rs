@@ -36,6 +36,7 @@ mod mail;
 mod not_done;
 mod sprints;
 mod strictness;
+mod takeover;
 
 const BOUND: Duration = Duration::from_secs(8);
 const FEATURES: [&str; 2] = ["agents", "tasks"];
@@ -428,7 +429,7 @@ fn result(response: &Value) -> &Value {
     &response["result"]
 }
 
-fn add_account(database: &Path, project: &str, id: &str, client: &str, position: i64) {
+pub(super) fn add_account(database: &Path, project: &str, id: &str, client: &str, position: i64) {
     let connection = Connection::open(database).unwrap();
     connection.execute(
         "INSERT INTO accounts (id, client, label, kind, home_path, home_canonical, home_file_id,
@@ -2910,7 +2911,7 @@ fn verify_ci_after_rebase(stacked: bool) {
 
         // Merge recording uses this same close path. Keep the real commit and journal
         // evidence, then read the durable result after removing the checkout.
-        {
+        let closing_read = {
             let shared = core.service.store_handle().unwrap();
             let mut store = shared.lock().unwrap();
             let mut task = super::chain::find(&store, &pm, "task.close", id).unwrap();
@@ -2932,6 +2933,12 @@ fn verify_ci_after_rebase(stacked: bool) {
             store
                 .apply(&[Change::MutateTask(&task, &mutation)])
                 .unwrap();
+            core.service
+                .ci_receipts
+                .closing_read(std::iter::once(&json!(task.summary)))
+        };
+        if let Some(read) = closing_read {
+            read.wait();
         }
         let assert_closed = || {
             let count = git_calls.load(Ordering::Relaxed);

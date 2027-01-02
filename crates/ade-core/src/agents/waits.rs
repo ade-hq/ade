@@ -4,16 +4,18 @@
 use std::collections::BTreeSet;
 
 use crate::{
+    claude::{CarriedLimit, Generation},
     store::{Store, StoreError},
     supervisor::timestamp,
     wire::{
-        accounts::{AccountClient, parse_limit_timestamp},
+        accounts::{AccountClient, PaidElsewhere, parse_limit_timestamp},
         agents::{
-            AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
-            RecoveryCause,
+            AdapterAgentMode, AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState,
+            AdapterVerification, RecoveryCause,
         },
-        tasks::TaskMail,
-        terminals::{RestartObstacle, State, WaitReason, Waits},
+        control::ControlSet,
+        tasks::{TaskMail, TaskNoticeEvent},
+        terminals::{LettersHeld, RestartObstacle, State, WaitReason, Waits},
     },
 };
 
@@ -50,10 +52,18 @@ pub(crate) struct Asked {
     pub reset: Option<Reset>,
     /// Why the core did not restart it after that reset.
     pub obstacle: Option<RestartObstacle>,
+    /// What pays there in place of the plan, where that was why.
+    pub paid_elsewhere: Option<PaidElsewhere>,
+    /// No announced reset is over: the account's own answer showed room.
+    pub by_room: bool,
     /// The earlier generation that came to this limit, when the session was resumed at it.
     pub limit_of: Option<u64>,
     /// The start of the state in which it stands idle with mail and nothing wakes it.
     pub unwoken: Option<i64>,
+    /// What pays there in place of the plan, where that is why the core does not wake it.
+    pub letters_kept: Option<PaidElsewhere>,
+    /// Another payer came during the work, so adehq begins no turn there until a person allows it.
+    pub payer_changed: Option<LettersHeld>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +95,17 @@ struct Moves {
     automatic: bool,
 }
 
+/// Delay a limit notice when the saved plan's prompt handler will classify the stop.
+pub(crate) fn can_try_move(
+    store: &Store,
+    project: &str,
+    terminal: &str,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    let bound = store.claude_account(terminal, generation)?.is_some();
+    Ok(bound && store.moves_from_limit_prompt(project)?)
+}
+
 /// Whether the role's recovery waits for a person or a hold, or gave up on a person at this
 /// generation.
 fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, StoreError> {
@@ -98,6 +119,31 @@ fn left_to_a_person(store: &Store, role: &str, generation: u64) -> Result<bool, 
 }
 
 pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, StoreError> {
+    Ok(read_with_mail(store, tab, now, None)?.map(|reading| reading.wait))
+}
+
+pub(crate) struct Reading {
+    pub(crate) wait: Waits,
+    pub(crate) queued: Vec<TaskMail>,
+    pub(crate) immediate_undated_notice: Option<(String, CarriedLimit)>,
+}
+
+impl From<Waits> for Reading {
+    fn from(wait: Waits) -> Self {
+        Self {
+            wait,
+            queued: Vec::new(),
+            immediate_undated_notice: None,
+        }
+    }
+}
+
+pub(crate) fn read_with_mail(
+    store: &Store,
+    tab: &Tab,
+    now: i64,
+    adapter: Option<&Generation>,
+) -> Result<Option<Reading>, StoreError> {
     // The one wait of a tab that does not run: the person has to start it, and nobody else heard.
     if matches!(tab.state, State::Exited | State::Lost)
         && let Some(said) = store.try_failed(&tab.binding.role_id, tab.generation)?
@@ -105,12 +151,17 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
         && store.recovery_mark(tab.id, tab.generation)?.stop.is_none()
         && !left_to_a_person(store, &tab.binding.role_id, tab.generation)?
     {
-        return Ok(Some(Waits {
-            id: format!("try_failed:{}", tab.generation),
-            reason: WaitReason::TryFailed,
-            since: timestamp(said.at),
-            obstacle: None,
-        }));
+        return Ok(Some(
+            Waits {
+                id: format!("try_failed:{}", tab.generation),
+                reason: WaitReason::TryFailed,
+                since: timestamp(said.at),
+                obstacle: None,
+                paid_elsewhere: None,
+                by_room: false,
+            }
+            .into(),
+        ));
     }
     let moves = Moves {
         blocked: store
@@ -119,7 +170,7 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
         running: store.running_move(&tab.binding.role_id)?.is_some(),
         automatic: match tab.project {
             Some(project) if tab.binding.state == AdapterState::AtLimit => {
-                store.moves_by_itself(project)?
+                can_try_move(store, project, tab.id, tab.generation)?
             }
             _ => false,
         },
@@ -135,75 +186,184 @@ pub(crate) fn read(store: &Store, tab: &Tab, now: i64) -> Result<Option<Waits>, 
     {
         wait = None;
     }
-    if matches!(
-        &wait,
-        Some(Waits {
-            reason: WaitReason::Permission | WaitReason::Question | WaitReason::HooksQuestion,
-            ..
-        })
-    ) || moves.running
+    if moves.running
+        || wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason != WaitReason::Limit)
     {
-        return Ok(wait);
+        return Ok(wait.map(Reading::from));
+    }
+    if let Some((account, limit)) = store.undated_limit(tab.id, tab.generation)? {
+        // Keep the ordinary rule for when a limit calls for a person, including Claude's
+        // idle confirmation and the time a project gives its own move.
+        let immediate = wait.is_some()
+            && if let Some(project) = tab.project {
+                store.agent_mode(project)? == Some(AdapterAgentMode::Single)
+                    || tab.binding.notes.contains(&AdapterNote::ManagedDialogue)
+                    || store
+                        .role(&tab.binding.role_id)?
+                        .and_then(|role| role.control)
+                        .is_some_and(|control| {
+                            matches!(control.set, ControlSet::Pm | ControlSet::Lead)
+                        })
+            } else {
+                false
+            };
+        if immediate || store.undated_stop_handed_off(&account, tab.id, &limit)? {
+            let has_reader = store
+                .account(&account)?
+                .is_some_and(|record| record.reads_undated_limits());
+            let kind = if has_reader { "" } else { "manual:" };
+            return Ok(Some(Reading {
+                wait: Waits {
+                    id: format!(
+                        "{UNDATED_LIMIT_WAIT}{kind}{}:{}",
+                        limit.generation, limit.since
+                    ),
+                    reason: WaitReason::Limit,
+                    since: timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                },
+                queued: Vec::new(),
+                immediate_undated_notice: immediate.then_some((account, limit)),
+            }));
+        }
+        return Ok(None);
     }
     match resumed_idle(store, tab)?.or(wait) {
-        Some(wait) => Ok(Some(wait)),
-        None => unread(store, tab),
+        Some(wait) => Ok(Some(wait.into())),
+        // It says why a letter waits too, so nothing is said twice.
+        None => match payer_changed(tab) {
+            Some(wait) => Ok(Some(wait.into())),
+            None => unread(store, tab, adapter),
+        },
     }
 }
 
-/// The oldest letter to the role that nobody has read.
-pub(crate) fn oldest_unread(store: &Store, role: &str) -> Result<Option<TaskMail>, StoreError> {
-    let queued = store.role_queued_mail(role)?;
-    Ok(queued.into_iter().min_by(|a, b| a.id.cmp(&b.id)))
+/// The wait belongs to the change and not to a letter: the next letter is no news.
+fn payer_changed(tab: &Tab) -> Option<Waits> {
+    let changed = tab.asked.payer_changed.as_ref();
+    changed
+        .filter(|_| tab.state == State::Running)
+        .map(|changed| Waits {
+            id: changed.id.clone(),
+            reason: WaitReason::PayerChanged,
+            since: changed.since.clone(),
+            obstacle: None,
+            paid_elsewhere: changed.paid_elsewhere.clone(),
+            by_room: false,
+        })
 }
 
-/// The letters to the role that the notice of the wait `unread` has told the person of (waiting.md
-/// 4). Each is kept with the generation that stood with it then, which can be an earlier one than the
-/// role has now, so every generation is asked that ran since `since`, the first of their times.
+/// Strictness mail alone never calls somebody to a worker or reviewer.
+pub(crate) fn unread_letters(store: &Store, role: &str) -> Result<Vec<TaskMail>, StoreError> {
+    let mut letters = store.role_queued_mail(role)?;
+    if letters.iter().any(strictness_letter)
+        && store
+            .role(role)?
+            .and_then(|role| role.control)
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+    {
+        letters.retain(|letter| !strictness_letter(letter));
+    }
+    letters.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    Ok(letters)
+}
+
+fn strictness_letter(letter: &TaskMail) -> bool {
+    letter
+        .notice
+        .as_ref()
+        .is_some_and(|notice| notice.event == TaskNoticeEvent::StrictnessChanged)
+}
+
+/// The letters reported by an unread wait since the first letter arrived. Task-result escalation
+/// counts only notices to the person. The idle wait also counts notices sent as role mail.
 pub(crate) fn told_letters(
     store: &Store,
     role: &str,
     since: i64,
+    include_role_mail: bool,
 ) -> Result<BTreeSet<String>, StoreError> {
     let mut told = BTreeSet::new();
     for (terminal, generation, _) in store.generations_after(role, since)? {
         if let Some(state) = store.claude_generation(&terminal, generation)? {
             told.extend(state.turn.told_letters);
+            if include_role_mail {
+                told.extend(state.turn.told_roles.into_keys());
+            }
         }
     }
     Ok(told)
 }
 
-/// An idle agent with a letter that nothing will wake it for. The letter and the state are read
-/// here, so the wait goes at once when the letter is read or a turn begins.
-fn unread(store: &Store, tab: &Tab) -> Result<Option<Waits>, StoreError> {
-    let Some(idle) = tab.asked.unwoken.filter(|idle| {
+/// An idle agent whose mail has no wake, or a launch whose mail has yet to be taken.
+fn unread(
+    store: &Store,
+    tab: &Tab,
+    adapter: Option<&Generation>,
+) -> Result<Option<Reading>, StoreError> {
+    let idle = tab.asked.unwoken.filter(|idle| {
         tab.state == State::Running
             && parse_limit_timestamp(&tab.binding.state_since) == Some(*idle)
-    }) else {
+    });
+    if !matches!(tab.state, State::Starting | State::Running) || (idle.is_none() && !tab.prompted) {
         return Ok(None);
-    };
-    let Some(letter) = oldest_unread(store, &tab.binding.role_id)? else {
-        return Ok(None);
-    };
+    }
     // Told already, also before a restart: it is the same wait still.
-    let told = store
-        .claude_generation(tab.id, tab.generation)?
-        .and_then(|state| state.turn.told_unread)
+    let stored;
+    let adapter = if let Some(adapter) = adapter {
+        Some(adapter)
+    } else {
+        stored = store.claude_generation(tab.id, tab.generation)?;
+        stored.as_ref()
+    };
+    if idle.is_none() && adapter.is_none_or(|state| state.launch_mail.is_empty()) {
+        return Ok(None);
+    }
+    let queued = unread_letters(store, &tab.binding.role_id)?;
+    let Some(letter) = queued.first() else {
+        return Ok(None);
+    };
+    let carried_mail = adapter.is_some_and(|state| carries_mail(state, &queued));
+    if idle.is_none() && !carried_mail {
+        return Ok(None);
+    }
+    let told = adapter
+        .and_then(|state| state.turn.told_unread.as_ref())
         .filter(|told| told.letter == letter.id);
     let (generation, since) = told.map_or_else(
         || {
-            let sent = parse_limit_timestamp(&letter.sent_at).unwrap_or(idle);
-            (tab.generation, idle.max(sent))
+            let sent = parse_limit_timestamp(&letter.sent_at).unwrap_or_default();
+            let since = if carried_mail {
+                sent
+            } else {
+                idle.map_or(sent, |idle| idle.max(sent))
+            };
+            (tab.generation, since)
         },
         |told| (told.generation, told.since),
     );
-    Ok(Some(Waits {
-        id: format!("unread:{generation}:{since}"),
-        reason: WaitReason::Unread,
-        since: timestamp(since),
-        obstacle: None,
+    Ok(Some(Reading {
+        wait: Waits {
+            id: format!("unread:{generation}:{since}"),
+            reason: WaitReason::Unread,
+            since: timestamp(since),
+            obstacle: None,
+            paid_elsewhere: tab.asked.letters_kept.clone(),
+            by_room: false,
+        },
+        queued,
+        immediate_undated_notice: None,
     }))
+}
+
+pub(crate) fn carries_mail(adapter: &Generation, queued: &[TaskMail]) -> bool {
+    queued
+        .iter()
+        .any(|letter| adapter.launch_mail.binary_search(&letter.id).is_ok())
 }
 
 /// A role ADE brought back by itself that should have gone on and stands (recovery.md, going on
@@ -248,6 +408,8 @@ fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<W
         reason: WaitReason::ResumedIdle,
         since: timestamp(at),
         obstacle: None,
+        paid_elsewhere: None,
+        by_room: false,
     })
 }
 
@@ -278,6 +440,8 @@ pub(crate) fn limit_reset_id(generation: u64, since: i64) -> String {
     format!("limit_reset:{generation}:{since}")
 }
 
+pub(crate) const UNDATED_LIMIT_WAIT: &str = "limit_undated:";
+
 /// Until when a dialogue at its limit goes on by adehq's line, where the person allowed that.
 fn line_bound(tab: &Tab) -> Option<i64> {
     if !tab.binding.notes.contains(&AdapterNote::ManagedDialogue) {
@@ -298,6 +462,8 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         reason,
         since: timestamp(since),
         obstacle: None,
+        paid_elsewhere: None,
+        by_room: false,
     };
     let runs = tab.state == State::Running;
     let pending = binding.session.verification == AdapterVerification::Pending;
@@ -318,6 +484,8 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
                 reason: tab.asked.reason(),
                 since: timestamp(since),
                 obstacle: None,
+                paid_elsewhere: None,
+                by_room: false,
             });
         }
         AdapterState::Starting | AdapterState::Unknown
@@ -341,6 +509,8 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::LimitReset,
             since: timestamp(since),
             obstacle: tab.asked.obstacle,
+            paid_elsewhere: tab.asked.paid_elsewhere.clone(),
+            by_room: tab.asked.by_room,
         });
     }
     if let Some((id, at)) = &moves.blocked {
@@ -349,6 +519,8 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::MoveBlocked,
             since: at.clone(),
             obstacle: None,
+            paid_elsewhere: None,
+            by_room: false,
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };

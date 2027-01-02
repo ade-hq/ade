@@ -12,13 +12,19 @@ use super::{
 };
 
 pub const FEATURE: &str = "agents";
+pub const CODEX_TASK_STARTS_FEATURE: &str = "codex_task_starts";
 pub const REPORT_OP: &str = "adapter.report";
 pub const PROMPT_CONTEXT_OP: &str = "adapter.prompt_context";
 pub const STOP_CONTEXT_OP: &str = "adapter.stop_context";
 pub(crate) const OPS: &[&str] = &[
     "agent.start",
+    "agent.codex_task_starts",
+    "agent.codex_task_start_action",
+    "agent.codex_task_setup",
     "agent.relaunch",
     "agent.stop",
+    "project.agents.stop_all",
+    "project.agents.start_all",
     "agent.usage",
     "agent.client_prompts",
     "agent.local_models",
@@ -36,10 +42,63 @@ pub(crate) const OPS: &[&str] = &[
     "role.recovery.history",
     "agent.question",
     "agent.answer",
+    GO_ON_OP,
 ];
 /// An answer from the page to the question that a tab waits with (core-ipc 4.5.16).
 pub(crate) const ANSWER_FEATURE: &str = "agent_answer";
 pub(crate) const ANSWER_OPS: &[&str] = &["agent.question", "agent.answer"];
+/// The person lets an agent go on whose payer changed during its work (accounts.md 1.7).
+pub(crate) const LETTERS_HELD_FEATURE: &str = "letters_held";
+pub(crate) const GO_ON_OP: &str = "agent.go_on";
+pub(crate) const REFUSED_STARTS_FEATURE: &str = "refused_starts";
+pub(crate) const REFUSED_START_OPS: &[&str] =
+    &["agent.refused_start.get", "agent.refused_start.dismiss"];
+
+wire_enum!(RefusedAction {
+    Start,
+    Relaunch,
+    Lead
+});
+wire_enum!(RefusedReason {
+    VendorLimitReached,
+    VendorLimitUnknown
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedRole {
+    pub key: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedAsker {
+    pub role_id: Uuid7,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedStart {
+    pub refusal_id: Uuid7,
+    pub asker: RefusedAsker,
+    pub action: RefusedAction,
+    pub reason: RefusedReason,
+    pub account_id: Uuid7,
+    pub account_label: String,
+    pub generation: Option<u64>,
+    pub at: Timestamp,
+    pub resets_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_role: Option<RefusedRole>,
+    pub can_start: bool,
+    pub needs_person: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusalIdArgs {
+    pub refusal_id: Uuid7,
+}
+
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 /// Which session a hook asks for. `adapter.stop_context` has the same arguments.
@@ -135,6 +194,8 @@ wire_enum!(AdapterNote {
     ResumeFailed,
     LeaseHeld,
     UsageUnreadable,
+    OwnershipQuestion,
+    OwnershipDeliveryUnconfirmed,
     ManagedDialogue,
     StatuslineUnavailable,
     LanguageNotApplied,
@@ -472,6 +533,17 @@ pub struct AnswerArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerResult {}
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoOnArgs {
+    pub terminal_id: Uuid7,
+    /// The `id` of the tab's `letters_held` that the person was shown.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoOnResult {}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
@@ -503,6 +575,9 @@ pub struct SetSandboxArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterRole {
+    /// Core IPC 13.2: the refusal projection for a role without an open tab.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_starts: Vec<RefusedStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -516,6 +591,9 @@ pub struct AdapterRole {
     pub project_id: Uuid7,
     pub key: String,
     pub title: String,
+    /// The display name assigned once to a saved role during migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_title: Option<String>,
     pub client: AccountClient,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -553,6 +631,10 @@ pub struct AdapterRole {
 }
 
 impl AdapterRole {
+    pub(crate) fn shown_title(&self) -> &str {
+        self.legacy_title.as_deref().unwrap_or(&self.title)
+    }
+
     pub(crate) fn sandbox_preference(&self) -> SandboxPreference {
         SandboxPreference {
             mode: self.sandbox.unwrap_or_default(),
@@ -646,9 +728,15 @@ pub struct RoleRecovery {
     /// When adehq last restarted the role by itself because it stood after a limit reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restarted_at: Option<Timestamp>,
-    /// The account whose sign-in the waiting recovery needs, present only with `sign_in`.
+    /// The account that needs a sign-in or permission to receive the conversation, present only for sign_in or claude_copy_approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_account_id: Option<Uuid7>,
+    /// Another account whose known limit reset the recovery is waiting for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reset_account_id: Option<Uuid7>,
+    /// That account's reset, which can be later than the next recovery check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reset_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,7 +744,34 @@ pub struct RecoveryLast {
     pub outcome: RecoveryOutcome,
     pub cause: RecoveryCause,
     pub reason: Option<String>,
+    /// Accounts ruled out only by their extra charges after a refused subscription resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_charges: Option<RecoverySuccessorCharges>,
+    /// A separate verified conversation began with context from the readable old one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_session: Option<RecoveryFreshSession>,
+    /// The new generation where recovery started a separate conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_generation: Option<u64>,
     pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryFreshSession {
+    /// The new program, or null when the same program could not resume.
+    pub switched_to: Option<AccountClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverySuccessorCharges {
+    pub possible: RecoveryChargeGroup,
+    pub unchecked: RecoveryChargeGroup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryChargeGroup {
+    pub names: Vec<String>,
+    pub more: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -705,6 +820,8 @@ pub struct RecoveryHistoryEntry {
     pub to_generation: Option<u64>,
     pub account_id: Option<Uuid7>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_session: Option<RecoveryFreshSession>,
     pub due_at: Option<Timestamp>,
     pub op_id: Option<Uuid7>,
 }
@@ -739,7 +856,8 @@ pub struct LocalDestination {
 #[serde(deny_unknown_fields)]
 pub struct RoleName {
     pub key: String,
-    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -763,7 +881,25 @@ pub struct PastSessionRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ConfirmFullLimit {
+    pub read_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_extra_charge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmUnknownLimit {
+    pub offer_id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_extra_charge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_id: Option<Uuid7>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -795,6 +931,10 @@ pub struct StartArgs {
     /// The account the form showed: another one starts nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expect_account_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_full_limit: Option<ConfirmFullLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_unknown_limit: Option<ConfirmUnknownLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -809,9 +949,54 @@ pub struct StartArgs {
     pub task: Option<super::tasks::TaskAssignArgs>,
 }
 
+wire_enum!(CodexTaskStartState {
+    Checking,
+    Waiting,
+    Declined,
+    Starting,
+    Reorder
+});
+
+wire_enum!(CodexTaskStartAction {
+    Decline,
+    Proceed,
+    Cancel
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexTaskStartActionArgs {
+    pub start_id: Uuid7,
+    pub action: CodexTaskStartAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexTaskSetupArgs {
+    pub start_id: Uuid7,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodexTaskStartView {
+    pub start_id: Uuid7,
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub task_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_terminal_id: Option<Uuid7>,
+    pub state: CodexTaskStartState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<super::common::Error>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelaunchArgs {
+    /// Vendor session observed by the owner when pressing Have it read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_mail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -832,6 +1017,10 @@ pub struct RelaunchArgs {
     pub by_plan: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expect_account_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_full_limit: Option<ConfirmFullLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_unknown_limit: Option<ConfirmUnknownLimit>,
     #[serde(
         default,
         deserialize_with = "present_nullable",
@@ -885,6 +1074,15 @@ pub struct LaunchResult {
     pub r#move: Option<AccountMove>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_dispatch_after_reset: Option<UnreadDispatchAfterReset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadDispatchAfterReset {
+    pub by_itself: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -906,6 +1104,15 @@ pub struct RoleListArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleListResult {
     pub roles: Vec<AdapterRole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_work: Vec<PersonStoppedWork>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonStoppedWork {
+    pub project_id: Uuid7,
+    pub role_id: Uuid7,
+    pub task: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1609,6 +1816,8 @@ pub struct AdapterHandover {
     pub confirm: bool,
     pub from: AdapterHandoverFrom,
     pub to: AdapterHandoverTo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_stop: Option<crate::wire::accounts::AccountGateStop>,
     pub note: AdapterHandoverNote,
     pub parts: Vec<AdapterHandoverPart>,
     pub pack_sha256: Option<String>,

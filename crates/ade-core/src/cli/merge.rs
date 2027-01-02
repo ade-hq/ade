@@ -65,7 +65,8 @@ impl Command {
             Action::Check => {
                 let result = client
                     .call("merge.check", json!({"project_id":project,"task_ids":ids}))
-                    .await?;
+                    .await
+                    .map_err(late_check)?;
                 print(&result, args.json);
                 if result["check"]["ready"] == false {
                     let check = &result["check"];
@@ -119,6 +120,17 @@ impl Command {
         print(&result, args.json);
         Ok(ExitCode::SUCCESS)
     }
+}
+
+/// A check merges nothing and approves nothing, so its late answer leaves nothing to look up
+/// before the same command is run again (tasks.md 9.1).
+fn late_check(mut failure: Failure) -> Failure {
+    if failure.late {
+        failure.error.message =
+            "The check took too long and its answer did not arrive. Nothing was merged.".into();
+        failure.hint = "Run the same command again.";
+    }
+    failure
 }
 
 fn same_tasks(receipt: &Value, ids: &[&Value]) -> bool {

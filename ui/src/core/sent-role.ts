@@ -9,6 +9,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import type { Introduced } from "../team/first-message";
+import { shownRoleTitle } from "../team/role-titles";
 import type { RoleArea } from "../team/team-source";
 
 type Roles = readonly Pick<Common_AdapterRole, "id" | "key" | "removed_at">[];
@@ -100,11 +101,12 @@ export function sentRole(
 /** The team as the form sees it: the name of a role that gives its place is free. */
 export function teamAround(
   key: string | undefined,
-  roles: readonly (Roles[number] & Pick<Common_AdapterRole, "title">)[],
+  roles: readonly (Roles[number] &
+    Pick<Common_AdapterRole, "title" | "legacy_title">)[],
   terminals: Terminals,
 ) {
   return availableTeam(key, roles, terminals).map((role) => ({
-    name: role.title,
+    name: shownRoleTitle(role),
     state: "idle" as const,
   }));
 }

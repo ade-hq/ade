@@ -1,5 +1,9 @@
 use std::{collections::BTreeMap, process::ExitCode, time::Duration};
 
+use ade_platform::{
+    NameProblem,
+    portable::names::{SLUG_MAX, check_slug},
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -23,7 +27,7 @@ const NAMED: usize = 20;
 pub(super) enum Write {
     Create {
         task: String,
-        branch: String,
+        branch: Option<String>,
         existing: bool,
         base: Option<String>,
     },
@@ -57,7 +61,7 @@ impl Write {
             "create" => {
                 let options =
                     Options::parse(words, &["--branch", "--existing-branch", "--base"], &[])?;
-                let task = options.one_name()?;
+                let task = options.one_name()?.to_ascii_lowercase();
                 let existing = options.value("--existing-branch");
                 let branch = options.value("--branch");
                 let base = options.value("--base");
@@ -66,8 +70,17 @@ impl Write {
                         "--existing-branch cannot be used with --branch or --base",
                     ));
                 }
+                check_slug(&task).map_err(|problem| match problem {
+                    NameProblem::ReservedName => Failure::usage(format!(
+                        "{} is a reserved Windows device name.",
+                        task.to_ascii_uppercase()
+                    )),
+                    _ => Failure::usage(
+                        "A folder name has 1 to 64 letters A-Z, digits or hyphens, and no hyphen at either end. Example: DEMO-2.",
+                    ),
+                })?;
                 Ok(Self::Create {
-                    branch: existing.or(branch).unwrap_or(&task).to_owned(),
+                    branch: existing.or(branch).map(str::to_owned),
                     task,
                     existing: existing.is_some(),
                     base: base.map(str::to_owned),
@@ -118,8 +131,6 @@ pub(super) async fn execute(
             base,
         } => {
             let mode = if *existing { "existing" } else { "new" };
-            let mut input =
-                json!({"project_id":project,"task":task,"branch":{"name":branch,"mode":mode}});
             let base = if *existing {
                 None
             } else if base.is_some() {
@@ -127,12 +138,60 @@ pub(super) async fn execute(
             } else {
                 Some(default_base(client, project).await?)
             };
-            if let Some(base) = &base {
-                input["base"] = json!({"ref":base});
-            }
-            let mut result = client
-                .write("worktree.create", input, args.op_id, None)
-                .await?;
+            let mut name = task.clone();
+            let mut next = 2_u64;
+            let mut result = loop {
+                let branch_name = branch.as_deref().unwrap_or(&name);
+                let mut input = json!({"project_id":project,"task":name,
+                    "branch":{"name":branch_name,"mode":mode}});
+                if let Some(base) = &base {
+                    input["base"] = json!({"ref":base});
+                }
+                let mut failure = match client
+                    .write("worktree.create", input, args.op_id, None)
+                    .await
+                {
+                    Ok(result) => break result,
+                    Err(failure) => failure,
+                };
+                let path_taken = failure.error.code == "worktree_path_taken";
+                let branch_taken = failure.error.code == "branch_exists";
+                if path_taken && failure.awaited_approval {
+                    failure.error.message = format!(
+                        "Folder {name} was taken while the approval waited. Run the command again."
+                    );
+                    return Err(failure);
+                }
+                let numbered_branch_taken = branch_taken && branch.is_none() && name != *task;
+                // An explicit receipt or an approval belongs to one exact request.
+                if (path_taken || numbered_branch_taken)
+                    && !failure.error.admitted
+                    && !failure.awaited_approval
+                    && args.op_id.is_none()
+                {
+                    name = numbered_name(task, next);
+                    next += 1;
+                    continue;
+                }
+                if path_taken && !failure.error.admitted && args.op_id.is_some() {
+                    failure.error.message =
+                        format!("{name} was taken. Choose another task key or folder name.");
+                } else if branch_taken {
+                    failure.error.message = if branch_name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-._/".contains(&byte))
+                    {
+                        format!(
+                            "Branch {branch_name} already exists. Use --existing-branch {branch_name} to continue that work, or --branch NAME for a new branch."
+                        )
+                    } else {
+                        format!(
+                            "Branch {branch_name:?} already exists. Pass its name to --existing-branch to continue that work, or use --branch NAME for a new branch."
+                        )
+                    };
+                }
+                return Err(failure);
+            };
             if let Some(base) = base {
                 if !args.json {
                     println!(
@@ -142,8 +201,17 @@ pub(super) async fn execute(
                 }
                 result["base_ref"] = json!(base);
             }
+            if name != *task {
+                result["name_taken"] = json!(task);
+            }
             if !args.json {
                 let worktree = &result["worktree"];
+                let actual = field(worktree, "task");
+                if name == *task {
+                    println!("Folder {actual}");
+                } else {
+                    println!("Folder {actual} ({task} was taken)");
+                }
                 println!("{}\t{}", field(worktree, "id"), field(worktree, "path"));
             }
             result
@@ -185,6 +253,12 @@ pub(super) async fn execute(
         println!("{result}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn numbered_name(task: &str, number: u64) -> String {
+    let suffix = format!("-{number}");
+    let end = task.len().min(SLUG_MAX - suffix.len());
+    format!("{}{suffix}", task[..end].trim_end_matches('-'))
 }
 
 async fn default_base(client: &mut Client<'_>, project: &str) -> Result<String, Failure> {
@@ -626,8 +700,8 @@ fn why(folder: &Value, plan: &Value, names: &Names, args: &Args) -> Vec<String> 
         "in_use" => {
             let found = of("terminal_ids", &|id| {
                 let terminal = find(&names.terminals["terminals"], "id", id)?;
-                let title = terminal["title_user"].as_str();
-                title.or(terminal["title"].as_str()).map(str::to_owned)
+                let title = terminal["title"].as_str();
+                title.or(terminal["title_user"].as_str()).map(str::to_owned)
             });
             match found.as_slice() {
                 [] => "A terminal is open here. Finish the work in it.".into(),
@@ -853,6 +927,52 @@ fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn create_uses_the_same_folder_for_all_ascii_case_variants() {
+        for key in ["DEMO-2", "Demo-2", "demo-2"] {
+            let parsed = Write::parse("create", &[key])
+                .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+            let Write::Create { task, branch, .. } = parsed else {
+                panic!("expected worktree create");
+            };
+            assert_eq!(task, "demo-2");
+            assert!(branch.is_none());
+        }
+    }
+
+    #[test]
+    fn numbered_folders_use_the_lowercase_key_and_fit_the_portable_limit() {
+        assert_eq!(numbered_name("demo-2", 2), "demo-2-2");
+        assert_eq!(numbered_name("demo-2", 3), "demo-2-3");
+
+        let stem = "a".repeat(SLUG_MAX - 3);
+        let key = format!("{stem}-xy");
+        let second = numbered_name(&key, 2);
+        let tenth = numbered_name(&key, 10);
+        assert_eq!(second, format!("{stem}-2"));
+        assert_eq!(tenth, format!("{stem}-10"));
+        assert!(check_slug(&second).is_ok());
+        assert!(check_slug(&tenth).is_ok());
+    }
+
+    #[test]
+    fn create_rejects_windows_device_names_on_every_platform() {
+        for key in ["con", "NUL", "Com1"] {
+            let Err(failure) = Write::parse("create", &[key]) else {
+                panic!("accepted device name {key}");
+            };
+            assert_eq!(
+                failure.error.message,
+                format!(
+                    "{} is a reserved Windows device name.",
+                    key.to_ascii_uppercase()
+                )
+            );
+        }
+    }
+
     #[test]
     fn a_size_reads_as_on_the_screen() {
         let sizes = [0, 999, 1_000, 12_345_678, 100_000_000, 1_460_000_000];

@@ -10,6 +10,18 @@ pub trait MachineLoadSource: Send + Sync {
         trees: &[RecordedTree],
         previous: Option<&ProcessTicks>,
     ) -> Result<ProcessSample, PlatformError>;
+    /// A machine view may opt selected project trees into proportional accounting.
+    /// Platforms without a proportional reading keep their existing resident counters.
+    fn read_project_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        _project_trees: &[bool],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        self.read_processes(boot, trees, previous)
+    }
+
     /// Free and total bytes of the file system holding `path`, for space checks before a large
     /// write. The default takes them from `read`. macOS and Windows answer this alone
     /// while their other counters are `Unsupported`.
@@ -37,6 +49,17 @@ pub struct ProcessSample {
     pub trees: Vec<ProcessCounters>,
     pub adehq: ProcessCounters,
     pub other: ProcessCounters,
+    pub project_memory: ProjectMemorySample,
+}
+
+/// The RAM estimate used only by the machine-wide breakdown.
+pub enum ProjectMemorySample {
+    /// The platform has no proportional measurement.
+    Resident,
+    /// Linux could not complete the project PSS sample.
+    Unavailable,
+    /// One estimate in bytes per input tree. Unselected trees contribute zero.
+    Proportional(Vec<u64>),
 }
 
 #[derive(Default)]

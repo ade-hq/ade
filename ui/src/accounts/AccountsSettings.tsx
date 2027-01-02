@@ -35,9 +35,17 @@ import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
 import { AccountPlanEditor } from "./AccountPlanEditor";
+import { LimitPolicySettings } from "./LimitPolicySettings";
 import { accountSettingsId } from "./AccountPlanStatus";
+import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
+import {
+  askedAccounts,
+  programChargeLine,
+  programChecksCharges,
+} from "./extra-charges";
+import { ExtraChargesDialog } from "./ExtraCharges";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
 import { handoverTrouble } from "./handover-state";
@@ -218,11 +226,12 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </p>
       </div>
       <p class="muted">{text.lead}</p>
+      <LimitPolicySettings core={props.core} actions={props.actions} />
       <Show when={props.actions.planAvailable()}>
         <AccountPlanEditor core={props.core} actions={props.actions} />
       </Show>
       <Show when={canPickFolder()}>
-        <AccountImport actions={props.actions} />
+        <AccountImport core={props.core} actions={props.actions} />
         <OwnSkills core={props.core} actions={props.actions} looks={looks()} />
       </Show>
       <Show when={detected()?.scan_partial}>
@@ -282,6 +291,7 @@ export function ClientAccounts(props: {
   home: string | null;
   onDetected: (found: Detected) => void;
   onChanged: () => void;
+  onDefaultOffer?: (open: boolean) => void;
 }) {
   const heading = createUniqueId();
   const facts = clientFacts[props.client];
@@ -312,6 +322,7 @@ export function ClientAccounts(props: {
     },
     single,
     onChanged: () => props.onChanged(),
+    onDefaultOffer: props.onDefaultOffer,
   });
   const install = createInstallClient({
     core: props.core,
@@ -533,16 +544,36 @@ function AccountItem(props: {
   const [unanswered, setUnanswered] = createSignal<{
     at: string | null;
     missing: boolean;
+    settings?: Result<"account.check_sign_in">["settings"];
   }>();
+  const antigravitySubscription = () =>
+    account().client === "antigravity" && account().kind === "subscription";
   const noNewAnswer = () => {
     const check = unanswered();
     return check?.at === account().sign_in.checked_at ? check : undefined;
+  };
+  const unansweredText = (
+    check: NonNullable<ReturnType<typeof unanswered>>,
+  ) => {
+    if (check.settings)
+      return text.settingsInTheWay[check.settings.reason](check.settings.path);
+    const client = text.clients[account().client];
+    return check.missing
+      ? text.checkClientMissing(client)
+      : text.noNewAnswer(client);
   };
   const answer = createAnswerView(
     () => action.error() ?? noNewAnswer(),
     action.running,
   );
   const [confirming, setConfirming] = createSignal(false);
+  const removalImpact = createRemovalImpact(
+    props.core,
+    props.actions,
+    confirming,
+    () => account().id,
+  );
+  const checkingRemoval = () => removalImpact().phase !== "done";
   const [editing, setEditing] = createSignal(false);
   // The folder, billing and the vendor's steps open under the line.
   const [details, setDetails] = createSignal(false);
@@ -695,6 +726,19 @@ function AccountItem(props: {
         setSignInConfirmed(undefined);
     },
   );
+  // ADE-946: asked once the account is connected. Any other press here passes it by.
+  const [checkingCharges, setCheckingCharges] = createSignal(false);
+  const canCheckCharges = () => askedAccounts([account()]).length > 0;
+  const showChargeDetails = () =>
+    details() &&
+    canCheckCharges() &&
+    programChecksCharges(account()) &&
+    !refused();
+  const chargesUnknown = () =>
+    account().overage === "unknown" &&
+    account().extra_charges?.codex_top_up !== "dont_know" &&
+    canCheckCharges();
+  const chargesAfterSignIn = () => !!signInConfirmed() && chargesUnknown();
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -861,7 +905,13 @@ function AccountItem(props: {
     const { id, client, sign_in } = account();
     const at = sign_in.checked_at;
     void action.run(async () => {
-      const checked = await props.actions.checkSignIn(id);
+      const { account: checked, settings } =
+        await props.actions.checkSignIn(id);
+      if (settings) {
+        const { checked_at } = checked.sign_in;
+        setUnanswered({ at: checked_at, missing: false, settings });
+        return;
+      }
       if (checked.sign_in.checked_at !== at) return;
       const detected = await props.actions.detect().catch(() => undefined);
       const info = detected?.clients.find((entry) => entry.client === client);
@@ -1083,7 +1133,33 @@ function AccountItem(props: {
             )}
           </Show>
         </p>
+        <p
+          class={chargesAfterSignIn() ? undefined : "visually-hidden"}
+          role="status"
+        >
+          {chargesAfterSignIn() ? text.extraCharges.unchecked : ""}
+        </p>
+        <Show when={chargesAfterSignIn()}>
+          <button
+            type="button"
+            class="ov-button"
+            aria-haspopup="dialog"
+            onClick={() => setCheckingCharges(true)}
+          >
+            {text.extraCharges.check}
+          </button>
+        </Show>
       </div>
+      <Show when={checkingCharges()}>
+        <ExtraChargesDialog
+          actions={props.actions}
+          accountId={account().id}
+          onClose={() => {
+            setCheckingCharges(false);
+            accountRow?.focus({ preventScroll: true });
+          }}
+        />
+      </Show>
       {refusal("menu")}
       <Show when={answer.at("menu") && noNewAnswer()}>
         {(check) => (
@@ -1092,11 +1168,22 @@ function AccountItem(props: {
             role="status"
             ref={answer.place}
           >
-            {check().missing
-              ? text.checkClientMissing(text.clients[account().client])
-              : text.noNewAnswer(text.clients[account().client])}
+            {unansweredText(check())}
           </p>
         )}
+      </Show>
+      <Show
+        when={
+          antigravitySubscription() &&
+          !account().antigravity_google_cloud &&
+          !activeSignIn(account().sign_in.state) &&
+          !refused() &&
+          !noNewAnswer()
+        }
+      >
+        <p class="accounts-note" role="status">
+          {strings.core.unusable.antigravity_subscription_unverified}
+        </p>
       </Show>
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}
@@ -1244,6 +1331,25 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
+        <Show when={showChargeDetails()}>
+          <div class="accounts-note">
+            <Show when={programChargeLine(account())}>
+              {(line) => <p aria-live="polite">{line()}</p>}
+            </Show>
+            <Show when={!chargesAfterSignIn()}>
+              <button
+                type="button"
+                class="ov-button"
+                aria-haspopup="dialog"
+                onClick={() => setCheckingCharges(true)}
+              >
+                {account().extra_charges?.last_known
+                  ? text.extraCharges.checkAgain
+                  : text.extraCharges.check}
+              </button>
+            </Show>
+          </div>
+        </Show>
         <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}
@@ -1279,17 +1385,49 @@ function AccountItem(props: {
       </div>
       <Show when={confirming()}>
         <div
-          class="core-confirm"
+          class="core-confirm account-remove-confirm"
           role="group"
           aria-label={text.removeLabel(account().label)}
         >
           <p>{text.confirmRemove(account().label, account().home.path)}</p>
-          <button type="button" onClick={() => void remove()}>
+          <Show when={removalImpact().phase === "checking"}>
+            <p role="status">{text.removeImpact.checking}</p>
+          </Show>
+          <Show when={removalImpact().projects.length === 1}>
+            <p role="status">
+              {text.removeImpact.single(removalImpact().projects[0]!)}
+            </p>
+          </Show>
+          <Show when={removalImpact().projects.length > 1}>
+            <div class="account-remove-impact" role="status">
+              <p>{text.removeImpact.multiple}</p>
+              <ul>
+                <For each={removalImpact().projects.slice(0, 3)}>
+                  {(project) => <li>{project}</li>}
+                </For>
+              </ul>
+              <Show when={removalImpact().projects.length > 3}>
+                <p>
+                  {text.removeImpact.more(removalImpact().projects.length - 3)}
+                </p>
+              </Show>
+            </div>
+          </Show>
+          <Show when={removalImpact().incomplete}>
+            <p role="status">{text.removeImpact.incomplete}</p>
+          </Show>
+          <button
+            type="button"
+            onClick={() => void remove()}
+            hidden={checkingRemoval()}
+            disabled={checkingRemoval()}
+          >
             {text.confirmRemoveButton}
           </button>
           <button
             type="button"
             class="quiet"
+            hidden={checkingRemoval()}
             onClick={() => setConfirming(false)}
           >
             {text.cancel}

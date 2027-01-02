@@ -12,6 +12,7 @@ import { arriving, arrivalTicket, expectArrival } from "../actions/arrival";
 import {
   focusWhen,
   projectHosts,
+  terminalsHosts,
   whenTrue,
   type ProjectHost,
 } from "../actions/hosts";
@@ -42,7 +43,6 @@ import {
 import { createRoleAdoption } from "../core/RoleAdoption";
 import { CoreProjectRemoval } from "../core/SettingsPanel";
 import { createSingleStartSelection } from "../core/start-selection";
-import { startWaitingRole } from "../core/waiting-launch";
 import {
   AgentIdle,
   AgentLimits,
@@ -65,6 +65,7 @@ import { folderName, isRendered } from "../format";
 import { hasDemoMeetings } from "../meetings/demo";
 import { MeetingsPanel } from "../meetings/MeetingsPanel";
 import type { Navigation } from "../navigation";
+import type { Common_Terminal } from "../ipc/wire.generated";
 import { CiTab } from "../overview/CiTab";
 import { CodeTab } from "../overview/CodeTab";
 import { agentsFirst } from "../overview/folder-changes";
@@ -77,7 +78,9 @@ import { TabSlot } from "../overview/TabSlot";
 import { WorktreeTab } from "../overview/WorktreeTab";
 import { ProjectHeader } from "../shell/ProjectHeader";
 import { UsersIcon } from "../shell/icons";
+import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
+import { availableRoleName } from "../team/team-source";
 import type { TaskPlaces } from "../team/PartyLink";
 import { createProjectTeam, roleTask } from "../team/project-team";
 import { OwnerPages } from "../team/OwnerPages";
@@ -160,6 +163,9 @@ export function ProjectPage(props: {
       () => projectId,
       createReplaceDraft(projectId),
     );
+  createEffect(single, (single) => {
+    if (single) terminals?.leaveLetters();
+  });
   /** What stands in the forms that start an agent. */
   const keptForms = createKeptForms(projectId);
   const [chosenSingleClient, setSingleClient] = createClientPick(
@@ -266,7 +272,9 @@ export function ProjectPage(props: {
     terminals.action.clear();
     roleDraft.opened[1](false);
     if (pmDraft.kind[0]() === undefined) {
-      pmDraft.name[1](strings.control.sets.pm);
+      pmDraft.name[1](
+        availableRoleName("PM", roster.roles().map(shownRoleTitle)),
+      );
       pmDraft.kind[1]("pm");
     }
     pmDraft.opened[1](true);
@@ -298,8 +306,18 @@ export function ProjectPage(props: {
   const openTerminal = (id: string, view?: "terminal" | "dialogue") => {
     if (!terminals) return;
     terminals.setChosen(id);
-    if (view) terminals.setRoleView(view);
+    if (view === "terminal") terminals.revealTerminal();
+    else if (view === "dialogue") terminals.setRoleView(view);
+    else terminals.leaveLetters();
     tabs.select("terminals");
+  };
+  const openTerminalsFromStart = () => {
+    terminals?.leaveLetters();
+    tabs.select("terminals");
+  };
+  const openLetters = (terminal: Common_Terminal) => {
+    tabs.select("terminals");
+    terminalsHosts.whenShown(projectId, (host) => host.showLetters(terminal));
   };
   // ADE-486: a task, its roles' terminals and its folder lead to each other.
   // The control that was pressed is on a tab hidden by then, so the focus
@@ -356,12 +374,14 @@ export function ProjectPage(props: {
         active={props.active && tabs.selected() === "agents"}
         canImport={ownerPages().canImport}
         section={agentSection()}
+        team={team}
         roles={roles}
         href={(section) => props.navigation.href(projectId, "agents", section)}
         select={(section) =>
           props.navigation.selectTab(projectId, "agents", section)
         }
         openTerminal={openTerminal}
+        openTask={links.onTask}
       />
     );
   }
@@ -404,6 +424,16 @@ export function ProjectPage(props: {
   };
   const folderTaskRead = () =>
     team.failed() ? "failed" : (team.settled()?.team.tasks ?? null);
+  const letterTaskKeys = createMemo(
+    () =>
+      new Map(
+        team
+          .settled()
+          ?.team.tasks.flatMap((task) =>
+            task.recordId ? [[task.recordId, task.id] as const] : [],
+          ),
+      ),
+  );
   const rolePlaces: RolePlaces | undefined =
     core && !props.project.sandbox
       ? {
@@ -414,7 +444,7 @@ export function ProjectPage(props: {
             if (tasks === null) return { folder, task: "unread" };
             if (tasks === "failed") return { folder, task: tasks };
             const roleId = terminal.agent?.role_id ?? "";
-            const held = roleTask(team.settled(), roleId);
+            const held = roleTask(team.settled(), roleId) ?? null;
             return { folder, task: agentTask(tasks, folder, roleId, held) };
           },
           task: links.onTask,
@@ -505,33 +535,108 @@ export function ProjectPage(props: {
       button?.click();
     },
     // The wizard's waiting primary roles show their saved launch in the project.
-    startRole(roleId) {
+    startRole(roleId, deadline, enter) {
       if (single() || !terminals || !roster) {
+        enter?.stop();
         host.openRole(roleId);
         return;
       }
+      const ticket = arrivalTicket();
+      const mark = ticket?.mark() ?? 0;
+      const release = ticket?.hold();
+      const connected = core?.terminalClient();
       tabs.select("agents");
-      // Whether the role still waits is the roster's answer, not the
-      // palette's: it may have started meanwhile.
-      whenRoleKnown(roleId, () => {
-        const role = roster.waiting().find((each) => each.id === roleId);
-        if (!role || role.key === "pm" || terminals.busy()) {
+      const active = () =>
+        article?.isConnected &&
+        props.active &&
+        tabs.selected() === "agents" &&
+        rolesOpen() &&
+        core?.terminalClient() === connected;
+      const pressStart = (start: HTMLButtonElement, roleKey: string) => {
+        const before = terminals.currentLaunchAttempt();
+        start.click();
+        const attempt = terminals.currentLaunchAttempt();
+        if (
+          attempt === before ||
+          attempt?.op !== "agent.start" ||
+          attempt.args.role.key !== roleKey
+        ) {
           host.openRole(roleId);
           return;
         }
-        // The row becomes the agent's row once its tab comes.
-        const cancelFocus = focusWhen(() => {
-          const tab = roster
-            .terminals()
-            .find((terminal) => terminal.agent?.role_id === roleId);
-          return tab
-            ? article?.querySelector<HTMLElement>(
-                `[data-opener="roster:${CSS.escape(tab.id)}"]`,
-              )
-            : null;
-        }, 10000);
-        startWaitingRole(terminals, role, cancelFocus);
-      });
+        focusWhen(() => {
+          if (
+            !active() ||
+            terminals.currentLaunchAttempt() !== attempt ||
+            attempt.startedTerminal === null
+          )
+            return false;
+          const started = attempt.startedTerminal;
+          if (!started) return;
+          const tab = roster.terminals().find(({ id }) => id === started.id);
+          if (!tab || tab.generation < started.generation) return;
+          if (tab.generation > started.generation) return false;
+          return article?.querySelector<HTMLElement>(
+            `[data-opener="roster:${CSS.escape(started.id)}"]`,
+          );
+        }, null);
+      };
+      const finish = (
+        step?: () => void,
+        { keepChoosingEnter = false } = {},
+      ) => {
+        if (!keepChoosingEnter) enter?.stop();
+        if (step) {
+          if (ticket) ticket.act(step);
+          else step();
+        }
+        release?.();
+      };
+      const open = () => host.openRole(roleId);
+      const wait = () => requestAnimationFrame(look);
+      let sought = false;
+      let sawBusy = false;
+      const look = () => {
+        if (!active() || ticket?.stale(mark)) return finish();
+        if (performance.now() >= deadline || terminals.busy())
+          return finish(open);
+
+        const role = roster.waiting().find((each) => each.id === roleId);
+        if (!role) {
+          if (roster.read().state === "pending") return wait();
+          return finish(open);
+        }
+        if (role.key === "pm") return finish(open);
+        if (!sought) {
+          roster.seek(roleId);
+          sought = true;
+        }
+        const row = article?.querySelector(
+          `.agent-row-waiting[data-role-key="${CSS.escape(role.key)}"]`,
+        );
+        if (!row || !isRendered(row)) return wait();
+        const start = row.querySelector<HTMLButtonElement>(
+          "button[data-waiting-start]",
+        );
+        if (start?.getAttribute("aria-busy") === "true") {
+          sawBusy = true;
+          return wait();
+        }
+        if (
+          !start ||
+          start.disabled ||
+          start.getAttribute("aria-disabled") === "true" ||
+          !isRendered(start)
+        )
+          return finish(open);
+        const choosingEnter = sawBusy ? enter?.state() : undefined;
+        if (choosingEnter === "down") return wait();
+        // The choosing Enter can repeat while openRole waits to focus Start.
+        if (choosingEnter === "held")
+          return finish(open, { keepChoosingEnter: true });
+        finish(() => pressStart(start, role.key));
+      };
+      requestAnimationFrame(look);
     },
     openRole(roleId) {
       if (single()) {
@@ -544,6 +649,7 @@ export function ProjectPage(props: {
         return;
       }
       whenRoleKnown(roleId, () => {
+        roster.seek(roleId);
         const tab = roster
           .terminals()
           .find((terminal) => terminal.agent?.role_id === roleId);
@@ -630,6 +736,7 @@ export function ProjectPage(props: {
                     roster,
                     controls: terminals,
                     openTerminal,
+                    openLetters,
                     addPm: single() ? undefined : addPm,
                   }
                 : undefined
@@ -738,8 +845,8 @@ export function ProjectPage(props: {
                   open={
                     props.active && tabs.selected() === "agents" && rolesOpen()
                   }
-                  onTerminals={() => tabs.select("terminals")}
-                  onStarted={() => tabs.select("terminals")}
+                  onTerminals={openTerminalsFromStart}
+                  onStarted={openTerminalsFromStart}
                   draft={startDrafts.agents}
                 />
               </Show>
@@ -754,6 +861,9 @@ export function ProjectPage(props: {
                 open={terminalsOpen()}
                 sandbox={props.project.sandbox}
                 taskOf={(roleId) => roleTask(team.settled(), roleId)}
+                letterNameOf={(id) => team.settled()?.partyName(id)}
+                letterTaskKey={(id) => letterTaskKeys().get(id)}
+                openLetterTask={links.onTask}
                 places={rolePlaces}
                 single={single()}
                 agentEntry={() => (
@@ -883,7 +993,11 @@ export function ProjectPage(props: {
               project={props.project}
               open={props.active && tabs.selected() === "worktree"}
               tasks={folderTaskRead()}
-              links={{ terminal: showTerminal, task: links.onTask }}
+              links={{
+                terminal: showTerminal,
+                task: links.onTask,
+                folder: showFolder,
+              }}
             />
           ) : (
             <WorktreeTab project={props.project} />

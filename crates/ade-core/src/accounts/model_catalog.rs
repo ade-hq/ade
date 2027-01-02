@@ -1,6 +1,7 @@
 //! Account-scoped catalogue discovery and response-time rate annotations.
 
 mod anthropic;
+mod antigravity;
 pub(super) mod claude_list;
 pub(crate) mod codex;
 mod qwen;
@@ -34,10 +35,10 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountModelOption, HomeLocation, ModelCatalog,
-            ModelCatalogError as Why, ModelCatalogSource as Source, ModelCatalogStatus as Status,
-            ModelOptionsRefreshArgs, ModelOptionsResult, ModelRefreshMode, ResolveArgs,
-            SignInState,
+            AccountClient, AccountKind, AccountModelOption, DefaultModelSource, HomeLocation,
+            ModelCatalog, ModelCatalogError as Why, ModelCatalogSource as Source,
+            ModelCatalogStatus as Status, ModelOptionsRefreshArgs, ModelOptionsResult,
+            ModelRefreshMode, ResolveArgs, SignInState,
         },
         common::{ErrorCode, Principal},
         pick::ExceptionArgs,
@@ -54,6 +55,7 @@ pub(super) const CODEX_VERSION_BUDGET: Duration = Duration::from_secs(10);
 #[derive(Clone, PartialEq, Eq)]
 struct Snapshot {
     rows: Vec<AccountModelOption>,
+    codex_image_input: HashMap<String, bool>,
     source: Source,
     fetched_at: Option<i64>,
 }
@@ -86,6 +88,7 @@ impl From<&AccountRecord> for AccountBinding {
 #[derive(Default)]
 pub(super) struct Catalogs {
     scopes: Mutex<Scopes>,
+    agy: antigravity::Lists,
     /// The lists that Claude Code gave for subscription accounts.
     pub(in crate::accounts) lists: claude_list::Lists,
 }
@@ -98,6 +101,7 @@ struct Scopes {
 
 impl Catalogs {
     pub(super) fn remove(&self, id: &str) {
+        self.agy.remove(id);
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         scopes.api.remove(id);
         scopes.codex.invalidate(id);
@@ -105,12 +109,16 @@ impl Catalogs {
 
     // The sign-in writer calls this after a change in state, method or identity.
     pub(super) fn unbind_api(&self, id: &str) {
+        self.agy.remove(id);
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         scopes.api.remove(id);
         scopes.codex.invalidate_observed(id);
     }
 
     pub(super) fn unbind_home(&self, row: &AccountRecord) {
+        if row.account.client == AccountClient::Antigravity {
+            self.agy.remove_binding(row);
+        }
         let id = &row.account.id;
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         if scopes.api.get(id).is_some_and(|scope| {
@@ -404,6 +412,7 @@ impl RefreshState {
             Ok(rows) => {
                 self.snapshot = Some(Snapshot {
                     rows,
+                    codex_image_input: HashMap::new(),
                     source: Source::VendorApi,
                     fetched_at: Some(now()),
                 });
@@ -556,7 +565,10 @@ impl Service {
             }
             return Ok(PickTupleInput::Scoped(ScopedPickInput { launch, accounts }));
         }
-        if client != AccountClient::ClaudeCode {
+        if !matches!(
+            client,
+            AccountClient::ClaudeCode | AccountClient::Antigravity
+        ) {
             return Ok(PickTupleInput::Unsupported);
         }
         let accounts = store
@@ -580,6 +592,15 @@ impl Service {
             PickTupleInput::Accounts(accounts) => {
                 for row in accounts {
                     let supports = match row.account.kind {
+                        AccountKind::Subscription if tuple.client == AccountClient::Antigravity => {
+                            self.catalogue_access(&row).is_ok()
+                                && matching_snapshot(
+                                    &self.antigravity_list(&row, true),
+                                    tuple,
+                                    now(),
+                                )
+                                .is_some()
+                        }
                         AccountKind::Subscription => {
                             self.catalogue_access(&row).is_ok()
                                 && claude_offline_pick_model(&tuple.model)
@@ -618,10 +639,12 @@ impl Service {
                     let evidence = Some((&launch.directory, &mut source));
                     let read = if tuple.client == AccountClient::Codex {
                         codex::read(self, &args, &account, false, None, evidence)
+                            .map(|(_, catalogue, _)| catalogue)
                     } else {
                         self.qwen_model_catalog(&args, &account, None, evidence)
+                            .map(|(_, catalogue)| catalogue)
                     };
-                    let (_, catalogue) = match read {
+                    let catalogue = match read {
                         Ok(catalogue) => catalogue,
                         Err(error)
                             if matches!(error.code, ErrorCode::NotFound | ErrorCode::NoAccount) =>
@@ -705,14 +728,16 @@ impl Service {
 
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, true, None)
+            .map(|(result, _)| result)
     }
 
     pub(crate) fn read_model_catalog_at_cwd(
         &self,
         args: &ResolveArgs,
         cwd: &Path,
-    ) -> Result<ModelOptionsResult> {
-        self.read_model_catalog_inner(args, true, Some(cwd))
+        probe: bool,
+    ) -> Result<(ModelOptionsResult, bool)> {
+        self.read_model_catalog_inner(args, probe, Some(cwd))
     }
 
     pub(crate) fn managed_catalogue_directory(
@@ -750,12 +775,35 @@ impl Service {
         Ok(CLAUDE_OFFLINE_PICK_MODELS.lines().collect())
     }
 
+    /// The account's own models, without probing the client or using documented fallback names.
+    pub(crate) fn managed_claude_catalogue(
+        &self,
+        row: &AccountRecord,
+    ) -> Option<Vec<AccountModelOption>> {
+        let (_, catalogue) = self.model_catalog_local(row);
+        let snapshot = catalogue.snapshot?;
+        matches!(snapshot.source, Source::VendorClient | Source::VendorApi).then_some(snapshot.rows)
+    }
+
+    /// The exact running Codex model's declaration in the selected account catalogue.
+    pub(crate) fn codex_image_input(
+        &self,
+        args: &ResolveArgs,
+        cwd: &Path,
+        model: &str,
+    ) -> Option<bool> {
+        let row = self.model_catalog_account(args).ok()??;
+        let (_, catalogue, _) = codex::read(self, args, &row, false, Some(cwd), None).ok()?;
+        catalogue.snapshot?.codex_image_input.get(model).copied()
+    }
+
     /// Reread local sources without starting or waiting for a Codex version probe.
     pub(crate) fn read_model_catalog_passive(
         &self,
         args: &ResolveArgs,
     ) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, false, None)
+            .map(|(result, _)| result)
     }
 
     fn read_model_catalog_inner(
@@ -763,17 +811,42 @@ impl Service {
         args: &ResolveArgs,
         probe: bool,
         cwd: Option<&Path>,
-    ) -> Result<ModelOptionsResult> {
+    ) -> Result<(ModelOptionsResult, bool)> {
         let Some(row) = self.model_catalog_account(args)? else {
-            return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
+            return Ok((
+                self.model_catalog_result(args.client, None, None, Catalogue::default()),
+                false,
+            ));
         };
+        let mut pending_version = false;
         let (mut default, mut catalogue) = match args.client {
-            AccountClient::Codex => codex::read(self, args, &row, probe, cwd, None)?,
+            AccountClient::Codex => {
+                let (default, catalogue, pending) =
+                    codex::read(self, args, &row, probe, cwd, None)?;
+                pending_version = pending;
+                (
+                    default.map(|model| (model, DefaultModelSource::AccountSettings)),
+                    catalogue,
+                )
+            }
             AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
-            _ => self.model_catalog_local(&row),
+            AccountClient::Antigravity if row.account.kind == AccountKind::Subscription => {
+                (None, self.antigravity_list(&row, probe))
+            }
+            _ => {
+                let (default, catalogue) = self.model_catalog_local(&row);
+                (
+                    default.map(|model| (model, DefaultModelSource::AccountSettings)),
+                    catalogue,
+                )
+            }
         };
-        if args.client == AccountClient::ClaudeCode && catalogue.error != Some(Why::AuthRequired) {
-            default = self.claude_default(args, &row, cwd)?;
+        if args.client == AccountClient::ClaudeCode {
+            default = if catalogue.error == Some(Why::AuthRequired) {
+                None
+            } else {
+                self.claude_default(args, &row, cwd)?
+            };
         }
         // It can wait for a version check, so the selection is checked after it.
         let mut asks = self.codex_question_ahead(&row, probe);
@@ -781,10 +854,11 @@ impl Service {
             default = None;
             catalogue = Catalogue::local(Err(Why::AuthRequired), false);
             asks = false;
+            pending_version = false;
         }
         let mut result = self.model_catalog_result(args.client, Some(&row), default, catalogue);
         result.codex_hooks_question = asks.then_some(true);
-        Ok(result)
+        Ok((result, pending_version))
     }
 
     pub(crate) fn refresh_model_catalog(
@@ -801,15 +875,18 @@ impl Service {
         if args.client == AccountClient::Codex {
             // A deliberate refresh can qualify a cold executable via the adapter's
             // bounded version probe. If-stale uses the same local reads as passive picking.
-            return self.read_model_catalog_inner(
-                &selection,
-                args.mode == ModelRefreshMode::Force,
-                None,
-            );
+            return self
+                .read_model_catalog_inner(&selection, args.mode == ModelRefreshMode::Force, None)
+                .map(|(result, _)| result);
         }
         let row = self
             .model_catalog_account(&selection)?
             .ok_or_else(internal)?;
+        if row.account.client == AccountClient::Antigravity
+            && row.account.kind == AccountKind::Subscription
+        {
+            return self.refresh_antigravity_list(principal, &selection, &row, args.mode);
+        }
         if row.account.client == AccountClient::ClaudeCode
             && row.account.kind == AccountKind::Subscription
         {
@@ -921,6 +998,78 @@ impl Service {
         Ok(self.model_catalog_result(args.client, Some(&row), default, catalogue))
     }
 
+    pub(crate) fn has_antigravity_models(&self, row: &AccountRecord) -> bool {
+        let list = self.accounts.model_catalogs.agy.cached(row);
+        list.status(now()) == Status::Ready
+    }
+
+    /// Settle a cold model list before an actual start chooses between the plan and the
+    /// ordinary approval path. The caller supplies the same deadline as the rest of the start.
+    pub(crate) fn refresh_antigravity_for_start(&self, row: &AccountRecord, until: Instant) {
+        if Instant::now() >= until || self.catalogue_access(row).is_err() {
+            return;
+        }
+        let lists = &self.accounts.model_catalogs.agy;
+        if let Some(attempt) = lists.begin(row, false) {
+            lists.finish(row, attempt, antigravity::read_until(self, row, until));
+        } else {
+            lists.wait(row, until);
+        }
+    }
+
+    fn antigravity_list(&self, row: &AccountRecord, probe: bool) -> Catalogue {
+        if let Err(reason) = self.catalogue_access(row) {
+            return Catalogue::local(Err(reason), false);
+        }
+        let lists = &self.accounts.model_catalogs.agy;
+        if probe && let Some(attempt) = lists.begin(row, false) {
+            lists.finish(row, attempt, antigravity::read(self, row));
+        }
+        lists.cached(row)
+    }
+
+    fn refresh_antigravity_list(
+        &self,
+        principal: &Principal,
+        selection: &ResolveArgs,
+        row: &AccountRecord,
+        mode: ModelRefreshMode,
+    ) -> Result<ModelOptionsResult> {
+        let lists = &self.accounts.model_catalogs.agy;
+        if !self.catalogue_still_selected(selection, row)? {
+            return self.read_model_catalog_passive(selection);
+        }
+        let attempt = {
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            lists.begin(row, mode == ModelRefreshMode::Force)
+        };
+        if let Some(attempt) = attempt {
+            let answer = antigravity::read(self, row);
+            let current = self.catalogue_still_selected(selection, row);
+            let answer = if matches!(current, Ok(true)) {
+                answer
+            } else {
+                Err(Why::AuthRequired)
+            };
+            lists.finish(row, attempt, answer);
+            current?;
+        }
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        let mut result = self.read_model_catalog_passive(selection)?;
+        if attempt.is_none() && mode == ModelRefreshMode::Force {
+            result.refresh_throttled = Some(true);
+        }
+        Ok(result)
+    }
+
     /// The list of a subscription account, asked of Claude Code with the limits when it is wanted
     /// (core-ipc.md 14.3). The account keeps the list it has until a new one is proved.
     fn refresh_claude_list(
@@ -979,7 +1128,7 @@ impl Service {
         args: &ResolveArgs,
         row: &AccountRecord,
         cwd: Option<&Path>,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, DefaultModelSource)>> {
         let home = row.canonical.as_path();
         if claude_usage::managed(home) {
             return Ok(None);
@@ -995,15 +1144,18 @@ impl Service {
                 value.to_str().map(str::to_owned)
             });
         let project = project.as_ref().map(|directory| directory.cwd.as_path());
-        Ok(match claude_list::named(home, project, launch.as_deref()) {
-            Named::Model(model) => Some(model),
-            Named::ListDefault if !claude_usage::not_asked(row) => {
-                let paths = self.platform.paths.as_ref();
-                let kept = self.accounts.model_catalogs.lists.kept(paths, row);
-                kept.and_then(|kept| kept.default)
-            }
-            Named::ListDefault | Named::Unknown => None,
-        })
+        Ok(
+            match claude_list::named_with_source(home, project, launch.as_deref()) {
+                (Named::Model(model), Some(source)) => Some((model, source)),
+                (Named::ListDefault, _) if !claude_usage::not_asked(row) => {
+                    let paths = self.platform.paths.as_ref();
+                    let kept = self.accounts.model_catalogs.lists.kept(paths, row);
+                    kept.and_then(|kept| kept.default)
+                        .map(|model| (model, DefaultModelSource::Program))
+                }
+                _ => None,
+            },
+        )
     }
 
     fn api_scope_is_current(
@@ -1131,6 +1283,7 @@ impl Service {
         let snapshot = match kept {
             Some(kept) => Snapshot {
                 rows: kept.models,
+                codex_image_input: HashMap::new(),
                 source: Source::VendorClient,
                 fetched_at: Some(kept.read_at),
             },
@@ -1142,6 +1295,7 @@ impl Service {
                 }
                 Snapshot {
                     rows,
+                    codex_image_input: HashMap::new(),
                     source: Source::Documented,
                     fetched_at: None,
                 }
@@ -1171,7 +1325,7 @@ impl Service {
         &self,
         client: AccountClient,
         row: Option<&AccountRecord>,
-        default_model: Option<String>,
+        default: Option<(String, DefaultModelSource)>,
         catalogue: Catalogue,
     ) -> ModelOptionsResult {
         let at = now();
@@ -1197,8 +1351,10 @@ impl Service {
                     .copied();
             }
         }
+        let (default_model, default_model_source) = default.unzip();
         ModelOptionsResult {
             default_model,
+            default_model_source,
             models,
             efforts: if matches!(client, AccountClient::Codex | AccountClient::QwenCode) {
                 Vec::new()
@@ -1333,7 +1489,7 @@ impl Service {
         row: &AccountRecord,
         cwd: Option<&Path>,
         evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
-    ) -> Result<(Option<String>, Catalogue)> {
+    ) -> Result<(Option<(String, DefaultModelSource)>, Catalogue)> {
         let unavailable = |why| (None, Catalogue::local(Err(why), false));
         if let Err(why) = self.catalogue_access(row) {
             return Ok(unavailable(why));

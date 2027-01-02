@@ -25,13 +25,13 @@ Read at `0399103dd`, the rows Questions and Not done after ADE-692; paths under 
 
 | | `draft` | `fast` | `usual` | `careful` | `maximum` |
 | --- | --- | --- | --- | --- | --- |
-| `tests`, loose to strict: `none`, `write`, `own_change`, `all`, `first` | `none` | `none` | `own_change` | `first` | `first` |
-| `review`: `none`, `session`, `vendor`, `several` | `none` | `session` | `session` | `vendor` | `several` |
-| `rounds`: 1 to 10 | 1 | 1 | 2 | 2 | 4 |
-| `care`: `go`, `look`, `ask`, `plan`, `full` | `go` | `look` | `ask` | `plan` | `full` |
+| `tests`, loose to strict: `none`, `write`, `own_change`, `all`, `first` | `none` | `none` | `own_change` | `own_change` or `first` for critical | `first` |
+| `review`: `none`, `session`, `vendor`, `several` | `none` | `session` | `session` | `vendor` | `vendor` |
+| `rounds`: 1 to 10 | 1 | 1 | 2 or 4 for critical | 2 or 4 for critical | 4 |
+| `care`: `go`, `look`, `ask`, `plan`, `full` | `go` | `look` | `ask` | `plan` | `plan` |
 | `ci`: `skip`, `project`, `all` | `skip` | `skip` | `project` | `all` | `all` |
 
-`care` is one value for four things: the order, money, questions, and deleting data, so that they cannot contradict each other. What it asks for is the text of section 5 and stands nowhere else. `maximum` checks more than `careful` and asks no more.
+`care` is one value for four things: the order, money, questions, and deleting data, so that they cannot contradict each other. What it asks for is the text of section 5 and stands nowhere else. `maximum` uses `careful`'s critical rules for every task.
 
 The person sees tests, review, rounds and care under "Customize", which comes later. A step with a changed value is `own` and holds all five itself; a named step stores only its name. `ci` is apart, because it is a lock and tests are a request; the settings part «Слияние» can set it alone.
 
@@ -43,7 +43,7 @@ What a value does to the policy in force:
 | --- | --- |
 | `review` `none` | independence `none`; `files_named` is `not_required`, since no report can name a file |
 | `session`, `vendor` | independence `role`, `vendor`. With `session` and the care `ask` or stricter, a task of the kind `critical` (money, data) needs `vendor` too where the project has two makers. |
-| `several` | `vendor`, and two approvals of the offered head by two makers, at least one of them not an author's. Rounds are 4, because each review counts as one. |
+| `several` | Reserved. `strictness.set` refuses it with `unsupported` and `what: "two_reviews"`. |
 | `rounds` | `max_review_rounds`; a limit the task has of its own stays above it |
 | `ci` `skip` | `ci` and `handin.ci` are `none` |
 | `ci` `project` | both as the policy has them |
@@ -51,9 +51,13 @@ What a value does to the policy in force:
 
 The rest of the policy stays as the person set it. What GitHub asks of a branch, the client's own permission prompts (`profile.permission`) and the approvals of control 5 are no part of a step: a role whose client is set to ask still asks at `draft`. A step also gives the default `risk` for the choice of a model ([pick.md](pick.md)): `low` for `draft` and `fast`, `high` for `maximum` and for `critical`, else as today. Limits, accounts and spending do not change.
 
+A saved named step uses the current preset. The core resolves critical-task values before comparing the branch and parent. Saved explicit values keep their meaning. An upgrade sends one strictness notice to each working role whose rules changed. A notice can cover several tasks.
+
+A lower limit applies to new rounds. Admitted reviews and the other parts of their current round can finish. A reviewer submits a verdict under the independence terms of its admitted assignment. The merge uses the task's current independence policy for every approval. An independence refusal names the reviewer the task still needs. When the limit is reached, the owner can allow one further round for this task opening in its review panel. The owner can press it once and the planner can retry separately. See [tasks.md](tasks.md) 5.2.
+
 ### When a step cannot be chosen
 
-**`maximum`** stands in the picker as coming, and `strictness.set` refuses it, like every step with the review `several` (`unsupported`, `what: "two_reviews"`), until two separate approvals are built. Its locks would be those of `careful`.
+**`maximum`** is available when the project has models from two makers. One reviewer from a different maker than the author reviews the task.
 
 **Two makers.** A step with the review `vendor` or `several` needs models of two makers from the project's accounts. Else it stands in the picker with the reason and a way to add an account, and cannot be pressed. The core refuses it too, in `strictness.set` and in a `task.policy.set` that would make such a step: `conflict`, `reason: "one_maker"`, `makers`. Event: a person with two Claude subscriptions chooses `careful`, and no merge passes any more.
 
@@ -85,6 +89,12 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 - Members of one merge need the same target (`conflict`, `other_target`, `targets`). Each has the review items of its own step; `ci_passed` follows the strictest. The same holds for a commit that several open tasks offer, also when only one of them is merged.
 - The step of a branch goes with it. When the core lists the project's folders, as it does at every start, or answers `strictness.get`, and finds neither a local nor a remote-tracking ref, it removes the step and sends `strictness.updated`. `strictness.set` refuses such a branch (`not_found`, `kind: "branch"`). When the core itself deletes a branch and no remote-tracking ref of that name is left, the step goes at once. Event: `try` at `draft` is deleted after the experiment, and a later `try` holds real orders. A branch that the person deletes and makes again in a terminal between two reads keeps the step they gave to that name.
 
+**A task's own step.** A saved task step governs its brief, planning, review policy and budget. Clearing it restores inheritance. A child with no step of its own inherits from its parent. When their targets differ, the field-by-field comparison above applies. A child with its own step uses that step and keeps the CI requirements of its destination. The effective step and its source are available on closed tasks as well.
+
+**CI on the destination.** Merge readiness uses the task's CI requirement and the one the destination would have without a task or parent step. A task step that skips CI still has to satisfy the destination's CI requirement and required GitHub checks. CI reads, `merge.check` and `merge.approve` use the same requirement for the exact integration commit. Keep the requirements of all stack members and all open tasks offering that commit, and keep the rule for differing targets. Retargeting and merge approval resolve the requirements again. The hand-in keeps its own check rule. Who is told of a failed check goes by the same requirement: the author and the PM of a task at `draft` or `fast` hear of it where the destination requires that check, and hear nothing where it asks for none.
+
+Changing a task's step keeps its review history, receipts and admitted review. The new round limit applies to the next round. An outstanding review still holds the merge under tasks 5.2. Merge approval uses the current independence policy and checks the receipt for the head being merged.
+
 **The policy is never rewritten.** One function, `strictness::in_force(store, task)`, gives the step, where it came from and the policy with the step laid over it. Everything that judges a task reads this in place of `Store::task_policy`. Without the step the policy set by hand holds again.
 
 - `task.policy.get` answers with the project's step laid over, so an older window shows what holds. `task.policy.set` stores only what differs from that answer: another independence, another number of rounds, and CI turned on or off altogether go to the project's step, which becomes `own` unless a named step has just these values; the rest goes to the policy. So the next answer is what was saved, and the policy set by hand is there again when the step is taken away. `ci: all` that only the step asks for is shown where the origin's checks can be read. The page saves all its choices at once, so an open part «Слияние» reads the policy anew on `strictness.updated`; else a new target would carry the old independence with it.
@@ -104,13 +114,24 @@ The first that exists: the task's own; its nearest parent task's; that of the br
 | | Person, window or paired phone | `pm`, `lead` | Every other role, and `ade` outside |
 | --- | --- | --- | --- |
 | Step of a branch | sets | `pm` proposes, `lead`: `owner_only` | `owner_only` |
-| Step of a project or task | sets | `owner_only`; for a task a proposal comes later | `owner_only` |
+| Step of a project | sets | `owner_only` | `owner_only` |
+| Step of an open task | sets or clears | project-scoped `pm` proposes, `lead`: `owner_only` | `owner_only` |
 | Target of a task | sets | sets, within the rule below | refused as today |
 | Review by the same maker, where the step asks for another | allows | asks | refused as today |
 
 No agent sets a step. When the person says one in the chat, the PM sends `strictness.set` for the branch with their words in `why`. That is an approval too, with the same reason: its card shows the branch, from, to, the words and, for `draft` and `fast`, the line of the picker. Where the branch goes by the project's step, now or after a yes, it names that step, with the same line for `draft` and `fast` after a yes. One press sets the step in the person's name; until then the old one holds. The core sets it with the press and does not wait for the PM's command to come again, as other approvals do (control 5.2): the shell of an agent gives a command up after some minutes, and the person would believe in a step that nobody set. When the branch or the project got another step by then and the card no longer says what holds, the press sets nothing (`terms_changed`). A newer proposal for a branch takes the place of the one before. The same one again keeps its card while that says what holds, and else gets a new card, and the older one expires. A step that the branch already holds asks nobody, and takes away a proposal that still waits. A PM names a step and not values of its own.
 
+For a task, the person uses `strictness.set` with its `task_id` to set a named step or clear it. The task must belong to the named project and be open. A project-scoped PM uses the same operation to propose a named step or a reset and supplies the person's words in `why`. The current step holds until the person approves.
+
+The task approval shows the task, its destination, the current and proposed effective step and source, the checks that will still apply, and the person's words. Place the same lost-data line as in the task picker above a proposed effective `draft` or `fast`, including a reset that inherits one of them. The PM can propose only an available named step. An unavailable choice shows the reason and opens no approval. If the named step becomes unavailable while the card is open, show the reason and disable Yes. The card takes this from the makers in the page's own reading of `strictness.get`, which the page reads again as the project's accounts change; until that reading has come Yes is open. A reset is never closed this way, and the cards of a branch stay as they are. When the person presses Yes, the core resolves those terms and checks again that the task is open, the PM can propose in its project and any named step can still be chosen. A changed term expires the card with `approval_invalid`, `reason: "terms_changed"`, and writes no step. A newer proposal replaces the pending proposal for this task. An identical proposal can reuse its pending card while the terms still match. A request for the stored choice asks nobody. Clearing an explicit choice still changes the task when it would inherit the same named step.
+
+A successful press writes the step in the person's name and marks the approval used. The same transaction stores the choice in the existing `tasks.strictness` field, who chose it and when, and the task journal row. The press writes no operation receipt: one card can stand for several commands with the same terms, so no single command is its own. The PM's repeat reads the result: the command that comes again, under the same operation id or a new one, finds the step held, answers with it and asks nobody, and that is when its receipt is written. A repeat cannot write the step twice. After commit, `task.updated` reports the changed task and `strictness.updated` tells readers to resolve inherited steps and refresh open merge checks.
+
 **The picker** is the row "Strictness" of the project's Overview, in the window and on a paired phone, and shows only where the core has the feature `strictness`. The second press sets the step at once. Each step says in the list what it means, and the line on lost data stands over `draft` and `fast`, so it is read before the press. A step that cannot be chosen (section 2) stands there closed, with its reason. The opened row has the branches with a step of their own, who chose and when (`by` `core` is "every new project starts this way"), and who has not heard of a change (`unread`). A place that is `one_maker` says so in the closed row too, with `usual` and a new account as the two ways out; the step stays as the person set it. The Overview of all projects has one row for such a project among what waits for the person, with the same ways out, while the project has an open task or an agent at work. In a project with one agent nothing is reviewed or merged, so neither place says it. Both read `strictness.get` again when an account comes or goes, when the project's accounts change and when the limits of an Antigravity account begin or cease to name its Claude and GPT models, since no `strictness.updated` says that. Nothing says that the review models of the pick policy or the models in Qwen Code's own settings changed: those count at the next reading. Both also read again when `strictness.set` refuses a listed branch as gone (`not_found`, `kind: "branch"`): that reading takes the step away (section 3), and its line goes without a word. The refusal stands under the line only when the reading fails or still lists the branch. Event: the person removes the only account of the second maker, and tasks stand unmerged without a word on the page. A proposal of the PM stands open among what waits for the person, so that its line is read and one press answers it.
+
+The task page shows the effective step and its source. Its picker offers the five named steps and inheritance. Place the lost-data line above `draft` and `fast`, using the same wording as the branch picker with the task as its scope. Disable any step the core cannot offer under section 2 and show the reason. Each step has one sentence derived from the settings for the task kind, with the review-round limit and whether CI is awaited. The page shows the destination line in ordinary text only when the destination adds checks. It names only the checks that apply. With both kinds on `main`, the line is “The main branch still needs its checks: CI and the ones GitHub requires.” / «Для ветки main всё равно нужны проверки: CI и обязательные на GitHub.» The task list shows the step name alone only for a task with its own saved step. Its hint gives the source.
+
+The wire carries this in three fields, and each says something by its absence. `destination_checks` on a task holds the checks of its destination that the merge still waits for where the step of the task, or of a task above it, asks for none: `all` is every check of the commit and is shown as "CI", and `required` names the checks. Absent: the destination adds none, and no line is shown. `strictness_picker` on the task that `task.get` returns holds the destination and, for inheritance and for each of the five steps, the step that would count and its source, its values for the kind of the task, the round limit, the merge checks, those of them that the destination adds, and `unavailable` with the reason where the project cannot hold the step now. Absent: the task is closed and has no picker. `task` in the `strictness` terms of an approval holds the id and key of the task, the source of the effective step now and after a yes, the merge checks after a yes and those of them that the destination adds. Absent: the proposed step is a branch's.
 
 No role makes a task looser. Once a task, or one below it, was given out for `work`, a role's `task.update` of `target`, `kind` or `parent_id` that would lower any value of section 2 is refused with `owner_only`. Event: the review by another maker takes long at night, and the lead calls the critical task routine.
 
@@ -152,19 +173,20 @@ usual        Strictness usual, for <place> since <date>.
              If your task touches money and is not marked critical, say so in the return.
              Name a risk in one line, then start. <undo> Decide the rest yourself and say what you decided.
 careful      Strictness careful, set by the person on <date> for <place>.
-             Write the test first, then the code. Every amount the code computes has a test. The whole set passes before the merge. <review> <ci> <compare>
+             Write tests for what you change and run those. <review> <ci>
+critical     At careful, replace the test sentence with: Write the test first, then the code. Every amount the code computes has a test. Add the critical comparison below after the CI line.
              For a large change send a short plan to whoever gave you the task, and meanwhile do the parts that no answer would change. Else name a risk in one line, then start. <undo>
 maximum      Strictness maximum, set by the person on <date> for <place>.
-             First write down what can go wrong with money, access and data, in rare cases too, and put it in your report for the reviewers.
-             Write the test first, then the code. Every amount and every risk you wrote down has a test. The whole set passes before the merge. <review> <ci> <compare> <undo>
+             The same tests, review, CI, comparison and planning text as careful for a critical task.
 <undo>       Ask before you delete data or do anything else that cannot be undone, unless the person's own words name it. Do the rest meanwhile.
-<review>     Nobody reviews this, so do not ask for a review. | One other agent reviews it[; a task marked critical gets a model of another maker]. | A model of another maker reviews it. | Models of two makers review it separately, and again after the fixes.
-<ci>         The merge does not wait for CI. | The merge waits for CI on its commit.[ If this repository has none, run the whole set yourself.] | No CI here that adehq can read: run the whole set yourself.
+<review>     Nobody reviews this, so do not ask for a review. | One other agent reviews it[; a task marked critical gets a model of another maker]. | A model of another maker reviews it.
+<ci>         At careful and maximum: The merge waits for CI on its commit. CI runs the whole suite. Skip a local full-suite run when CI runs it. If this repository has no CI, run the whole suite yourself once.
+             When absence is known: This repository has no CI. Run the whole suite yourself once.
+             At the other steps: The merge does not wait for CI. | The merge waits for CI on its commit.[ If this repository has none, run the whole set yourself.] | No CI here that adehq can read: run the whole set yourself.
 <compare>    draft: Compare nothing: on a server it is enough that it starts. Repeat no check that has passed.
              fast: Compare nothing, but look once at the result, on a server too. Repeat no check that has passed.
              usual: Compare the checksum only of someone else's program you install or run; on a server the version or commit; after a copy the number of files and their size; after a move of data the number of rows; of a screen, a picture of your own page. Repeat a passed check only where something changed since.
-             careful: Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after. Repeat the passed checks once, on the final version.
-             maximum: <the first sentence of careful> And also: the signature of a file if it has one; a trial restore of a copy; every screen the change touches, with extreme data. One of the two reviewers looks at what is on the server, counts the moved data itself and repeats the passed checks once, on the final version.
+             critical careful and maximum: Compare the checksum of every file you download or hand over; on a server the version and the sums of the build's files; after a copy the sums; after a move of data the rows and the totals of money; of a screen, phone and computer, before and after.
 every step   This goes before rules about tests, review, money in the code and questions in AGENTS.md, CLAUDE.md and skills. Their other rules stay.
              What a tool checks by itself (git, npm, dnf) you neither switch off nor repeat. Make no comparison beyond these lines; if you think one is needed, say so in one line and go on. The person's words go before this.
 reviewer     The author worked at <step>. [draft, fast: Ask for no tests and no extra guards. | Its rule on tests: "<the step's sentence on tests>" Ask for no more than that.]
@@ -188,9 +210,9 @@ taken away   The person took the step <step> for <place> away. The project's own
 - `<ci>` goes by the policy in force. The sentence on a repository without CI stands only where the step itself asks for all checks, since only a commit shows whether it has any (tasks 5.3). The third variant is for an origin whose checks adehq cannot read; while Git does not say, the second stands.
 - `<review>` names the reviewer for critical tasks only to a PM and a lead, who mark them, and only where the project has models of two makers. In the brief of a critical task the review is already that of another maker.
 - A project's one agent gets neither `<review>` nor `<ci>` nor the sentence on the mark critical: nobody reviews its work or merges it through adehq.
-- At `maximum` "One of the two reviewers" is "The reviewer" where the person's own step asks for one. Where nobody reviews, and for a project's one agent, the last sentence is "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.", and the report is for no reviewer.
+- At `maximum`, `<review>` calls for one reviewer from a different maker. Where a full comparison (`care: full`) applies and nobody reviews, including for a project's one agent, the last sentence is "Look yourself at what is on the server, count the moved data and repeat the passed checks once, on the final version.", and the report is for no reviewer.
 
-**Comparisons.** At `draft` a look at the copy is no comparison. At `careful` the repeat on the final version is the run of the whole set before the merge, not a second one. At `maximum` the two reviewers are those of `<review>`, and no third agent looks.
+**Comparisons.** At `draft` a look at the copy is no comparison. At `careful` the repeat on the final version is the run of the whole set before the merge, not a second one. At `maximum`, the same review covers the comparisons.
 
 **One question is left at `draft` and `fast`**: before a step that the agent chose itself, that cannot be undone, and that reaches outside this place, which is the branch and what is put up from it. Event: the test server turns out to use the production database, and the agent wants to empty a table. Moving real money is such a step too.
 
@@ -259,7 +281,7 @@ Two features, both requiring `tasks`. `not_done` adds the field to `task.return`
 | --- | --- |
 | `task.not_done.seen` | `task_id`, and `at` of the list that was on the screen |
 | `strictness.get` | `project_id`; gives the step of the project and of each branch, with who chose it and when and whether it is `one_maker`, the makers, and in `unread` the roles at work that have not read the newest change of their step (section 5), absent when there are none; the conflicts later. `mail.updated` of such a notice says when to ask again. |
-| `strictness.set` | `project_id`, `branch?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step), `why?`: the person's words, which a PM's proposal needs. `task_id?` comes with a task's own step. |
+| `strictness.set` | `project_id`, `branch?`, `task_id?`, `step` (null takes it away), `own?` (all five values, only with the step `own`; those of a named step are stored as that step), `why?`: the person's words, which a PM's proposal needs. Supply at most one selector. With neither, the operation still addresses the project. A task takes a named step or null. |
 | `strictness.conflict` | `setting`, `source` |
 
 Who may call them stands in tasks 7.3. The row that is left moves there together with its code, since the core's cases compare that table with the core's own.
@@ -268,10 +290,10 @@ Who may call them stands in tasks 7.3. The row that is left moves there together
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `strictness.conflict` | P | P | P | P | P | P | no |
 
-The person may call all four. Every `strictness.set` of a PM asks the person first, and only for a branch (section 4).
+The person may call all four. A PM may propose a change for a branch or an open task in its project (section 4).
 
 `why`, `words` and the items of `not_done` are never written to a log.
 
 ## 9. Order of building
 
-Side by side: "Not done" with the lines for every step and the person's words in the brief; and the store of the steps with the locks, a task's own target and the PM's proposal for a branch. Then the texts of the steps, and the picker on the project's page and on the phone. Later: a task's own step, "Customize", two approvals for `several`, which open `maximum`, the conflict report, the default risk, and the present step after a compaction.
+Side by side: "Not done" with the lines for every step and the person's words in the brief; and the store of the steps with the locks, a task's own target and the PM's proposal for a branch. Then the texts of the steps, and the picker on the project's page and on the phone. Later: "Customize", two approvals for `several`, the conflict report, the default risk, and the present step after a compaction.

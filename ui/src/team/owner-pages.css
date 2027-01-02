@@ -101,6 +101,9 @@ label.owner-pages-row {
   border-radius: var(--radius-card);
   background: var(--surface);
 }
+.owner-questions[hidden] {
+  display: none;
+}
 .owner-pages .tight,
 .owner-page-dialog .tight {
   gap: var(--space-1);

@@ -25,6 +25,7 @@ import { singleAgentMode, type ProjectsSource } from "../data/projects-source";
 import { prepareOperation, type CoreClient } from "../ipc/client";
 import type {
   Common_ControlApproval,
+  Common_RefusedStart,
   Common_TaskActor,
   Common_TaskMail,
   Common_TaskSummary,
@@ -33,6 +34,8 @@ import type {
 } from "../ipc/wire.generated";
 import { pendingApprovals } from "../core/approvals";
 import { createProjectNames } from "../core/CliSessions";
+import { shownRoleTitle } from "../team/role-titles";
+import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import type { Draft, VerdictOperation } from "../team/ProposalCard";
 import { offersTasks } from "../team/core-team-source";
@@ -41,13 +44,15 @@ import type { AnswerKept } from "../team/team-source";
 import {
   awaitsMerge,
   ciAwaitsOwner,
+  type ClaudeCopyApproval,
   inUse,
   openProjectReads,
   type ProjectReads,
 } from "./project-reads";
 import { isBranchGone } from "../overview/strictness";
-import { agentWait } from "./agent-wait";
+import { accountOf, agentWait, undatedLimitWait } from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
+import { readCodexStarts } from "./codex-starts";
 import {
   noAnswer,
   raisedToOwner,
@@ -62,8 +67,11 @@ export const waitingKinds = [
   "questions",
   "unread",
   "permissions",
+  "refused",
   "approvals",
+  "codexStarts",
   "moves",
+  "copyApproval",
   "strictness",
   "notDone",
   "merges",
@@ -122,7 +130,7 @@ function takeNamedRow(): Notice | undefined {
 }
 
 /** Oldest first; ids settle the order of equal times. */
-function oldestFirst<T extends { id: string }>(
+export function oldestFirst<T extends { id: string }>(
   rows: readonly T[],
   at: (row: T) => string,
 ): T[] {
@@ -155,15 +163,61 @@ export const waitsSince = {
   ci: (row: Common_TaskSummary) => row.ci_standing?.since ?? row.updated_at,
 };
 
+/** Agents waiting for the same thing on one account share its oldest row. */
+export function groupAccountWaits(rows: readonly Common_Terminal[]) {
+  const grouped = new Map<
+    string,
+    Common_Terminal & { accountWaits?: number }
+  >();
+  for (const tab of rows) {
+    const awaited = undatedLimitWait(tab.waits) ? "account" : undefined;
+    const account = awaited && accountOf(tab);
+    const key = account ? `${awaited}:${account}` : tab.id;
+    const earlier = grouped.get(key);
+    if (earlier?.accountWaits !== undefined) {
+      earlier.accountWaits += 1;
+    } else {
+      grouped.set(key, awaited ? { ...tab, accountWaits: 1 } : tab);
+    }
+  }
+  return [...grouped.values()];
+}
+
+export interface RefusedWaitingRow {
+  id: string;
+  projectId: string;
+  terminalId?: string;
+  title: string;
+  line: Common_RefusedStart;
+}
+
 export function createWaiting(source: ProjectsSource) {
   const { core } = source;
+  const codexStarts = readCodexStarts(() => core?.terminalClient());
+  const codexPress = createPress();
+  const codexRead = codexPress.hold(codexStarts.read);
   const [feeds, setFeeds] = createSignal<ReadonlyMap<string, ProjectReads>>(
     new Map(),
   );
+  const [declinedCopies, setDeclinedCopies] = createSignal<
+    ReadonlyMap<string, string>
+  >(new Map());
+  const copyScope = (row: ClaudeCopyApproval) => JSON.stringify(row.accounts);
+  const accounts = () => core?.accounts();
+  const copyLabels = (row: ClaudeCopyApproval) => {
+    const listed = accounts()?.list() ?? [];
+    return row.accounts.flatMap((id) => {
+      const account = listed.find((item) => item.id === id);
+      return account ? [account.label] : [];
+    });
+  };
 
   if (core) {
     const queues = { lists: createQueue(), checks: createQueue() };
-    let open = new Map<string, { single: boolean; reads: ProjectReads }>();
+    let open = new Map<
+      string,
+      { single: boolean; copyApproval: boolean; reads: ProjectReads }
+    >();
     let connection: CoreClient | undefined;
     const closeAll = () => {
       for (const { reads } of open.values()) reads.close();
@@ -186,16 +240,27 @@ export function createWaiting(source: ProjectsSource) {
       },
     );
     createEffect(
-      () => ({ client: core.terminalClient(), projects: known() }),
-      ({ client, projects }) => {
+      () => ({
+        client: core.terminalClient(),
+        projects: known(),
+        claudeAccounts:
+          (accounts()?.list() ?? []).filter(
+            ({ client, kind }) =>
+              client === "claude_code" && kind === "subscription",
+          ).length >= 2,
+      }),
+      ({ client, projects, claudeAccounts }) => {
         // The next connection reads anew, and the rows stand until it has.
         const before = client === connection ? undefined : open;
         if (before) closeAll();
         connection = client;
         const next: typeof open = new Map();
+        const copyApproval =
+          claudeAccounts &&
+          (client?.welcome.features.includes("claude_copy_approval") ?? false);
         for (const { id, single } of client ? projects : []) {
           const kept = open.get(id);
-          if (kept?.single === single) {
+          if (kept?.single === single && kept.copyApproval === copyApproval) {
             next.set(id, kept);
             open.delete(id);
             continue;
@@ -207,17 +272,21 @@ export function createWaiting(source: ProjectsSource) {
             tasks: offersTasks(client) && !single,
             notDone: client.welcome.features.includes("not_done"),
             strictness: client.welcome.features.includes("strictness"),
+            copyApproval,
           };
           const known = before?.get(id);
-          if (offers.proposals || offers.tasks)
+          if (offers.proposals || offers.tasks || copyApproval)
             next.set(id, {
               single,
+              copyApproval,
               reads: openProjectReads(
                 client,
                 id,
                 offers,
                 queues,
-                known?.single === single ? known.reads : undefined,
+                known?.single === single && known.copyApproval === copyApproval
+                  ? known.reads
+                  : undefined,
               ),
             });
         }
@@ -254,12 +323,53 @@ export function createWaiting(source: ProjectsSource) {
     failed: [],
   });
 
+  const mailWork = createMemo(() =>
+    projects().flatMap((project) =>
+      (core?.terminals(project.id) ?? []).flatMap((terminal) =>
+        terminal.agent && terminal.mail_work_after && !agentWait(terminal)
+          ? [
+              {
+                projectId: project.id,
+                roleId: terminal.agent.role_id,
+                terminal,
+                due: Date.parse(terminal.mail_work_after),
+              },
+            ]
+          : [],
+      ),
+    ),
+  );
+  const [mailNow, setMailNow] = createSignal(Date.now());
+  createEffect(mailWork, (items) => {
+    const deadlines = items.map(({ due }) => due);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const now = Date.now();
+      setMailNow(now);
+      const next = Math.min(...deadlines.filter((deadline) => deadline > now));
+      if (Number.isFinite(next)) timer = setTimeout(tick, next - now);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  });
+  const stoppedMail = createMemo(() => {
+    const tasks = new Map(
+      (core?.heldWork?.() ?? []).map(({ role_id, task }) => [role_id, task]),
+    );
+    return mailWork()
+      .filter(({ due }) => due <= mailNow())
+      .map((work) => ({ ...work, task: tasks.get(work.roleId) }));
+  });
+
   /** Its tab has a row already that says so and what to do (waiting.md 5). */
   const saidByItsTab = ({ projectId, reader }: UnreadCase) =>
     reader.kind === "role" &&
     (core?.terminals(projectId) ?? []).some(
-      ({ agent, waits }) =>
-        agent?.role_id === reader.role_id && waits?.reason === "unread",
+      ({ agent, waits, mail_work_after }) =>
+        agent?.role_id === reader.role_id &&
+        (waits?.reason === "unread" ||
+          waits?.reason === "payer_changed" ||
+          mail_work_after !== undefined),
     );
   const runs = (projectId: string, roleId: string) =>
     (core?.terminals(projectId) ?? []).some(
@@ -305,9 +415,46 @@ export function createWaiting(source: ProjectsSource) {
         );
       }, waitsSince.unread),
     ),
-    permissions: createMemo(() =>
-      tabs((tab) => Boolean(agentWait(tab)), waitsSince.permissions),
-    ),
+    refused: createMemo((): WaitingRows<RefusedWaitingRow> => {
+      const rows: RefusedWaitingRow[] = [];
+      for (const project of projects()) {
+        for (const terminal of core?.terminals(project.id) ?? []) {
+          for (const line of terminal.refused_starts ?? []) {
+            if (line.needs_person)
+              rows.push({
+                id: line.refusal_id,
+                projectId: project.id,
+                terminalId: terminal.id,
+                title: terminal.title,
+                line,
+              });
+          }
+        }
+        for (const role of core?.liveRoles?.(project.id) ?? []) {
+          for (const line of role.refused_starts ?? []) {
+            if (line.needs_person)
+              rows.push({
+                id: line.refusal_id,
+                projectId: project.id,
+                title: shownRoleTitle(role),
+                line,
+              });
+          }
+        }
+      }
+      return {
+        rows: oldestFirst(rows, ({ line }) => line.at),
+        loading: false,
+        failed: [],
+      };
+    }),
+    permissions: createMemo(() => {
+      const list = tabs(
+        (tab) => Boolean(agentWait(tab)),
+        waitsSince.permissions,
+      );
+      return { ...list, rows: groupAccountWaits(list.rows) };
+    }),
     approvals: createMemo((): WaitingRows<Common_ControlApproval> => {
       const actions = control();
       const read = actions?.approvalsRead?.();
@@ -324,6 +471,24 @@ export function createWaiting(source: ProjectsSource) {
       tabs(
         (terminal) => Boolean(terminal.account_move_blocked),
         waitsSince.moves,
+      ),
+    ),
+    copyApproval: createMemo(() =>
+      gather(
+        ({ copyApproval }) => {
+          const read = copyApproval?.read();
+          return (
+            read && {
+              ...read,
+              rows: read.rows.filter(
+                (row) =>
+                  declinedCopies().get(row.projectId) !== copyScope(row) &&
+                  copyLabels(row).length === row.accounts.length,
+              ),
+            }
+          );
+        },
+        () => "",
       ),
     ),
     // The core keeps no time for it: the oldest project comes first.
@@ -374,6 +539,14 @@ export function createWaiting(source: ProjectsSource) {
         );
       }, waitsSince.ci),
     ),
+    codexStarts: createMemo(() => {
+      const read = codexRead();
+      return {
+        rows: read?.rows ?? [],
+        loading: read?.state === "loading",
+        failed: read?.state === "failed" ? [null] : [],
+      };
+    }),
   } satisfies Record<WaitingKind, () => WaitingRows<{ id: string }>>;
 
   /** The name of a role or a session that sent a message or is to read it. */
@@ -391,7 +564,7 @@ export function createWaiting(source: ProjectsSource) {
             ?.terminals(projectId)
             .find((terminal) => terminal.agent?.role_id === who.role_id))
         : undefined;
-    return role?.title ?? strings.team.unknownAgent;
+    return role ? shownRoleTitle(role) : strings.team.unknownAgent;
   };
 
   // Answers being written outlive the row's page: the owner may look at a
@@ -400,6 +573,7 @@ export function createWaiting(source: ProjectsSource) {
   const answers = createAnswerDrafts();
   /** Somebody else answered it, or its work ended, while the person was typing. */
   const closedQuestion = (id: string): boolean => {
+    if (answers.answering(id)) return false;
     const mail = answers.mail(id);
     const read = mail && feeds().get(mail.project_id)?.questions?.read();
     // Only a list that was read says so, never one still on its way.
@@ -419,9 +593,19 @@ export function createWaiting(source: ProjectsSource) {
       ? oldestFirst([...open, ...left], waitsSince.questions)
       : open;
   });
+  function roleTab(
+    projectId: string,
+    roleId: string,
+  ): Common_Terminal | undefined {
+    const tabs = (core?.terminals(projectId) ?? []).filter(
+      ({ agent }) => agent?.role_id === roleId,
+    );
+    return tabs.find(({ state }) => state === "running") ?? tabs[0];
+  }
   async function answer(
     mail: Common_TaskMail,
     text: string,
+    heldShown?: string,
   ): Promise<AnswerKept> {
     const client = core?.terminalClient();
     const { from } = mail;
@@ -437,6 +621,7 @@ export function createWaiting(source: ProjectsSource) {
       text,
       reply_to: mail.id,
       ...(mail.task_id ? { task_id: mail.task_id } : {}),
+      ...(heldShown ? { held_shown: heldShown } : {}),
     }).attempt(client);
     feeds().get(mail.project_id)?.questions?.refresh();
     return answerKept(kept);
@@ -538,11 +723,63 @@ export function createWaiting(source: ProjectsSource) {
     ReadonlyMap<string, VerdictOperation>
   >(new Map());
 
+  const stoppedProjects = createMemo(() => {
+    const byProject = new Map<string, string[]>();
+    for (const work of core?.heldWork?.() ?? []) {
+      if (mailWork().some(({ roleId }) => roleId === work.role_id)) continue;
+      const roles = byProject.get(work.project_id) ?? [];
+      roles.push(
+        partyName(work.project_id, { kind: "role", role_id: work.role_id }),
+      );
+      byProject.set(work.project_id, roles);
+    }
+    return [...byProject].map(([id, roles]) => ({ id, roles }));
+  });
   return {
     ...kinds,
+    copyLabels,
+    async answerCopyApproval(row: ClaudeCopyApproval, allowed: boolean) {
+      const actions = accounts();
+      if (!actions) throw new CoreNotReady("disconnected");
+      const reader = feeds().get(row.projectId)?.copyApproval;
+      try {
+        await actions.savePlan({
+          project_id: row.projectId,
+          revision: row.revision,
+          plan: null,
+          claude_copy_accounts: allowed ? [...row.accounts] : [],
+        });
+        if (!allowed)
+          setDeclinedCopies((previous) =>
+            new Map(previous).set(row.projectId, copyScope(row)),
+          );
+      } finally {
+        reader?.refresh();
+      }
+    },
+    stoppedProjects,
+    stoppedMail,
+    projectAgents: core?.projectAgents,
+    beginCodexStartPress: codexPress.begin,
+    refreshCodexStarts: codexStarts.refresh,
+    codexRoleName: (projectId: string, roleId: string) =>
+      partyName(projectId, { kind: "role", role_id: roleId }),
+    codexAccountName: (accountId: string) =>
+      core
+        ?.accounts()
+        ?.list()
+        .find(({ id }) => id === accountId)?.label,
+    codexTaskName: (projectId: string, taskId: string) =>
+      feeds()
+        .get(projectId)
+        ?.tasks?.read()
+        .rows.find(({ id }) => id === taskId)?.title,
     /** The rows of every kind together: what the left panel says. */
     total: createMemo(() =>
-      waitingKinds.reduce((sum, kind) => sum + kinds[kind]().rows.length, 0),
+      waitingKinds.reduce(
+        (sum, kind) => sum + kinds[kind]().rows.length,
+        stoppedProjects().length + stoppedMail().length,
+      ),
     ),
     /** Whether any list is still on its way, also beside one that failed. */
     loading: createMemo(() =>
@@ -562,6 +799,7 @@ export function createWaiting(source: ProjectsSource) {
     },
     control,
     client: () => core?.terminalClient(),
+    partyName,
     projectName: (projectId: string) =>
       listedName
         ? listedName(projectId)
@@ -591,11 +829,9 @@ export function createWaiting(source: ProjectsSource) {
     /** The tab of the role that does not read; a session has none. */
     readerTab({ projectId, reader }: UnreadCase): Common_Terminal | undefined {
       if (reader.kind !== "role") return undefined;
-      const tabs = (core?.terminals(projectId) ?? []).filter(
-        ({ agent }) => agent?.role_id === reader.role_id,
-      );
-      return tabs.find(({ state }) => state === "running") ?? tabs[0];
+      return roleTab(projectId, reader.role_id);
     },
+    roleTab,
     seenNotDone,
     setUsual,
     questionRows,
@@ -603,9 +839,13 @@ export function createWaiting(source: ProjectsSource) {
     /** The owner's answer, as the task's own thread sends it (tasks.md 4.2). */
     answer,
     /** The draft of a question that its team no longer holds; null without one. */
-    async answerDraft(id: string, text: string): Promise<AnswerKept | null> {
+    async answerDraft(
+      id: string,
+      text: string,
+      heldShown?: string,
+    ): Promise<AnswerKept | null> {
       const mail = answers.mail(id);
-      return mail ? answer(mail, text) : null;
+      return mail ? answer(mail, text, heldShown) : null;
     },
     /** Whether the row's own panel is open; it stays so over a reconnect. */
     isOpen: (id: string) => opened().has(id),
@@ -633,6 +873,7 @@ export function createWaiting(source: ProjectsSource) {
       untilInput(id);
       untilElsewhere(id);
       setMarked(notice);
+      void codexStarts.refresh();
     },
     drafts,
     answers,

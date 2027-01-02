@@ -4,7 +4,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    TaskFault, board, caller_holder, denied, invalid, is_solo, missing, project, require_planner,
+    TaskFault, board, caller_holder, chain, denied, invalid, is_solo, missing, project,
+    require_planner,
 };
 use crate::{
     ipc::{Caller, error, internal},
@@ -63,6 +64,7 @@ pub(crate) fn detail(store: &Store, task: TaskRecord) -> Result<TaskDetail, Task
         .unwrap_or_default();
     let merge = store.task_merge(&task).map_err(|_| internal())?;
     Ok(TaskDetail {
+        strictness_picker: strictness::picker(store, &task).map_err(|_| internal())?,
         max_review_rounds: task.max_review_rounds.unwrap_or(policy.max_review_rounds),
         assignments: store
             .task_assignments(&task.summary.id)
@@ -140,7 +142,7 @@ pub(crate) fn create_for(
                 target: target.clone(),
                 strictness: None,
             };
-            steps.under(store, args.parent_id.as_deref(), own)
+            steps.under_kind(store, args.parent_id.as_deref(), own, args.kind)
         })
         .map_err(|_| internal())?;
     validate_rounds(caller, OP, &judged.policy, args.max_review_rounds)?;
@@ -186,6 +188,7 @@ pub(crate) fn create_for(
     };
     let mut created = CreatedTask {
         record: TaskRecord {
+            succession: None,
             opened_at: at,
             summary: TaskSummary {
                 id: Uuid::now_v7().to_string(),
@@ -216,6 +219,7 @@ pub(crate) fn create_for(
                 not_done: None,
                 target: None,
                 strictness: None,
+                destination_checks: None,
                 created_at: timestamp(at),
                 updated_at: timestamp(at),
             },
@@ -325,6 +329,7 @@ pub(crate) fn update_for(
         && !store
             .task_has_planning_assignment(&task.summary.id, &holder)
             .map_err(|_| internal())?
+        && !chain::may_succeed(store, caller, &task.summary.id)?
     {
         return Err(error(
             TaskErrorCode::NotHolder.into(),
@@ -478,6 +483,39 @@ pub(crate) fn update_for(
             &mut fields,
         );
     }
+    if let Some(grant) = &args.allow_review_round {
+        if !matches!(caller, Caller::Owner) {
+            return Err(denied(caller, OP, "owner_only"));
+        }
+        if !fields.is_empty() {
+            return Err(invalid(
+                "/args/allow_review_round",
+                "Allow the round separately from other changes",
+            ));
+        }
+        require_open(task)?;
+        let max = task
+            .max_review_rounds
+            .unwrap_or(strictness::in_force(store, task)?.policy.max_review_rounds);
+        let used = store
+            .task_used_review_rounds(task)
+            .map_err(|_| internal())?;
+        if grant.opening != timestamp(task.opened_at)
+            || grant.rounds_used != used
+            || grant.max_rounds != max
+            || used < max
+        {
+            return Err(super::chain::conflict("review_round_changed"));
+        }
+        if store
+            .task_review_grant(task, used, max)
+            .map_err(|_| internal())?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        fields.push("allow_review_round".into());
+    }
     if fields.is_empty() {
         return Ok(None);
     }
@@ -485,6 +523,9 @@ pub(crate) fn update_for(
         && strictness::in_force(store, task)?.looser_than(&held)
     {
         return Err(denied(caller, OP, "owner_only"));
+    }
+    if !is_solo(store, &task.summary.project_id)? {
+        chain::succeed(store, caller, task, at)?;
     }
     task.summary.updated_at = timestamp(at);
     strictness::show(store, task).map_err(|_| internal())?;
@@ -495,6 +536,7 @@ pub(crate) fn update_for(
         data: TaskEventData {
             fields: Some(fields),
             board: board_change,
+            allow_review_round: args.allow_review_round.clone(),
             ..TaskEventData::default()
         },
     }))
@@ -504,6 +546,7 @@ pub(crate) fn result(task: &TaskRecord, assignment_id: Option<String>) -> TaskRe
     TaskResult {
         task: task.summary.clone(),
         queued_dispatch: None,
+        unread_dispatch: None,
         assignment_id,
         receipt_id: None,
     }
@@ -516,7 +559,7 @@ fn replace<T: PartialEq>(field: &mut T, value: T, name: &str, fields: &mut Vec<S
     }
 }
 
-pub(super) fn linked_task(
+pub(crate) fn linked_task(
     store: &Store,
     caller: &Caller,
     op: &str,

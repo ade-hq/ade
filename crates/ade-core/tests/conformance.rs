@@ -183,6 +183,19 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "agents.schema.json#/$defs/codex_task_starts_response" => {
+            #[derive(Deserialize, Serialize)]
+            struct Result {
+                starts: Vec<agents::CodexTaskStartView>,
+            }
+            round_trip::<Success<Result>>(example)
+        }
+        "agents.schema.json#/$defs/codex_task_start_action_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
+        "agents.schema.json#/$defs/codex_task_setup_response" => {
+            round_trip::<Success<terminals::TerminalResult>>(example)
+        }
         "agents.schema.json#/$defs/adapter_prompt_context_response" => {
             round_trip::<Success<agents::PromptContextResult>>(example)
         }
@@ -360,6 +373,9 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/check_sign_in_response" => {
             round_trip::<Success<accounts::AccountResult>>(example)
         }
+        "accounts.schema.json#/$defs/pace_set_response" => {
+            round_trip::<Success<accounts::PaceSetResult>>(example)
+        }
         "accounts.schema.json#/$defs/read_limits_response" => {
             round_trip::<Success<accounts::ReadLimitsResult>>(example)
         }
@@ -393,7 +409,9 @@ fn response(example: &Example) -> Value {
         }
         "accounts.schema.json#/$defs/plan_get_response"
         | "accounts.schema.json#/$defs/plan_set_response"
-        | "accounts.schema.json#/$defs/plan_preview_response" => {
+        | "accounts.schema.json#/$defs/plan_preview_response"
+        | "accounts.schema.json#/$defs/limit_policy_get_response"
+        | "accounts.schema.json#/$defs/limit_policy_set_response" => {
             round_trip::<Success<ade_core::wire::JsonObject>>(example)
         }
         "accounts.schema.json#/$defs/projection_get_response"
@@ -405,6 +423,12 @@ fn response(example: &Example) -> Value {
             round_trip::<Success<accounts::ProjectionResolveResult>>(example)
         }
         "agents.schema.json#/$defs/start_response" => round_trip::<agents::StartResponse>(example),
+        "agents.schema.json#/$defs/refused_start_get_response" => {
+            round_trip::<Success<ade_core::wire::JsonObject>>(example)
+        }
+        "agents.schema.json#/$defs/refused_start_dismiss_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
         "agents.schema.json#/$defs/relaunch_response" => {
             round_trip::<agents::RelaunchResponse>(example)
         }
@@ -440,6 +464,9 @@ fn response(example: &Example) -> Value {
         }
         "agents.schema.json#/$defs/question_response" => {
             round_trip::<Success<agents::QuestionResult>>(example)
+        }
+        "agents.schema.json#/$defs/go_on_response" => {
+            round_trip::<Success<agents::GoOnResult>>(example)
         }
         "agents.schema.json#/$defs/answer_response" => {
             round_trip::<Success<agents::AnswerResult>>(example)
@@ -539,11 +566,21 @@ fn response(example: &Example) -> Value {
         "projects.schema.json#/$defs/run_stop_response" => {
             round_trip::<Success<terminals::CloseResult>>(example)
         }
+        "projects.schema.json#/$defs/agents_stop_all_response"
+        | "projects.schema.json#/$defs/agents_start_all_response" => {
+            round_trip::<Success<projects::AgentsBatchResult>>(example)
+        }
         "projects.schema.json#/$defs/list_response" => {
             round_trip::<projects::ListResponse>(example)
         }
         "projects.schema.json#/$defs/register_response" => {
             round_trip::<projects::RegisterResponse>(example)
+        }
+        "projects.schema.json#/$defs/memory_preview_response" => {
+            round_trip::<Success<projects::MemoryPreview>>(example)
+        }
+        "projects.schema.json#/$defs/memory_confirm_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
         }
         "projects.schema.json#/$defs/plan_response" => {
             round_trip::<projects::PlanResponse>(example)
@@ -624,6 +661,9 @@ fn response(example: &Example) -> Value {
         }
         "usage.schema.json#/$defs/limits_response" => {
             round_trip::<usage::UsageLimitsResponse>(example)
+        }
+        "usage.schema.json#/$defs/limits_watch_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
         }
         "usage.schema.json#/$defs/spend_response" => {
             round_trip::<usage::UsageSpendResponse>(example)
@@ -706,6 +746,9 @@ fn response(example: &Example) -> Value {
         }
         "control.schema.json#/$defs/terminal_send_response" => {
             round_trip::<Success<control::SendResult>>(example)
+        }
+        "terminals.schema.json#/$defs/attachment_put_response" => {
+            round_trip::<Success<ade_core::wire::attachments::PutResult>>(example)
         }
         "control.schema.json#/$defs/terminal_wait_response" => {
             round_trip::<Success<control::WaitResult>>(example)

@@ -95,6 +95,7 @@ impl ProcessSupervisor for FixtureProcesses {
 }
 
 struct Launch {
+    process: Arc<ProcCtx>,
     generation: u64,
     client: &'static str,
     args: Vec<String>,
@@ -254,7 +255,7 @@ impl Fixture {
                     } else if args == ["app-server"] {
                         codex_account(&ctx);
                     } else {
-                        record_launch(&ctx, name, args, &send);
+                        record_launch(Arc::new(ctx), name, args, &send);
                     }
                 }),
             );
@@ -547,7 +548,7 @@ fn codex_account(ctx: &ProcCtx) {
 }
 
 fn record_launch(
-    ctx: &ProcCtx,
+    ctx: Arc<ProcCtx>,
     client: &'static str,
     args: Vec<String>,
     send: &mpsc::Sender<Launch>,
@@ -563,6 +564,7 @@ fn record_launch(
         .unwrap();
     if send
         .send(Launch {
+            process: Arc::clone(&ctx),
             generation,
             client,
             args,
@@ -1911,6 +1913,7 @@ mod account_relaunch {
     use chrono::{SecondsFormat, TimeDelta, Utc};
 
     struct MoveFixture {
+        source_process: Arc<ProcCtx>,
         fixture: Fixture,
         started: Value,
         source: Value,
@@ -1949,6 +1952,7 @@ mod account_relaunch {
             fs::create_dir_all(source_transcript.parent().unwrap()).unwrap();
             fs::write(&source_transcript, "{\"type\":\"user\"}\n").unwrap();
             let setup = Self {
+                source_process: launch.process,
                 fixture,
                 started,
                 source,
@@ -2081,6 +2085,52 @@ mod account_relaunch {
     }
 
     #[test]
+    fn ordinary_resume_refuses_a_new_paid_default_without_stopping_the_agent() {
+        let mut setup = MoveFixture::new();
+        let role_id = setup.started["role"]["id"].as_str().unwrap();
+        let terminal_id = setup.started["terminal"]["id"].as_str().unwrap();
+        let target = setup.target["id"].as_str().unwrap();
+        // A role can keep a session on its original account while its next start uses the default.
+        setup
+            .fixture
+            .db
+            .execute("DELETE FROM role_accounts WHERE role_id = ?1", [role_id])
+            .unwrap();
+        ok(&setup.fixture.read(
+            "account.update",
+            json!({"account_id":target,"kind":"api_key"}),
+        ));
+        ok(&setup
+            .fixture
+            .read("account.set_default", json!({"account_id":target})));
+        let resolved = setup.fixture.read(
+            "account.resolve",
+            json!({"client":"claude_code","project_id":setup.fixture.project,"role_id":role_id}),
+        );
+        assert_eq!(ok(&resolved)["binding"]["account_id"], target);
+        assert_eq!(ok(&resolved)["binding"]["resolved_by"], "client_default");
+
+        let reply = setup.fixture.write(
+            "agent.relaunch",
+            json!({"role_id":role_id,"expect_generation":1,"session":"resume"}),
+        );
+        assert_eq!(reply["error"]["code"], "metered_target", "{reply}");
+        assert_eq!(reply["error"]["admitted"], false);
+        assert_eq!(reply["error"]["details"]["account_id"], target);
+        let (state, generation): (String, i64) = setup
+            .fixture
+            .db
+            .query_row(
+                "SELECT state, generation FROM terminals WHERE id = ?1",
+                [terminal_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((state.as_str(), generation), ("running", 1));
+        assert!(setup.fixture.launch.try_recv().is_err());
+    }
+
+    #[test]
     fn resumes_the_same_session_and_commits_preferences_after_verification() {
         // The by-hand move fixture also exercises Claude's usage reader on Linux.
         if std::env::consts::OS != "linux" {
@@ -2180,11 +2230,15 @@ mod account_relaunch {
                 setup.wait_for_admission(op_id);
                 stream
             });
-            let stopped = setup.fixture.write(
-                "agent.stop",
-                json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
-            );
-            assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+            if exits_during_wait {
+                setup.source_process.exit(0);
+            } else {
+                let stopped = setup.fixture.write(
+                    "agent.stop",
+                    json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
+                );
+                assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+            }
 
             let mut stream = pending.unwrap_or_else(|| setup.send(op_id, wait_ms));
             let launch = setup.fixture.launch.recv_timeout(BOUND).unwrap();
@@ -2197,6 +2251,42 @@ mod account_relaunch {
             assert_eq!(result["move"]["outcome"], "moved");
             assert!(result["move"]["evidence"].is_null());
         }
+    }
+
+    #[test]
+    fn a_persons_later_stop_wins_over_a_relaunch_waiting_for_idle() {
+        if std::env::consts::OS != "linux" {
+            return;
+        }
+        let mut setup = MoveFixture::new();
+        let op_id = Uuid::now_v7();
+        let mut stream = setup.send(op_id, 10_000);
+        setup.wait_for_admission(op_id);
+        let stopped = setup.fixture.write(
+            "agent.stop",
+            json!({"role_id":setup.started["role"]["id"],"expect_generation":1}),
+        );
+        assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
+        let reply = setup.fixture.core.read(&mut *stream);
+        assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+        assert_eq!(
+            reply["error"]["details"]["reason"], "stopped_by_person",
+            "{reply}"
+        );
+        assert!(matches!(
+            setup.fixture.launch.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        let generation: i64 = setup
+            .fixture
+            .db
+            .query_row(
+                "SELECT generation FROM terminals WHERE id = ?1",
+                [setup.started["terminal"]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(generation, 1);
     }
 
     #[test]
@@ -2516,7 +2606,7 @@ fn v13_preserves_populated_v12_moves_and_recovers_a_relaunch_receipt() {
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(paths, &guard).unwrap();
     let status = store.status().unwrap();
-    assert_eq!(status.schema_version, Some(38));
+    assert_eq!(status.schema_version, Some(51));
     let connection = Connection::open(database).unwrap();
     let v12_backup: String = connection
         .query_row(

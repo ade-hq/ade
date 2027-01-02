@@ -2,7 +2,7 @@ use std::{io, time::Duration};
 
 use ade_platform::{Platform, PlatformError};
 use serde_json::Value;
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::time::{Instant, error::Elapsed, sleep_until, timeout_at};
 use uuid::Uuid;
 
 use crate::{
@@ -21,6 +21,14 @@ const CONNECT_BOUND: Duration = Duration::from_secs(2);
 const HELLO_BOUND: Duration = Duration::from_secs(5);
 const ANSWER_BOUND: Duration = Duration::from_secs(30);
 const RETRY_BOUND: Duration = Duration::from_secs(30);
+/// How long a start waits for its answer before that: the core may be asking the client of the
+/// account who pays (accounts.md 4.4). Both together end before an agent's own command is usually
+/// cut, after two minutes.
+pub(super) const LAUNCH_BOUND: Duration = Duration::from_secs(85);
+/// When a start without an answer says that it goes on.
+const SAYS_AFTER: Duration = Duration::from_secs(10);
+const GOES_ON: &str = "ade: still starting. adehq may be asking the client who pays for the \
+    account; this can take up to two minutes. Do not run the command again.";
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 pub(super) struct Client<'a> {
@@ -33,6 +41,8 @@ pub(super) struct Client<'a> {
     pub command: Option<String>,
     ahead: Option<Ahead>,
     id: u32,
+    /// The command has said that its start goes on (`GOES_ON`).
+    said: bool,
 }
 
 /// The write that a command is still reading for.
@@ -90,6 +100,7 @@ impl<'a> Client<'a> {
                 "owner_pages",
                 crate::wire::worktrees::CLEANUP_FEATURE,
                 crate::wire::tasks::NOT_DONE_FEATURE,
+                crate::wire::tasks::WAIT_END_FEATURE,
                 crate::wire::strictness::FEATURE,
             ]
             .map(String::from)
@@ -130,6 +141,7 @@ impl<'a> Client<'a> {
             command: None,
             ahead: None,
             id: 0,
+            said: false,
         })
     }
 
@@ -147,6 +159,12 @@ impl<'a> Client<'a> {
         super::approval::call(self, op, args, None, None).await
     }
 
+    pub(super) fn write_id(&self, op_id: Option<Uuid>) -> Uuid {
+        op_id
+            .or(self.ahead.and_then(|ahead| ahead.op_id))
+            .unwrap_or_else(Uuid::now_v7)
+    }
+
     pub async fn write(
         &mut self,
         op: &str,
@@ -154,9 +172,7 @@ impl<'a> Client<'a> {
         op_id: Option<Uuid>,
         bound: Option<Duration>,
     ) -> Result<Value, Failure> {
-        let op_id = op_id
-            .or(self.ahead.and_then(|ahead| ahead.op_id))
-            .unwrap_or_else(Uuid::now_v7);
+        let op_id = self.write_id(op_id);
         super::approval::call(self, op, args, Some(op_id), bound).await
     }
 
@@ -182,6 +198,7 @@ impl<'a> Client<'a> {
         };
         connected.approval_timeout = self.approval_timeout;
         connected.ahead = self.ahead;
+        connected.said = self.said;
         connected.command.clone_from(&self.command);
         *self = connected;
         Ok(true)
@@ -235,11 +252,25 @@ impl<'a> Client<'a> {
                 "role.keep" | "role.reap" | "role.set_sandbox" | "control.session.open"
             );
         let ahead = if write { self.ahead.take() } else { self.ahead };
-        let first = self
-            .exchange(&frame, request.id, Instant::now() + answer_bound, write)
-            .await;
+        let starts = matches!(op, "agent.start" | "agent.relaunch");
+        let mut said = self.said;
+        let answer = self.answered(&frame, request.id, Instant::now() + answer_bound, write);
+        let first = saying_after(answer, || {
+            if starts && !said {
+                eprintln!("{GOES_ON}");
+                said = true;
+            }
+        })
+        .await;
+        self.said = said;
+        let late = first.is_err();
+        let first = first.ok().flatten();
         if op_id.is_none() && (write || ahead.is_none()) {
-            return first.unwrap_or_else(|| Err(Failure::unknown(None)));
+            return first.unwrap_or_else(|| {
+                let mut lost = Failure::unknown(None);
+                lost.late = late;
+                Err(lost)
+            });
         }
         let mut last = match first {
             Some(result) if settled(&result) => return result,
@@ -283,6 +314,21 @@ impl<'a> Client<'a> {
         deadline: Instant,
         write: bool,
     ) -> Option<Result<Value, Failure>> {
+        self.answered(frame, id, deadline, write)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// The same, and `Err` where the deadline came while the connection stood. `None` is an
+    /// exchange that ended by itself without an answer.
+    async fn answered(
+        &mut self,
+        frame: &str,
+        id: u32,
+        deadline: Instant,
+        write: bool,
+    ) -> Result<Option<Result<Value, Failure>>, Elapsed> {
         timeout_at(deadline, async {
             self.wire.send(frame).await.ok()?;
             loop {
@@ -307,9 +353,17 @@ impl<'a> Client<'a> {
             }
         })
         .await
-        .ok()
-        .flatten()
     }
+}
+
+/// The end of `work`. `say` is called once where that takes long.
+async fn saying_after<T>(work: impl Future<Output = T>, say: impl FnOnce()) -> T {
+    let mut work = std::pin::pin!(work);
+    if let Ok(done) = timeout_at(Instant::now() + SAYS_AFTER, work.as_mut()).await {
+        return done;
+    }
+    say();
+    work.await
 }
 
 /// The core answered a hello, but its store is not open yet or is closing.
@@ -453,6 +507,7 @@ fn bye_error(frame: Value, during_hello: bool) -> Option<Failure> {
 mod tests {
     use std::{
         ops::Range,
+        process::ExitCode,
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -621,6 +676,56 @@ mod tests {
         .to_string()
     }
 
+    #[tokio::test]
+    async fn a_core_that_still_requires_the_role_title_gets_one_retry_with_the_same_id() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = json!({
+                "t":"welcome","protocol":1,
+                "core":{"version":"1","instance_id":Uuid::now_v7(),
+                    "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
+                "features":["control"],"limits":crate::ipc::default_limits(),
+                "principal":{"kind":"cli","via":"cli-approval","session":"desk"},"grants":[]
+            });
+            wire.send(&welcome.to_string()).await.unwrap();
+            let omitted = receive(&mut wire, HELLO_BYTES).await.unwrap();
+            assert_eq!(omitted["op"], "agent.start");
+            assert_eq!(omitted["args"]["role"], json!({"key":"dev"}));
+            let refusal = json!({
+                "t":"res","id":omitted["id"],"ev":0,"ok":false,
+                "error":{"code":"invalid_argument","message":"Invalid request argument",
+                    "retryable":false,"admitted":false,"details":{"pointer":"/args/role/title"}}
+            });
+            wire.send(&refusal.to_string()).await.unwrap();
+            let named = receive(&mut wire, HELLO_BYTES).await.unwrap();
+            assert_eq!(named["op"], "agent.start");
+            assert_eq!(named["op_id"], omitted["op_id"]);
+            assert_eq!(named["args"]["role"], json!({"key":"dev","title":"dev"}));
+            let reply = json!({
+                "t":"res","id":named["id"],"ev":0,"ok":true,"result":{"role":{"title":"dev"}}
+            });
+            wire.send(&reply.to_string()).await.unwrap();
+        });
+        let mut client = Client::open(&platform, session())
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let op_id = Uuid::now_v7();
+        client.expect_write(Some(op_id));
+        let result = super::super::roles::start_with_title_fallback(
+            &mut client,
+            json!({"role":{"key":"dev"}}),
+            "dev",
+            None,
+        )
+        .await
+        .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        assert_eq!(result["role"]["title"], "dev");
+        server.await.unwrap();
+    }
+
     /// Event: a start takes longer than a command waits, as with a long migration, or the core
     /// answers twice and is gone.
     #[tokio::test(start_paused = true)]
@@ -714,6 +819,52 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// Event: `ade event wait` has an end of its own, and the answer to a slice that did not name that end
+    /// comes after it. The command asks once more, now with the end, and only that answer is its result.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_ends_only_with_the_answer_to_the_slice_that_named_its_end() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = json!({
+                "t":"welcome","protocol":1,
+                "core":{"version":"1","instance_id":Uuid::now_v7(),
+                    "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
+                "features":["control", crate::wire::tasks::WAIT_END_FEATURE],
+                "limits":crate::ipc::default_limits(),
+                "principal":{"kind":"cli","via":"cli-approval","session":"desk"},"grants":[]
+            });
+            wire.send(&welcome.to_string()).await.unwrap();
+            let mut asked = Vec::new();
+            for (after_ms, says) in [(61_500, "the late answer"), (5_000, "the last word")] {
+                let request = receive(&mut wire, HELLO_BYTES).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(after_ms)).await;
+                let reply = json!({"t":"res","id":request["id"],"ev":0,"ok":true,
+                    "result":{"state":"timeout","met":[],"messages":[],"now":says}});
+                asked.push(request["args"].clone());
+                wire.send(&reply.to_string()).await.unwrap();
+            }
+            asked
+        });
+        let mut client = Client::open(&platform, session())
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let mail = vec![json!({"kind":"mail"})];
+        let end = Some(Duration::from_secs(61));
+        let result = crate::cli::events::wait(&mut client, mail, end)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        assert_eq!(
+            result["now"], "the last word",
+            "it ended on an answer that knew nothing of its end"
+        );
+        let asked = server.await.unwrap();
+        assert_eq!(asked[0].get("ends_in_ms"), None, "the first slice");
+        assert_eq!(asked[1]["ends_in_ms"], 0, "the slice after the end");
+    }
+
     /// Event: a person closes a session while its command waits for mail.
     #[tokio::test]
     async fn only_a_core_with_an_open_store_says_that_a_session_is_over() {
@@ -773,6 +924,34 @@ mod tests {
     /// Runs `ade` with `words`, without a session, on a core that starts as `ready` says. Gives the
     /// command's end, how long it took and the requests in the order of their arrival.
     async fn outside(words: &[&str], ready: Ready) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        outside_answering(words, move |request| ready(request["op"].as_str().unwrap())).await
+    }
+
+    async fn outside_answering(
+        words: &[&str],
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        let (ended, waited, asked, _) = outside_held(words, false, ready).await;
+        (ended, waited, asked)
+    }
+
+    /// The same, and whether the command said that a start goes on. With `held` a request waits in
+    /// the core for its second instead of a refusal.
+    async fn outside_held(
+        words: &[&str],
+        held: bool,
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<(), Failure>, Duration, Vec<Value>, bool) {
+        let (ended, waited, asked, said) = outside_exit(words, held, ready).await;
+        (ended.map(|_| ()), waited, asked, said)
+    }
+
+    /// The same, with the exit code of a command that ended without a failure.
+    async fn outside_exit(
+        words: &[&str],
+        held: bool,
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<ExitCode, Failure>, Duration, Vec<Value>, bool) {
         let root = tempfile::tempdir().unwrap();
         let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
         let auth = Auth {
@@ -790,12 +969,13 @@ mod tests {
         .to_string();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let requests = asked.clone();
+        let ready = Arc::new(ready);
         let started = Instant::now();
         let server = tokio::spawn(async move {
             // A new connection says hello while the one before it is still open.
             loop {
                 let mut wire = Local::new(listener.accept().await.unwrap().stream);
-                let (welcome, requests) = (welcome.clone(), requests.clone());
+                let (welcome, requests, ready) = (welcome.clone(), requests.clone(), ready.clone());
                 tokio::spawn(async move {
                     // The last try is given up at the deadline, at any point of it.
                     if receive(&mut wire, HELLO_BYTES).await.is_none()
@@ -804,8 +984,13 @@ mod tests {
                         return;
                     }
                     while let Some(request) = receive(&mut wire, HELLO_BYTES).await {
+                        requests.lock().unwrap().push(request.clone());
+                        let from = ready(&request).filter(|_| held).map(|(from, _)| from);
+                        if let Some(from) = from {
+                            sleep_until(started + Duration::from_secs(from)).await;
+                        }
                         let mut reply = json!({"t":"res","id":request["id"],"ev":0});
-                        match ready(request["op"].as_str().unwrap()) {
+                        match ready(&request) {
                             Some((from, result)) if started.elapsed().as_secs() >= from => {
                                 reply["ok"] = json!(true);
                                 reply["result"] = result;
@@ -819,7 +1004,6 @@ mod tests {
                                 });
                             }
                         }
-                        requests.lock().unwrap().push(request);
                         if wire.send(&reply.to_string()).await.is_err() {
                             return;
                         }
@@ -837,7 +1021,16 @@ mod tests {
         let waited = started.elapsed();
         server.abort();
         let asked = asked.lock().unwrap().clone();
-        (ended.map(|_| ()), waited, asked)
+        (ended, waited, asked, client.said)
+    }
+
+    /// An exit code shows what it is only in its debug form.
+    fn exit_code(ended: &Result<ExitCode, Failure>) -> String {
+        format!("{:?}", ended.as_ref().ok())
+    }
+
+    fn exits(code: u8) -> String {
+        format!("{:?}", Some(ExitCode::from(code)))
     }
 
     /// The operations in the order of their first request.
@@ -848,6 +1041,400 @@ mod tests {
             .collect();
         names.dedup();
         names
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mail_resolves_saved_and_displayed_titles_to_one_recipient() {
+        const ID: &str = "01a254bc-f780-7003-8003-5eed00000001";
+        fn saved_title() -> String {
+            let titles: Value =
+                serde_json::from_str(include_str!("../../../../ui/src/team/role-titles.json"))
+                    .unwrap();
+            titles
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(_, name)| name.as_str() == Some("Development"))
+                .unwrap()
+                .0
+                .clone()
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "Read the plan.").unwrap();
+        let path = file.path().to_str().unwrap();
+        let title = saved_title();
+        for to in [title.as_str(), "Development"] {
+            let words = [
+                "mail",
+                "send",
+                "--project",
+                "alpha",
+                "--to",
+                to,
+                "--text-file",
+                path,
+            ];
+            let (ended, _, asked) = outside(&words, |op| match op {
+                "project.list" => Some((0, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+                "role.list" => Some((
+                    0,
+                    json!({"roles":[{
+                        "id":ID,"key":"old-dev","title":saved_title(),"legacy_title":"Development"
+                    }]}),
+                )),
+                "mail.send" => Some((0, json!({"message":{"id":"letter"}}))),
+                _ => None,
+            })
+            .await;
+            assert!(ended.is_ok());
+            assert_eq!(
+                operations(&asked),
+                ["project.list", "role.list", "mail.send"]
+            );
+            assert_eq!(
+                asked.last().unwrap()["args"]["to"],
+                json!({"kind":"role","role_id":ID})
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reap_does_not_count_removed_roles_as_ambiguous_live_titles() {
+        reap_by_live_title(
+            "Worker",
+            json!({"id":"live","key":"current-worker","title":"Worker"}),
+            json!({"id":"removed","key":"old-worker","title":"Worker","removed_at":"2026-12-10T00:00:00Z"}),
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reap_prefers_a_live_display_title_to_a_removed_saved_title() {
+        reap_by_live_title(
+            "Development",
+            json!({"id":"live","key":"current-development","title":"Product development","legacy_title":"Development"}),
+            json!({"id":"removed","key":"old-development","title":"Development","removed_at":"2026-12-10T00:00:00Z"}),
+        )
+        .await;
+    }
+
+    async fn reap_by_live_title(name: &str, live: Value, removed: Value) {
+        // A batch can require historical lookup for a different name.
+        let archived = json!({
+            "id":"history","key":"archived","title":"Another role","removed_at":"2026-12-10T00:00:00Z"
+        });
+        let words = ["role", "reap", "--project", "alpha", name, "archived"];
+        let (ended, _, asked) =
+            outside_answering(&words, move |request| match request["op"].as_str()? {
+                "project.list" => Some((0, json!({"projects":[{"id":"project","key":"alpha"}]}))),
+                "role.list" if request["args"]["include_removed"] == true => {
+                    Some((0, json!({"roles":[live, removed, archived]})))
+                }
+                "role.list" => Some((0, json!({"roles":[live]}))),
+                "role.reap" => Some((0, json!({"reaped":[],"kept":[]}))),
+                _ => None,
+            })
+            .await;
+        if let Err(failure) = ended {
+            panic!("reap by {name:?} failed: {}", failure.error.message);
+        }
+        let reap = asked.iter().find(|request| request["op"] == "role.reap");
+        assert_eq!(
+            reap.unwrap()["args"]["role_ids"],
+            json!(["live", "history"])
+        );
+    }
+
+    /// Event: the client of the account does not say for long who pays, so the core answers a start
+    /// late, or not in time at all. An agent's own command is usually cut after two minutes. A quick
+    /// answer comes without a word on the wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_waits_for_a_late_answer_and_ends_before_an_agents_command_is_cut() {
+        let brief = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(brief.path(), "Go on.").unwrap();
+        let brief = brief.path().to_str().unwrap();
+        let start = [
+            "role",
+            "start",
+            "dev",
+            "--project",
+            "alpha",
+            "--main",
+            "--client",
+            "claude_code",
+            "--brief",
+            brief,
+        ];
+        let relaunch = ["role", "relaunch", "dev", "--project", "alpha", "--resume"];
+        let short_wait = [&relaunch[..], &["--wait-rest", "1"]].concat();
+        for (words, op) in [
+            (&start[..], "agent.start"),
+            (&relaunch[..], "agent.relaunch"),
+            (&short_wait[..], "agent.relaunch"),
+        ] {
+            for (late, tries) in [(5, 1), (100, 2), (1_000, 2)] {
+                let (ended, waited, asked, said) = outside_held(words, true, move |request| {
+                    match request["op"].as_str()? {
+                        "project.list" => {
+                            Some((0, json!({"projects":[{"id":"project","key":"alpha"}]})))
+                        }
+                        "role.list" => Some((
+                            0,
+                            json!({"roles":[{"id":"role","key":"dev","terminal_id":"tab"}]}),
+                        )),
+                        "terminal.list" => {
+                            Some((0, json!({"terminals":[{"id":"tab","generation":1}]})))
+                        }
+                        named if named == op => Some((
+                            late,
+                            json!({"role":{"key":"dev","control":{"launch":{"state":"brief_running"}}},
+                                "terminal":{"id":"tab","generation":2,"agent":{}}}),
+                        )),
+                        _ => None,
+                    }
+                })
+                .await;
+                let sent: Vec<_> = asked.iter().filter(|ask| ask["op"] == op).collect();
+                println!("{words:?}, {late}: {waited:?}, {}, said {said}", sent.len());
+                assert_eq!(sent.len(), tries, "{words:?}, {late}");
+                assert_eq!(said, late > 10, "{words:?}, {late}");
+                let id = &sent[0]["op_id"];
+                assert!(sent.iter().all(|ask| ask["op_id"] == *id), "{words:?}");
+                assert_eq!(waited.as_secs(), late.min(115), "{words:?}, {late}");
+                match ended {
+                    Ok(()) => assert!(late < 115, "{words:?}, {late}"),
+                    Err(failure) => {
+                        assert_eq!((failure.exit, late), (5, 1_000), "{words:?}");
+                        assert_eq!(failure.error.details["op_id"], *id, "{words:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn alpha() -> Value {
+        json!({"projects":[{"id":"project","key":"alpha"}]})
+    }
+
+    /// Event: trial 5 (ADE-1244). `ade merge check` took longer than the command waits for an
+    /// answer, the lead read that the core's answer was lost and went to look for what had
+    /// changed. A check merges nothing, and its late answer says so (tasks.md 9.1). It is asked
+    /// once, and the 30 s and the exit code stay.
+    #[tokio::test(start_paused = true)]
+    async fn a_merge_check_whose_answer_comes_late_says_that_nothing_was_merged() {
+        let words = ["merge", "check", "SHOP-1", "--project", "alpha"];
+        for late in [25, 40] {
+            let (ended, waited, asked, _) =
+                outside_held(&words, true, move |request| {
+                    match request["op"].as_str()? {
+                        "project.list" => Some((0, alpha())),
+                        "task.get" => Some((0, json!({"task":{"id":"task","key":"SHOP-1"}}))),
+                        "merge.check" => Some((
+                            late,
+                            json!({"check":{"ready":true,"items":[],"members":[]}}),
+                        )),
+                        _ => None,
+                    }
+                })
+                .await;
+            let sent = asked.iter().filter(|ask| ask["op"] == "merge.check");
+            assert_eq!(sent.count(), 1, "{late}: a check is asked once");
+            assert_eq!(waited.as_secs(), late.min(30), "{late}");
+            let failure = match ended {
+                Ok(()) => {
+                    assert_eq!(late, 25, "an answer after the 30 s is no answer");
+                    continue;
+                }
+                Err(failure) => failure,
+            };
+            assert_eq!(
+                (failure.exit, failure.error.code.as_str(), late),
+                (5, "unknown", 40)
+            );
+            assert_eq!(
+                failure.error.message,
+                "The check took too long and its answer did not arrive. Nothing was merged.",
+                "the late answer of a check"
+            );
+            assert_eq!(failure.hint, "Run the same command again.");
+        }
+    }
+
+    /// Only the late answer has that text. A connection that breaks before the 30 s is a lost
+    /// answer, as for every other command (tasks.md 9.1).
+    #[tokio::test(start_paused = true)]
+    async fn a_merge_check_whose_connection_breaks_keeps_the_lost_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
+        let server = tokio::spawn(async move {
+            let mut wire = Local::new(listener.accept().await.unwrap().stream);
+            receive(&mut wire, HELLO_BYTES).await.unwrap();
+            let welcome = json!({
+                "t":"welcome","protocol":1,
+                "core":{"version":"1","instance_id":Uuid::now_v7(),
+                    "boot":"fixture","state":"ready","started_at":"2026-01-01T00:00:00Z"},
+                "features":["control"],"limits":crate::ipc::default_limits(),
+                "principal":{"kind":"cli","via":"cli-approval"},"grants":[]
+            });
+            wire.send(&welcome.to_string()).await.unwrap();
+            loop {
+                let request = receive(&mut wire, HELLO_BYTES).await.unwrap();
+                let result = match request["op"].as_str().unwrap() {
+                    "project.list" => alpha(),
+                    "task.get" => json!({"task":{"id":"task","key":"SHOP-1"}}),
+                    "merge.check" => {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        // The connection ends here, with the check unanswered.
+                        return;
+                    }
+                    other => panic!("an unexpected request: {other}"),
+                };
+                let reply = json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":result});
+                wire.send(&reply.to_string()).await.unwrap();
+            }
+        });
+        let auth = Auth {
+            scheme: AuthScheme::CliApproval,
+            proof: None,
+        };
+        let words = ["merge", "check", "SHOP-1", "--project", "alpha"];
+        let args = crate::cli::Args::parse(words.iter().map(Into::into).collect(), false)
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let started = Instant::now();
+        let mut client = Client::open(&platform, auth)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.error.message));
+        let failure = crate::cli::commands::execute(&mut client, args)
+            .await
+            .expect_err("the check has no answer");
+        server.await.unwrap();
+        assert_eq!(started.elapsed().as_secs(), 5);
+        assert_eq!((failure.exit, failure.error.code.as_str()), (5, "unknown"));
+        assert_eq!(failure.error.message, "The core's answer was lost");
+        assert_eq!(
+            failure.hint,
+            "Check the current state in ADE before repeating."
+        );
+    }
+
+    /// A core that starts or relaunches `dev` at once with `launch`, and answers the command's
+    /// wait for that launch as `wait` says: after how many seconds, the condition that was met and
+    /// the launch that the tab shows then.
+    fn launching(
+        op: &'static str,
+        launch: Value,
+        wait: (u64, Option<&'static str>, Value),
+    ) -> impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static {
+        move |request| match request["op"].as_str()? {
+            "project.list" => Some((0, alpha())),
+            "role.list" => Some((
+                0,
+                json!({"roles":[{"id":"role","key":"dev","terminal_id":"tab"}]}),
+            )),
+            "terminal.list" => Some((0, json!({"terminals":[{"id":"tab","generation":1}]}))),
+            named if named == op => Some((
+                0,
+                json!({"role":{"key":"dev","control":{"launch":launch}},
+                    "terminal":{"id":"tab","generation":2,"agent":{}}}),
+            )),
+            "terminal.wait" => {
+                let (after, met, shown) = &wait;
+                let met: Vec<_> = met
+                    .iter()
+                    .map(|condition| {
+                        json!({"terminal_id":"tab","generation":2,"condition":condition,
+                            "at":"2026-01-01T00:00:00Z"})
+                    })
+                    .collect();
+                Some((
+                    *after,
+                    json!({"met":met,"tabs":[{"terminal_id":"tab","generation":2,"launch":shown}]}),
+                ))
+            }
+            "terminal.read" => Some((
+                0,
+                json!({"terminal":{"id":"tab","generation":2},"lines":["Codex"]}),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Event: trial 5 (ADE-1244). A Codex launch has `no_source` from its first moment, so the
+    /// command said "Started, brief not confirmed" in the same second, and the worker took the
+    /// brief seconds later. With a brief the command waits for it, for the 30 s of every launch,
+    /// and ends the moment the brief is confirmed (control.md 6.4).
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_start_with_a_brief_waits_thirty_seconds_for_the_brief() {
+        let brief = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(brief.path(), "Go on.").unwrap();
+        let brief = brief.path().to_str().unwrap();
+        let start = [
+            "role",
+            "start",
+            "dev",
+            "--project",
+            "alpha",
+            "--main",
+            "--client",
+            "codex",
+            "--brief",
+            brief,
+        ];
+        let relaunch = ["role", "relaunch", "dev", "--project", "alpha", "--resume"];
+        let with_brief = [&relaunch[..], &["--brief", brief]].concat();
+        let unconfirmed = json!({"state":"unverified","reason":"no_source"});
+        let tab = json!({"terminal_id":"tab","generation":2});
+        fn waits(asked: &[Value]) -> Vec<Value> {
+            let waits = asked.iter().filter(|ask| ask["op"] == "terminal.wait");
+            waits.map(|ask| ask["args"].clone()).collect()
+        }
+        let scenes = [
+            (
+                7,
+                Some("brief_running"),
+                json!({"state":"brief_running","evidence":"turn_start"}),
+                0,
+            ),
+            (30, None, unconfirmed.clone(), 5),
+            (3, Some("ended"), json!({"state":"exited"}), 1),
+        ];
+        for (words, op) in [
+            (&start[..], "agent.start"),
+            (&with_brief[..], "agent.relaunch"),
+        ] {
+            for (after, met, shown, exit) in &scenes {
+                let core = launching(op, unconfirmed.clone(), (*after, *met, shown.clone()));
+                let (ended, waited, asked, _) = outside_exit(words, true, core).await;
+                assert_eq!(
+                    waits(&asked),
+                    [json!({"watch":[tab],"until":["brief_running","ended"],"wait_ms":30_000})],
+                    "{words:?}, {after}: the command waits for the brief"
+                );
+                assert_eq!(waited.as_secs(), *after, "{words:?}");
+                assert_eq!(exit_code(&ended), exits(*exit), "{words:?}, {after}");
+                let screens = asked.iter().filter(|ask| ask["op"] == "terminal.read");
+                assert_eq!(
+                    screens.count(),
+                    usize::from(*exit != 0),
+                    "{words:?}, {after}"
+                );
+            }
+        }
+
+        // Another client still waits for its report, and nobody waits without a brief.
+        let claude = start.map(|word| if word == "codex" { "claude_code" } else { word });
+        let settled = (4, Some("launch_settled"), json!({"state":"brief_running"}));
+        let core = launching("agent.start", json!({"state":"spawned"}), settled.clone());
+        let (ended, waited, asked, _) = outside_exit(&claude, true, core).await;
+        assert_eq!(
+            waits(&asked),
+            [json!({"watch":[tab],"until":["launch_settled","ended"],"wait_ms":30_000})]
+        );
+        assert_eq!((waited.as_secs(), exit_code(&ended)), (4, exits(0)));
+        let core = launching("agent.relaunch", unconfirmed, settled);
+        let (ended, waited, asked, _) = outside_exit(&relaunch, true, core).await;
+        assert_eq!(waits(&asked), [] as [Value; 0], "no brief, no wait");
+        assert_eq!((waited.as_secs(), exit_code(&ended)), (0, exits(0)));
     }
 
     const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);

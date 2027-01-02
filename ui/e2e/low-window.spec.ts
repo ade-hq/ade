@@ -158,6 +158,8 @@ test("ADE-800 keeps the phone page below the tabs after a title update @webkit",
   page,
 }) => {
   const tab = await openLateTab(page, 390, 844);
+  const views = page.locator(".terminal-head .role-views");
+  const beforeRename = await views.evaluateHandle((node) => node);
   await expect(tab.selected).toBeInViewport({ ratio: 1 });
   await page.evaluate(() =>
     window.scrollTo(0, document.documentElement.scrollHeight),
@@ -165,6 +167,13 @@ test("ADE-800 keeps the phone page below the tabs after a title update @webkit",
   await expect(tab.selected).not.toBeInViewport({ ratio: 1 });
   const before = await page.evaluate(() => window.scrollY);
   await tab.rename();
+  expect
+    .soft(
+      await views.evaluate((node, original) => node === original, beforeRename),
+      "the role view switch keeps its DOM node on rename",
+    )
+    .toBe(true);
+  await beforeRename.dispose();
   expect(await page.evaluate(() => window.scrollY)).toBe(before);
 });
 

@@ -21,8 +21,8 @@
 //
 // Only what a branch adds is judged, against its merge base with main, so the
 // cases that exist need no list of exceptions. Whether a reason is true is for
-// the reviewer: all new reasons are printed together. The check only reports,
-// and its exit code is always 0.
+// the reviewer: all new reasons are printed together. Every case is also
+// checked for tags that conflict or leave it without a planned run.
 //
 //     node scripts/check-browser-cases.mjs [base commit] [commit]
 import { execFileSync } from "node:child_process";
@@ -56,14 +56,28 @@ const fullTitle = ({ titles }) => titles.join(" > ");
 const found = (word, item) =>
   (fullTitle(item).match(word) ?? []).join().toLowerCase();
 
+const hasTag = (item, tag) =>
+  new RegExp(`${tag}\\b`).test([fullTitle(item), ...item.tags].join(" "));
+
 /** The engines that run a case: `grepInvert` in ui/playwright.config.ts. */
 function enginesOf(item) {
-  const text = [fullTitle(item), ...item.tags].join(" ");
   return Object.keys(engines).filter((engine) =>
     Object.keys(engines).every(
-      (other) => other === engine || !new RegExp(`@${other}\\b`).test(text),
+      (other) => other === engine || !hasTag(item, `@${other}`),
     ),
   );
+}
+
+function conflictingNightTags(item) {
+  return hasTag(item, "@chromium") && hasTag(item, nightTag);
+}
+
+function routingError({ nowhere, nightConflict }) {
+  return nowhere || nightConflict;
+}
+
+export function routingExitCode(findings) {
+  return findings.some(routingError) ? 1 : 0;
 }
 
 /** One test: the cases of a file whose titles differ only in width and language. */
@@ -157,13 +171,15 @@ export function compareCases(before, after, sourcesOf = () => []) {
       (kind) => test[kind].length > Math.max(1, last?.[kind].length ?? 0),
     );
     const nowhere = test.cases.some((item) => !enginesOf(item).length);
-    if (last && !several.length && !nowhere) continue;
+    const nightConflict = test.cases.some(conflictingNightTags);
+    if (last && !several.length && !nowhere && !nightConflict) continue;
     const place = `${test.file}:${test.line}`;
     const call = calls.get(place) ?? { ...test, tests: 0, count: 0 };
     calls.set(place, call);
     call.tests++;
     call.count += test.cases.length - (last?.cases.length ?? 0);
     call.nowhere ||= nowhere;
+    call.nightConflict ||= nightConflict;
     call.isNew ||= !last;
     call.several = [...new Set([...(call.several ?? []), ...several])];
     for (const kind of several)
@@ -181,6 +197,7 @@ export function compareCases(before, after, sourcesOf = () => []) {
       tests: call.tests,
       count: call.count,
       nowhere: call.nowhere,
+      nightConflict: call.nightConflict,
       several: Object.fromEntries(
         call.several.map((kind) => [kind, call[kind]]),
       ),
@@ -213,6 +230,10 @@ export function advice(finding) {
   const said = [];
   if (finding.nowhere)
     said.push("has the tags of both engines and so runs in neither");
+  if (finding.nightConflict)
+    said.push(
+      `has both @chromium and ${nightTag}, which excludes it from nightly WebKit`,
+    );
   if (finding.missing.length) {
     const runs = finding.missing.map(({ type }) => {
       const [kind] = Object.entries(kinds).find(([, name]) => name === type);
@@ -261,7 +282,7 @@ export function summary({ findings, before, after, failed, night = 0 }) {
   if (judged.length)
     lines.push(
       "",
-      "This only reports. The rule and an example stand in `scripts/check-browser-cases.mjs`: one width and one engine for a new case, `@webkit` for looks, scrolling, touch, keyboard and focus, `@chromium` for other behaviour, and a reason beside the test for more.",
+      "Conflicting tags and cases without a planned run fail this check. The recommendations on widths, languages and engines are advisory.",
       "",
       "| Test | Title | Cases | To look at |",
       "| --- | --- | --- | --- |",
@@ -297,7 +318,7 @@ export function summary({ findings, before, after, failed, night = 0 }) {
   return `${lines.join("\n")}\n`;
 }
 
-/** The warnings of a run, as many as GitHub shows. */
+/** The annotations of a run, with routing errors first. */
 export function warnings({ findings, failed }) {
   const escape = (text) =>
     text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
@@ -310,9 +331,13 @@ export function warnings({ findings, failed }) {
       .filter((finding) => advice(finding))
       .map(
         (finding) =>
-          `::warning file=ui/e2e/${finding.file},line=${finding.line}::${escape(`This test ${advice(finding)}`)}`,
+          `::${routingError(finding) ? "error" : "warning"} file=ui/e2e/${finding.file},line=${finding.line}::${escape(`This test ${advice(finding)}`)}`,
       ),
-  ];
+  ].sort(
+    (left, right) =>
+      Number(right.startsWith("::error ")) -
+      Number(left.startsWith("::error ")),
+  );
   if (all.length <= mostWarnings) return all;
   const shown = all.slice(0, mostWarnings - 1);
   return [
@@ -359,21 +384,25 @@ function run([base, commit]) {
     const before = listTree(unpack(from, join(folder, "before")));
     const after = listTree(root);
     const failed = [...after.failed, ...before.failed];
-    const judged = ({ cases }) =>
-      cases.filter(({ file }) => !failed.some((item) => item.file === file));
     const read = (path) => readFileSync(join(root, "ui/e2e", path), "utf8");
     const helpers = readdirSync(join(root, "ui/e2e/support")).map((name) =>
       read(`support/${name}`),
     );
     const result = {
-      findings: compareCases(judged(before), judged(after), (file) => [
+      findings: compareCases(before.cases, after.cases, (file) => [
         read(file),
         ...helpers,
-      ]),
+      ]).filter(
+        (finding) =>
+          routingError(finding) ||
+          !failed.some(({ file }) => file === finding.file),
+      ),
       before: countByEngine(before.cases),
       after: countByEngine(after.cases),
       failed,
-      night: after.cases.filter(({ tags }) => tags.includes(nightTag)).length,
+      night: after.cases.filter(
+        (item) => hasTag(item, nightTag) && enginesOf(item).includes("webkit"),
+      ).length,
     };
     const text = summary(result);
     console.log(text);
@@ -381,6 +410,7 @@ function run([base, commit]) {
       for (const warning of warnings(result)) console.log(warning);
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+    return routingExitCode(result.findings);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -388,7 +418,7 @@ function run([base, commit]) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   try {
-    run(process.argv.slice(2));
+    process.exitCode = run(process.argv.slice(2));
   } catch (error) {
     const [reason] = String(error).split("\n");
     console.log(`::warning::The new browser cases were not judged: ${reason}`);

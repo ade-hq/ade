@@ -12,13 +12,14 @@ use tokio::sync::Notify;
 use crate::{
     ipc::Fault,
     wire::{
+        accounts::AccountMoveBlocked,
         common::{Cursor, ErrorCode, Seq, Topic},
         envelope::{EventTag, Failure, Success},
         events::{
             Lagged, NoticeName, StreamData, StreamEvent, SubscriptionData, SubscriptionNotice,
         },
         session::{Limits, SubscribeArgs, SubscribeResult, SubscriptionSnapshot},
-        terminals::LateWaits,
+        terminals::{LateWaits, Terminal, Waits},
     },
 };
 
@@ -37,6 +38,31 @@ struct State {
     journal: VecDeque<Entry>,
     next_connection: ConnectionId,
     connections: BTreeMap<ConnectionId, Outbox>,
+    // The last journaled view of each tab still at a vendor-limit stop.
+    stopped_limits: BTreeMap<String, StoppedLimitView>,
+}
+
+#[derive(PartialEq, Eq)]
+struct StoppedLimitView {
+    generation: u64,
+    answer: Option<bool>,
+    room: bool,
+    block: Option<AccountMoveBlocked>,
+    waits: Option<Waits>,
+    next_check_at: Option<String>,
+}
+
+impl StoppedLimitView {
+    fn of(terminal: &Terminal) -> Option<Self> {
+        terminal.stopped_at_limit().then(|| Self {
+            generation: terminal.generation,
+            answer: terminal.limit_goes_on,
+            room: terminal.limit_room,
+            block: terminal.account_move_blocked.clone(),
+            waits: terminal.waits.clone(),
+            next_check_at: terminal.next_check_at.clone(),
+        })
+    }
 }
 
 struct Entry {
@@ -51,7 +77,10 @@ struct Subscription {
     agents: bool,
     accounts: bool,
     account_profile_recovery: bool,
+    account_limit_policy: bool,
+    start_bound: bool,
     window_close: bool,
+    restore_next_check: bool,
     late_waits: LateWaits,
     create_project: bool,
     control: bool,
@@ -63,6 +92,8 @@ struct Subscription {
     project: Option<String>,
     written: Seq,
     pending: usize,
+    // What this window received before the first journal event for each stopped tab.
+    stopped_limits_in_snapshot: BTreeMap<String, StoppedLimitView>,
 }
 
 impl Subscription {
@@ -96,6 +127,11 @@ impl Subscription {
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::accounts::PROFILE_RECOVERY_OPS.contains(&operation.op.as_str())
                 ))
+            && (self.account_limit_policy
+                || !matches!(
+                    &entry.data,
+                    SubscriptionData::AccountLimitPolicyUpdated { .. }
+                ))
             && (self.agents
                 || !matches!(&entry.data,
                     SubscriptionData::OperationUpdated { operation } if crate::wire::agents::OPS.contains(&operation.op.as_str())
@@ -120,10 +156,13 @@ impl Subscription {
 
 #[derive(Default)]
 struct Outbox {
+    account_limit_policy: bool,
+    start_bound: bool,
     agents: bool,
     accounts: bool,
     account_profile_recovery: bool,
     window_close: bool,
+    restore_next_check: bool,
     late_waits: LateWaits,
     /// The connection negotiated feature `create_project` (projects.md 2).
     create_project: bool,
@@ -263,9 +302,27 @@ impl Hub {
         }
     }
 
+    pub(crate) fn enable_account_limit_policy(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.account_limit_policy = true;
+        }
+    }
+
+    pub(crate) fn enable_start_bound(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.start_bound = true;
+        }
+    }
+
     pub(crate) fn enable_window_close(&self, id: ConnectionId) {
         if let Some(outbox) = self.lock().connections.get_mut(&id) {
             outbox.window_close = true;
+        }
+    }
+
+    pub(crate) fn enable_restore_next_check(&self, id: ConnectionId) {
+        if let Some(outbox) = self.lock().connections.get_mut(&id) {
+            outbox.restore_next_check = true;
         }
     }
 
@@ -461,7 +518,7 @@ impl Hub {
         Some(output)
     }
 
-    #[cfg(test)]
+    /// The number of the last event.
     pub(crate) fn head(&self) -> Seq {
         self.lock().head
     }
@@ -529,10 +586,23 @@ impl Hub {
     /// Publish after the corresponding store transaction commits. Project
     /// identity is supplied for terminal exit/removal events that only carry an id.
     pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
+        self.publish_event(data, project, false);
+    }
+
+    pub(crate) fn publish_if_limit_changed(&self, terminal: Terminal) -> bool {
+        self.publish_event(SubscriptionData::TerminalUpdated { terminal }, None, true)
+    }
+
+    fn publish_event(
+        &self,
+        data: SubscriptionData,
+        project: Option<String>,
+        only_limit_change: bool,
+    ) -> bool {
         use SubscriptionData::*;
         let (topic, project) = match &data {
             OperationUpdated { operation } if crate::ipc::is_internal(&operation.op) => {
-                return;
+                return false;
             }
             CoreUpdated(_) => (Topic::Core, None),
             MachineLoadUpdated(_) => (Topic::Machine, None),
@@ -566,6 +636,7 @@ impl Hub {
             ControlApprovalUpdated(data) => (Topic::Control, data.approval.project_id.clone()),
             ControlSessionUpdated(data) => (Topic::Control, Some(data.session.project_id.clone())),
             UsageChanged(data) => (Topic::Usage, Some(data.project_id.clone())),
+            UsageLimitsUpdated { .. } => (Topic::Usage, None),
             TaskUpdated(data) => (Topic::Tasks, Some(data.task.project_id.clone())),
             SprintChanged { project_id, .. }
             | SprintMembershipChanged { project_id }
@@ -577,33 +648,75 @@ impl Hub {
             | AccountClientVersionUpdated { .. }
             | AccountRemoved { .. }
             | AccountProjectUpdated { .. }
+            | AccountLimitPolicyUpdated { .. }
             | AccountInstallUpdated { .. }
             | AccountMoveUpdated { .. }
             | AccountMoveBlocked { .. }
             | AccountProjectionUpdated { .. } => (Topic::Accounts, None),
         };
         let mut state = self.lock();
-        state.head += 1;
         let now = Instant::now();
         let entry = Entry {
-            ev: state.head,
+            ev: state.head + 1,
             at: now,
             topic,
             project,
             data,
         };
+        let (id, next) = match &entry.data {
+            TerminalAdded { terminal } | TerminalUpdated { terminal } => {
+                (Some(terminal.id.as_str()), StoppedLimitView::of(terminal))
+            }
+            TerminalRemoved { terminal_id } => (Some(terminal_id.as_str()), None),
+            _ => (None, None),
+        };
+        let last = id.and_then(|id| state.stopped_limits.get(id));
+        if only_limit_change {
+            let id = id.expect("a limit update has a terminal");
+            let mut matching = state
+                .connections
+                .values()
+                .flat_map(|outbox| outbox.subscriptions.values())
+                .filter(|filter| filter.matches(&entry))
+                .peekable();
+            if (last.is_some() || matching.peek().is_some())
+                && (last.is_none() || last == next.as_ref())
+                && matching.all(|filter| {
+                    filter.stopped_limits_in_snapshot.get(id).or(last) == next.as_ref()
+                })
+            {
+                return false;
+            }
+        }
+        let last = id.and_then(|id| state.stopped_limits.remove(id));
         for outbox in state.connections.values_mut() {
             let matches: Vec<_> = outbox
                 .subscriptions
-                .iter()
-                .filter_map(|(&sub, filter)| filter.matches(&entry).then_some(sub))
+                .iter_mut()
+                .filter_map(|(&sub, filter)| {
+                    let snapshot = id.and_then(|id| filter.stopped_limits_in_snapshot.remove(id));
+                    (filter.matches(&entry)
+                        && (!only_limit_change
+                            || snapshot.as_ref().or(last.as_ref()) != next.as_ref()))
+                    .then_some(sub)
+                })
                 .collect();
             for sub in matches {
                 outbox.event(sub, &entry, &self.epoch, &self.limits);
             }
         }
+        if let (Some(id), Some(next)) = (id, next) {
+            state.stopped_limits.insert(id.into(), next);
+        }
+        state.head = entry.ev;
         state.journal.push_back(entry);
         self.evict(&mut state, now);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn published_stopped_limits(&self) -> usize {
+        self.lock().stopped_limits.len()
     }
 
     /// The caller serializes snapshot reads with mutations. The response
@@ -641,6 +754,16 @@ impl Hub {
             return Ok(());
         };
         let sub = outbox.next_sub.checked_add(1).ok_or(Fault::SlowConsumer)?;
+        let stopped_limits_in_snapshot = snapshot
+            .as_ref()
+            .filter(|_| args.cursor.is_none())
+            .and_then(|snapshot| snapshot.terminals.as_ref())
+            .into_iter()
+            .flatten()
+            .filter_map(|terminal| {
+                StoppedLimitView::of(terminal).map(|view| (terminal.id.clone(), view))
+            })
+            .collect();
         let frame = Success::new(
             id,
             head,
@@ -653,7 +776,18 @@ impl Hub {
                 snapshot,
             },
         );
-        let text = encode(&frame);
+        // The tabs of the first answer reach the page as the events after it do: only a page that
+        // knows both stop kinds is sent them as they are.
+        let kinds = (outbox.account_limit_policy, outbox.start_bound);
+        let text = if kinds == (true, true) {
+            encode(&frame)
+        } else {
+            let mut value = serde_json::to_value(&frame).expect("wire response serializes");
+            if let Some(object) = value.as_object_mut() {
+                crate::wire::accounts::for_page(object, kinds.0, kinds.1);
+            }
+            encode(&value)
+        };
         if text.len() as u64 > self.limits.max_frame_bytes {
             return Err(Fault::ResponseTooLarge(self.limits.max_frame_bytes));
         }
@@ -668,7 +802,10 @@ impl Hub {
             agents: outbox.agents,
             accounts: outbox.accounts,
             account_profile_recovery: outbox.account_profile_recovery,
+            account_limit_policy: outbox.account_limit_policy,
+            start_bound: outbox.start_bound,
             window_close: outbox.window_close,
+            restore_next_check: outbox.restore_next_check,
             late_waits: outbox.late_waits,
             create_project: outbox.create_project,
             control: outbox.control,
@@ -680,6 +817,7 @@ impl Hub {
             project: args.project_id,
             written: start,
             pending: 0,
+            stopped_limits_in_snapshot,
         };
         let replay = journal
             .iter()
@@ -759,11 +897,14 @@ impl Outbox {
             agents,
             accounts,
             window_close,
+            restore_next_check,
             late_waits,
             create_project,
             control,
             owner_pages,
             worktree_cleanup,
+            account_limit_policy,
+            start_bound,
             ..
         } = *subscription;
         let visible = match &entry.data {
@@ -790,32 +931,55 @@ impl Outbox {
                 Some(SubscriptionData::ProjectUpdated { project })
             }
             SubscriptionData::TerminalAdded { terminal }
-                if !agents || !accounts || !window_close || !late_waits.all() =>
+                if !agents
+                    || !accounts
+                    || !window_close
+                    || !late_waits.all()
+                    || (!restore_next_check && terminal.next_check_at.is_some()) =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, late_waits));
+                terminal.filter_features((
+                    agents,
+                    accounts,
+                    window_close,
+                    restore_next_check,
+                    late_waits,
+                ));
                 Some(SubscriptionData::TerminalAdded { terminal })
             }
             SubscriptionData::TerminalUpdated { terminal }
-                if !agents || !accounts || !window_close || !late_waits.all() =>
+                if !agents
+                    || !accounts
+                    || !window_close
+                    || !late_waits.all()
+                    || (!restore_next_check && terminal.next_check_at.is_some()) =>
             {
                 let mut terminal = terminal.clone();
-                terminal.filter_features((agents, accounts, window_close, late_waits));
+                terminal.filter_features((
+                    agents,
+                    accounts,
+                    window_close,
+                    restore_next_check,
+                    late_waits,
+                ));
                 Some(SubscriptionData::TerminalUpdated { terminal })
             }
-            SubscriptionData::RoleAdded { role }
-                if (!control || !self.local_owner) && role.control.is_some() =>
+            SubscriptionData::RoleAdded { role } | SubscriptionData::RoleUpdated { role }
+                if (!control || !self.local_owner) && role.control.is_some()
+                    || !late_waits.refused_starts && !role.refused_starts.is_empty() =>
             {
                 let mut role = role.clone();
                 role.filter_control(control, self.local_owner);
-                Some(SubscriptionData::RoleAdded { role })
-            }
-            SubscriptionData::RoleUpdated { role }
-                if (!control || !self.local_owner) && role.control.is_some() =>
-            {
-                let mut role = role.clone();
-                role.filter_control(control, self.local_owner);
-                Some(SubscriptionData::RoleUpdated { role })
+                if !late_waits.refused_starts {
+                    role.refused_starts.clear();
+                }
+                Some(
+                    if matches!(&entry.data, SubscriptionData::RoleAdded { .. }) {
+                        SubscriptionData::RoleAdded { role }
+                    } else {
+                        SubscriptionData::RoleUpdated { role }
+                    },
+                )
             }
             SubscriptionData::WorktreeAdded { worktree } if !worktree_cleanup => {
                 let mut worktree = worktree.clone();
@@ -828,7 +992,11 @@ impl Outbox {
                 Some(SubscriptionData::WorktreeUpdated { worktree })
             }
             SubscriptionData::OperationUpdated { operation }
-                if !accounts || !control || !self.local_owner || !worktree_cleanup =>
+                if !accounts
+                    || !control
+                    || !self.local_owner
+                    || !worktree_cleanup
+                    || !late_waits.refused_starts =>
             {
                 let mut operation = operation.clone();
                 if !worktree_cleanup {
@@ -837,17 +1005,41 @@ impl Outbox {
                 if !accounts {
                     crate::wire::accounts::strip_receipt_bindings(&mut operation);
                 }
+                if !late_waits.refused_starts
+                    && let crate::wire::common::OperationOutcome::Succeeded { result } =
+                        &mut operation.outcome
+                {
+                    crate::ipc::dispatch::refused_starts::strip_result(result);
+                }
                 crate::wire::control::filter_operation(&mut operation, control, self.local_owner);
                 Some(SubscriptionData::OperationUpdated { operation })
             }
             _ => None,
         };
-        let text = encode(&Frame {
+        let frame = Frame {
             t: EventTag::Evt,
             sub,
             ev: entry.ev,
             event: visible.as_ref().unwrap_or(&entry.data),
-        });
+        };
+        // Only a page that knows both kinds is sent the frame as it is.
+        let text = if (account_limit_policy && start_bound)
+            || !matches!(
+                entry.topic,
+                Topic::Accounts
+                    | Topic::Terminals
+                    | Topic::Tasks
+                    | Topic::Operations
+                    | Topic::Roles
+            ) {
+            encode(&frame)
+        } else {
+            let mut value = serde_json::to_value(&frame).expect("wire event serializes");
+            if let Some(object) = value.as_object_mut() {
+                crate::wire::accounts::for_page(object, account_limit_policy, start_bound);
+            }
+            encode(&value)
+        };
         if text.len() as u64 > limits.max_frame_bytes {
             self.lag(sub, epoch, limits);
             return;

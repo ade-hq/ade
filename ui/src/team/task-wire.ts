@@ -41,6 +41,7 @@ import type {
   Party,
   ReviewLog,
   ReviewRound,
+  ReviewWithoutAnswer,
   Task,
   TaskMessage,
   TaskStatus,
@@ -48,6 +49,7 @@ import type {
 } from "./team-source";
 
 /** The core's id of each task on screen, by its key, and back. */
+import { taskStrictness } from "./task-strictness";
 export interface TaskKeys {
   key(id: string | null): string | null;
 }
@@ -69,8 +71,13 @@ export function partyOf(
 }
 
 /** The core stores an answer that comes too late as a note (tasks.md 3.6). */
-export function answerKept({ message }: Common_mail_result): AnswerKept {
-  return message.kind === "note" && message.task_id ? "noted" : "sent";
+export function answerKept({
+  message,
+  letters_held: held,
+}: Common_mail_result): AnswerKept {
+  if (message.kind === "note" && message.task_id) return "noted";
+  const { kept } = message.delivery;
+  return kept ? { kept, held } : "sent";
 }
 
 export function shortCommit(commit: string): string {
@@ -126,7 +133,15 @@ export function summaryTask(
       commit: null,
     },
     rounds: summary.review
-      ? { used: summary.review.rounds_used, max: summary.review.max_rounds }
+      ? {
+          used: summary.review.rounds_used,
+          max: summary.review.max_rounds,
+          opening: summary.review.opening,
+          roundGranted: summary.review.round_granted,
+          partPlan: summary.review.parts,
+          hold: summary.review.hold,
+          verdict: summary.review.verdict,
+        }
       : null,
     stackedOn: keys.key(summary.stacked_on),
     partial: true,
@@ -135,6 +150,7 @@ export function summaryTask(
     ci: summary.ci,
     ciReason: summary.ci_reason ?? null,
     ciStanding: summary.ci_standing ?? null,
+    strictness: taskStrictness(summary),
     notDone: summary.not_done,
   };
 }
@@ -233,6 +249,7 @@ export function handoffsOf(
           step: detail.step,
           kind: "assign",
           note: event.data.note ?? "",
+          ...(event.data.cause ? { cause: event.data.cause } : {}),
         });
         break;
       case "merged":
@@ -303,6 +320,7 @@ export function messageOf(
       state: mail.delivery.state,
       reach: mail.delivery.reach,
       failed: mail.delivery.failed,
+      ...(mail.delivery.kept ? { kept: mail.delivery.kept } : {}),
     },
     answered: mail.kind === "question" ? replies.has(mail.id) : undefined,
     ...(raisedToOwner(mail) ? { raisedToOwner: true } : {}),
@@ -406,6 +424,8 @@ export function reviewLogOf(
     kind: "review",
     id: receipt.id,
     round: receipt.round,
+    budgetRound: receipt.budget_round,
+    part: receipt.part,
     reviewer: partyOf(receipt.by),
     makers: receipt.vendors,
     verdict: receipt.verdict,
@@ -430,7 +450,26 @@ export function reviewLogOf(
     outside: item.outside,
     whyBounded: item.why_bounded,
   }));
+  const answered = new Set(
+    detail.reviews.map((receipt) => receipt.assignment_id),
+  );
+  const unanswered = detail.assignments.filter(
+    (assignment) =>
+      assignment.purpose === "review" &&
+      assignment.end &&
+      !answered.has(assignment.id),
+  );
+  const lost: ReviewWithoutAnswer[] = unanswered.map((assignment) => ({
+    kind: "no_answer",
+    id: assignment.id,
+    reviewer: partyOf(assignment.holder),
+    at: at(assignment.end?.at ?? assignment.started_at),
+    scope: assignment.part?.scope,
+  }));
   const order = new Map<string, string>([
+    ...unanswered.map(
+      (item) => [item.id, item.end?.at ?? item.started_at] as const,
+    ),
     ...detail.reviews.map((item) => [item.id, item.at] as const),
     ...detail.verifications.map((item) => [item.id, item.at] as const),
   ]);
@@ -447,7 +486,7 @@ export function reviewLogOf(
     };
   });
   return {
-    entries: [...reviews, ...checks].sort((a, b) =>
+    entries: [...reviews, ...checks, ...lost].sort((a, b) =>
       (order.get(a.id) ?? "").localeCompare(order.get(b.id) ?? ""),
     ),
     findings,
@@ -595,8 +634,15 @@ const itemOrder: Record<MergeItem["state"], number> = {
   not_required: 3,
 };
 
-function itemOf(item: Common_TaskMergeCheckItem): MergeItem {
-  return { name: item.name, state: item.state, reason: item.reason };
+export function itemOf(item: Common_TaskMergeCheckItem): MergeItem {
+  return {
+    name: item.name,
+    state: item.state,
+    reason: item.reason,
+    ...(item.evidence.review_hold
+      ? { reviewHold: item.evidence.review_hold }
+      : {}),
+  };
 }
 
 /** Whether a merge waited for nothing because the repository has no checks. */
@@ -649,7 +695,12 @@ export function mergeOf(
         receipt.members.flatMap((member) => member.commits)
       ).map(shortCommit),
     };
-  const approved = receipt && receipt.state === "approved" ? receipt : null;
+  const holding =
+    detail.review?.hold ||
+    check?.members.some((member) =>
+      member.items.some((item) => item.evidence.review_hold),
+    );
+  const approved = !holding && receipt?.state === "approved" ? receipt : null;
   if (!check)
     return {
       status: "not_ready",
@@ -711,6 +762,31 @@ export function closeOf(
   };
 }
 
+function needsNewRound(
+  detail: Common_TaskDetail,
+  check: Common_TaskMergeCheck | null,
+): boolean {
+  const review = detail.review;
+  const independenceFailed = check?.members
+    .find((member) => member.task_id === detail.id)
+    ?.items.some(
+      (item) => item.name === "review_independent" && item.state === "fail",
+    );
+  const approved =
+    review?.covers &&
+    (review.verdict === "approve" || review.accepted_by === "lead") &&
+    !independenceFailed;
+  return Boolean(
+    review?.opening &&
+    (detail.head || detail.report_id) &&
+    !review.parts?.can_continue &&
+    !approved &&
+    !detail.assignments.some(
+      (item) => item.purpose === "review" && item.state === "open",
+    ),
+  );
+}
+
 /** The whole record of a task opened on screen. */
 export function detailTask(
   detail: Common_TaskDetail,
@@ -736,9 +812,14 @@ export function detailTask(
     detail.merge?.state === "merged" && detail.merge.items.some(withoutChecks);
   return {
     ...base,
+    rounds: base.rounds && {
+      ...base.rounds,
+      needsNewRound: needsNewRound(detail, parts.check),
+    },
     ciReason: mergedWithout ? "no_checks" : base.ciReason,
     activity: parts.events,
     queuedDispatches: detail.queued_dispatches,
+    strictness: taskStrictness(detail, detail.strictness_picker),
     olderActivity: parts.olderActivity,
     handoffs: handoffsOf(detail, parts.events),
     messages: threadOf(parts.mail),

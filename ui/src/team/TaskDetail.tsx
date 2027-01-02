@@ -12,6 +12,7 @@ import {
   untrack,
 } from "solid-js";
 import { reasonText } from "../core/errors";
+import { CoreSilent } from "../ipc/client";
 import { strings } from "../strings";
 import { BoardTaskDetails } from "./BoardTaskDetails";
 import { TaskDispatch, TaskMergeApproval } from "./TaskActions";
@@ -30,6 +31,7 @@ import {
   verdictTone,
 } from "./parts";
 import type { TeamSession } from "./session";
+import { TaskStrictnessPart } from "./TaskStrictness";
 import {
   createStopClock,
   silent,
@@ -45,6 +47,7 @@ import {
   MessagesBody,
   RequestBody,
   ReviewLogBody,
+  ReviewRoundPermission,
   TaskActions,
   TaskPart,
   asksOwner,
@@ -55,6 +58,7 @@ import {
   outcomeLabel,
   type MessageAsk,
 } from "./TaskParts";
+import { waitingLetter } from "./waiting-letter";
 import {
   isClosed,
   type CheckItem,
@@ -302,13 +306,20 @@ function CheckResults(props: { task: Task; checks: Checks | null }) {
   );
 }
 
+function reviewVerdict(task: Task) {
+  const verdict = task.rounds?.verdict;
+  return verdict === undefined ? lastVerdict(task.reviewLog) : verdict;
+}
+
 /** The folded line of each part on a phone. */
 function partLines(session: TeamSession, task: Task) {
   const log = task.reviewLog ?? legacyLog(task);
-  const verdict = lastVerdict(task.reviewLog);
-  const rounds = task.reviewLog
-    ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
-    : (task.review?.round ?? 0);
+  const verdict = reviewVerdict(task);
+  const rounds =
+    task.rounds?.used ??
+    (task.reviewLog
+      ? task.reviewLog.entries.filter((entry) => entry.kind === "review").length
+      : (task.review?.round ?? 0));
   const failing = failingItems(task.merge);
   const lastMessage = task.messages.at(-1);
   return {
@@ -331,10 +342,13 @@ function partLines(session: TeamSession, task: Task) {
             rounds,
             verdict
               ? detail.verdictOf[verdict]
-              : task.review
+              : !task.rounds?.partPlan && task.review
                 ? detail.verdict[task.review.verdict]
                 : "",
             openBlocking(log ?? undefined),
+            task.rounds?.partPlan
+              ? detail.partPlan(task.rounds.partPlan, task.rounds.max)
+              : undefined,
           ),
     checks: task.ciStanding
       ? detail.standing.short[task.ciStanding.state]
@@ -397,7 +411,7 @@ function firstAttention(session: TeamSession, task: Task): PartName {
   if (holderProblem(session, task, Date.now())) return "path";
   if (asksOwner(session, task)) return "messages";
   const log = task.reviewLog ?? legacyLog(task) ?? undefined;
-  if (lastVerdict(task.reviewLog) === "changes" || openBlocking(log) > 0)
+  if (reviewVerdict(task) === "changes" || openBlocking(log) > 0)
     return "review";
   if (
     task.checks?.status === "failed" ||
@@ -407,6 +421,28 @@ function firstAttention(session: TeamSession, task: Task): PartName {
     return "checks";
   if (task.step === "merge" && failingItems(task.merge) > 0) return "merge";
   return "path";
+}
+
+/** The step of the task: it belongs to the task, whoever holds it or nobody. */
+function StepPart(props: {
+  phone: boolean;
+  session: TeamSession;
+  task: Task;
+  active: boolean;
+}) {
+  return (
+    <Show when={props.task.strictness}>
+      {(held) => (
+        <TaskStrictnessPart
+          phone={props.phone}
+          session={props.session}
+          task={props.task}
+          held={held()}
+          active={props.active && !isClosed(props.task)}
+        />
+      )}
+    </Show>
+  );
 }
 
 function TaskParts(props: {
@@ -426,7 +462,7 @@ function TaskParts(props: {
   );
   const lines = () => partLines(props.session, props.task);
   const log = () => props.task.reviewLog;
-  const verdict = () => lastVerdict(log());
+  const verdict = () => reviewVerdict(props.task);
   return (
     <div class="task-detail-grid" data-phone={phone() ? "" : undefined}>
       <div class="task-main">
@@ -488,9 +524,12 @@ function TaskParts(props: {
                     ]
                       .filter(Boolean)
                       .join(". ")
-                  : dispatch.reason === "approval_pending"
-                    ? detail.dispatchApprovalPending
-                    : detail.dispatchAuthorRunning}
+                  : dispatch.reason === "stopped_by_person"
+                    ? detail.dispatchStoppedByPerson
+                    : (waitingLetter(dispatch) ??
+                      (dispatch.reason === "approval_pending"
+                        ? detail.dispatchApprovalPending
+                        : detail.dispatchAuthorRunning))}
               </p>
             )}
           </For>
@@ -543,18 +582,25 @@ function TaskParts(props: {
       </div>
 
       <div class="task-status">
+        <StepPart
+          phone={phone()}
+          session={props.session}
+          task={props.task}
+          active={props.active}
+        />
         <TaskPart
           phone={phone()}
           class="task-review"
           title={detail.review}
           summary={lines().review}
+          foldedSummary={props.task.rounds?.partPlan !== undefined}
           badge={
             verdict()
               ? {
                   tone: verdict() === "approve" ? "ok" : "danger",
                   label: detail.verdictOf[verdict() ?? "approve"],
                 }
-              : props.task.review
+              : !props.task.rounds?.partPlan && props.task.review
                 ? {
                     tone: verdictTone[props.task.review.verdict],
                     label: detail.verdict[props.task.review.verdict],
@@ -581,11 +627,18 @@ function TaskParts(props: {
             }
           >
             {(shown) => (
-              <ReviewLogBody
-                session={props.session}
-                task={props.task}
-                log={shown()}
-              />
+              <>
+                <ReviewRoundPermission
+                  session={props.session}
+                  task={props.task}
+                />
+                <ReviewLogBody
+                  actionable={props.active && !props.single}
+                  session={props.session}
+                  task={props.task}
+                  log={shown()}
+                />
+              </>
             )}
           </Show>
         </TaskPart>
@@ -619,7 +672,12 @@ function TaskParts(props: {
           }}
           open={first === "merge"}
         >
-          <MergeBody session={props.session} merge={props.task.merge} />
+          <MergeBody
+            session={props.session}
+            merge={props.task.merge}
+            taskId={props.task.id}
+            actionable={props.active && !props.single}
+          />
           <Show
             when={
               props.active &&
@@ -633,6 +691,7 @@ function TaskParts(props: {
             {(actions) => (
               <TaskMergeApproval
                 actions={actions()}
+                session={props.session}
                 task={props.task}
                 TaskInspection={props.TaskInspection}
               />
@@ -677,6 +736,7 @@ function TaskBody(props: {
   onOpenTask: (taskId: string, opener: string) => void;
 }) {
   const titleId = createUniqueId();
+  const phone = createPhone();
   const now = createStopClock(
     () => props.task.holderStop,
     () => props.task.holderWarning,
@@ -705,6 +765,14 @@ function TaskBody(props: {
         }),
     );
   });
+  // After the opening read, so a page that opens reads once. While the page
+  // is the one on the screen, the source reads the task again when the step
+  // it counts by changes (tasks.md 7.4).
+  const showing = createMemo(() => (props.active ? props.task.id : null));
+  createEffect(
+    () => ({ session: props.session, key: showing() }),
+    ({ session, key }) => (key === null ? undefined : session.showTask(key)),
+  );
   const solo = () =>
     Boolean(
       props.task.recordId &&
@@ -830,7 +898,21 @@ function TaskBody(props: {
           </p>
         }
       >
-        <Show when={!solo()}>
+        <Show
+          when={!solo()}
+          fallback={
+            // A task that nobody holds yet has no path, thread or checks to
+            // show, and it has its step.
+            <div class="task-status">
+              <StepPart
+                phone={phone()}
+                session={props.session}
+                task={props.task}
+                active={props.active}
+              />
+            </div>
+          }
+        >
           <TaskParts
             session={props.session}
             task={props.task}
@@ -856,35 +938,51 @@ function TaskBody(props: {
 function TaskLookup(props: {
   session: TeamSession;
   taskId: string;
+  active: boolean;
   message?: MessageAsk;
   backLabel: string;
   onBack: () => void;
 }) {
   const [lookup, setLookup] = createSignal<{
     id: string;
-    state: "looking" | "missing" | "failed";
+    state: "looking" | "missing" | "failed" | "silent";
   }>();
   const [tries, setTries] = createSignal(0);
-  let asked: string | undefined;
   createEffect(
     // A core-backed team asks once this connection's rows are read.
-    () => [props.taskId, props.session.team.ready !== false, tries()] as const,
-    ([id, ready]) => {
-      if (!ready || asked === id) return;
-      asked = id;
+    () =>
+      [
+        props.taskId,
+        props.session.team.ready !== false,
+        props.active,
+        tries(),
+      ] as const,
+    ([id, ready, active]) => {
+      if (!ready || !active) return;
+      const read = new AbortController();
       setLookup({ id, state: "looking" });
-      props.session.findTask(id).then(
-        (found) => {
-          if (!found) {
-            if (props.taskId === id) props.message?.arrival?.finish();
-            setLookup({ id, state: "missing" });
-          }
-        },
-        () => {
-          if (props.taskId === id) props.message?.arrival?.finish();
-          setLookup({ id, state: "failed" });
-        },
-      );
+      props.session
+        .findTask(id, {
+          signal: read.signal,
+          slow: () => setLookup({ id, state: "silent" }),
+        })
+        .then(
+          (found) => {
+            if (!found && !read.signal.aborted) {
+              props.message?.arrival?.finish();
+              setLookup({ id, state: "missing" });
+            }
+          },
+          (error: unknown) => {
+            if (read.signal.aborted) return;
+            props.message?.arrival?.finish();
+            setLookup({
+              id,
+              state: error instanceof CoreSilent ? "silent" : "failed",
+            });
+          },
+        );
+      return () => read.abort();
     },
   );
   const state = () => {
@@ -899,13 +997,14 @@ function TaskLookup(props: {
           ? text.missing
           : state() === "failed"
             ? text.taskLoadFailed
-            : text.cards.loading}
+            : state() === "silent"
+              ? strings.core.noCore.desktop.no_answer[0]
+              : text.cards.loading}
       </p>
-      <Show when={state() === "failed"}>
+      <Show when={state() === "failed" || state() === "silent"}>
         <button
           type="button"
           onClick={() => {
-            asked = undefined;
             setTries((count) => count + 1);
           }}
         >
@@ -936,6 +1035,7 @@ export function TaskDetail(props: {
         <TaskLookup
           session={props.session}
           taskId={props.taskId}
+          active={props.active}
           message={props.message}
           backLabel={props.backLabel}
           onBack={props.onBack}

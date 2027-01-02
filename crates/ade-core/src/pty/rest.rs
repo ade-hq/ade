@@ -26,6 +26,23 @@ pub(crate) enum Rest<'a> {
 }
 
 impl Manager {
+    /// Every open generation of this account must have proved its rest.
+    pub(crate) fn claude_account_idle(
+        &self,
+        store: &crate::store::Store,
+        account: &str,
+    ) -> Result<bool, crate::store::StoreError> {
+        for (id, generation) in store.live_account_generations(account)? {
+            let Some(adapter) = store.claude_generation(&id, generation)? else {
+                return Ok(false);
+            };
+            if !matches!(self.role_rest(&id, &adapter), Rest::Ready { .. }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Inspect under the caller's store lock.
     pub(crate) fn role_rest<'a>(&self, id: &str, adapter: &'a Generation) -> Rest<'a> {
         if adapter.binding.client != AccountClient::ClaudeCode {
@@ -40,10 +57,12 @@ impl Manager {
         else {
             return Rest::Working;
         };
-        if matches!(
-            adapter.binding.state,
-            AdapterState::WaitingApproval | AdapterState::AtLimit
-        ) {
+        if process.ownership_waits()
+            || matches!(
+                adapter.binding.state,
+                AdapterState::WaitingApproval | AdapterState::AtLimit
+            )
+        {
             return Rest::NeedsOwner;
         }
         let last_write = process.writer.last_write();
@@ -190,6 +209,26 @@ mod tests {
         tab.holds(b"x");
         assert!(!writer.resting_since(judged));
         assert!(writer.resting_since(writer.last_write()));
+        writer.stop();
+    }
+    #[test]
+    fn a_key_written_after_the_idle_check_fences_the_return_stop() {
+        let (writer, tab) = writer();
+        let seen = writer.owner_input().position;
+        assert!(writer.resting_since(None));
+        let completion = writer
+            .reserve_input(1)
+            .unwrap()
+            .submit(b"x".to_vec())
+            .unwrap();
+        assert_eq!(completion.blocking_recv().unwrap().unwrap(), 1);
+        assert!(writer.resting_since(writer.last_write()));
+        assert_eq!(writer.owner_input().position, seen + 1);
+        assert!(
+            !writer.stop_after_return(seen),
+            "a newer key must fence the stop"
+        );
+        tab.holds(b"x");
         writer.stop();
     }
 }

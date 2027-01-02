@@ -12,7 +12,7 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{Running, Session, open_wait::still_hears};
+use super::{Running, Session, brought_back::may_begin, open_wait::still_hears};
 use crate::{
     agents::{
         continuation::Choice,
@@ -239,6 +239,7 @@ pub(super) fn letters(
     let queued = store.role_queued_mail(role)?;
     // First, since an agent can leave a letter unread for hours.
     if queued.iter().all(|letter| told.contains(&letter.id))
+        || store.person_stop(role)?.is_some()
         || service.pty.about_to_end(service, session, process)
         || process.keeps_stop()
         || process.writer.handover_held()
@@ -316,6 +317,10 @@ pub(super) fn tick(
         return;
     };
     if letters.is_empty() {
+        return;
+    }
+    if !may_begin(service, store, &session.id, process, adapter, true) {
+        state.not_before = at + LOOK_AGAIN_MS;
         return;
     }
     let letters: Vec<_> = letters.into_iter().map(|letter| letter.id).collect();

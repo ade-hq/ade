@@ -43,7 +43,7 @@ The core gives each account one `reading`, from what the store holds at `as_of`:
 | `state` | When | Shown |
 | --- | --- | --- |
 | `fresh` | A stored reading with at least one window and `as_of − read_at ≤ limit_fresh_ms` (accounts 4.2, 300,000; the merged check counts a reading too old only when its age exceeds the limit, `AccountLimitReading::verdict_at`). A reading with source `qwen_quota_error` is always `fresh`: it holds until a successful turn clears it (accounts 4.1, 4.5). | the windows |
-| `stale` | Such a reading with `as_of − read_at > limit_fresh_ms`. | the windows, muted, with «устарело» and the read time |
+| `stale` | Such a reading with `as_of − read_at > limit_fresh_ms`. | the last windows, with automatic renewal while shown (2.6) |
 | `empty` | A stored reading with no window: a read was tried at `read_at` through `source` and kept no usable window. The readers store one when a Codex app-server read fails or returns a report outside the reader's bounds (more than 32 windows, a name over 64 characters, a window of 0 minutes, so even a reply of 33 valid windows), and when a Claude status line's `rate_limits` holds no window the reader can use (`accounts/limits.rs`, `claude_usage.rs`). The store keeps the source and the time. Codex also returns `why: codex_no_windows`. OpenCode stores one only when a read failed (accounts 4.1). | «Проверка {время} через {источник}: лимиты не получены», and in the detail that adehq does not keep why. For `open_code2_console`: «Не удалось прочитать лимиты OpenCode», no detail |
 | `none` | No stored reading. `why` says what the store shows of the reason. | the reason text of 6.5, no bar |
 
@@ -145,11 +145,13 @@ Qwen Code's quota window (2.3) is its own case, since it has no reset, no length
 
 Under the windows the detail says that a vendor's limit counts everything the account spent, including use outside adehq (accounts 4.4). Under the projects, when at least one of them has a limit, one line says how the counted percent comes about: «Расход аккаунта делится между проектами по записям adehq. Если за этот период записей нет, каждому проекту засчитан весь расход.»
 
-### 2.6 Reading on open
+### 2.6 Keeping displayed limits current
 
-When the view opens, or the project overview's limits block opens, the UI calls `account.read_limits` for each listed account that is `stale`, `empty` or eligible to retry from `none`, at most four at a time. The core's minimum interval bounds the reads (accounts 4.3). It skips `signed_out`, `quota_only`, `probe_not_eligible` and `claude_platform_unsupported`. A blocked Claude account is checked again after the minimum interval so a different installed version can be tried. A row shows «читаю…» while its call runs. The detail has «Обновить», which calls it for that account. A paired phone has the grant (accounts 6.1). The section «Обзор» reads on open too: each such account of a project that has a row in «Сейчас в проектах», once per opening and connection, and no other account. Here and in the limits block, the account of a live session that a person started by hand in the project counts as one of its accounts, whether it is linked to the project or not.
+When `usage.limits` returns `visible_refresh: true`, the window or paired phone declares the accounts whose limits it shows using `usage.limits.watch`. It renews the declaration every 20 seconds and clears it when the page goes away or the window or browser becomes hidden. After a disconnect or 45 seconds without renewal the declaration expires. An account has one schedule across all connections. The core reads up to four due accounts together on opening and then reads one account at a time. At default freshness a successful sample is due after four minutes, with at most 15 attempts per account in a rolling hour. The vendor minimum interval still applies.
 
-An OpenCode account answers only while an agent of it runs. So an open view, or limits block, also reads it once when it hears that an agent of the account has started running and the account is still `none` / `no_reading`. The limits block does so for agents of its own project. No clock repeats this.
+The display uses the last usable numbers while a read runs. Automatic retries keep those numbers and their time. After more than 15 minutes of failed renewal the screen shows when the numbers were last obtained, or when the failure began if there are no numbers, with the reason and the available action. Failed reads retry after one, five and then fifteen minutes. A Claude probe waits for a confirmed idle session and reports the working state separately. An OpenCode display read requires a running endpoint for that account. Qwen keeps its console schedule.
+
+Only the display reading uses these samples. The account's saved reading, charge evidence, question time, ceiling, share, and pace still use the authoritative path. Viewing limits cannot release a stop, admit a start, or move a session. The former opening calls and manual refresh control are used with cores that omit `visible_refresh`.
 
 Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_console` reading shows the monthly window, reset and read time. It is fresh for 70 minutes, allowing time for the hourly refresh to finish. When the console has no reading, `qwen_console_closed`, `qwen_console_loading`, `qwen_console_sign_in` and `qwen_console_unavailable` tell the user what to do, including when the row shows a stored CLI quota error. The desktop opens or restores that account's console from the row.
 
@@ -157,6 +159,7 @@ Qwen subscriptions use the desktop console scheduler in accounts 4.3. A `qwen_co
 
 `next_change_at` is the earliest of these instants, null when there is none:
 
+- a display renewal failure reaching fifteen minutes;
 - the deadline of each live Qwen console report and, for its monthly reading, `read_at + 70 minutes + 1 ms`;
 - `read_at + limit_fresh_ms + 1 ms` of each `fresh` reading other than a Qwen quota error: a reading is still `fresh` at exactly `read_at + limit_fresh_ms` and `stale` 1 ms later;
 - `ends_at` of each `current` window whose `ends_by` is `reset` or `length`: the window becomes `reset` or `ended` and its gates drop it;
@@ -189,7 +192,7 @@ The account is slowed now when `reasons` is not empty. The core derives the reas
 
 `room_percent` counts to the bound in force. With `slowed` that is the lowest of the start bound (98 by default, or the saved `limit_room_percent`, [pick.md](pick.md#the-two-bounds-of-room)), the stop that `reserve_pct` and `new_worker_room_pct` leave, and the ceiling. The move bound is not shown: an account can have room for new agents and none for a move. With `full` it is the lower of the vendor's 100% and the ceiling. It never goes below 0, and it is omitted without a percent or a current window. At 0 a start can still be possible, because a saved bound and `new_worker_room_pct` hold only above it. So the screen says that there is no room only for a window whose reason stops every start (`no_room`, `reserve_reached`, `new_worker_room`) or whose use has reached the ceiling or the vendor's own limit, which `full` leaves without a reason. Project shares stay on their own lines (2.5).
 
-The row shows a chip while the account is slowed now or runs at `full`. The detail has the room beside each window, one line per reason and the switch with its two choices. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
+The row shows a chip while the account is slowed now or runs at `full`. The row has the two choices beside its pace status. The detail shows the room beside each window and one line per reason. Before a choice of `full` it says what changes, what stays and when it ends. The switch shows a new value only after the core's answer.
 
 | Place | Russian | English |
 | --- | --- | --- |
@@ -401,7 +404,7 @@ A model earns task credit with at least 90% of the counted tokens of the task's 
 
 ### 5.1 Feature and grants
 
-The operations, the event and the topic below form the protocol-1 feature `usage` (core-ipc 2.7). A core enables it only on a connection that also negotiated `accounts` and `agents`, since its results carry their types; without it the operations are `unknown_op`. A paired phone that negotiates `usage` gets its three operations in `welcome.grants`, as for `accounts` (accounts 6.1). Role principals cannot negotiate `accounts` and so get none.
+The operations, the event and the topic below form the protocol-1 feature `usage` (core-ipc 2.7). A core enables it only on a connection that also negotiated `accounts` and `agents`, since its results carry their types; without it the operations are `unknown_op`. A paired phone that negotiates `usage` gets the operations below in `welcome.grants`, as for `accounts` (accounts 6.1). Role principals cannot negotiate `accounts` and so get none.
 
 The value types, the operations' `*_args` and `*_result` and the event data go into `common.schema.json`, in one block at the end of `$defs`, every name starting with `Usage` or `usage_`. The request and response wrappers go into a new family file `usage.schema.json` with `usage.valid.json` and `usage.invalid.json`; the event into `events.schema.json`. The inline `source` enum of `AccountLimitReading` moves to a named `AccountLimitSource` that both types reference; what validates does not change.
 
@@ -412,10 +415,11 @@ Columns as in core-ipc 4.1.
 | Operation | Family | Class | Target | Idempotency | Request / response `$defs` (`usage.schema.json`) | Args / result `$defs` (common) |
 | --- | --- | --- | --- | --- | --- | --- |
 | `usage.limits` | usage | read | project or none | none needed | `limits_request` / `limits_response` | `usage_limits_args` / `usage_limits_result` |
+| `usage.limits.watch` | usage | connection lease | account IDs | replaces the declaration | `limits_watch_request` / `limits_watch_response` | inline |
 | `usage.spend` | usage | read | project or none | none needed | `spend_request` / `spend_response` | `usage_spend_args` / `usage_spend_result` |
 | `usage.models` | usage | read | project or none | none needed | `models_request` / `models_response` | `usage_models_args` / `usage_models_result` |
 
-The target is `project_id` for `usage.limits` and `filter.project_id` for the other two. Each is answered from one read transaction of the store, so a result never mixes two states of the ledger. `as_of` is the core's clock at that read.
+The read target is `project_id` for `usage.limits` and `filter.project_id` for spend and models. Each is answered from one read transaction of the store, so a result never mixes two states of the ledger. `as_of` is the core's clock at that read.
 
 Errors, beyond those any operation returns (core-ipc 4.1): `not_found` with `details.kind` `project`, `account` or `role` for an id the store never had (`usage.limits` takes live projects only); `invalid_argument` with `details.pointer` for a request the schema refuses, including `model` without `client`; `response_too_large` (core-ipc 7.3) for a result above `max_frame_bytes` (5.9). No new error code.
 
@@ -424,6 +428,8 @@ Errors, beyond those any operation returns (core-ipc 4.1): `not_found` with `det
 Args: `project_id` (optional). Result: `as_of`, `fresh_ms` (`limit_fresh_ms` in force), `next_change_at` (2.7), and `accounts`: one `UsageLimitsAccount` per live account in the order of 2.4. Each carries `account_id`, `client`, `label`, `kind`, `is_default`, `sign_in` (the state of `Account.sign_in`), `place` (exactly when `project_id` was given), `reading` (2.2, 2.3), `ceiling` (2.5, omitted without one) and `projects` (2.4, 2.5). New cores include `metered`, and a project with a saved spend cap includes `spend_cap` (10). A subscription carries `pace`, and its windows `room_percent` (2.8).
 
 Reads: `accounts`, `account_readings`, `claude_usage_probe_blocks`, `projects`, `project_accounts`, `project_account_settings`, `roles`, `role_accounts`, `terminals` and `generations` (the `bound` relation and the live-session test of `store/accounts.rs` `has_live_claude_account`), `usage_buckets` (the `used` relation, and the shares through `account_usage_weights`), and for `probe_not_eligible` the files the Claude idle probe checks for existence.
+
+The optional `visible_refresh: true` supports `usage.limits.watch` on the same connection. Its `account_ids` array takes up to 1,024 account UUIDs and replaces the prior declaration. An empty array releases it. It returns an empty result. A row can include `renewal: {state: "reading"}` before the first answer, `{state: "working"}` while Claude is in use, or `{state: "failed", since, why}` after the failure interval.
 
 ### 5.4 `usage.spend`
 
@@ -449,7 +455,7 @@ Timing, per project. The core publishes after it commits usage for the project (
 
 Subscription. A subscription with `project_id` receives only that project's events; one without receives all. `events.subscribe` with `usage` on a connection that did not negotiate the feature fails with `invalid_argument` and `details.pointer` `/args/topics/<index>`, as the dispatcher already does for `roles` and `accounts` (`ipc/dispatch.rs`). The topic has no snapshot, as `roles` has none: a subscription with `snapshot: true` and topics `["accounts", "usage"]` gets a snapshot with its `accounts` key and no key for `usage`, and the view reads after subscribing.
 
-Limits need no new event: a new reading publishes `account.updated` (accounts 4.3), and the relations change with the events listed in 2.7.
+A saved reading publishes `account.updated` (accounts 4.3). Display samples and renewal states publish `usage.limits.updated` on `usage` with `{account_id}`. The view re-reads `usage.limits` when its result contains that account.
 
 ### 5.7 Schemas: `common.schema.json` additions
 
@@ -559,7 +565,8 @@ Limits need no new event: a new reading publishes `account.updated` (accounts 4.
       "limit_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
       "gate": { "$ref": "#/$defs/AccountLimitGate" },
       "basis": { "enum": ["zero_limit", "reached", "observed", "no_current_window", "unknown"] },
-      "inferred_end": { "type": "boolean" }
+      "inferred_end": { "type": "boolean" },
+      "attributed_percent": { "type": "integer", "minimum": 0, "maximum": 100 }
     }
   },
   "UsageLimitsProject": {
@@ -1126,7 +1133,7 @@ The demo source keeps working: the stand and the developer's demo data get match
 
 ### 6.2 «Лимиты»
 
-At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «сброс не позже HH:MM» or the reason of 2.2 in muted text, after the models that share the window where it is not all of them («Gemini · сброс HH:MM»), and a «устарело» chip for `stale`. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
+At 390 px, initial state: the title and «обновлено HH:MM» (`as_of`); then at most five account rows in the order of 2.4, without group headers; then «Ещё N аккаунтов» when more exist. A row is one line: the client's mark, the label (ellipsis, full label in `title`), the headline window as a bar with its percent or the text of 2.3, then «сброс HH:MM», «сброс не позже HH:MM» or the reason of 2.2 in muted text, after the models that share the window where it is not all of them («Gemini · сброс HH:MM»), and the renewal status from 2.6 when applicable. With a `scope`: at most five of the project's accounts (`place` not `other`), «Ещё N аккаунтов проекта» when it has more, then one row «Другие аккаунты · N».
 
 Taps: a row opens in place, one at a time: every window with its class name, bar, percent and end; «Источник: …» and «Прочитано HH:MM»; «Прочитаны не все лимиты» for a reading marked `incomplete`; the ceiling and the related projects with their relations and shares (2.5), at most five and «Ещё N»; the pace near the limit with its switch (2.8); the limits note; «Обновить». «Ещё N аккаунтов» and «Другие аккаунты · N» open the rest of the list in place.
 
@@ -1134,7 +1141,15 @@ A window's detail shows a forecast verdict in plain language. A risk verdict nam
 
 At 1440 px: a table with Аккаунт (with the client's mark), 5 ч, Неделя, Другие лимиты (the most used `other` window), Прочитано, Проекты (names, at most three and «ещё N»), in the order of 2.4. The global view's order is by client already, so there the rows are grouped under each client's mark and name. With a scope they are not grouped: the project's allowed list may alternate clients, and its configured order stays as 2.4 gives it, the project's accounts first. All accounts are shown. The detail opens under its row across the table.
 
-The project overview's «Лимиты проекта» card (`LimitsCard`) reads `usage.limits` with the project. It previews up to three rows for the accounts whose `place` is not `other`, with «ещё N» and a control to expand the list. The accounts that agents of the project run on now come first, and in each part the one nearest a stop; with no agent running that order holds for all of them. An agent runs on an account that is `bound` to the project (2.4), also while it starts, stands at its limit or waits for the owner; a session started by hand runs on the `account_id` of its tab's `hand_session`. «Сейчас в проектах» on «Обзор» names the first account of the same order. A `stale` reading has «устарело» beside its numbers in both places. Each row shows the reported «5 ч» and «Неделя» windows with their percent and reset information when available. If neither class is reported, the row shows the headline window or the first reported window. A missing reading or unavailable percentage shows the text of 2.2 or 2.3. «Все лимиты» opens the rail section with the project's scope.
+The project overview's «Лимиты проекта» card reads `usage.limits` with the project. For a managed plan (`account.plan.get`), it shows the primary and overflow accounts, plus any account the project's agents currently use outside the plan («Не из аккаунтов проекта»). For a legacy project with preferred accounts, it shows those accounts (`place: allowed`), accounts saved by its roles, and any accounts in use. Without preferences it shows the available accounts. «Аккаунты проекта» opens the settings block. After a successful limits answer for a legacy project without preferences, the card says that a new agent uses the default account and marks each program's default. The settings block behind the link explains that a role with no saved selection uses its program's default account and can choose another at startup.
+
+When the core supports account plans and the first plan answer is pending or refused, the card shows only confirmed working accounts and the settings link. After half a second without an answer it shows «Читаем аккаунты проекта…». A refusal before the first answer shows «Не удалось прочитать аккаунты проекта.». Once a plan is known, it stays visible during subsequent reads and when returning to the tab. If the connection drops, the card keeps the last rows for that project until it has data again. If no primary or overflow account is still registered, the card explains that the project's agents have no available account and points to «Аккаунты проекта».
+
+An account is in use when the project relation contains `bound` (2.4), including during start, at a limit or while waiting for the owner, or a live hand tab names its `hand_session.account_id`. The row names the agents from the roster whose current terminal generation uses the account. All accounts in use are visible under «Работают сейчас». If none is in use, the first three rows are visible without a group heading. When working accounts exist, the expanded idle group is headed «Другие аккаунты». «Показать все (N)», where N is the total number of accounts in the card, expands the remaining accounts. Each group opens nearest a stop first and retains that order during refresh. Accounts that require sign-in stand at the end of the idle group with the reason in words and no ring. New accounts go to the end of their group, nearest a stop first among accounts added together. Accounts without a usable directory at their configured path are excluded.
+
+Each row shows the account's remaining allowance and reset for the reported five-hour and weekly windows, or the headline window if neither class is reported. A `stale` reading keeps its numbers while it renews by 2.6. A pending read displays its status only if there are no numbers. The view distinguishes a working Claude agent from a failed renewal. A missing reading or unavailable percentage shows the reason from 2.2 or 2.3. «Все лимиты» opens the rail section with the project's scope, where window percentages display the allowance used.
+
+The row shows the project's recorded share for the gate's selected window only when the project's `share.attributed_percent` is present. The optional field equals the gate percent when the window has positive weighted usage in the ledger, including a zero share for a project if the recorded usage belongs to other projects. It is omitted for an account ceiling and when the gate uses the whole account reading as a fallback. An idle account without a `used` relation shows «Проект не работал на нём за последние 30 дней». If the idle group has two or more accounts and none has a `used` relation, the card says «Проект не работал на этих аккаунтах за последние 30 дней» once above its rows. A working account without recorded usage only shows its working status. «Сейчас в проектах» on «Обзор» continues to name its first account in pressure order, with the displayed renewal status from 2.6.
 
 ### 6.3 «Ресурсы»: «Расход» and «Модели»
 
@@ -1167,7 +1182,8 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 
 | Where | Text |
 | --- | --- |
-| reading `stale` | «устарело» |
+| renewal `failed` | «Не удаётся узнать лимит с {время}» and the available reason or action |
+| renewal `working` | «Не спрашиваем, пока агент работает» |
 | reading `empty` | «Проверка {время} через {источник}: лимиты не получены»; detail «adehq не хранит, почему: чтение не удалось, ответ вне допустимых пределов или в нём не было лимитов» |
 | `none`, `signed_out` | «Аккаунт не вошёл: лимиты появятся после входа» |
 | `none`, `quota_only` | «Qwen Code сообщает лимит, только когда квота исчерпана» |
@@ -1181,7 +1197,7 @@ In `ui/src/i18n/ru.ts`, with their English pairs in `en.ts`. The Russian texts t
 | `none`, `claude_output_unrecognised` | «Claude Code вернул лимиты в неизвестном формате. Обновите adehq или Claude Code и нажмите «Обновить».» |
 | `none`, `claude_probe_failed` | «Не удалось прочитать лимиты Claude Code. Подождите и нажмите «Обновить».» |
 | `none`, `claude_no_answer` | no new data, Claude Code has not answered yet: `why.claude_no_answer` in the interface's texts |
-| `fresh` or `stale` with `no_new_data` | «Прочитано {время}, новых данных нет»; {время} begins with the day when the reading is not of today |
+| `fresh` or `stale` with `no_new_data` | Keep the last numbers. The delayed failure line names the day when its time is not today. |
 | `none`, `claude_model_call` | «Проверка остановлена после попытки вызова модели. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `none`, `claude_capture_incomplete` | «Claude Code вернул неполный ответ. Запустите сессию на этом аккаунте или обновите Claude Code.» |
 | `empty`, `codex_no_windows` | «Codex не вернул данные о лимитах. Проверьте вход в Codex и нажмите «Обновить».» |

@@ -14,6 +14,7 @@ use crate::api::process::{
     ProcessIn, ProcessSupervisor, ProcessTree, RecordedTree, StopReport, Survivors, UnitState,
 };
 use crate::error::PlatformError;
+use crate::trace::Stage;
 use crate::types::{BootId, Containment, ExitStatus, LaunchSpec, ProcessIdentity, Signal};
 
 /// Bytes a piped stream holds before its writer waits.
@@ -79,6 +80,13 @@ impl FakeTree {
             forced: leftover,
             unit: state.unit_state(unit),
         }
+    }
+}
+
+impl super::FakeHandle {
+    /// Run before a root status read, outside the simulated machine's lock.
+    pub fn before_try_wait(&self, hook: impl Fn() + Send + Sync + 'static) {
+        assert!(self.world.before_try_wait.set(Box::new(hook)).is_ok());
     }
 }
 
@@ -153,6 +161,9 @@ impl ProcessTree for FakeTree {
     }
 
     fn try_wait(&self) -> Result<Option<ExitStatus>, PlatformError> {
+        if let Some(hook) = self.inst.world.before_try_wait.get() {
+            hook();
+        }
         Ok(self.inst.world.lock().root_status(self.unit))
     }
 
@@ -435,6 +446,7 @@ impl ProcessSupervisor for FakeSupervisor {
     ) -> Result<PipedChild, PlatformError> {
         let inst = &self.inst;
         let (program, args) = pty::resolve(inst, spec)?;
+        inst.trace.emit(&spec.tag, None, Stage::SpawnBegin);
         let (unit, stdin, stdout, stderr) = {
             let mut state = inst.world.lock();
             let unit = state.new_unit(inst.id, &spec.tag, false);

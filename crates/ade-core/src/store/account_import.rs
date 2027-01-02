@@ -31,6 +31,7 @@ pub(crate) struct PinWrite {
     pub project_id: String,
     pub revision: i64,
     pub plan: super::account_plan::AccountPlan,
+    pub save_switch: bool,
 }
 
 pub(crate) struct RoleWrite {
@@ -242,6 +243,9 @@ pub(crate) fn apply(
             pin.revision,
             pin.plan.clone(),
         )?;
+        if pin.save_switch {
+            super::limit_policy::save_imported_action(connection, &pin.project_id)?;
+        }
     }
     for role in roles {
         let row = &role.row;
@@ -282,9 +286,9 @@ pub(crate) fn apply(
     }
     for SeatWrite {
         role_id,
+        project_id,
         control,
         standing,
-        ..
     } in seats
     {
         connection.execute(
@@ -299,6 +303,7 @@ pub(crate) fn apply(
                 at
             ],
         )?;
+        super::control::retain_role_memory_sources(connection, project_id, role_id, control)?;
     }
     for (project, settings) in project_rereads {
         put_compaction_settings(connection, project, settings)?;
@@ -315,7 +320,7 @@ pub(crate) fn apply(
         let profile = entities::role_profile(connection, &role.row.id)?;
         result.permissions.push(ImportedPermission {
             role_id: role.row.id.clone(),
-            title: role.row.title.clone(),
+            title: role.row.shown_title().into(),
             permission: profile.unwrap_or_default().permission,
         });
     }

@@ -1,5 +1,5 @@
-import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
@@ -319,6 +319,7 @@ export async function startRealCore(
     claudeAccount = false,
     control = false,
     ownerPages = false,
+    attachments = false,
   } = {},
 ) {
   const work = await mkdtemp(resolve(".tmp/phone-core-"));
@@ -326,6 +327,8 @@ export async function startRealCore(
   const home = resolve(work, "home");
   const projects = resolve(home, "project");
   const repo = resolve(projects, "relay-fixture");
+  const input = resolve(home, "attachment-input");
+  const folder = resolve(repo, ".adehq/attachments");
   const runtime = resolve(work, "run");
   const portFile = resolve(root, "port.json");
   const notificationFile = resolve(root, "port.notification.json");
@@ -361,6 +364,14 @@ export async function startRealCore(
       await mkdir(dir, { recursive: true, mode: 0o700 });
     }
     if (accounts) await writeClientHomes(home);
+    if (attachments) {
+      const codex = fileURLToPath(new URL("fake-codex.mjs", import.meta.url));
+      await writeFile(
+        resolve(home, "bin/codex"),
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(codex)} ${JSON.stringify(input)} "$@"\n`,
+        { mode: 0o700 },
+      );
+    }
     await writeFile(
       claude,
       `#!${process.execPath}
@@ -540,6 +551,41 @@ process.stdin.resume();
         throw new Error("Test core did not register with the local relay");
       },
     );
+    if (attachments) {
+      await withOwner(
+        owner,
+        origin,
+        async (request) => {
+          await request("project.set_agent_mode", {
+            project_id: projectId,
+            mode: "team",
+          });
+          const { account } = await request(
+            "account.create",
+            {
+              client: "codex",
+              kind: "subscription",
+              label: "Fixture Codex",
+              overage: "none",
+            },
+            uuidv7(),
+          );
+          await request(
+            "agent.start",
+            {
+              project_id: projectId,
+              role: { key: "worker", title: "Worker" },
+              client: "codex",
+              account_id: account.id,
+              cwd: { kind: "project" },
+              control: { set: "worker" },
+            },
+            uuidv7(),
+          );
+        },
+        ["agents", "accounts", "control"],
+      );
+    }
     const revoke = () =>
       withOwner(owner, origin, async (request) => {
         const { devices } = await request("device.list", {});
@@ -814,6 +860,68 @@ process.stdin.resume();
         }
         return (await request("remote.pairing_offer", {})).link;
       });
+    async function attachmentScene(carrier) {
+      const link = await newOffer(true);
+      await rm(folder, { recursive: true, force: true });
+      await writeFile(input, "");
+      if (carrier === "relay") return { link };
+      return withOwner(
+        owner,
+        origin,
+        async (request) => {
+          const status = await request("lan.configure", {
+            enabled: true,
+            port: randomInt(25000, 32768),
+          });
+          if (status.state !== "listening" || !status.urls.length)
+            throw new Error(`Test LAN unavailable (${status.failure})`);
+          const { code } = await request("lan.pairing_code", {});
+          return { link: status.urls[0], code };
+        },
+        ["lan"],
+      );
+    }
+
+    async function attachmentCapture() {
+      const text = await readFile(input, "utf8");
+      const submissions = text.split(/\r\n?|\n/u);
+      const draft = submissions.pop();
+      const pastes = [];
+      for (const part of text.split("\x1b[200~").slice(1)) {
+        const end = part.indexOf("\x1b[201~ ");
+        if (end >= 0) pastes.push("\x1b[200~" + part.slice(0, end + 7));
+      }
+      const files = [];
+      if (existsSync(folder)) {
+        // Publication can remove a partial between listing and reading it.
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            for (const name of (await readdir(folder)).sort()) {
+              const path = resolve(folder, name);
+              const check = spawnSync("git", ["check-ignore", "--", path], {
+                cwd: repo,
+                encoding: "utf8",
+              });
+              if (check.status !== 0 && check.status !== 1)
+                throw new Error("Could not check attachment ignore rules");
+              const ignored =
+                check.status === 0 && check.stdout.trim() === path;
+              files.push({
+                name,
+                base64: (await readFile(path)).toString("base64"),
+                ignored,
+              });
+            }
+            break;
+          } catch (error) {
+            if (error.code !== "ENOENT" || attempt === 3) throw error;
+            files.length = 0;
+          }
+        }
+      }
+      return { draft, pastes, submissions, files };
+    }
+
     /**
      * Takes a fake client off PATH, as if the owner uninstalled it while its
      * account stays registered (accounts.md 1.3), or puts it back, as if the
@@ -995,6 +1103,9 @@ process.stdin.resume();
               );
               if (!account)
                 throw new Error("Owner pages fixture account missing");
+              // A letter begins a turn only where the client says that somebody is
+              // signed in. The folder goes with the core of this suite.
+              await changeHome(account.home.canonical_path, "complete-sign-in");
               await request("control.overage.set", {
                 project_id: projectId,
                 account_id: account.id,
@@ -1122,6 +1233,8 @@ process.stdin.resume();
       notify,
       revoke,
       newOffer,
+      attachmentScene,
+      attachmentCapture,
       startSizeWatch,
       readSizeMarks,
       askSession,

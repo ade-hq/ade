@@ -8,13 +8,14 @@ pub(crate) mod dispatch;
 pub(crate) use dispatch::recover_policy;
 mod local;
 pub(crate) mod receipts;
+mod turns;
 pub(crate) mod websocket;
 
 use std::{sync::Arc, time::Duration};
 
 use boon::{Compiler, SchemaIndex, Schemas, SchemeUrlLoader};
 use serde_json::{Value, json};
-use tokio::{sync::mpsc, task::JoinSet, time::timeout};
+use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
 
 use self::control::callers::{self, Binding};
@@ -382,28 +383,42 @@ fn pairing_ops(principal: &Principal) -> &'static [&'static str] {
 #[derive(Clone, Copy, Default)]
 struct Features {
     agents: bool,
+    codex_task_starts: bool,
     accounts: bool,
+    confirm_full_limit: bool,
+    confirm_unknown_limit: bool,
+    account_pace: bool,
     account_model_catalog: bool,
     account_model_catalog_passive: bool,
     account_profile_recovery: bool,
     account_profile_status: bool,
     account_plan: bool,
+    account_plan_all: bool,
+    account_limit_policy: bool,
+    start_bound: bool,
+    claude_copy_approval: bool,
     create_project: bool,
     usage: bool,
     control: bool,
     tasks: bool,
     task_diff: bool,
     not_done: bool,
+    wait_end: bool,
     strictness: bool,
     window_close: bool,
+    restore_limit_unknown: bool,
+    restore_next_check: bool,
     project_run: bool,
     owner_pages: bool,
     worktree_cleanup: bool,
     worktree_changes: bool,
     worktree_commits: bool,
     project_branches: bool,
+    project_memory: bool,
     terminal_files: bool,
+    attachments: bool,
     agent_answer: bool,
+    letters_held: bool,
     late_waits: LateWaits,
 }
 
@@ -412,7 +427,11 @@ impl Features {
         let has = |name| names.iter().any(|feature| feature == name);
         Self {
             agents: has(crate::wire::agents::FEATURE),
+            codex_task_starts: has(crate::wire::agents::CODEX_TASK_STARTS_FEATURE),
             accounts: has(crate::wire::accounts::FEATURE),
+            confirm_full_limit: has(crate::wire::accounts::CONFIRM_FULL_LIMIT_FEATURE),
+            confirm_unknown_limit: has(crate::wire::accounts::CONFIRM_UNKNOWN_LIMIT_FEATURE),
+            account_pace: has(crate::wire::accounts::PACE_FEATURE),
             account_model_catalog: has(crate::wire::accounts::FEATURE)
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE),
             account_model_catalog_passive: has(crate::wire::accounts::PASSIVE_CATALOG_FEATURE),
@@ -421,25 +440,40 @@ impl Features {
                 && has(crate::wire::accounts::MODEL_CATALOG_FEATURE)
                 && has(crate::wire::accounts::PROFILE_STATUS_FEATURE),
             account_plan: has(crate::wire::accounts::PLAN_FEATURE),
+            account_plan_all: has(crate::wire::accounts::PLAN_ALL_FEATURE),
+            account_limit_policy: has(crate::accounts::limit_policy::FEATURE),
+            start_bound: has(crate::wire::accounts::START_BOUND_FEATURE),
+            claude_copy_approval: has(crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
             tasks: has(crate::wire::tasks::FEATURE),
             task_diff: has(crate::wire::tasks::DIFF_FEATURE),
             not_done: has(crate::wire::tasks::NOT_DONE_FEATURE),
+            wait_end: has(crate::wire::tasks::WAIT_END_FEATURE),
             strictness: has(crate::wire::strictness::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
+            restore_limit_unknown: has(crate::wire::session::RESTORE_LIMIT_UNKNOWN_FEATURE),
+            restore_next_check: has(crate::wire::session::RESTORE_NEXT_CHECK_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
             owner_pages: has("owner_pages"),
             worktree_cleanup: has(crate::wire::worktrees::CLEANUP_FEATURE),
             worktree_changes: has(crate::wire::worktrees::CHANGES_FEATURE),
             worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
+            project_memory: has(crate::wire::projects::MEMORY_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
+            attachments: has(crate::wire::attachments::FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
+            letters_held: has(crate::wire::agents::LETTERS_HELD_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
+                unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
+                read_waiting_mail: has(crate::wire::terminals::READ_WAITING_MAIL_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
+                payer_changed: has(crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE),
+                limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
+                refused_starts: has(crate::wire::agents::REFUSED_STARTS_FEATURE),
             },
         }
     }
@@ -449,28 +483,42 @@ impl Features {
 fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     let Features {
         agents,
+        codex_task_starts: _,
         accounts,
+        confirm_full_limit: _,
+        confirm_unknown_limit: _,
+        account_pace,
         account_model_catalog,
         account_model_catalog_passive: _,
         account_profile_recovery: _,
         account_profile_status: _,
         account_plan: _,
+        account_plan_all: _,
+        account_limit_policy,
+        start_bound: _,
+        claude_copy_approval: _,
         create_project,
         usage,
         tasks,
         task_diff,
         not_done,
+        wait_end: _,
         strictness,
         control,
         window_close,
+        restore_limit_unknown: _,
+        restore_next_check: _,
         project_run,
         owner_pages,
         worktree_cleanup,
         worktree_changes,
         worktree_commits,
         project_branches,
+        project_memory: _,
         terminal_files: _,
+        attachments,
         agent_answer,
+        letters_held,
         late_waits: _,
     } = features;
     let ops: &[&str] = match principal.kind {
@@ -495,7 +543,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
     } else {
         &[]
     };
-    // A paired phone that negotiated `usage` gets its three read operations (usage.md 5.1).
+    // A paired phone that negotiated `usage` gets its usage operations (usage.md 5.1).
     let usage_ops = if usage && principal.kind == PrincipalKind::Phone {
         crate::wire::usage::OPS
     } else {
@@ -533,7 +581,17 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             )
             .chain(usage_ops)
             // The account grant describes authority; dispatch also checks the negotiated feature.
-            .chain(account_ops)
+            .chain(account_ops.iter().filter(|op| {
+                account_limit_policy
+                    || !matches!(
+                        **op,
+                        crate::accounts::limit_policy::GET | crate::accounts::limit_policy::SET
+                    )
+            }))
+            .chain(
+                (account_pace && principal.kind == PrincipalKind::Phone)
+                    .then_some(&crate::wire::accounts::PACE_SET),
+            )
             .chain(
                 (account_model_catalog && principal.kind == PrincipalKind::Phone)
                     .then_some(&crate::wire::accounts::MODEL_CATALOG_REFRESH),
@@ -541,7 +599,18 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             .chain(
                 agent_ops
                     .iter()
-                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op)),
+                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op))
+                    .filter(|op| letters_held || **op != crate::wire::agents::GO_ON_OP),
+            )
+            .chain(
+                (features.late_waits.refused_starts && principal.kind == PrincipalKind::Phone)
+                    .then_some(crate::wire::agents::REFUSED_START_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                (attachments && principal.kind == PrincipalKind::Phone)
+                    .then_some(&crate::wire::attachments::OP),
             )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {
@@ -589,6 +658,9 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && (principal.set.is_some() || principal.via == AuthScheme::Peer));
     let agents = requested.agents && extension_caller;
     let accounts = requested.accounts && extension_caller;
+    let confirm_full_limit = requested.confirm_full_limit && agents && accounts && owner;
+    let confirm_unknown_limit = requested.confirm_unknown_limit && agents && accounts && owner;
+    let account_pace = requested.account_pace && accounts && owner;
     let account_model_catalog = requested.account_model_catalog && accounts && owner;
     let account_model_catalog_passive =
         requested.account_model_catalog_passive && account_model_catalog;
@@ -598,6 +670,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && principal.kind == PrincipalKind::Owner
         && principal.via == AuthScheme::Peer;
     let account_plan = requested.account_plan && accounts && owner;
+    let account_plan_all = requested.account_plan_all && account_plan;
+    let account_limit_policy = requested.account_limit_policy && accounts && owner;
+    let start_bound = requested.start_bound && accounts && owner;
+    let claude_copy_approval = requested.claude_copy_approval && account_plan;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -606,8 +682,11 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let tasks = requested.tasks && agents;
     let task_diff = tasks && requested.task_diff;
     let not_done = tasks && requested.not_done;
+    let wait_end = tasks && requested.wait_end;
     let strictness = tasks && requested.strictness;
     let window_close = requested.window_close && owner;
+    let restore_limit_unknown = window_close && requested.restore_limit_unknown;
+    let restore_next_check = requested.restore_next_check && owner && agents;
     let project_run = requested.project_run;
     let worktree_cleanup = requested.worktree_cleanup && extension_caller;
     let worktree_changes = requested.worktree_changes && extension_caller;
@@ -616,15 +695,37 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     // A file opens in an editor on this machine, so only the window here asks where it is.
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
+    let attachments = requested.attachments && agents && owner;
     let agent_answer = requested.agent_answer && agents && owner;
+    let letters_held = requested.letters_held && agents && owner;
     let late_waits = LateWaits {
         unread: requested.late_waits.unread && agents && owner,
+        unread_routing: requested.late_waits.unread_routing
+            && requested.late_waits.unread
+            && agents
+            && owner,
+        read_waiting_mail: requested.late_waits.read_waiting_mail
+            && requested.late_waits.unread
+            && agents
+            && accounts
+            && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
+        payer_changed: requested.late_waits.payer_changed && agents && owner,
+        limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
+        refused_starts: requested.late_waits.refused_starts
+            && agents
+            && accounts
+            && owner
+            && principal.project_id.is_none(),
     };
     let control = requested.control
         && agents
         && accounts
         && (service.control_availability.available || principal.via == AuthScheme::LoopbackToken);
+    let project_memory = principal.kind == PrincipalKind::Owner
+        && principal.via == AuthScheme::Peer
+        && control
+        && requested.project_memory;
     let owner_pages = requested.owner_pages
         && (owner
             || (control
@@ -637,7 +738,19 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         features: agents
             .then(|| crate::wire::agents::FEATURE.to_owned())
             .into_iter()
+            .chain(
+                (agents && owner && requested.codex_task_starts)
+                    .then(|| crate::wire::agents::CODEX_TASK_STARTS_FEATURE.to_owned()),
+            )
             .chain(accounts.then(|| crate::wire::accounts::FEATURE.to_owned()))
+            .chain(
+                confirm_full_limit
+                    .then(|| crate::wire::accounts::CONFIRM_FULL_LIMIT_FEATURE.to_owned()),
+            )
+            .chain(
+                confirm_unknown_limit
+                    .then(|| crate::wire::accounts::CONFIRM_UNKNOWN_LIMIT_FEATURE.to_owned()),
+            )
             .chain(
                 account_model_catalog
                     .then(|| crate::wire::accounts::MODEL_CATALOG_FEATURE.to_owned()),
@@ -654,12 +767,21 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_profile_recovery
                     .then(|| crate::wire::accounts::PROFILE_RECOVERY_FEATURE.to_owned()),
             )
+            .chain(account_pace.then(|| crate::wire::accounts::PACE_FEATURE.to_owned()))
             .chain(account_plan.then(|| crate::wire::accounts::PLAN_FEATURE.to_owned()))
+            .chain(account_plan_all.then(|| crate::wire::accounts::PLAN_ALL_FEATURE.to_owned()))
+            .chain(account_limit_policy.then(|| crate::accounts::limit_policy::FEATURE.to_owned()))
+            .chain(start_bound.then(|| crate::wire::accounts::START_BOUND_FEATURE.to_owned()))
+            .chain(
+                claude_copy_approval
+                    .then(|| crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE.to_owned()),
+            )
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(task_diff.then(|| crate::wire::tasks::DIFF_FEATURE.to_owned()))
             .chain(not_done.then(|| crate::wire::tasks::NOT_DONE_FEATURE.to_owned()))
+            .chain(wait_end.then(|| crate::wire::tasks::WAIT_END_FEATURE.to_owned()))
             .chain(strictness.then(|| crate::wire::strictness::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
@@ -668,16 +790,51 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(worktree_changes.then(|| crate::wire::worktrees::CHANGES_FEATURE.to_owned()))
             .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
+            .chain(project_memory.then(|| crate::wire::projects::MEMORY_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
+            .chain(attachments.then(|| crate::wire::attachments::FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
+            .chain(letters_held.then(|| crate::wire::agents::LETTERS_HELD_FEATURE.to_owned()))
             .chain(
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .unread_routing
+                    .then(|| crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .read_waiting_mail
+                    .then(|| crate::wire::terminals::READ_WAITING_MAIL_FEATURE.to_owned()),
             )
             .chain(
                 (late_waits.try_failed)
                     .then(|| crate::wire::terminals::TRY_FAILED_WAIT_FEATURE.to_owned()),
             )
+            .chain(
+                (late_waits.payer_changed)
+                    .then(|| crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE.to_owned()),
+            )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
+            .chain(
+                restore_limit_unknown
+                    .then(|| crate::wire::session::RESTORE_LIMIT_UNKNOWN_FEATURE.to_owned()),
+            )
+            .chain(
+                restore_next_check
+                    .then(|| crate::wire::session::RESTORE_NEXT_CHECK_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .limit_goes_on
+                    .then(|| crate::wire::terminals::LIMIT_GOES_ON_FEATURE.to_owned()),
+            )
+            .chain(
+                late_waits
+                    .refused_starts
+                    .then(|| crate::wire::agents::REFUSED_STARTS_FEATURE.to_owned()),
+            )
             .collect(),
         limits: service.limits.clone(),
         principal: principal.clone(),
@@ -685,28 +842,42 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             principal,
             Features {
                 agents,
+                codex_task_starts: requested.codex_task_starts,
                 accounts,
+                confirm_full_limit,
+                confirm_unknown_limit,
+                account_pace,
                 account_model_catalog,
                 account_model_catalog_passive,
                 account_profile_recovery,
                 account_profile_status,
                 account_plan,
+                account_plan_all,
+                account_limit_policy,
+                start_bound,
+                claude_copy_approval,
                 create_project,
                 usage,
                 tasks,
                 task_diff,
                 not_done,
+                wait_end,
                 strictness,
                 control,
                 window_close,
+                restore_limit_unknown,
+                restore_next_check,
                 project_run,
                 owner_pages,
                 worktree_cleanup,
                 worktree_changes,
                 worktree_commits,
                 project_branches,
+                project_memory,
                 terminal_files,
+                attachments,
                 agent_answer,
+                letters_held,
                 late_waits,
             },
         ),
@@ -725,9 +896,12 @@ pub(crate) fn granted(principal: &Principal, op: &str) -> bool {
         PrincipalKind::Owner => true,
         PrincipalKind::Phone => {
             PHONE_OPS.contains(&op)
+                || op == crate::wire::attachments::OP
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == crate::wire::accounts::PACE_SET
                 || op == crate::wire::accounts::MODEL_CATALOG_REFRESH
                 || crate::wire::agents::OPS.contains(&op)
+                || crate::wire::agents::REFUSED_START_OPS.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || (task_phone_op(op) && crate::wire::tasks::OPS.contains(&op))
@@ -951,8 +1125,17 @@ pub(crate) async fn connection(
     if features.account_profile_recovery {
         service.hub.enable_profile_recovery(id);
     }
+    if features.account_limit_policy {
+        service.hub.enable_account_limit_policy(id);
+    }
+    if features.start_bound {
+        service.hub.enable_start_bound(id);
+    }
     if features.window_close {
         service.hub.enable_window_close(id);
+    }
+    if features.restore_next_check {
+        service.hub.enable_restore_next_check(id);
     }
     service.hub.enable_late_waits(id, features.late_waits);
     if let Err(fault) = service.control_roles.connect(&binding, id) {
@@ -1038,27 +1221,14 @@ pub(crate) async fn connection(
         });
     }
 
-    let (requests, mut pending) = mpsc::channel(service.limits.max_inflight as usize);
-    let worker_service = service.clone();
-    let worker_principal = principal.clone();
-    let worker_binding = binding.clone();
-    let dispatcher = tokio::spawn(async move {
-        while let Some(message) = pending.recv().await {
-            let service = worker_service.clone();
-            let principal = worker_principal.clone();
-            let binding = worker_binding.clone();
-            if tokio::task::spawn_blocking(move || {
-                service.dispatch(id, &principal, &binding, message)
-            })
-            .await
-            .is_err()
-            {
-                service_failure(&worker_service, id);
-                return;
-            }
-        }
-    });
-    let mut blocking_requests = JoinSet::new();
+    let (requests, pending) = mpsc::channel(service.limits.max_inflight as usize);
+    let dispatcher = tokio::spawn(turns::take(
+        service.clone(),
+        id,
+        principal.clone(),
+        binding.clone(),
+        pending,
+    ));
     let mut session_tick = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(1),
         Duration::from_secs(1),
@@ -1114,12 +1284,6 @@ pub(crate) async fn connection(
                 }
                 continue;
             }
-            result = blocking_requests.join_next(), if !blocking_requests.is_empty() => {
-                if result.is_some_and(|result| result.is_err()) {
-                    service_failure(&service, id);
-                }
-                continue;
-            }
             value = carrier.receive(service.limits.max_frame_bytes) => value,
         };
         let (message, raw) = match received {
@@ -1172,15 +1336,6 @@ pub(crate) async fn connection(
                 };
                 call.validate_raw_pick_policy(&raw);
                 match service.hub.begin_request(id, call.id) {
-                    RequestSlot::Tracked if call.may_wait_on_platform() => {
-                        // Independent repository turns share the connection's in-flight limit.
-                        let service = service.clone();
-                        let principal = principal.clone();
-                        let binding = binding.clone();
-                        blocking_requests.spawn_blocking(move || {
-                            service.dispatch(id, &principal, &binding, call)
-                        });
-                    }
                     RequestSlot::Tracked => {
                         if requests.try_send(call).is_err() {
                             service.hub.close(id, Fault::SlowConsumer);
@@ -1200,12 +1355,14 @@ pub(crate) async fn connection(
     service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
+    service.usage.visible.release(id);
     dispatcher.abort();
     if local && features.window_close && principal.kind == PrincipalKind::Owner {
         service.window_close_disconnected(id).await;
     }
     // Detaching terminal streams also shares the renderer and store locks.
     let _ = tokio::task::spawn_blocking(move || {
+        service.attachments.disconnect(id);
         service.pty.disconnect(&service, id);
         service.approvals.gone(&service, id);
         if lan {
@@ -1221,4 +1378,37 @@ fn service_failure(service: &Service, id: crate::events::ConnectionId) {
 
 fn parse(text: &str) -> Result<Value, Fault> {
     serde_json::from_str(text).map_err(|_| Fault::BadFrame("syntax"))
+}
+
+#[cfg(test)]
+mod limit_policy_grant_tests {
+    use super::*;
+
+    #[test]
+    fn paired_phone_advertises_limit_policy_only_when_negotiated() {
+        use crate::accounts::limit_policy::{GET, SET};
+
+        let phone = Principal {
+            kind: PrincipalKind::Phone,
+            ..owner_principal(AuthScheme::PhoneSession)
+        };
+        let operations = |account_limit_policy| {
+            grants(
+                &phone,
+                Features {
+                    accounts: true,
+                    account_limit_policy,
+                    ..Features::default()
+                },
+            )
+            .remove(0)
+            .ops
+        };
+        let old = operations(false);
+        assert!(old.iter().any(|op| op == "account.list"));
+        assert!(!old.iter().any(|op| op == GET || op == SET));
+        let current = operations(true);
+        assert!(current.iter().any(|op| op == GET));
+        assert!(current.iter().any(|op| op == SET));
+    }
 }

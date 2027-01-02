@@ -276,12 +276,60 @@ pub(super) async fn role(
 }
 
 pub(super) fn lookup_role<'a>(roles: &'a Value, name: &str) -> Result<&'a Value, Failure> {
-    find(
-        &roles["roles"],
-        if is_uuid(name) { "id" } else { "key" },
-        name,
-    )
-    .ok_or_else(|| Failure::not_found("Role was not found in this project"))
+    match_role(roles, name, |key| format!("ade role show {key}"))?.ok_or_else(role_not_found)
+}
+
+pub(super) fn role_not_found() -> Failure {
+    Failure::not_found("Role was not found in this project")
+}
+
+pub(super) fn match_role<'a>(
+    roles: &'a Value,
+    name: &str,
+    command: impl FnOnce(&str) -> String,
+) -> Result<Option<&'a Value>, Failure> {
+    let roles = &roles["roles"];
+    if let Some(role) = find(roles, "id", name).or_else(|| find(roles, "key", name)) {
+        return Ok(Some(role));
+    }
+    for displayed in [false, true] {
+        let matches: Vec<_> = roles
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|role| {
+                let property = if displayed { "legacy_title" } else { "title" };
+                role[property].as_str() == Some(name)
+            })
+            .collect();
+        match matches.as_slice() {
+            [] => {}
+            [role] => return Ok(Some(role)),
+            [first, ..] => {
+                let choices = matches
+                    .iter()
+                    .map(|role| {
+                        format!(
+                            "{} ({})",
+                            output::field(role, "title"),
+                            output::field(role, "key")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let example = command(output::field(first, "key"));
+                return Err(Failure::new(
+                    1,
+                    "ambiguous_role",
+                    format!(
+                        "More than one role matches {name:?}: {choices}. Use a key, for example {example}."
+                    ),
+                    "Use a role key or id.",
+                ));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn role_terminal(role: &Value) -> Result<&str, Failure> {
@@ -307,3 +355,7 @@ pub(super) fn is_uuid(value: &str) -> bool {
 pub(super) fn find<'a>(values: &'a Value, field: &str, name: &str) -> Option<&'a Value> {
     values.as_array()?.iter().find(|value| value[field] == name)
 }
+
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod tests;

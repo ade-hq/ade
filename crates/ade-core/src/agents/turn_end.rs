@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::wire::terminals::BackgroundKind;
+use crate::wire::{tasks::TaskHolder, terminals::BackgroundKind};
 
 /// How long a command of the agent's own holds a stop back (control.md 7.1). One that never ends,
 /// such as a development server, does not count for longer.
@@ -148,6 +148,12 @@ pub(crate) struct Turn {
     /// prompt, a tool or a request comes after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) end: Option<TurnEnd>,
+    /// When the last successful turn ended. Unlike `end` it outlives a later interrupted turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) done_at: Option<i64>,
+    /// A final Stop can name background work after the client already reported a cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut: Option<TurnOutcome>,
     /// What the last report of an end named, and nothing of an earlier one.
     #[serde(default)]
     named: Named,
@@ -159,7 +165,7 @@ pub(crate) struct Turn {
     /// brings no list, and the next list can name the same task again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     first_named: BTreeMap<String, i64>,
-    /// What the person was told of the letter that lies unread since (waiting.md 2, `unread`). A
+    /// What was told of the letter that lies unread since (waiting.md 2, `unread`). A
     /// session that is resumed without a turn takes it over, and the next turn ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) told_unread: Option<ToldUnread>,
@@ -167,6 +173,10 @@ pub(crate) struct Turn {
     /// this outlives every turn, since one letter gives one notice (waiting.md 4).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) told_letters: BTreeSet<String>,
+    /// Who was told about each letter sent to a dispatcher or PM, even after a later turn.
+    /// This mail does not count as telling the person.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) told_roles: BTreeMap<String, TaskHolder>,
 }
 
 /// The wait `unread` that has had its notice.
@@ -177,6 +187,9 @@ pub(crate) struct ToldUnread {
     /// With `since`, the wait's id.
     pub(crate) generation: u64,
     pub(crate) since: i64,
+    /// Whether the first notice went to another agent's mailbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) role_mail: bool,
 }
 
 impl Turn {
@@ -187,6 +200,7 @@ impl Turn {
     /// The agent is at work again.
     pub(crate) fn began(&mut self) {
         self.end = None;
+        self.cut = None;
         self.told_unread = None;
     }
 
@@ -195,6 +209,45 @@ impl Turn {
         self.named = Named::default();
         self.kept_wait = false;
         self.first_named.clear();
+    }
+
+    /// A hook or stream can close a turn after it already reported what cut it. Only an
+    /// uncut completion proves the model went on. Every end still supplies its own work.
+    pub(crate) fn ended_by_client(
+        &mut self,
+        at: i64,
+        outcome: TurnOutcome,
+        code: Option<&str>,
+        named: Named,
+        holds_limit: bool,
+    ) {
+        let is_cut = |outcome| {
+            matches!(
+                outcome,
+                TurnOutcome::Failed
+                    | TurnOutcome::SignedOut
+                    | TurnOutcome::Interrupted
+                    | TurnOutcome::Refused
+            )
+        };
+        // Older saved turns only have the last end, including a cut already reported.
+        self.cut = self.cut.or_else(|| {
+            self.end
+                .as_ref()
+                .map(|end| end.outcome)
+                .filter(|outcome| is_cut(*outcome))
+        });
+        match outcome {
+            _ if is_cut(outcome) => self.cut = Some(outcome),
+            TurnOutcome::Done if !holds_limit && self.cut.is_none() => self.remember_done(at),
+            _ => {}
+        }
+        self.ended(at, outcome, code, named);
+    }
+
+    /// The client-specific evidence has proved a completion.
+    pub(crate) fn remember_done(&mut self, at: i64) {
+        self.done_at = self.done_at.max(Some(at));
     }
 
     pub(crate) fn ended(
@@ -334,6 +387,11 @@ impl Turn {
     pub(crate) fn wakes_at(&self) -> Option<i64> {
         self.end.as_ref()?;
         self.named.wake_ups.iter().filter_map(|wake| wake.at).min()
+    }
+
+    /// A client can name a wake-up without naming its next time.
+    pub(crate) fn has_wake_up(&self) -> bool {
+        self.end.is_some() && !self.named.wake_ups.is_empty()
     }
 
     /// Whether the tab's processes have to be looked at. Once nothing is left of what the turns

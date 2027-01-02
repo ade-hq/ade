@@ -3,7 +3,13 @@
 // bridge (`core_open`, `core_send`, `desktop_build`): a small core answers
 // hello, `core.status`, `events.subscribe` and `terminal.list`, so the
 // window's real core source and top bar render the notice and the question.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { Session_RestoreEntry } from "../src/ipc/wire.generated";
 
 const own = "0.1.0-43+1f2e3d4c5b6a";
@@ -29,6 +35,9 @@ interface FakeDesktop {
   draft?: boolean;
   /** The core cannot store the stop: it has stopped nothing, and its agents run. */
   stopRefused?: boolean;
+  shutdownProgress?: boolean;
+  holdOpen?: boolean;
+  previousCoreWait?: "startup" | "restart";
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -45,6 +54,9 @@ function fakeDesktop({
   restoreSummary,
   draft,
   stopRefused,
+  shutdownProgress,
+  holdOpen,
+  previousCoreWait,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -157,6 +169,11 @@ function fakeDesktop({
     },
   });
   const restarts: string[] = [];
+  let openedLater: (() => void) | undefined;
+  let reportProgress: ((status: unknown) => void) | undefined;
+  let progressIndex = 0;
+  let previousCoreWaits = 0;
+  let timeOutPreviousCore: (() => void) | undefined;
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
@@ -196,14 +213,65 @@ function fakeDesktop({
       );
       return null;
     },
-    core_restart: () => {
+    core_restart: (args) => {
       restarts.push("restart");
+      if (previousCoreWait === "restart") {
+        const payload = encoder.encode(JSON.stringify({ reason: "eof" }));
+        const message = new Uint8Array(payload.length + 1);
+        message[0] = 0xff;
+        message.set(payload, 1);
+        channel?.({ index: index++, message });
+        return Promise.reject({
+          code: "core_unreachable",
+          detail: "the old core did not exit",
+        });
+      }
+      if (shutdownProgress) {
+        const { progress } = args as { progress?: { id: number } };
+        reportProgress = (status) =>
+          progress &&
+          callbacks.get(progress.id)?.({
+            index: progressIndex++,
+            message: status,
+          });
+        return new Promise(() => {});
+      }
       return null;
     },
     core_open: (args) => {
       const { channel: opened } = args as { channel: { id: number } };
       channel = callbacks.get(opened.id);
       index = 0;
+      if (
+        previousCoreWait === "startup" ||
+        (previousCoreWait === "restart" && restarts.length > 0)
+      ) {
+        const { waiting } = args as { waiting?: { id: number } };
+        const announce = waiting && callbacks.get(waiting.id);
+        announce?.({ index: 0, message: true });
+        previousCoreWaits++;
+        return new Promise<{ conn: number }>((_resolve, reject) => {
+          timeOutPreviousCore = () => {
+            announce?.({ index: 1, message: false });
+            reject({
+              code: "core_unreachable",
+              cause: "previous_core",
+              detail: "wait for the previous core did not finish within 45s",
+            });
+          };
+        });
+      }
+      if (holdOpen) {
+        const { waiting } = args as { waiting?: { id: number } };
+        const announce = waiting && callbacks.get(waiting.id);
+        announce?.({ index: 0, message: true });
+        return new Promise<{ conn: number }>((resolve) => {
+          openedLater = () => {
+            announce?.({ index: 1, message: false });
+            resolve({ conn: 1 });
+          };
+        });
+      }
       return { conn: 1 };
     },
     core_send: (args) => {
@@ -326,6 +394,14 @@ function fakeDesktop({
     isTauri: true,
     ADE_FAKE_RESTARTS: restarts,
     ADE_FAKE_CLOSE_CALLS: closeCalls,
+    ...(previousCoreWait && {
+      ADE_FAKE_PREVIOUS_CORE_TIMEOUT: () => timeOutPreviousCore?.(),
+      ADE_FAKE_PREVIOUS_CORE_WAITS: () => previousCoreWaits,
+    }),
+    ...(holdOpen && { ADE_FAKE_PREVIOUS_CORE_ENDED: () => openedLater?.() }),
+    ...(shutdownProgress && {
+      ADE_FAKE_SHUTDOWN_PROGRESS: (status: unknown) => reportProgress?.(status),
+    }),
     ADE_FAKE_REQUEST_CLOSE: () =>
       requestClose?.({ index: closeIndex++, message: null }),
     __TAURI_INTERNALS__: {
@@ -1000,3 +1076,216 @@ test(
     await expect(mode).toBeChecked();
   },
 );
+
+async function expectWaitBelowHeaderControls(
+  status: Locator,
+  hasBell: boolean,
+) {
+  const { withWait, withoutWait, messageTop } = await status.evaluate(
+    async (message, hasBell) => {
+      await document.fonts.ready;
+      const notice = message.closest<HTMLElement>(".topbar-demo");
+      const header = message.closest(".topbar");
+      const search = header?.querySelector(".topbar-search-field");
+      const action = header?.querySelector(
+        hasBell ? ".topbar-bell" : ".topbar-actions > button",
+      );
+      if (!notice || !search || !action)
+        throw new Error("Missing header controls");
+      const measure = () => {
+        const field = search.getBoundingClientRect();
+        const button = action.getBoundingClientRect();
+        return {
+          searchWidth: field.width,
+          searchTop: field.top,
+          searchBottom: field.bottom,
+          buttonTop: button.top,
+        };
+      };
+      const withWait = measure();
+      const messageTop = message.getBoundingClientRect().top;
+      // Measure the same header with just its status row absent.
+      const display = notice.style.display;
+      try {
+        notice.style.display = "none";
+        return { withWait, withoutWait: measure(), messageTop };
+      } finally {
+        notice.style.display = display;
+      }
+    },
+    hasBell,
+  );
+  expect(withWait.searchWidth).toBeGreaterThan(0);
+  expect(withWait).toEqual(withoutWait);
+  expect(withWait.buttonTop).toBe(withWait.searchTop);
+  expect(messageTop).toBeGreaterThanOrEqual(withWait.searchBottom);
+}
+
+test("ADE-971 startup explains the previous adehq wait @webkit", async ({
+  page,
+}, info) => {
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    holdOpen: true,
+  });
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto("./");
+  const waiting = page.getByText("Ждём, пока закроется прежний adehq…");
+  await expect(waiting).toBeVisible();
+  await expectWaitBelowHeaderControls(waiting, false);
+  await capture(page, info, "ade-971-waiting-start-ru-800");
+  await page.evaluate(() => {
+    const ended = Reflect.get(
+      window,
+      "ADE_FAKE_PREVIOUS_CORE_ENDED",
+    ) as () => void;
+    ended();
+  });
+  await expect(waiting).toBeHidden();
+  await expect(page.locator('[data-core="other-build"]')).toBeVisible();
+});
+
+test.describe("ADE-971 update", () => {
+  test.use({ locale: "en-US", viewport: { width: 1200, height: 800 } });
+
+  test("names the held client while the window waits @webkit", async ({
+    page: window,
+  }, info) => {
+    await window.addInitScript(fakeDesktop, {
+      own,
+      old,
+      running: 0,
+      folders,
+      shutdownProgress: true,
+      restoreSummary: [
+        {
+          role_id: "01a254bc-f780-7001-8001-5eed00000001",
+          project_id: "01a254bc-f780-7002-8002-5eed00000002",
+          terminal_id: "01a254bc-f780-7003-8003-5eed00000003",
+          title: "Development",
+          generation: 1,
+          client: "codex",
+          account_label: null,
+          state: "interrupted",
+        },
+      ],
+    } satisfies FakeDesktop);
+    await window.goto("./");
+    await expect(window.locator(".topbar-bell")).toBeVisible();
+    const notice = window.locator('[data-core="other-build"]');
+    await notice.getByRole("button", { name: "Restart core" }).click();
+    await notice.getByRole("button", { name: "Yes, restart" }).click();
+    const restarts = () =>
+      window.evaluate(() =>
+        Reflect.get(globalThis.window, "ADE_FAKE_RESTARTS"),
+      );
+    await expect.poll(restarts).toEqual(["restart"]);
+
+    const progress = (status: { held_client?: string }) =>
+      window.evaluate((status) => {
+        const update = Reflect.get(
+          globalThis.window,
+          "ADE_FAKE_SHUTDOWN_PROGRESS",
+        ) as (value: { held_client?: string }) => void;
+        update(status);
+      }, status);
+    const waiting = window.locator('[data-core="restarting"]');
+    await progress({ held_client: "claude_code" });
+    await expect(waiting).toHaveText(
+      "The agents have stopped. Waiting for Claude Code to finish checking sign-in. This can take up to 35 seconds.",
+    );
+    await expectWaitBelowHeaderControls(waiting, true);
+    await capture(window, info, "ade-971-update-en-1200");
+    await progress({ held_client: "codex" });
+    await expect(waiting).toContainText("Codex");
+    await progress({ held_client: "unknown" });
+    await expect(waiting).toHaveText(
+      "The agents have stopped. Waiting for the core to close…",
+    );
+  });
+});
+
+const previousCoreWaits = (page: Page) =>
+  page.evaluate(() => {
+    const waits = Reflect.get(
+      window,
+      "ADE_FAKE_PREVIOUS_CORE_WAITS",
+    ) as () => number;
+    return waits();
+  });
+
+test("ADE-971 retry keeps the previous core timeout visible @webkit", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    previousCoreWait: "startup",
+  } satisfies FakeDesktop);
+  await page.clock.install();
+  await page.goto("./");
+  const waiting = page.locator('[data-core="waiting-for-previous"]');
+  await expect(waiting).toBeVisible();
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(now + 5_000);
+  await page.evaluate(() => {
+    const fail = Reflect.get(
+      window,
+      "ADE_FAKE_PREVIOUS_CORE_TIMEOUT",
+    ) as () => void;
+    fail();
+  });
+
+  const failure = page.locator(
+    '[data-core="failed"][data-cause="previous_core"]',
+  );
+  const reason = failure.getByText("Прежнее ядро adehq ещё закрывается.");
+  const guidance = failure.getByText(
+    "Подождите минуту. Если не проходит, перезагрузите компьютер.",
+  );
+  const retry = failure.getByRole("button", { name: "Повторить сейчас" });
+  await expect(reason).toBeVisible();
+  await expect(guidance).toBeVisible();
+  await expect(retry).toBeEnabled();
+
+  await page.clock.runFor(1_000);
+  await expect.poll(() => previousCoreWaits(page)).toBe(2);
+  await expect(
+    retry,
+    "Retry stays visible during the next native wait",
+  ).toBeVisible();
+  await expect(reason).toBeVisible();
+  await expect(guidance).toBeVisible();
+  await expect(failure.getByText("Пробуем ещё раз…")).toBeVisible();
+  await expect(waiting).toBeHidden();
+});
+
+test("ADE-971 retry keeps the restart failure visible @webkit", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    previousCoreWait: "restart",
+  } satisfies FakeDesktop);
+  await page.goto("./");
+  const notice = page.locator('[data-core="other-build"]');
+  await notice.getByRole("button", { name: "Перезапустить ядро" }).click();
+  await notice.getByRole("button", { name: "Да, перезапустить" }).click();
+
+  await expect.poll(() => previousCoreWaits(page)).toBe(1);
+  const failure = page.locator('[data-core="restart-failed"]');
+  await expect(
+    failure.getByRole("button", { name: "Подключиться снова" }),
+    "Reconnect stays visible during the next native wait",
+  ).toBeVisible();
+  await expect(failure.getByText("Ядро не перезапустилось.")).toBeVisible();
+  await expect(page.locator('[data-core="waiting-for-previous"]')).toBeHidden();
+});

@@ -72,6 +72,8 @@ impl Fixture {
 
 fn role(id: &str, key: &str) -> AdapterRole {
     AdapterRole {
+        refused_starts: Vec::new(),
+        legacy_title: None,
         local: None,
         sandbox: None,
         sandbox_by: None,
@@ -716,8 +718,8 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 38);
-    assert_eq!(store.status().unwrap().schema_version, Some(38));
+    assert_eq!(version, 51);
+    assert_eq!(store.status().unwrap().schema_version, Some(51));
 
     // What v7 wrote is still there.
     assert_eq!(
@@ -766,7 +768,7 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(backups.len(), 31, "{backups:?}");
+    assert_eq!(backups.len(), 44, "{backups:?}");
     assert_eq!((backups[0].0, backups[0].1), (7, 8));
     assert_eq!((backups[1].0, backups[1].1), (8, 9));
     assert_eq!((backups[2].0, backups[2].1), (9, 10));
@@ -798,6 +800,19 @@ fn a_populated_v7_store_opens_with_its_data_and_one_backup_per_step() {
     assert_eq!((backups[28].0, backups[28].1), (35, 36));
     assert_eq!((backups[29].0, backups[29].1), (36, 37));
     assert_eq!((backups[30].0, backups[30].1), (37, 38));
+    assert_eq!((backups[31].0, backups[31].1), (38, 39));
+    assert_eq!((backups[32].0, backups[32].1), (39, 40));
+    assert_eq!((backups[33].0, backups[33].1), (40, 41));
+    assert_eq!((backups[34].0, backups[34].1), (41, 42));
+    assert_eq!((backups[35].0, backups[35].1), (42, 43));
+    assert_eq!((backups[36].0, backups[36].1), (43, 44));
+    assert_eq!((backups[37].0, backups[37].1), (44, 45));
+    assert_eq!((backups[38].0, backups[38].1), (45, 46));
+    assert_eq!((backups[39].0, backups[39].1), (46, 47));
+    assert_eq!((backups[40].0, backups[40].1), (47, 48));
+    assert_eq!((backups[41].0, backups[41].1), (48, 49));
+    assert_eq!((backups[42].0, backups[42].1), (49, 50));
+    assert_eq!((backups[43].0, backups[43].1), (50, 51));
     // The row holds the file's name; the file is in the backups folder.
     let backup_path = fixture
         .platform

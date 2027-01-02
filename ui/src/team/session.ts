@@ -25,12 +25,14 @@ import type {
   Team,
   TeamChange,
   TeamLink,
+  TaskLookupRead,
   TerminalLine,
 } from "./team-source";
 
 const text = strings.team;
 
 /** How long a restart or a replacement takes in the concept. */
+import type { Common_StrictnessStep } from "../ipc/wire.generated";
 export const restartMs = 1600;
 
 /** States in which an agent does not move its task forward. */
@@ -117,20 +119,30 @@ export interface TeamSession {
     didRead?: (found: boolean) => void,
   ): void;
   /**
+   * The open page shows the task now; the returned function says that it no
+   * longer does (`TeamLink.show`). The demo has nothing to read again.
+   */
+  showTask(taskId: string): () => void;
+  /**
    * A task the team does not hold yet, read by key: true once it does,
    * false when the core has no such task; rejects when the read was
    * refused on a live connection. The demo holds every task it has.
    */
-  findTask(taskId: string): Promise<boolean>;
+  findTask(taskId: string, read?: TaskLookupRead): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
   /**
    * The owner's answer to a question an agent put to them; null when the team
    * no longer holds the question and nothing was sent.
    */
-  answer(questionId: string, text: string): Promise<AnswerKept | null>;
+  answer(
+    questionId: string,
+    text: string,
+    heldShown?: string,
+  ): Promise<AnswerKept | null>;
   /** The question as the core gave it; the demo has none. */
   questionMail(questionId: string): Common_TaskMail | undefined;
+  retryQuestions?: TeamLink["retryQuestions"];
   /** A note from the owner to the task's holder. */
   write(taskId: string, text: string): Promise<void>;
   closeTask(
@@ -140,7 +152,16 @@ export interface TeamSession {
     supersededBy: string | null,
   ): Promise<void>;
   reopenTask(taskId: string, why: string, regression: boolean): Promise<void>;
-  recallTask(taskId: string, why: string): Promise<void>;
+  /** Absent where the session's source sets no step of a task. */
+  setTaskStrictness?(
+    taskId: string,
+    step: Exclude<Common_StrictnessStep, "own"> | null,
+  ): Promise<void>;
+  recallTask(
+    taskId: string,
+    why: string,
+    review?: { assignmentId: string; splitRound: boolean },
+  ): Promise<void>;
 }
 
 type SessionState = Team & { removed: RemovedRole[]; rosterNotice: string };
@@ -347,8 +368,10 @@ export function createTeamSession(
       link?.open(taskId, message, didRead);
     },
 
-    findTask(taskId) {
-      return link ? link.find(taskId) : Promise.resolve(false);
+    showTask: (taskId) => link?.show?.(taskId) ?? (() => undefined),
+
+    findTask(taskId, read) {
+      return link ? link.find(taskId, read) : Promise.resolve(false);
     },
 
     report(reportId) {
@@ -356,13 +379,14 @@ export function createTeamSession(
     },
 
     questionMail: (questionId) => link?.question(questionId),
+    retryQuestions: link?.retryQuestions,
 
-    async answer(questionId, message) {
+    async answer(questionId, message, heldShown) {
       const body = message.trim();
       const question = team.questions?.find((item) => item.id === questionId);
       if (!body || !question) return null;
       if (link) {
-        const kept = await link.answer(question, body);
+        const kept = await link.answer(question, body, heldShown);
         setTeam((draft) => {
           draft.questions = (draft.questions ?? []).filter(
             (item) => item.id !== questionId,
@@ -445,6 +469,11 @@ export function createTeamSession(
       });
     },
 
+    setTaskStrictness: link?.setStrictness
+      ? (taskId, step) =>
+          link.setStrictness?.(taskId, step) ?? Promise.resolve()
+      : undefined,
+
     async reopenTask(taskId, why, regression) {
       if (link) {
         await link.reopen(taskId, why, regression);
@@ -472,11 +501,12 @@ export function createTeamSession(
       });
     },
 
-    async recallTask(taskId, why) {
+    async recallTask(taskId, why, review) {
       if (link) {
-        await link.recall(taskId, why);
+        await link.recall(taskId, why, review);
         return;
       }
+      if (review) return;
       changeTask(taskId, (draft) => {
         const given = [...draft.handoffs]
           .reverse()
@@ -851,6 +881,10 @@ function apply(
     }
     case "questions":
       draft.questions = change.questions;
+      draft.questionsFailed = false;
+      return;
+    case "questionsFailed":
+      draft.questionsFailed = true;
       return;
     case "names":
       draft.names = change.names;

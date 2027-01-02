@@ -39,6 +39,7 @@ fn with_numbers(age: Option<i64>) -> Option<(Core, Age)> {
                                         "configDirectory": config()});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] => {
                     let Some(age) = *age_ms.lock().unwrap() else {
                         claude_answers::without_numbers(&ctx);
@@ -115,6 +116,7 @@ async fn a_move_of_the_core_goes_by_the_stored_reading_while_the_service_gives_n
     };
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     *given.lock().unwrap() = None;
     let reset = now() + 60 * MINUTE;
     pair.second.reading_at(&core, 20, reset, now() - 3 * MINUTE);
@@ -197,6 +199,7 @@ async fn a_recovery_leaves_an_account_without_a_sign_in_in_either_state() {
             .await;
         let peer = verified_claude(&core, &started["terminal"], &source, false).await;
         reboot_policy(&mut owner, &started).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         let stored = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
         let changed = core.db().execute(stored, params![state, first]);
         assert_eq!(changed.unwrap(), 1);

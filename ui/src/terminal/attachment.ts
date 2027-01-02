@@ -12,8 +12,10 @@ type Status = "detached" | "attaching" | "attached" | "ended" | "error";
 type Resume = { epoch: string; seq: number };
 
 export interface TerminalDisplay {
-  reset(): void;
+  reset(isCurrent: () => boolean): void | Promise<void>;
   resize(cols: number, rows: number): void;
+  resized?(cols: number, rows: number, elapsedMs?: number): void;
+  generationChanged?(): void;
   /** `live`: the program wrote it now, unlike a snapshot or a replay. */
   write(bytes: Uint8Array, done: () => void, live: boolean): void;
 }
@@ -34,6 +36,7 @@ type Attachment = {
   owner: boolean;
   started?: true;
   ended?: true;
+  resizeRequest?: { size: Wire["size"]; at: number };
 };
 
 const WINDOW_BYTES = 65_536;
@@ -56,6 +59,7 @@ export class TerminalAttachment {
   private tail = Promise.resolve();
   private unlisten: (() => void)[] = [];
   private revision = 0;
+  private opening?: AbortController;
   private recovered = false;
   private readonly writer = new InputWriter();
   private pendingInput?: ReturnType<
@@ -86,6 +90,10 @@ export class TerminalAttachment {
     return this.active?.generation;
   }
 
+  get hasOutputBytes(): boolean {
+    return (this.active?.segment.seq ?? 0) > 0;
+  }
+
   async attach(client: CoreClient, after?: Promise<void>): Promise<void> {
     if (this.active || this.unlisten.length) await this.detach();
     this.recovered = false;
@@ -93,6 +101,9 @@ export class TerminalAttachment {
   }
 
   private async open(client: CoreClient, after?: Promise<void>) {
+    this.opening?.abort();
+    const opening = new AbortController();
+    this.opening = opening;
     const revision = ++this.revision;
     const resume = this.resume;
     this.attaching(client);
@@ -184,12 +195,25 @@ export class TerminalAttachment {
           ];
           if (replay && resume?.seq === server.seq_head) this.attached();
         },
+        {
+          read: true,
+          signal: opening.signal,
+          slow: (error) => {
+            if (this.revision === revision) this.status("error", error);
+          },
+          late: ({ stream }) => {
+            if (integer(stream, 0, 0xffff_ffff))
+              void this.release(client, stream);
+          },
+        },
       );
     } catch (error) {
-      if (this.revision === revision) {
+      if (this.revision === revision && !opening.signal.aborted) {
         this.settleInput();
         this.status("error", error);
       }
+    } finally {
+      if (this.opening === opening) this.opening = undefined;
     }
   }
 
@@ -254,13 +278,24 @@ export class TerminalAttachment {
           if (!meta.bytes) await this.applySnapshot(active, segment);
           return;
         }
-        case "stream.resized":
+        case "stream.resized": {
           this.expectPosition(segment, packet.data.seq);
-          this.display.resize(packet.data.cols, packet.data.rows);
+          const { cols, rows } = packet.data;
+          const request = active.resizeRequest;
+          const elapsedMs =
+            request?.size.cols === cols && request.size.rows === rows
+              ? performance.now() - request.at
+              : undefined;
+          if (elapsedMs !== undefined) active.resizeRequest = undefined;
+          if (this.display.resized) this.display.resized(cols, rows, elapsedMs);
+          else this.display.resize(cols, rows);
           return;
+        }
         case "stream.generation":
           this.expectPosition(segment, packet.data.seq);
           active.generation = packet.data.generation;
+          active.resizeRequest = undefined;
+          this.display.generationChanged?.();
           return;
         case "stream.ended":
           this.clear();
@@ -309,7 +344,11 @@ export class TerminalAttachment {
     const snapshot = segment.snapshot;
     if (!snapshot) throw new Error("Missing terminal snapshot");
     const { meta, buffer } = snapshot;
-    this.display.reset();
+    const resetting = this.display.reset(() => this.isCurrent(active, segment));
+    if (resetting) {
+      await resetting;
+      if (!this.isCurrent(active, segment)) return;
+    }
     this.display.resize(meta.cols, meta.rows);
     if (buffer.length) await this.write(buffer, false);
     if (!this.isCurrent(active, segment)) return;
@@ -389,6 +428,7 @@ export class TerminalAttachment {
 
   private clear() {
     this.revision++;
+    this.opening?.abort();
     this.active = undefined;
     this.settleInput();
     for (const cleanup of this.unlisten) cleanup();
@@ -415,6 +455,7 @@ export class TerminalAttachment {
   dispose() {
     this.resume = undefined;
     this.display = nowhere;
+    this.cancelUnattached();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bound = new Promise<void>((done) => {
       timer = setTimeout(done, DRAIN_MS);
@@ -427,9 +468,16 @@ export class TerminalAttachment {
 
   /** Complete input already accepted for this view before reusing its display. */
   async finish() {
+    this.cancelUnattached();
     await this.writer.drained();
     await this.detach();
     await this.tail;
+  }
+
+  private cancelUnattached() {
+    if (this.active) return;
+    this.opening?.abort();
+    this.settleInput();
   }
 
   input(bytes: Uint8Array): Promise<void> {
@@ -463,18 +511,59 @@ export class TerminalAttachment {
     );
   }
 
+  insertFile(
+    uploadId: string,
+    index: number,
+    generation: number,
+    pathOnly: boolean,
+    automatic: boolean,
+    current: () => boolean,
+    writing: () => void,
+  ): Promise<boolean> {
+    const target = this.writable();
+    return this.writer.afterInput(async () => {
+      if (
+        !current() ||
+        !target ||
+        target !== this.writable() ||
+        target.generation !== generation
+      )
+        return false;
+      writing();
+      const result = await target.client.request("attachment.put", {
+        action: "insert",
+        upload_id: uploadId,
+        index,
+        stream: target.server.stream,
+        expect_generation: generation,
+        ...(pathOnly ? { path_only: true } : {}),
+        ...(automatic ? {} : { explicit: true }),
+      });
+      if (!("written" in result) || !integer(result.written, 1))
+        throw new Error("The core did not confirm attachment insertion");
+      return true;
+    });
+  }
+
   /** Tell the core the size this view wants. `claim` also makes it the size owner. */
   async resize(size: Wire["size"], claim = false): Promise<void> {
     const active = this.writable();
     if (!active) return;
     const { generation } = active;
     const { stream } = active.server;
-    await active.client.request("terminal.resize", {
-      stream,
-      expect_generation: generation,
-      ...size,
-      ...(claim ? { claim: true } : {}),
-    });
+    const request = { size, at: performance.now() };
+    active.resizeRequest = request;
+    await active.client
+      .request("terminal.resize", {
+        stream,
+        expect_generation: generation,
+        ...size,
+        ...(claim ? { claim: true } : {}),
+      })
+      .catch((error: unknown) => {
+        if (active.resizeRequest === request) active.resizeRequest = undefined;
+        throw error;
+      });
   }
 
   private writable() {

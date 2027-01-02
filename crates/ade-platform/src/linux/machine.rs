@@ -12,7 +12,7 @@ use crate::unix::machine::disk_space;
 use crate::{
     BootId, CardDriver, CardMemory, Containment, CpuCounters, GpuBackend, GpuDevice, GpuMemory,
     InferenceMemory, MachineCounters, MachineLoadSource, PlatformError, ProcessCounters,
-    ProcessSample, ProcessTicks, RecordedTree, RocmHost,
+    ProcessSample, ProcessTicks, ProjectMemorySample, RecordedTree, RocmHost,
 };
 
 use super::{
@@ -49,23 +49,49 @@ impl MachineLoadSource for LinuxMachineLoad {
         trees: &[RecordedTree],
         previous: Option<&ProcessTicks>,
     ) -> Result<ProcessSample, PlatformError> {
-        // SAFETY: sysconf takes a constant and does not access caller memory.
-        let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        let page_bytes = u64::try_from(page_bytes)
-            .map_err(|_| PlatformError::io("read process page size", io::Error::last_os_error()))?;
-        let desktop_exe = crate::own_exe()
-            .ok()
-            .map(|core| core.with_file_name(DESKTOP_EXE));
-        read_processes(
-            Path::new("/proc"),
-            boot,
-            trees,
-            previous,
-            page_bytes,
-            std::process::id(),
-            desktop_exe.as_deref(),
-        )
+        read_platform_processes(boot, trees, previous, None)
     }
+
+    fn read_project_processes(
+        &self,
+        boot: &BootId,
+        trees: &[RecordedTree],
+        project_trees: &[bool],
+        previous: Option<&ProcessTicks>,
+    ) -> Result<ProcessSample, PlatformError> {
+        read_platform_processes(boot, trees, previous, Some(project_trees))
+    }
+}
+
+fn read_platform_processes(
+    boot: &BootId,
+    trees: &[RecordedTree],
+    previous: Option<&ProcessTicks>,
+    project_trees: Option<&[bool]>,
+) -> Result<ProcessSample, PlatformError> {
+    // SAFETY: sysconf takes a constant and does not access caller memory.
+    let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_bytes = u64::try_from(page_bytes)
+        .map_err(|_| PlatformError::io("read process page size", io::Error::last_os_error()))?;
+    let desktop_exe = crate::own_exe()
+        .ok()
+        .map(|core| core.with_file_name(DESKTOP_EXE));
+    let source = ProcSource {
+        proc_root: Path::new("/proc"),
+        cgroup_path: &Cgroup::path_for_record,
+    };
+    sample_with_projects(
+        &source,
+        boot,
+        trees,
+        previous,
+        SampleOptions {
+            page_bytes,
+            core_pid: std::process::id(),
+            desktop_exe: desktop_exe.as_deref(),
+            project_trees,
+        },
+    )
 }
 
 /// Where a process sample reads: `proc_root` for process files, and `cgroup_path` to turn a
@@ -75,6 +101,7 @@ struct ProcSource<'a> {
     cgroup_path: &'a dyn Fn(&str) -> Option<PathBuf>,
 }
 
+#[cfg(test)]
 fn read_processes(
     proc_root: &Path,
     boot: &BootId,
@@ -99,6 +126,7 @@ fn read_processes(
     )
 }
 
+#[cfg(test)]
 fn sample_processes(
     source: &ProcSource<'_>,
     boot: &BootId,
@@ -108,8 +136,41 @@ fn sample_processes(
     core_pid: u32,
     desktop_exe: Option<&Path>,
 ) -> Result<ProcessSample, PlatformError> {
+    sample_with_projects(
+        source,
+        boot,
+        trees,
+        previous,
+        SampleOptions {
+            page_bytes,
+            core_pid,
+            desktop_exe,
+            project_trees: None,
+        },
+    )
+}
+
+struct SampleOptions<'a> {
+    page_bytes: u64,
+    core_pid: u32,
+    desktop_exe: Option<&'a Path>,
+    project_trees: Option<&'a [bool]>,
+}
+
+fn sample_with_projects(
+    source: &ProcSource<'_>,
+    boot: &BootId,
+    trees: &[RecordedTree],
+    previous: Option<&ProcessTicks>,
+    options: SampleOptions<'_>,
+) -> Result<ProcessSample, PlatformError> {
     let proc_root = source.proc_root;
     let deadline = Instant::now() + Duration::from_secs(2);
+    let selected = options
+        .project_trees
+        .filter(|flags| flags.len() == trees.len());
+    let is_project = |index| selected.is_some_and(|flags| flags[index]);
+    let mut project_members_complete = true;
     let (stats, complete) = proc_snapshot_at(proc_root, deadline);
     if !complete {
         return Err(incomplete_snapshot());
@@ -166,11 +227,19 @@ fn sample_processes(
                 // Linux hands out pids in a cycle, so that takes a full wrap, and the start bound
                 // still rejects any process older than the tree's root.
                 if let Some(path) = (source.cgroup_path)(path) {
-                    for pid in cgroup::pids(&path, deadline).0 {
+                    let (pids, complete) = cgroup::pids(&path, deadline);
+                    if is_project(index) && !complete && !matches!(path.try_exists(), Ok(false)) {
+                        project_members_complete = false;
+                    }
+                    for pid in pids {
                         if stats.get(&pid).is_some_and(|stat| stat.start >= start) {
                             owners.entry(pid).or_insert(index);
+                        } else if is_project(index) && !stats.contains_key(&pid) {
+                            project_members_complete = false;
                         }
                     }
+                } else if is_project(index) {
+                    project_members_complete = false;
                 }
             }
             _ => {}
@@ -185,29 +254,69 @@ fn sample_processes(
         trees: trees.iter().map(|_| ProcessCounters::default()).collect(),
         adehq: ProcessCounters::default(),
         other: ProcessCounters::default(),
+        project_memory: ProjectMemorySample::Unavailable,
     };
+    let mut project_processes = Vec::new();
     for stat in stats.into_values().filter(|stat| stat.alive) {
         let key = (stat.pid, stat.start);
         let cpu_ticks = previous
             .and_then(|before| before.get(&key))
             .map_or(0, |before| stat.cpu_ticks.saturating_sub(*before));
         sample.ticks.insert(key, stat.cpu_ticks);
-        let load = if stat.pid == core_pid
-            || desktop_exe.is_some_and(|exe| is_desktop(proc_root, &stat, exe))
+        let load = if stat.pid == options.core_pid
+            || options
+                .desktop_exe
+                .is_some_and(|exe| is_desktop(proc_root, &stat, exe))
         {
             &mut sample.adehq
-        } else if let Some(index) = owners.get(&stat.pid) {
-            &mut sample.trees[*index]
+        } else if let Some(&index) = owners.get(&stat.pid) {
+            if is_project(index) {
+                project_processes.push((index, stat.pid, stat.start));
+            }
+            &mut sample.trees[index]
         } else {
             &mut sample.other
         };
         *load += ProcessCounters {
             cpu_ticks,
-            rss_bytes: stat.rss_pages.saturating_mul(page_bytes),
+            rss_bytes: stat.rss_pages.saturating_mul(options.page_bytes),
             count: 1,
         };
     }
+    if selected.is_some()
+        && project_members_complete
+        && let Some(bytes) = project_pss(proc_root, &project_processes, trees.len(), deadline)
+    {
+        sample.project_memory = ProjectMemorySample::Proportional(bytes);
+    }
     Ok(sample)
+}
+
+fn project_pss(
+    proc_root: &Path,
+    processes: &[(usize, u32, u64)],
+    trees: usize,
+    deadline: Instant,
+) -> Option<Vec<u64>> {
+    let mut estimates = vec![0_u64; trees];
+    for &(index, pid, start) in processes {
+        let identity_matches = || {
+            ProcStat::read_at(proc_root, pid)
+                .is_ok_and(|current| current.alive && current.start == start)
+        };
+        if Instant::now() >= deadline || !identity_matches() {
+            return None;
+        }
+        let rollup =
+            fs::read_to_string(proc_root.join(pid.to_string()).join("smaps_rollup")).ok()?;
+        let bytes = memory_bytes(&rollup, "Pss_Anon:")?
+            .checked_add(memory_bytes(&rollup, "Pss_Shmem:")?)?;
+        if Instant::now() >= deadline || !identity_matches() {
+            return None;
+        }
+        estimates[index] = estimates[index].checked_add(bytes)?;
+    }
+    (Instant::now() < deadline).then_some(estimates)
 }
 
 fn is_desktop(proc_root: &Path, stat: &ProcStat, desktop_exe: &Path) -> bool {
@@ -980,6 +1089,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn project_pss_requires_every_selected_process_rollup() {
+        let proc = ProcFixture::named("project-pss");
+        proc.write(&[
+            (
+                100,
+                "S 1 100 100 0 0 0 0 0 0 0 15 5 90 100 0 0 1 0 10 10000 10",
+            ),
+            (
+                101,
+                "R 100 101 100 0 0 0 0 0 0 0 60 20 90 100 0 0 1 0 11 10000 20",
+            ),
+            (
+                200,
+                "S 1 200 200 0 0 0 0 0 0 0 30 10 90 100 0 0 1 0 50 10000 30",
+            ),
+        ]);
+        let rollup = "Pss_Anon: 12 kB\nPss_File: 40 kB\nPss_Shmem: 4 kB\n";
+        fs::write(proc.0.join("100/smaps_rollup"), rollup).unwrap();
+        let source = ProcSource {
+            proc_root: &proc.0,
+            cgroup_path: &|_| None,
+        };
+        let boot = BootId::parse("fixture-boot");
+        let tree = |pid: u32, start: u64| RecordedTree {
+            tag: pid.to_string(),
+            root: ProcessIdentity {
+                pid,
+                started: start.to_string(),
+                boot: boot.as_str().into(),
+            },
+            containment: Containment::Session {
+                sid: pid,
+                tty: None,
+            },
+            members: vec![],
+        };
+        let trees = [tree(100, 10), tree(200, 50)];
+        let sample = || {
+            sample_with_projects(
+                &source,
+                &boot,
+                &trees,
+                None,
+                SampleOptions {
+                    page_bytes: 4096,
+                    core_pid: 1,
+                    desktop_exe: None,
+                    project_trees: Some(&[true, false]),
+                },
+            )
+            .unwrap()
+        };
+        let partial = sample();
+        assert_eq!(partial.trees[0].rss_bytes, 30 * 4096);
+        assert!(matches!(
+            partial.project_memory,
+            ProjectMemorySample::Unavailable
+        ));
+
+        fs::write(proc.0.join("101/smaps_rollup"), rollup).unwrap();
+        let ProjectMemorySample::Proportional(bytes) = sample().project_memory else {
+            panic!("all selected rollups exist");
+        };
+        assert_eq!(bytes, [32 * 1024, 0]);
     }
 
     #[test]

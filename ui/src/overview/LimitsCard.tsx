@@ -1,7 +1,3 @@
-// «Лимиты проекта»: the accounts the project draws on and their limit windows
-// (docs/contracts/usage.md 6.2). The arrow opens «Лимиты» for the project.
-// ADE-206 brings in the card the owner chose in ADE-201: one row per account,
-// a ring per window, in the order of limit-rings.ts.
 import {
   For,
   Show,
@@ -9,93 +5,39 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
+  untrack,
   useContext,
 } from "solid-js";
-import { ClientMark } from "../clients/ClientMark";
+import { usePlanRead } from "../accounts/AccountPlanStatus";
+import {
+  emptyProjectPlanText,
+  planAccountIds,
+  projectPlanHasNoAccounts,
+} from "../accounts/empty-project-plan";
+import { ProjectsSourceContext } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
 import { usageHref } from "../usage/address";
-import { StaleChip } from "../usage/parts";
-import { readsOnOpen } from "../usage/refresh";
-import { readingText, type LimitWindow } from "../usage/texts";
+import { LIMITS_MS, needsSignIn, readsOnOpen } from "../usage/refresh";
 import {
   UsageSourceContext,
   type LimitsAccount,
   type LimitsWatch,
 } from "../usage/usage-source";
 import { goesOnLine } from "./limit-move";
-import {
-  accountWindows,
-  shownAccounts,
-  windowRing,
-  worstFirst,
-} from "./limit-rings";
-import { LimitRing } from "./LimitRing";
+import { runningAccounts, worstFirst } from "./limit-rings";
+import { idlePreview, previewStripRoom } from "./limit-preview";
+import { ProjectLimitRow, projectLimitWindows } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
+import { namesByAccount, workingAgents } from "./working-agents";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
 
-/** Rows the card has room for. */
-const accountsShown = 3;
 const movesShown = 2;
-
-function WindowRing(props: {
-  window: LimitWindow;
-  among: readonly LimitWindow[];
-}) {
-  const ring = createMemo(() => windowRing(props.window, props.among));
-  return (
-    <LimitRing
-      name={ring().name}
-      percent={ring().percent}
-      reached={ring().reached}
-      resetsAt={ring().resetsAt}
-      note={ring().note}
-      end={ring().end}
-      forecast={props.window.forecast}
-    />
-  );
-}
-
-/** One account: its name on a line of its own, its windows side by side. */
-function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
-  const readings = createMemo(() =>
-    props.watch.reading(props.account.account_id)
-      ? []
-      : accountWindows(props.account.reading),
-  );
-  const status = () =>
-    props.watch.reading(props.account.account_id)
-      ? usage.limits.reading
-      : (readingText(props.account.reading, props.account.client)?.text ??
-        usage.limits.noWindow);
-  return (
-    <li class="ov-limit" data-account={props.account.account_id}>
-      <span class="ov-limit-who">
-        <ClientMark client={props.account.client} />
-        <span class="ov-limit-name" translate="no" title={props.account.label}>
-          {props.account.label}
-        </span>
-        <Show when={readings().length > 0}>
-          <StaleChip reading={props.account.reading} />
-        </Show>
-      </span>
-      <Show
-        when={readings().length > 0}
-        fallback={<span class="ov-limit-text muted">{status()}</span>}
-      >
-        <div class="ov-limit-windows">
-          <For each={readings()}>
-            {(window) => <WindowRing window={window} among={readings()} />}
-          </For>
-        </div>
-      </Show>
-    </li>
-  );
-}
 
 export function LimitsCard(props: {
   projectId: string;
@@ -103,8 +45,6 @@ export function LimitsCard(props: {
   open: boolean;
   /** «Лимиты проекта» unless named otherwise, as under the roster. */
   title?: string;
-  /** Offer the full account list on «Обзор». */
-  showAll?: boolean;
   /**
    * All tabs of the project, for the sessions started by hand and the agents
    * that went on with another account.
@@ -116,15 +56,168 @@ export function LimitsCard(props: {
     props.open ? { projectId: props.projectId, reads: "project" } : null,
   );
   const [all, setAll] = createSignal(false);
-  const listId = createUniqueId();
-  const accounts = createMemo(() => {
-    const all = watch.result()?.accounts ?? [];
-    const linked = all.filter((account) => account.place !== "other");
-    return worstFirst(shownAccounts(all, linked, props.terminals), {
-      projectId: props.projectId,
-      terminals: props.terminals,
-    });
+  const visit = createMemo(() => {
+    const projectId = props.projectId;
+    const open = props.open;
+    // Stamp the cached answer before combining it with this visit's terminals.
+    return {
+      projectId,
+      open,
+      cached: open ? untrack(watch.result) : undefined,
+    };
   });
+  createEffect(visit, ({ open }) => {
+    if (open) setAll(false);
+  });
+  const listId = createUniqueId();
+  const core = useContext(ProjectsSourceContext).core;
+  const actions = () => core?.accounts();
+  const terminals = () =>
+    props.terminals ?? core?.terminals(props.projectId) ?? [];
+  const agents = () => ({ projectId: props.projectId, terminals: terminals() });
+  const running = createMemo(() =>
+    runningAccounts(watch.result()?.accounts ?? [], agents()),
+  );
+  const plan = usePlanRead({
+    actions: () => actions() ?? null,
+    projectId: () => (props.open ? props.projectId : undefined),
+    version: () => core?.terminalClient(),
+  });
+  // A tab switch or a lost connection can clear the reader's scope. Keep the
+  // last plan for this card while the same project is waiting for a new answer.
+  const lastPlan = createMemo<
+    | {
+        projectId: string;
+        result: NonNullable<ReturnType<typeof plan.result>>;
+        empty: boolean;
+      }
+    | undefined
+  >((previous) => {
+    const projectId = props.projectId;
+    const result = plan.result();
+    if (result) {
+      return {
+        projectId,
+        result,
+        empty: projectPlanHasNoAccounts(result, actions()?.list() ?? []),
+      };
+    }
+    if (
+      previous?.projectId === projectId &&
+      (!props.open || !core?.terminalClient() || plan.mode() === "loading")
+    )
+      return previous;
+    return undefined;
+  });
+  const projectPlan = () => lastPlan()?.result;
+  const [longPlanRead, setLongPlanRead] = createSignal(false);
+  createEffect(
+    () => [props.projectId, plan.mode()] as const,
+    ([, mode]) => {
+      setLongPlanRead(false);
+      if (mode !== "loading") return;
+      const timer = setTimeout(() => setLongPlanRead(true), LIMITS_MS);
+      onCleanup(() => clearTimeout(timer));
+    },
+  );
+  const pendingPlan = () => !projectPlan() && plan.mode() === "loading";
+  const failedPlan = () => !projectPlan() && plan.mode() === "unknown";
+  const emptyPlan = () => lastPlan()?.empty ?? false;
+  const planAccounts = createMemo(() => {
+    const current = projectPlan();
+    if (current?.mode !== "managed") return null;
+    return new Set(
+      current.plan ? planAccountIds(current.plan, actions()?.list() ?? []) : [],
+    );
+  });
+  const isPreferred = (account: LimitsAccount) =>
+    account.place === "allowed" ||
+    account.projects.some(
+      ({ project_id, relations }) =>
+        project_id === props.projectId && relations.includes("allowed"),
+    );
+  const preferred = createMemo(() =>
+    (watch.result()?.accounts ?? []).some(isPreferred),
+  );
+  const defaultAccount = () => {
+    if (!watch.result() || watch.problem() || preferred()) return false;
+    const current = projectPlan();
+    if (current) return current.mode === "legacy";
+    const accountActions = actions();
+    return Boolean(accountActions && !accountActions.planAvailable());
+  };
+
+  const workingNames = createMemo(() =>
+    namesByAccount(
+      workingAgents({
+        terminals: terminals(),
+        roles: core?.liveRoles?.(props.projectId) ?? [],
+        running: running(),
+      }),
+    ),
+  );
+  const ordered = createMemo<{
+    projectId: string;
+    rows: LimitsAccount[];
+    visit: ReturnType<typeof visit>;
+    settled: boolean;
+  } | null>((previous) => {
+    const projectId = props.projectId;
+    if (!props.open || (core && !core.terminalClient()))
+      return previous?.projectId === projectId ? previous : null;
+    const result = watch.result();
+    if (!result) return null;
+    const managed = planAccounts();
+    const candidates = result.accounts.filter((account) => {
+      if (account.home === "missing" || account.home === "not_a_directory")
+        return false;
+      if (running().has(account.account_id)) return true;
+      if (pendingPlan() || failedPlan()) return false;
+      if (managed) return managed.has(account.account_id);
+      if (preferred())
+        return (
+          isPreferred(account) ||
+          account.projects.some(
+            ({ project_id, relations }) =>
+              project_id === props.projectId && relations.includes("saved"),
+          )
+        );
+      return true;
+    });
+    const working = running();
+    const groups = (rows: LimitsAccount[]) => [
+      ...rows.filter((row) => working.has(row.account_id)),
+      ...rows.filter(
+        (row) => !working.has(row.account_id) && !needsSignIn(row),
+      ),
+      ...rows.filter((row) => !working.has(row.account_id) && needsSignIn(row)),
+    ];
+    const opening = visit();
+    if (
+      previous?.projectId !== projectId ||
+      previous.visit !== opening ||
+      !previous.settled ||
+      previous.rows.length === 0
+    ) {
+      return {
+        projectId,
+        rows: groups(worstFirst(candidates)),
+        visit: opening,
+        settled: result !== opening.cached,
+      };
+    }
+    const remaining = new Map(candidates.map((row) => [row.account_id, row]));
+    const rows = previous.rows.flatMap(({ account_id }) => {
+      const row = remaining.get(account_id);
+      remaining.delete(account_id);
+      return row ? [row] : [];
+    });
+    return {
+      ...previous,
+      rows: groups([...rows, ...worstFirst([...remaining.values()])]),
+    };
+  });
+  const accounts = () => ordered()?.rows ?? [];
   // The watch reads the project's own accounts on open (usage.md 2.6). One that
   // only a session started by hand brings here is read by the card, once.
   const asked = new Set<string>();
@@ -132,7 +225,10 @@ export function LimitsCard(props: {
     () =>
       props.open
         ? accounts().filter(
-            (account) => account.place === "other" && readsOnOpen(account),
+            (account) =>
+              account.place === "other" &&
+              running().has(account.account_id) &&
+              readsOnOpen(account),
           )
         : null,
     (unread) => {
@@ -147,10 +243,88 @@ export function LimitsCard(props: {
       }
     },
   );
-  const previewSize = () =>
-    accounts().length > accountsShown ? accountsShown - 1 : accountsShown;
-  const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
-  const hidden = () => accounts().length - shown().length;
+  const activeCount = createMemo(
+    () =>
+      accounts().filter(({ account_id }) => running().has(account_id)).length,
+  );
+  const groupHistory = createMemo(() => {
+    const idle = accounts().slice(activeCount());
+    return (
+      idle.length > 1 &&
+      idle.every(
+        (account) =>
+          !account.projects.some(
+            ({ project_id, relations }) =>
+              project_id === props.projectId && relations.includes("used"),
+          ),
+      )
+    );
+  });
+  const visibleCount = () =>
+    activeCount() || Math.min(idlePreview, accounts().length);
+  const expanded = () => all() && accounts().length > visibleCount();
+  watch.showAccounts?.(() =>
+    (expanded() ? accounts() : accounts().slice(0, visibleCount())).map(
+      ({ account_id }) => account_id,
+    ),
+  );
+  const quotaWindows = createMemo(() =>
+    accounts().map((account) => projectLimitWindows(account).length),
+  );
+  const hasWindows = () =>
+    quotaWindows()
+      .slice(0, visibleCount())
+      .some((windows) => windows > 0);
+  // A full status-only preview stays short. A preview with two working quota
+  // rows and an idle group has extra headings and controls, even when folded.
+  const previewLayout = createMemo<
+    | {
+        projectId: string;
+        short: boolean;
+        allWorking: boolean;
+        room: ReturnType<typeof previewStripRoom>;
+        count: number;
+        opening: object;
+        hasWindows: boolean;
+      }
+    | undefined
+  >((previous) => {
+    const projectId = props.projectId;
+    const last = previous?.projectId === projectId ? previous : undefined;
+    const result = watch.result();
+    if (
+      !result ||
+      watch.problem() ||
+      pendingPlan() ||
+      failedPlan() ||
+      (last && result === visit().cached)
+    )
+      return last;
+    const count = visibleCount();
+    const active = activeCount();
+    const total = accounts().length;
+    const twoWorking = active === 2 && total > count;
+    const measured = hasWindows();
+    const opening = visit();
+    return {
+      projectId,
+      allWorking: count > 0 && count === active,
+      count,
+      opening,
+      hasWindows: measured,
+      room:
+        last?.opening === opening &&
+        last.count === count &&
+        (last.hasWindows || !measured)
+          ? last.room
+          : previewStripRoom({ count, active, windows: quotaWindows() }),
+      short:
+        (count < idlePreview && !(twoWorking && hasWindows())) ||
+        (count === idlePreview && !hasWindows()),
+    };
+  });
+  const settingsHref = () =>
+    `/?project=${encodeURIComponent(props.projectId)}&tab=settings#project-account-plan`;
   const href = () => usageHref("limits", { scope: props.projectId });
   // The reading comes anew when a window resets, so the row leaves with its limit.
   const movedOn = createMemo(() => {
@@ -158,7 +332,7 @@ export function LimitsCard(props: {
     if (!result) return [];
     const label = (id: string) =>
       result.accounts.find((account) => account.account_id === id)?.label;
-    return (props.terminals ?? []).flatMap((terminal) => {
+    return terminals().flatMap((terminal) => {
       const line = goesOnLine(terminal, label, Date.parse(result.as_of));
       return line ? [{ id: terminal.id, line }] : [];
     });
@@ -167,6 +341,11 @@ export function LimitsCard(props: {
     <Card
       area="limits"
       title={props.title ?? text.title}
+      shortPreview={!expanded() && previewLayout()?.short}
+      foldedWorkingPreview={
+        !expanded() && !previewLayout()?.short && previewLayout()?.allWorking
+      }
+      stripRoom={previewLayout()?.room}
       head={
         <a
           class="icon-button"
@@ -179,6 +358,32 @@ export function LimitsCard(props: {
         </a>
       }
     >
+      <Show when={actions() || projectPlan()}>
+        <div class="ov-limit-actions">
+          <Show when={pendingPlan() && longPlanRead()}>
+            <p class="muted" role="status">
+              {text.readingPlan}
+            </p>
+          </Show>
+          <Show when={failedPlan()}>
+            <p class="muted" role="status">
+              {text.planReadFailed}
+            </p>
+          </Show>
+          <Show when={emptyPlan()}>
+            <p class="muted">{emptyProjectPlanText()}</p>
+          </Show>
+          <Show when={defaultAccount()}>
+            <p class="muted">{text.newAgentDefault}</p>
+          </Show>
+          <a
+            href={settingsHref()}
+            onClick={(event) => followInApp(event, settingsHref())}
+          >
+            {text.projectAccounts}
+          </a>
+        </div>
+      </Show>
       <Show
         when={!watch.problem()}
         fallback={<NoData text={problemText(watch)} />}
@@ -193,17 +398,55 @@ export function LimitsCard(props: {
         >
           <Show
             when={accounts().length > 0}
-            fallback={<NoData title={text.none} text={text.noneText} />}
+            fallback={
+              <Show when={!pendingPlan() && !failedPlan() && !emptyPlan()}>
+                <NoData title={text.none} text={text.noneText} />
+              </Show>
+            }
           >
             <ul class="ov-limit-list" id={listId}>
-              <For each={shown()} keyed={(account) => account.account_id}>
-                {(account) => <AccountRow account={account()} watch={watch} />}
-              </For>
-              <Show when={!props.showAll && hidden() > 0}>
-                <li class="ov-limit ov-limit-more muted">
-                  {strings.overview.more(hidden())}
-                </li>
+              <Show when={activeCount() > 0}>
+                <li class="muted ov-limit-group">{text.workingNow}</li>
               </Show>
+              <For each={accounts()} keyed={(account) => account.account_id}>
+                {(account, index) => (
+                  <>
+                    <Show
+                      when={
+                        index() === activeCount() &&
+                        (expanded() || !activeCount())
+                      }
+                    >
+                      <Show when={activeCount() > 0}>
+                        <li class="muted ov-limit-group">
+                          {text.otherAccounts}
+                        </li>
+                      </Show>
+                      <Show when={groupHistory()}>
+                        <li class="muted ov-limit-group-note">
+                          {text.noGroupUsage}
+                        </li>
+                      </Show>
+                    </Show>
+                    <ProjectLimitRow
+                      account={account()}
+                      limits={account()}
+                      projectId={props.projectId}
+                      working={workingNames().get(account().account_id)}
+                      outsidePlan={Boolean(
+                        planAccounts() &&
+                        !planAccounts()?.has(account().account_id),
+                      )}
+                      hidden={!expanded() && index() >= visibleCount()}
+                      defaultAccount={defaultAccount() && account().is_default}
+                      groupHistory={index() >= activeCount() && groupHistory()}
+                      reading={watch.reading(account().account_id)}
+                      readFailed={watch.readFailed(account().account_id)}
+                      visibleRefresh={watch.result()?.visible_refresh}
+                    />
+                  </>
+                )}
+              </For>
             </ul>
             <Show when={movedOn().length > 0}>
               <ListPreview count={movedOn().length} initial={movesShown}>
@@ -219,12 +462,12 @@ export function LimitsCard(props: {
                 )}
               </ListPreview>
             </Show>
-            <Show when={props.showAll && accounts().length > previewSize()}>
+            <Show when={accounts().length > visibleCount()}>
               <div class="ov-limit-actions">
                 <ShowAll
                   count={accounts().length}
                   controls={listId}
-                  expanded={all()}
+                  expanded={expanded()}
                   onToggle={() => setAll((value) => !value)}
                 />
               </div>

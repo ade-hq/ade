@@ -150,6 +150,10 @@
   font-size: var(--text-sm);
 }
 
+.core-progress-late {
+  display: block;
+}
+
 .first-run {
   display: grid;
   gap: var(--space-2);
@@ -391,10 +395,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-}
-
-.core-worktree-list {
-  border-block-end: 1px solid var(--glass-edge);
 }
 
 /* ADE-486: under a folder's path, who is in it or was there last, and its
@@ -674,7 +674,8 @@
 }
 
 @media (max-width: 30rem) {
-  .terminal-head .role-tab-header[data-folded]:has(.role-tab-local) {
+  .terminal-head
+    .role-tab-header[data-folded]:not([data-view-switch]):has(.role-tab-local) {
     .role-tab-row {
       display: contents;
     }
@@ -792,7 +793,14 @@
 
 .terminal-head[data-compact] {
   gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
+  padding-block: var(--space-1);
+}
+
+/* The header edge follows the viewport even before the compact controls update. */
+@media (min-width: 44rem) and (max-height: 42rem) {
+  .terminal-head[data-compact] {
+    padding-inline: var(--space-2);
+  }
 }
 
 .terminal-head[data-compact] .terminal-tabs-row {
@@ -851,6 +859,21 @@
   display: none;
 }
 
+/* ADE-1206: the attach press is one of the launchers' row, or of the tabs'
+   line in a short window, drawn as the attached controls are. */
+.terminal-attach-slot {
+  display: contents;
+}
+
+.terminal-head .terminal-attach-file {
+  color: var(--text);
+
+  .icon {
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+  }
+}
+
 .terminal-head[data-compact] .terminal-toolbar {
   flex-wrap: nowrap;
 }
@@ -891,6 +914,25 @@
   flex: 1 1 auto;
   min-inline-size: 0;
   gap: var(--space-1);
+}
+
+.terminal-head[data-compact] .role-summary:has(> .deaf-mark) {
+  --summary-start: calc(var(--touch-target) + var(--space-1));
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-inline-start: var(--summary-start);
+}
+
+/* What goes to a second line begins under the mark, not under the button, and
+   keeps its distance from the line above and from the card's edge. */
+.terminal-head[data-compact] .role-summary:has(> .deaf-mark) > .role-details {
+  margin-inline-start: calc(-1 * var(--summary-start));
+}
+
+.terminal-head[data-compact]
+  .role-summary:has(> .deaf-mark)
+  > :is(.deaf-mark, .role-tab-state) {
+  margin-block: 0.375rem;
 }
 
 .role-summary > .role-tab-state {
@@ -947,6 +989,10 @@
   flex: none;
 }
 
+.role-details-state-dot {
+  display: none;
+}
+
 .role-details .more-menu-list {
   inline-size: min(22rem, calc(100vw - 1rem));
   max-inline-size: none;
@@ -969,24 +1015,16 @@
   max-inline-size: none;
 }
 
-.role-tab-header[data-folded] .role-details .role-tab-facts > div > dt {
+.role-tab-header[data-folded]
+  .role-details
+  .role-tab-facts
+  > div
+  > dt:not(.visually-hidden) {
   position: static;
   inline-size: auto;
   block-size: auto;
   margin: 0;
   clip-path: none;
-}
-
-/* Removal, its confirmation, progress and error take a whole row of the
-   worktree's grid (overview.css .wt-entry). */
-.core-worktree > button {
-  justify-self: start;
-}
-
-.core-worktree > .core-confirm,
-.core-worktree > .core-progress,
-.core-worktree > .core-error {
-  grid-column: 1 / -1;
 }
 
 .tab-panel > .core-form {
@@ -1013,6 +1051,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The question keeps a press that begins while its confirmation is disabled. */
+.role-tab-header .core-confirm > .danger:disabled {
+  pointer-events: none;
+}
+
 /* ADE-685: above the list, the branch that stayed when its folder went. */
 .wt-branch-kept {
   display: grid;
@@ -1029,14 +1072,6 @@
 
 .wt-branch-kept:focus {
   outline: none;
-}
-
-.core-worktree > .core-confirm {
-  min-inline-size: 0;
-  padding: var(--space-3);
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius);
-  background: var(--surface);
 }
 
 .core-ignored-files {
@@ -1098,6 +1133,10 @@
   min-inline-size: 0;
 }
 
+.role-tab-metadata {
+  display: contents;
+}
+
 .role-tab-title,
 .role-tab-facts {
   display: flex;
@@ -1134,6 +1173,14 @@
   white-space: nowrap;
 }
 
+.role-tab-state[data-recovery-reset],
+.terminal-head[data-compact]
+  .role-summary
+  > .role-tab-state[data-recovery-reset] {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
 .role-tab-state::before {
   content: "";
   flex: none;
@@ -1143,18 +1190,18 @@
   background: currentColor;
 }
 
-.role-tab-state[data-state="running"] {
+:is(.role-tab-state, .role-details-state-dot)[data-state="running"] {
   --chip: var(--ok);
 }
 
-.role-tab-state:is(
+:is(.role-tab-state, .role-details-state-dot):is(
   [data-state="waiting_input"],
   [data-state="waiting_approval"]
 ) {
   --chip: var(--accent-text);
 }
 
-.role-tab-state[data-state="at_limit"] {
+.role-tab-state:is([data-state="at_limit"], [data-state="waiting_decision"]) {
   --chip: var(--warn);
 }
 
@@ -1177,7 +1224,8 @@
 
 /* ADE-266 B2: the Dialogue's notice in short holds the role back. ADE-742: a
    resumed session that did not go on waits for a message. */
-.role-tab-state:is([data-blocked], [data-resumed]) {
+.role-tab-state[data-resumed],
+:is(.role-tab-state, .role-details-state-dot)[data-blocked] {
   --chip: var(--warn);
 }
 
@@ -1376,6 +1424,16 @@
   overflow-wrap: break-word;
 }
 
+.legacy-account-hint {
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
+.role-launch-cost,
+.role-tab-menu .role-tab-action > .role-launch-cost {
+  color: var(--warn);
+}
+
 /* The longest line of this opening, unseen, holds the row's height, so the
    actions below never move while a reason comes and goes (B9). */
 .role-tab-menu .role-action-reason > span,
@@ -1429,6 +1487,10 @@
   .role-tab-menu .role-tab-action > button:not(:disabled):hover {
     background: color-mix(in srgb, var(--text) 7%, transparent);
   }
+}
+
+.role-options-popover > .role-options-refusal {
+  margin-block-start: var(--space-2);
 }
 
 .role-tab-settings {
@@ -1486,7 +1548,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .role-tab-header[data-folded]
   .role-tab-facts
-  > :not(.role-tab-usage, .role-tab-limit-unknown)
+  > :not(.role-tab-usage, .role-tab-limit-unknown, .role-tab-document-language)
   dt {
   position: absolute;
   inline-size: 1px;
@@ -1505,6 +1567,62 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .role-tab-header[data-folded] .role-tab-facts dd {
   white-space: nowrap;
+}
+
+/* A late quota reading must leave the stopped card under the same pointer.
+   Keep its row even before the account has reported a limit. */
+@container role-head (width < 52rem) {
+  .role-tab-row > .role-tab-who .role-tab-facts[data-stopped] {
+    flex-basis: 100%;
+
+    > [data-limit],
+    &:not(:has(> [data-limit]))::after {
+      order: 1;
+      flex-basis: 100%;
+      min-block-size: 1lh;
+    }
+
+    &:not(:has(> [data-limit]))::after {
+      content: "";
+    }
+
+    > [data-limit],
+    > [data-limit] dd {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  /* The role set has a line of its own below the stopped agent's facts.
+     Include its padding and border while the first role list is pending. */
+  @media (width < 70rem) {
+    .role-tab-metadata[data-control-pending]::after {
+      content: "";
+      flex-basis: 100%;
+      font-size: var(--text-xs);
+      min-block-size: calc(1lh + 0.125rem + 2px);
+    }
+  }
+}
+
+.role-tab-facts > .role-tab-document-language {
+  display: block;
+  overflow-wrap: normal;
+}
+
+.role-tab-document-language > :is(dt, dd) {
+  display: inline;
+}
+
+.role-tab-document-language dt {
+  white-space: nowrap;
+  padding-inline-end: var(--space-1);
+}
+
+.role-tab-header[data-folded] .role-tab-facts > .role-tab-document-language,
+.role-tab-header[data-folded] .role-tab-facts > .role-tab-document-language dd {
+  white-space: normal;
+  overflow-wrap: normal;
 }
 
 .role-tab-header[data-folded] .role-tab-account {
@@ -1528,8 +1646,71 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   flex: none;
 }
 
-.terminal-head .role-tab-actions:has(> .role-tab-lead button.primary) {
+.terminal-head
+  .role-tab-actions:has(> .role-tab-lead button:is(.primary, [data-settled])) {
   --role-lead-width: minmax(max-content, 8rem);
+  align-items: center;
+}
+
+@container role-head (width < 36rem) {
+  .terminal-head
+    .role-tab-header:not([data-view-switch])
+    .role-tab-actions:has(
+      > .role-tab-lead button:is(.primary, [data-settled])
+    ):not(:has(> .role-tab-lead .dialogue-mode-buttons)) {
+    --role-lead-width: minmax(0, 1fr);
+    --role-dialog-width: var(--touch-target);
+    inline-size: max-content;
+    min-inline-size: min(
+      100%,
+      calc(
+        8rem + var(--role-dialog-width) + var(--touch-target) + 2 *
+          var(--space-1)
+      )
+    );
+
+    &:not(:has(> .role-tab-dialog)) {
+      --role-dialog-width: 0px;
+    }
+
+    grid-template-columns:
+      var(--role-lead-width) var(--role-dialog-width)
+      var(--touch-target);
+  }
+
+  .terminal-head
+    .role-tab-lead
+    button:is(.primary, [data-settled])
+    .role-action-label {
+    white-space: normal;
+  }
+}
+
+@container role-head (width < 30rem) {
+  .terminal-head
+    .role-tab-header:not([data-view-switch]):has(
+      .role-tab-lead button:is(.primary, [data-settled])
+    ):not(:has(.role-tab-lead .dialogue-mode-buttons)) {
+    > .role-tab-row {
+      display: contents;
+    }
+
+    &:not(:has(.role-tab-local))
+      .role-tab-row
+      > :is(.role-tab-who, .role-summary) {
+      grid-area: 1 / 1;
+    }
+
+    .role-tab-actions {
+      grid-area: 2 / 1;
+      justify-self: end;
+    }
+
+    > .terminals-bar {
+      grid-area: 2 / 2;
+      align-self: center;
+    }
+  }
 }
 
 .terminal-head .role-tab-actions:has(> .role-tab-lead:empty) {
@@ -1538,6 +1719,11 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 
 .terminal-head[data-compact] .role-tab-actions:has(.role-action-short-icon) {
   --role-lead-width: var(--touch-target);
+}
+
+.terminal-head[data-compact]
+  .role-tab-actions:has(.role-tab-start-actions > .dialogue-mode-buttons) {
+  --role-lead-width: minmax(0, 8rem);
 }
 
 .terminal-head[data-compact] .role-tab-lead .role-action-short-icon {
@@ -1586,7 +1772,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   inline-size: var(--touch-target);
 }
 
-.role-tab-action > button.primary .role-action-label {
+.role-tab-action > button:is(.primary, [data-settled]) .role-action-label {
   white-space: nowrap;
 }
 
@@ -1600,6 +1786,17 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   padding-inline: var(--space-1);
   white-space: normal;
   overflow-wrap: normal;
+
+  &:is(.primary, [data-settled]) {
+    padding-inline: var(--space-3);
+  }
+}
+
+.role-tab-start-actions[data-start-fresh]
+  .role-tab-action
+  > button:is(.primary, [data-settled])
+  .role-action-label {
+  white-space: normal;
 }
 
 .terminal-head .role-tab-actions > .role-tab-dialog {
@@ -1610,6 +1807,605 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   .role-tab-actions
   > :is(.role-tab-more, .terminal-standalone-menu) {
   grid-area: 1 / 3;
+}
+
+/* The selected view never participates in sizing the role header's controls. */
+.terminal-head .role-tab-header[data-view-switch] {
+  --role-lead-size: minmax(8rem, max-content);
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+
+  > .role-tab-row {
+    display: contents;
+  }
+
+  .role-tab-row > :is(.role-tab-who, .role-summary) {
+    grid-area: 1 / 1;
+    align-self: start;
+    min-block-size: var(--touch-target);
+  }
+
+  .role-tab-actions {
+    grid-area: 1 / 2;
+    grid-template-columns: var(--role-lead-size) var(--touch-target);
+    align-self: start;
+    align-items: start;
+    margin-inline-start: 0;
+  }
+
+  .role-tab-lead {
+    min-inline-size: 0;
+  }
+
+  .role-tab-lead button:is(.primary, [data-settled]) .role-action-label {
+    white-space: nowrap;
+  }
+
+  .role-tab-more {
+    grid-column: 2;
+    /* A taller launch choice must leave More on the launchers' line. */
+    align-self: start;
+  }
+
+  > .terminals-bar {
+    grid-area: 1 / 3;
+    align-self: start;
+  }
+
+  > .role-views {
+    grid-area: 1 / 4;
+    justify-self: end;
+    max-inline-size: 100%;
+    padding-block: 0;
+    border: 0;
+    border-radius: var(--radius);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+
+  > .role-views > button {
+    justify-content: center;
+    padding-inline: var(--space-2);
+    border-radius: var(--radius);
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 70rem) {
+  /* Share one full-width line between the facts and the role's provenance. */
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-view-switch]
+    .role-tab-row
+    > .role-tab-who {
+    display: contents;
+
+    > .role-tab-title {
+      grid-area: 1 / 1;
+      align-self: center;
+
+      @container role-head (width < 52rem) {
+        align-self: start;
+      }
+    }
+
+    > :not(.role-tab-title) {
+      grid-column: 1 / -1;
+    }
+
+    > .role-tab-metadata {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-1) var(--space-3);
+    }
+
+    > .role-tab-metadata:not(:has(> :not(:empty))),
+    > .role-tab-metadata > .role-tab-facts:empty {
+      display: none;
+    }
+  }
+}
+
+.terminal-head[data-compact] .role-tab-header[data-view-switch] {
+  --role-tool-target: var(--touch-target);
+  --role-tools-size: calc(2 * var(--role-tool-target) + var(--space-1));
+  --role-compact-lead-size: calc(
+    var(--touch-target) + var(--role-tools-size) + var(--space-1)
+  );
+  grid-template-columns: minmax(var(--touch-target), 1fr) auto auto auto;
+
+  @media (pointer: fine) {
+    --role-tool-target: 2rem;
+  }
+
+  .role-tab-actions {
+    --role-lead-size: var(--role-compact-lead-size);
+
+    &:has(> .role-tab-lead .role-action-short-icon) {
+      --role-lead-size: var(--touch-target);
+    }
+  }
+
+  .role-tab-actions:has(> .role-tab-lead .role-action-short-icon):has(
+      > .terminal-tools-slot:not(:empty)
+    ) {
+    grid-template-columns: max-content repeat(2, var(--touch-target));
+
+    > .role-tab-lead {
+      grid-column: 2;
+    }
+
+    > .role-tab-more {
+      grid-column: 3;
+    }
+  }
+
+  /* A stopped role uses the space left by the attached terminal's tools. */
+  .role-tab-lead {
+    justify-self: start;
+    max-inline-size: 100%;
+  }
+
+  .role-tab-lead:has(.role-action-short-icon) {
+    inline-size: var(--touch-target);
+  }
+
+  .role-tab-lead button:is(.primary, [data-settled]) .role-action-label {
+    white-space: normal;
+  }
+
+  .role-tab-lead .dialogue-mode-buttons {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+
+    > button {
+      padding-inline: var(--space-2);
+    }
+  }
+
+  .terminal-tools-slot {
+    grid-area: 1 / 1;
+    justify-self: end;
+    inline-size: var(--role-tools-size);
+  }
+
+  .terminal-tools-slot .terminal-toolbar {
+    min-block-size: var(--touch-target);
+  }
+
+  .terminal-tools-slot .terminal-toolbar > button {
+    min-inline-size: var(--role-tool-target);
+  }
+
+  > .role-views {
+    grid-area: var(--role-switch-area, var(--role-switch-row, 1) / 4);
+  }
+
+  .role-summary > .role-tab-state[data-launch="unverified"] {
+    line-height: 1rem;
+    white-space: normal;
+  }
+}
+
+@container role-head (width < 34rem) {
+  .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    > .role-views {
+      --role-switch-area: var(--role-wrapped-switch-row, auto) / 1 / auto / -1;
+    }
+
+    /* Keep the switch ahead of any state line that can appear under Stop. */
+    &:has(.role-tab-lead .role-action-short-icon) {
+      --role-state-row: 3;
+      --role-wrapped-switch-row: 2;
+    }
+
+    @media (pointer: fine) {
+      @container role-head (width >= 29rem) {
+        &:has(.role-tab-lead .role-action-short-icon) {
+          --role-state-row: 2;
+        }
+
+        > .role-views {
+          --role-switch-area: initial;
+        }
+      }
+    }
+  }
+}
+
+@container role-head (width < 37rem) {
+  .terminal-head[data-compact] .role-tab-header[data-view-switch] {
+    &:has(.role-summary > .deaf-mark):not(
+        :has(.role-tab-lead .role-action-short-icon)
+      ) {
+      .role-tab-row > .role-summary {
+        grid-area: 1 / 1 / auto / -1;
+
+        > :is(.deaf-mark, .role-tab-state) {
+          margin-block: 0;
+        }
+
+        > .role-tab-state {
+          flex-shrink: 0;
+          max-inline-size: 100%;
+          white-space: normal;
+        }
+      }
+
+      .role-tab-actions,
+      > .terminals-bar {
+        grid-row: 2;
+      }
+
+      > .role-views {
+        --role-switch-row: 2;
+      }
+    }
+
+    /* Give the warning the width below the controls on a short window. */
+    .role-summary:has(> .role-tab-state[data-launch="unverified"]):not(
+        :has(> .deaf-mark, > .role-tab-facts)
+      ) {
+      display: contents;
+
+      > .role-details {
+        grid-area: 1 / 1;
+        justify-self: start;
+      }
+
+      > .role-tab-state {
+        grid-area: var(--role-state-row, 2) / 1 / auto / -1;
+        justify-self: start;
+      }
+    }
+
+    .role-tab-lead button:is(.primary, [data-settled]) {
+      padding-inline: var(--space-2);
+    }
+
+    > .role-views > button {
+      padding-inline: var(--space-1);
+    }
+  }
+}
+
+/* The chip sizes the first column. The controls anchor to the end of the
+   first two columns, and Continue follows the chip on the second row. */
+.terminal-head[data-compact]
+  .role-tab-header[data-view-switch]:has(
+    .role-summary > .role-tab-state[data-state="ended"],
+    .role-tab-start-actions > .dialogue-mode-buttons
+  ) {
+  --role-wrapped-switch-row: 3;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto auto;
+
+  .role-tab-row > .role-summary {
+    display: contents;
+
+    > .role-details {
+      grid-area: 1 / 1 / auto / 3;
+      justify-self: start;
+    }
+
+    > .role-tab-state {
+      grid-area: 2 / 1;
+      align-self: center;
+      justify-self: start;
+      max-inline-size: 100%;
+      white-space: normal;
+    }
+
+    > .role-tab-facts {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .role-tab-actions {
+    grid-area: 1 / 1 / auto / 3;
+    justify-self: end;
+  }
+
+  &:has(.role-tab-start-actions > .dialogue-mode-buttons) {
+    .role-tab-actions,
+    .role-tab-lead,
+    .role-tab-start-actions {
+      display: contents;
+    }
+
+    .role-tab-start-actions > .role-tab-action,
+    .role-tab-more {
+      grid-area: 1 / 1 / auto / 3;
+      align-self: start;
+      justify-self: end;
+    }
+
+    .role-tab-start-actions > .role-tab-action {
+      inline-size: var(--role-compact-lead-size);
+      margin-inline-end: calc(var(--touch-target) + var(--space-1));
+    }
+
+    .dialogue-mode-buttons {
+      grid-area: 2 / 2 / auto / -1;
+      justify-self: start;
+
+      > button {
+        inline-size: auto;
+
+        @container role-head (width >= 29rem) {
+          white-space: nowrap;
+        }
+      }
+    }
+  }
+}
+
+.terminal-head[data-compact] .role-summary[data-state-dot] {
+  > .role-tab-state {
+    display: none;
+  }
+
+  > .role-details > .more-menu-toggle {
+    position: relative;
+  }
+
+  .role-details-state-dot {
+    display: block;
+    position: absolute;
+    inset-block-start: var(--space-1);
+    inset-inline-end: var(--space-1);
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-radius: 50%;
+    background: var(--chip, var(--text-muted));
+
+    &[data-state="waiting_approval"] {
+      --chip: var(--warn);
+    }
+  }
+}
+
+.terminal-head[data-compact]
+  .role-tab-header:has(.role-summary:not([data-state-dot])) {
+  /* A warning occupies the line below all controls in every view. */
+  &:has(
+    .terminal-tools-slot:not(:empty),
+    .role-tab-lead .role-action-short-icon
+  ) {
+    &:not([data-view-switch]) {
+      > .role-tab-row {
+        display: contents;
+      }
+
+      .role-tab-actions {
+        grid-area: 1 / 1;
+        justify-self: end;
+      }
+    }
+
+    .role-tab-row > .role-summary {
+      display: grid;
+      grid-area: 1 / 1 / span var(--role-state-row, 2) / -1;
+      grid-template-rows: subgrid;
+      grid-template-columns: max-content minmax(0, 1fr);
+      align-self: stretch;
+      padding-inline-start: 0;
+      gap: var(--space-2) var(--space-1);
+      pointer-events: none;
+
+      > .role-details {
+        grid-area: 1 / 1;
+        align-self: start;
+        justify-self: start;
+        margin-inline-start: 0;
+        pointer-events: auto;
+      }
+
+      > .role-tab-state {
+        grid-row: var(--role-state-row, 2);
+        align-self: center;
+        justify-self: start;
+        margin-block: 0;
+        grid-column: 1 / -1;
+
+        &:not([data-comes-back="starting"]) {
+          white-space: normal;
+        }
+      }
+
+      > :is(.role-tab-state, .role-tab-facts) {
+        pointer-events: auto;
+      }
+    }
+
+    .role-tab-actions,
+    > .terminals-bar {
+      grid-row: 1;
+    }
+
+    > .role-views {
+      --role-switch-row: 1;
+    }
+
+    &:has(.role-summary > .role-tab-facts) {
+      --role-facts-row: calc(var(--role-state-row, 2) + 1);
+
+      .role-tab-row > .role-summary {
+        grid-row-end: span var(--role-facts-row);
+
+        > .role-tab-facts {
+          grid-area: var(--role-facts-row) / 1 / auto / -1;
+        }
+      }
+    }
+
+    /* The mark and the state wrap as whole items. Details stays in the
+       first cell reserved by the header, above this full-width line. */
+    &:has(.role-summary > .deaf-mark) {
+      position: relative;
+
+      .role-tab-row > .role-summary {
+        display: flex;
+        grid-area: var(--role-state-row, 2) / 1 / auto / -1;
+        min-block-size: 0;
+        row-gap: 0.375rem;
+        pointer-events: auto;
+
+        > .role-details {
+          position: absolute;
+          inset-block-start: 0;
+          inset-inline-start: 0;
+        }
+
+        > :is(.deaf-mark, .role-tab-state) {
+          margin-block: 0;
+          flex-shrink: 0;
+          max-inline-size: 100%;
+        }
+
+        > .role-tab-facts {
+          flex-basis: 100%;
+        }
+      }
+    }
+  }
+}
+
+/* On a narrower header the two launch choices share the lead column. */
+@container role-head (width < 52rem) {
+  .terminal-head:not([data-compact])
+    .role-tab-header[data-view-switch]
+    .role-tab-lead
+    .role-tab-start-actions:has(> .dialogue-mode-buttons) {
+    flex-direction: column;
+    align-items: stretch;
+
+    .dialogue-mode-buttons {
+      min-inline-size: 0;
+
+      > button {
+        padding-inline: var(--space-2);
+      }
+    }
+  }
+}
+
+@media (width < 75rem) {
+  .terminal-head:not([data-compact]):has(> .role-tab-header[data-view-switch]) {
+    container: role-controls / inline-size;
+  }
+
+  @container role-controls (width < 34rem) {
+    .terminal-head:not([data-compact]) > .role-tab-header[data-view-switch] {
+      --role-start-room: 8rem;
+      display: flex;
+      flex-flow: row-reverse wrap;
+      row-gap: 0;
+
+      /* Lay out each row from the right edge. The switch gets its space
+         first, leaving the rest of its row for Continue. */
+      &::before {
+        content: "";
+        order: 4;
+        flex-basis: 100%;
+      }
+
+      > .terminals-bar {
+        align-self: start;
+      }
+
+      .role-tab-actions,
+      .role-tab-more {
+        order: 1;
+      }
+
+      .role-tab-row > .role-tab-who {
+        order: 3;
+        flex: 1 1 0;
+      }
+
+      > .role-views {
+        order: 5;
+        flex: none;
+        margin-block-start: var(--space-2);
+      }
+
+      > :not(.role-tab-row, .terminals-bar, .role-views) {
+        order: 7;
+        flex-basis: 100%;
+        margin-block-start: var(--space-2);
+      }
+
+      .role-tab-actions:has(> .role-tab-lead .dialogue-mode-buttons) {
+        &,
+        > .role-tab-lead,
+        .role-tab-start-actions {
+          display: contents;
+        }
+
+        .role-tab-start-actions > .role-tab-action {
+          order: 2;
+          flex: 0 0 min(8rem, var(--role-start-room));
+          align-self: start;
+        }
+
+        .dialogue-mode-buttons {
+          order: 6;
+          flex: 1 1 0;
+          min-inline-size: min-content;
+          align-self: start;
+          justify-content: flex-end;
+          margin-block-start: var(--space-2);
+
+          > button {
+            inline-size: auto;
+            padding-block: 0;
+            line-height: 1.25;
+          }
+        }
+      }
+
+      @container role-controls (width < 24rem) {
+        --role-start-room: calc(
+          100cqi - 3 * var(--touch-target) - 4 * var(--space-1)
+        );
+
+        .role-tab-row > .role-tab-who {
+          order: 7;
+          flex: 0 0 100%;
+          min-block-size: 0;
+          margin-block-start: var(--space-2);
+        }
+
+        .role-tab-actions {
+          --role-lead-size: min(10rem, var(--role-start-room));
+        }
+
+        .role-tab-lead button {
+          line-height: 1.25;
+        }
+
+        .role-tab-start-actions:not([data-start-fresh]) > .role-tab-action {
+          justify-items: end;
+
+          > button:is(.primary, [data-settled]) {
+            max-inline-size: 8rem;
+          }
+        }
+
+        .role-tab-lead button:is(.primary, [data-settled]) .role-action-label {
+          white-space: normal;
+        }
+
+        /* A wrapped fresh Start sets the height of the launcher row at 390. */
+        @media (width <= 25rem) {
+          &:has(.role-tab-start-actions[data-start-fresh]) {
+            .role-tab-more,
+            > .terminals-bar {
+              align-self: center;
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 .terminal-standalone {
@@ -1694,7 +2490,8 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   gap: var(--space-1) var(--space-2);
 }
 
-.managed-notice-actions > .link-button {
+.managed-notice-actions > .link-button,
+.choose-launch-account > .link-button {
   padding-inline: var(--space-2);
   border-color: transparent;
   background: transparent;
@@ -1703,9 +2500,67 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
   text-underline-offset: 0.2em;
 }
 
+/* ADE-1096: «Выберите аккаунт.» under Start scrolls to the account field, whose
+   label stays clear of the project's sticky bar, and shows where the focus went. */
+.single-agent-field:has(> .start-account) {
+  scroll-margin-block-start: var(--space-3);
+}
+
+.start-account [data-choose-account-focus]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.role-tab-start-actions:has(> .dialogue-mode-buttons) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+/* The wider header still uses the usual button padding for the two start actions. */
+.terminal-head
+  .role-tab-lead
+  .role-tab-start-actions:has(> .dialogue-mode-buttons)
+  button {
+  padding-inline: var(--space-4);
+}
+
+@container role-head (max-width: 36rem) {
+  .terminal-head
+    .role-tab-header:not([data-view-switch]):has(
+      .role-tab-start-actions > .dialogue-mode-buttons
+    )
+    > .role-tab-row {
+    flex-wrap: wrap;
+  }
+
+  .terminal-head
+    .role-tab-header:not([data-view-switch]):has(
+      .role-tab-start-actions > .dialogue-mode-buttons
+    )
+    .role-tab-actions {
+    display: flex;
+    flex-basis: 100%;
+    justify-content: flex-start;
+    min-inline-size: 0;
+  }
+
+  .terminal-head .role-tab-lead:has(.dialogue-mode-buttons) {
+    max-inline-size: 100%;
+  }
+
+  .role-tab-start-actions:has(> .dialogue-mode-buttons),
+  .refused-start-actions:has(.dialogue-mode-buttons),
+  .refused-start-actions > :has(.dialogue-mode-buttons) {
+    max-inline-size: 100%;
+  }
+}
+
 /* ADE-183: «Запустить» with its icon, as the project header's. */
-.role-tab-lead > .role-tab-action > button,
-.stopped-role .role-tab-action > button {
+.role-tab-lead .role-tab-action > button,
+.stopped-role .role-tab-action > button,
+.refused-start-actions .role-tab-action > button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -2111,17 +2966,4 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
 .ov-agent-read {
   margin: 0;
   font-size: var(--text-xs);
-}
-
-/* A role's unread mail in words, a chip like the state's in its header. */
-.unread-mail-mark {
-  flex: none;
-  max-inline-size: 100%;
-  padding: 0.125rem 0.5rem;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent-text) 14%, transparent);
-  color: var(--accent-text);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  line-height: 1.35;
 }

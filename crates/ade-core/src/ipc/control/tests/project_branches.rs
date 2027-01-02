@@ -551,7 +551,7 @@ async fn branch_catalogue_requires_hello_and_phone_fetch_requires_policy_write()
         let service = repo.core.service();
         async move {
             let (stream, server) = tokio::io::duplex(65_536);
-            let mut client = Client { stream, id: 0 };
+            let mut client = Client::new(stream);
             tokio::spawn(connection(
                 service,
                 Local::new(server),

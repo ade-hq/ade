@@ -190,11 +190,11 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         }
         let brief = root.temp.path().join("brief.txt");
         fs::write(&brief, "Lead the team.\n").unwrap();
-        // The fixture uses Claude's --name, which is the role title.
-        let title = pm["title"].as_str().unwrap();
+        // The fixture answers by the role's key.
+        let key = pm["key"].as_str().unwrap();
         send(
             &root,
-            title,
+            key,
             &[
                 "role",
                 "start",
@@ -211,7 +211,7 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
         );
         // A new standing role needs the owner's approval. A waiting lead already
         // has its set, so the CLI answers directly in that case (control.md 5.1).
-        let reply_file = root.temp.path().join(format!("{title}.answer"));
+        let reply_file = root.temp.path().join(format!("{key}.answer"));
         let approval = poll(|| {
             if reply_file.exists() {
                 return Some(None);
@@ -230,7 +230,7 @@ fn a_pm_starts_a_missing_or_waiting_lead_with_lead_rights() {
             assert_eq!(card["subject"]["terms"]["set"], "lead", "{card}");
             decision(&mut owner, &card["id"], "approve");
         }
-        let reply = answer(&root, title);
+        let reply = answer(&root, key);
         assert_eq!(reply["status"], 0, "{reply}");
         if approval.is_some() {
             assert!(
@@ -1394,7 +1394,21 @@ fn named_reap_keeps_standing_and_running_codex_until_stopped() {
             "--json",
         ],
     );
-    let reply = answer(&root, "lead");
+    // With a brief the command waits 30 s for a Codex launch to confirm it (control.md 6.4), and
+    // this Codex never does. The usual bound comes on top of the product's own.
+    let confirmed_by = Instant::now() + Duration::from_secs(30) + BOUND;
+    let answered = root.temp.path().join("lead.answer");
+    let reply = loop {
+        if let Ok(bytes) = fs::read(&answered) {
+            fs::remove_file(&answered).unwrap();
+            break serde_json::from_slice::<Value>(&bytes).unwrap();
+        }
+        assert!(
+            Instant::now() < confirmed_by,
+            "the start did not answer within its 30 s and the usual bound"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(reply["status"], 5, "{reply}");
     let launch: Value = serde_json::from_str(reply["stdout"].as_str().unwrap()).unwrap();
     assert_eq!(launch["outcome"], "unverified");

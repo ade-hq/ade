@@ -323,8 +323,7 @@ async fn a_session_with_a_message_on_another_account_or_past_its_limit_stands_at
 async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message() {
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     core.service().pty.test_queue_turn_gates();
-    let mut left = Role::limited(&core, &mut owner, &pair, "left").await;
-    let mut cut = Role::limited(&core, &mut owner, &pair, "cut").await;
+    let (mut left, mut cut) = Role::two_limited(&core, &mut owner, &pair, ["left", "cut"]).await;
     for role in [&mut left, &mut cut] {
         used_up(&core, role, now() + 60 * MINUTE).await;
     }
@@ -340,6 +339,7 @@ async fn the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_mes
     }
     pair.second.reading(&core, 10, now() + 60 * MINUTE);
     let accounts = [(&pair.first, None), (&pair.second, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     plan(&core, &pair.project, &accounts, &[], true);
 
     let moved = last_launch(&core);
@@ -479,8 +479,7 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     core.service().pty.test_queue_turn_gates();
     // Both start before either shows the window used up: nobody starts on a full account.
-    let mut left = Role::limited(&core, &mut owner, &pair, "left").await;
-    let mut cut = Role::limited(&core, &mut owner, &pair, "cut").await;
+    let (mut left, mut cut) = Role::two_limited(&core, &mut owner, &pair, ["left", "cut"]).await;
     let reset = now() + 60 * MINUTE;
     for role in [&mut left, &mut cut] {
         used_up(&core, role, reset).await;
@@ -500,6 +499,7 @@ async fn a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_
     }
     pair.second.reading(&core, 10, now() + 60 * MINUTE);
     let accounts = [(&pair.first, None), (&pair.second, None)];
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
     plan(&core, &pair.project, &accounts, &[], true);
 
     let moved = last_launch(&core);

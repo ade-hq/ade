@@ -8,7 +8,11 @@ import { notConnected } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import type { LaunchPreview } from "./launch-account";
+import {
+  unnamedReason,
+  withCharged,
+  type LaunchPreview,
+} from "./launch-account";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { createStartReads } from "./start-reads";
 
@@ -88,15 +92,20 @@ export function createSingleStartSelection(
           setSelection({ again, id: answer.account.id });
           return;
         }
-        const { preview } = answer;
+        const preview = withCharged(answer.preview, actions);
         setSelection({
           again,
           managed: true,
           id: preview.next?.account_id,
           preview,
-          reason: preview.reason
-            ? planReason(preview.reason, reasonClient(preview, actions.list()))
-            : undefined,
+          reason: preview.left
+            ? unnamedReason(preview)
+            : preview.reason
+              ? planReason(
+                  preview.reason,
+                  reasonClient(preview, actions.list()),
+                )
+              : undefined,
         });
       } catch (error) {
         // Without a core there is no answer; the next connection asks again.

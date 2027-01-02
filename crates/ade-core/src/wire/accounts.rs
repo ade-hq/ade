@@ -6,6 +6,82 @@ use serde_json::Value;
 
 use super::common::{Error, Timestamp, Uuid7};
 
+/// A page that asks for it is sent the stop kind `start_bound`.
+pub const START_BOUND_FEATURE: &str = "start_bound";
+
+/// What one page is sent of the stop kinds, whatever the stored row says. A page that did not ask
+/// for `start_bound` gets the kind it knows, `project_threshold`, with the percent, the bound, the
+/// window and the reset as they are. A page without the limit policy gets no `project_threshold`.
+pub(crate) fn for_page(result: &mut super::JsonObject, limit_policy: bool, start_bound: bool) {
+    if !start_bound {
+        start_bound_as_threshold(result);
+    }
+    if !limit_policy {
+        strip_limit_policy(result);
+    }
+}
+
+fn start_bound_as_threshold(object: &mut super::JsonObject) {
+    if object.get("gate").and_then(Value::as_str) == Some("start_bound") {
+        object.insert("gate".into(), Value::from("project_threshold"));
+    }
+    for value in object.values_mut() {
+        start_bound_as_threshold_value(value);
+    }
+}
+
+fn start_bound_as_threshold_value(value: &mut Value) {
+    match value {
+        Value::Object(object) => start_bound_as_threshold(object),
+        Value::Array(values) => values.iter_mut().for_each(start_bound_as_threshold_value),
+        _ => {}
+    }
+}
+
+/// Remove projections introduced by the opt-in policy feature for older clients.
+fn strip_limit_policy(result: &mut super::JsonObject) {
+    use serde_json::Value;
+
+    let threshold = |value: &Value, key: &str| {
+        value.get(key).and_then(Value::as_str) == Some("project_threshold")
+    };
+    if result
+        .get("gate_stop")
+        .is_some_and(|stop| threshold(stop, "gate"))
+    {
+        result.remove("gate_stop");
+    }
+    if result
+        .get("evidence")
+        .is_some_and(|evidence| threshold(evidence, "signal"))
+    {
+        result.insert("evidence".into(), Value::Null);
+    }
+    if result.get("reason").and_then(Value::as_str) == Some("gate_stop")
+        && result.get("gate").and_then(Value::as_str) == Some("project_threshold")
+    {
+        result.remove("gate");
+    }
+    if let Some(gates) = result.get_mut("gates").and_then(Value::as_array_mut) {
+        gates.retain(|gate| !threshold(gate, "kind"));
+    }
+    for value in result.values_mut() {
+        strip_limit_policy_value(value);
+    }
+}
+
+fn strip_limit_policy_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => strip_limit_policy(object),
+        serde_json::Value::Array(values) => {
+            for value in values {
+                strip_limit_policy_value(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn strip_terminal_bindings(result: &mut super::JsonObject) {
     if let Some(Value::Object(terminal)) = result.get_mut("terminal") {
         terminal.remove("accounts");
@@ -25,7 +101,14 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
+pub(crate) const CONFIRM_FULL_LIMIT_FEATURE: &str = "confirm_full_limit";
+pub(crate) const CONFIRM_UNKNOWN_LIMIT_FEATURE: &str = "confirm_unknown_limit";
+pub(crate) const PACE_FEATURE: &str = "account_pace";
+pub(crate) const PACE_SET: &str = "account.pace.set";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
+/// `accounts: "all"` in a plan. A window offers it only where the core names it.
+pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
+pub(crate) const CLAUDE_COPY_APPROVAL_FEATURE: &str = "claude_copy_approval";
 const PLAN_GET: &str = "account.plan.get";
 const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";
@@ -62,6 +145,8 @@ pub(crate) const OPS: &[&str] = &[
     PLAN_GET,
     PLAN_SET,
     PLAN_PREVIEW,
+    crate::accounts::limit_policy::GET,
+    crate::accounts::limit_policy::SET,
     "account.move",
     "account.move.get",
     "account.move.preview",
@@ -79,6 +164,15 @@ wire_enum!(AccountOverage {
     None,
     Possible,
     Unknown
+});
+wire_enum!(PaidElsewhereKind {
+    // A key: the account's own, one in a settings file, or one that its client names.
+    Key,
+    KeyCommand,
+    // Another address of the service. Who pays there is not known, nor with the two below.
+    Address,
+    Way,
+    Unreadable
 });
 wire_enum!(HomeLocation {
     ClientDefault,
@@ -200,7 +294,8 @@ wire_enum!(MoveSignal {
     QwenQuotaExhausted,
     AccountHeld,
     ModelOverloaded,
-    Slowed
+    Slowed,
+    ProjectThreshold
 });
 wire_enum!(MoveTrigger {
     Manual,
@@ -226,6 +321,8 @@ wire_enum!(MoveLoss {
     PendingContinuation,
     PromptInput
 });
+wire_enum!(MoveAsked { NoRoom, NoAnswer });
+wire_enum!(ClientVersion { TooOld, Blocked });
 wire_enum!(MoveSkipReason {
     Home,
     SignedOut,
@@ -250,6 +347,11 @@ pub struct Account {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_ceiling_percent: Option<u8>,
     pub overage: AccountOverage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_charges: Option<ExtraCharges>,
+    /// The Antigravity launch may use Google Cloud instead of this subscription.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub antigravity_google_cloud: bool,
     pub home: AccountHome,
     pub is_default: bool,
     pub sign_in: AccountSignIn,
@@ -272,6 +374,39 @@ wire_enum!(LimitGateState {
     Unknown
 });
 
+wire_enum!(CodexTopUp { Off, On, DontKnow });
+
+wire_enum!(ExtraChargeSource {
+    Person,
+    ClaudeUsage,
+    CodexCredits,
+    AntigravitySettings
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraCharges {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ExtraChargeSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_codex_top_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_top_up: Option<CodexTopUp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_known: Option<LastKnownExtraCharges>,
+}
+
+/// A program answer for display. Launches use the account's current effective overage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastKnownExtraCharges {
+    pub overage: AccountOverage,
+    pub source: ExtraChargeSource,
+    pub checked_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_failed: bool,
+}
+
 /// One of the owner's limits checked against a reading (accounts.md 4.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountLimitGate {
@@ -286,7 +421,9 @@ wire_enum!(LimitGateKind {
     ProjectShare,
     FiveHourShare,
     OverflowMaximum,
-    VendorLimit
+    VendorLimit,
+    ProjectThreshold,
+    StartBound
 });
 
 /// The gate that stopped a role's generation at the end of its turn, as the
@@ -332,17 +469,98 @@ wire_enum!(AccountPlanUnavailable {
     Metered
 });
 
+/// Who pays, by the last answer of the account's client (accounts.md 1.4). An answer counts until
+/// the client gives another one, however old it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payer {
+    /// The plan. Also a client that has no such report, whose account keeps the kind that the person
+    /// gave it, and an account in which nobody is signed in: its refusal is about the sign-in.
+    Plan,
+    /// A plan, by a token that can be another person's. adehq cannot check whose it is.
+    Token,
+    /// The use is paid: a key, a cloud provider, or a way that adehq does not know.
+    Key,
+    /// The client has never said it.
+    Untold,
+}
+
+/// What pays for the work on an account in place of its plan, or hides who pays. It names the file or
+/// the variable and never holds a value from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaidElsewhere {
+    pub kind: PaidElsewhereKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
+}
+
+impl PaidElsewhere {
+    /// Whether it is known that a key pays. Of the rest nobody can say who does.
+    pub(crate) fn is_key(&self) -> bool {
+        matches!(
+            self.kind,
+            PaidElsewhereKind::Key | PaidElsewhereKind::KeyCommand
+        )
+    }
+
+    /// The account's own kind or its client says that a key pays.
+    pub(crate) fn by_key() -> Self {
+        Self {
+            kind: PaidElsewhereKind::Key,
+            path: None,
+            variable: None,
+        }
+    }
+
+    pub(crate) fn is_unnamed(&self) -> bool {
+        !self.is_key() && self.path.is_none() && self.variable.is_none()
+    }
+
+    /// Something hides who pays, and there is no file or variable to name for it.
+    pub(crate) fn unnamed() -> Self {
+        Self {
+            kind: PaidElsewhereKind::Way,
+            ..Self::by_key()
+        }
+    }
+}
+
 impl Account {
+    pub fn payer(&self) -> Payer {
+        let plan = match self.client {
+            AccountClient::ClaudeCode => "claude.ai",
+            AccountClient::Codex => "chatgpt",
+            _ => return Payer::Plan,
+        };
+        if self.sign_in.state == SignInState::SignedOut {
+            return Payer::Plan;
+        }
+        match self.sign_in.method.as_deref() {
+            None => Payer::Untold,
+            Some("none") => Payer::Plan,
+            Some(method) if method == plan => Payer::Plan,
+            Some("oauth_token") if self.client == AccountClient::ClaudeCode => Payer::Token,
+            Some(_) => Payer::Key,
+        }
+    }
+
+    /// Whether no plan pays at all: the account is stored as one that pays by use, or its client names
+    /// a key. «Can spend past its plan» is not true of it.
+    pub fn has_no_plan(&self) -> bool {
+        self.kind != AccountKind::Subscription || self.payer() == Payer::Key
+    }
+
+    /// Whether work on the account can cost money: the one rule for the plan, a session's own
+    /// account, a move, a recovery and the question to the person.
     pub fn is_metered(&self) -> bool {
-        self.kind != AccountKind::Subscription
-            || self.overage != AccountOverage::None
-            || (self.client == AccountClient::ClaudeCode
-                && self.sign_in.state == SignInState::SignedIn
-                && self
-                    .sign_in
-                    .method
-                    .as_deref()
-                    .is_some_and(|method| method != "claude.ai"))
+        self.has_no_plan() || self.overage != AccountOverage::None
+    }
+
+    /// Whether the plan of a project may take the account by itself: work there costs nothing more,
+    /// and adehq can tell whose subscription it is.
+    pub fn plan_may_take(&self) -> bool {
+        !self.is_metered() && self.payer() != Payer::Token
     }
 }
 
@@ -405,6 +623,8 @@ pub struct AccountLimitReading {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexCredits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_credits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlimited: Option<bool>,
@@ -433,6 +653,16 @@ impl AccountLimitReading {
         } else {
             self.verdict
         }
+    }
+
+    /// Whether a window is used up at `at`. One without a reset is, until a newer answer comes.
+    pub(crate) fn used_up_at(&self, at: i64) -> bool {
+        self.windows.iter().any(|window| {
+            let used = window.used_percent.as_ref().and_then(|used| used.as_f64());
+            let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
+            (window.reached || used.is_some_and(|used| used >= 100.0))
+                && reset.is_none_or(|reset| reset > at)
+        })
     }
 
     pub(crate) fn age_ms(&self, at: i64) -> Option<i64> {
@@ -578,6 +808,8 @@ pub struct AccountMoveEvidence {
     pub signal: MoveSignal,
     pub detail: String,
     pub reading: Option<AccountLimitReading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_stop: Option<AccountGateStop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -618,6 +850,42 @@ pub struct AccountMoveSkip {
     /// reading is still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
+    /// For `left_on_limit` of a person's move: what came of asking the account then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<MoveAsked>,
+    /// `reading_unknown`: the account's client did not say who is signed in. With `until` the core
+    /// asks it again then; without, it asks no more, and the person has to start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<UnansweredSignIn>,
+    /// `reading_unknown`: the installed Claude Code does not tell how much of the limit is left. The
+    /// core tries the move again when another version is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<ClientVersion>,
+    /// `reading_unknown`: when the core first found the account without a reading after its kept
+    /// reserve. With `until` it looks again then; without, it looks no more, and the person has to
+    /// start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_since: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnansweredSignIn {
+    pub client: AccountClient,
+    /// When the client was silent for the first time.
+    pub since: Timestamp,
+    /// The question under way. The store alone keeps it, and nobody else is told.
+    #[serde(skip)]
+    pub(crate) asking: Option<SignInQuestion>,
+}
+
+/// A question that has been put and has no answer yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignInQuestion {
+    /// The running core that puts it (`instance_id`). In the record of another core it was cut off.
+    pub(crate) core: String,
+    /// It stands in for one that was cut off before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) repeats: bool,
 }
 
 impl AccountMoveSkip {
@@ -750,6 +1018,8 @@ pub struct UpdateArgs {
     pub kind: Option<AccountKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overage: Option<AccountOverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_top_up: Option<CodexTopUp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -825,6 +1095,8 @@ pub struct GeneratorLayerResult {
     pub state: String,
     pub paths: Vec<String>,
     pub items: Vec<GeneratorLayerItem>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub node_download_failed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -895,6 +1167,8 @@ pub struct AccountModelOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOptionsResult {
     pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model_source: Option<DefaultModelSource>,
     pub models: Vec<AccountModelOption>,
     pub efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -905,6 +1179,13 @@ pub struct ModelOptionsResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_hooks_question: Option<bool>,
 }
+
+wire_enum!(DefaultModelSource {
+    AccountSettings,
+    ProjectSettings,
+    LaunchEnvironment,
+    Program
+});
 
 wire_enum!(ModelCatalogSource {
     VendorApi,
@@ -980,9 +1261,46 @@ pub struct AccountResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckSignInResult {
+    pub account: Account,
+    /// The settings file because of which no client was asked (accounts.md 1.5, rule 11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<CheckedSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedSettings {
+    pub path: String,
+    pub reason: SettingsReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsReason {
+    Unreadable,
+    NamesKey,
+    /// It names a command that prints the key.
+    NamesKeyCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadLimitsResult {
     pub account_id: Uuid7,
     pub reading: Option<AccountLimitReading>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaceSetArgs {
+    pub account_id: Uuid7,
+    pub pace: super::usage::UsagePaceMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaceSetResult {
+    pub pace: super::usage::UsagePaceMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1229,6 +1547,8 @@ pub struct RemoveResult {
 pub struct ResolveResult {
     pub binding: AccountBinding,
     pub account: Account,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_elsewhere: Option<PaidElsewhere>,
 }
 
 /// Owner's decisions are indexed by source row, in file order. Absent entries keep native settings.
@@ -1776,6 +2096,12 @@ pub enum AccountPlanPreviewTarget {
     NewAgent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountPlanListTarget {
+    AutomaticAccounts,
+}
+
 /// The account the next press on a role starts on (accounts.md 3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1802,6 +2128,12 @@ pub enum AccountPlanPreviewArgs {
         #[serde(skip_serializing_if = "Option::is_none")]
         plan: Option<crate::store::account_plan::AccountPlan>,
     },
+    AutomaticAccounts {
+        project_id: Uuid7,
+        target: AccountPlanListTarget,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::store::account_plan::AccountPlan>,
+    },
     Start {
         project_id: Uuid7,
         target: AccountPlanPreviewTarget,
@@ -1818,4 +2150,55 @@ pub struct AccountPlanSetArgs {
     pub project_id: Option<Uuid7>,
     pub revision: i64,
     pub plan: Option<crate::store::account_plan::AccountPlan>,
+    /// The exact list shown when allowing copies, or an empty list to withdraw approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_copy_accounts: Option<Vec<Uuid7>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// ADE-1143: only a page that asked for the stop kind of the start bound is sent it. A page
+    /// of an older build gets the threshold with the same figures, and one that does not know the
+    /// threshold either gets no stop kind.
+    #[test]
+    fn an_older_page_never_gets_the_start_bound_kind() {
+        let stop = json!({
+            "gate": "start_bound", "limit_percent": 98, "percent": 98,
+            "window": "five_hour", "resets_at": "2027-01-01T07:00:00.000Z",
+        });
+        let sent = |limit_policy, start_bound| {
+            let mut result = crate::ipc::object(json!({
+                "terminals": [{"agent": {"gate_stop": stop}}],
+                "ended": {"reason": "gate_stop", "gate": "start_bound"},
+            }));
+            for_page(&mut result, limit_policy, start_bound);
+            Value::Object(result)
+        };
+        let stop_of = |page: &Value| page["terminals"][0]["agent"]["gate_stop"].clone();
+        let mut threshold = stop.clone();
+        threshold["gate"] = json!("project_threshold");
+
+        let both = sent(true, true);
+        assert_eq!(stop_of(&both), stop);
+        assert_eq!(both["ended"]["gate"], "start_bound");
+
+        let with_policy = sent(true, false);
+        assert_eq!(stop_of(&with_policy), threshold);
+        assert_eq!(with_policy["ended"]["gate"], "project_threshold");
+
+        let with_kind = sent(false, true);
+        assert_eq!(stop_of(&with_kind), stop);
+        assert_eq!(with_kind["ended"]["gate"], "start_bound");
+
+        let neither = sent(false, false);
+        assert_eq!(stop_of(&neither), Value::Null);
+        assert_eq!(neither["ended"], json!({"reason": "gate_stop"}));
+
+        for older in [with_policy, neither] {
+            assert!(!older.to_string().contains("start_bound"), "{older}");
+        }
+    }
 }

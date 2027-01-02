@@ -22,6 +22,7 @@ pub(crate) use paths::{exchange_entries, repair_private_file};
 pub(crate) use process::{
     process_children, process_facts, process_program, process_runs, processes_in,
 };
+pub(crate) use shell::recorded_home;
 
 pub(crate) fn native_paths(ctx: &Arc<NativeContext>) -> Result<Arc<dyn Paths>, PlatformError> {
     match ctx.paths_override.clone() {

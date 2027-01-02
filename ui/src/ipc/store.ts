@@ -3,9 +3,12 @@ import { CoreClient, CoreError } from "./client";
 import { replacesInstall } from "./installs";
 import type { Args, Result } from "./wire";
 import type {
+  Common_Account,
+  Common_AccountClient,
   Common_AdapterRole,
   Common_ControlApproval,
   Common_ControlSession,
+  Common_person_stopped_work,
   Common_ProjectCreation,
   Wire,
 } from "./wire.generated";
@@ -30,6 +33,26 @@ function upsert<T>(
 }
 
 const id = (entity: { id: string }) => entity.id;
+
+/** A cosmetic edit or a timestamp-only sign-in check leaves the start decision alone. */
+function resolveInputs(account: Common_Account): string {
+  const { checked_at: _checkedAt, ...signIn } = account.sign_in;
+  return JSON.stringify([
+    account.client,
+    account.kind,
+    account.is_default,
+    account.home,
+    signIn,
+    account.limits,
+    account.limit_ceiling_percent,
+    account.ceiling,
+    account.overage,
+    account.extra_charges,
+    account.antigravity_google_cloud,
+    account.projection,
+    account.projection_state,
+  ]);
+}
 
 type Subscription = {
   client: CoreClient;
@@ -66,8 +89,9 @@ export function createCoreStore(
   /**
    * Add the `accounts` topic on a connection whose core negotiated it, and
    * the `control` and `roles` topics on one that negotiated `control`.
+   * `usage` tracks changes to the ledger behind project account shares.
    */
-  options: { accounts?: boolean; control?: boolean } = {},
+  options: { accounts?: boolean; control?: boolean; usage?: boolean } = {},
 ) {
   const [core, setCore] = createSignal<Snapshot["core"]>();
   const [machineLoad, setMachineLoad] =
@@ -87,6 +111,11 @@ export function createCoreStore(
   const [accounts, setAccounts] = createSignal<
     Readonly<NonNullable<Snapshot["accounts"]>>
   >([]);
+  let accountRows: readonly Common_Account[] = [];
+  function replaceAccounts(rows: readonly Common_Account[]) {
+    accountRows = rows;
+    setAccounts(rows);
+  }
   // Creations not done nor dismissed (projects.md 2.6): `project.list` brings
   // them, the `projects` topic keeps them; the snapshot has none.
   const [creations, setCreations] = createSignal<
@@ -105,6 +134,9 @@ export function createCoreStore(
     readonly Common_ControlSession[]
   >([]);
   const [roles, setRoles] = createSignal<readonly Common_AdapterRole[]>([]);
+  const [heldWork, setHeldWork] = createSignal<
+    readonly Common_person_stopped_work[]
+  >([]);
   const [rolesReady, setRolesReady] = createSignal(false);
   const [clientVersions, setClientVersions] = createSignal<
     ReadonlyMap<string, EventData<"account.client_version.updated">>
@@ -144,9 +176,29 @@ export function createCoreStore(
   let synced = false;
   // Counts the times an account's copied files changed state (homes.md 1.8).
   const [projectionChanges, setProjectionChanges] = createSignal(0);
+  // Reads can start in the event's turn, before Solid commits its signals.
+  // Use one clock for the whole registry, the affected clients and the project.
+  let accountRevision = 0;
+  let accountReadRevision = 0;
+  let accountSnapshotRevision = 0;
+  const clientAccountRevisions = new Map<Common_AccountClient, number>();
+  const [accountResolveChanges, setAccountResolveChanges] = createSignal(0);
+  let projectAccountRevisions = new Map<string, number>();
+  const [limitPolicyChanges, setLimitPolicyChanges] = createSignal<
+    ReadonlyMap<string | null, number>
+  >(new Map());
+  const limitPolicyStamp = (projectId?: string) => {
+    accountResolveChanges();
+    const changes = limitPolicyChanges();
+    return Math.max(
+      accountSnapshotRevision,
+      changes.get(null) ?? 0,
+      changes.get(projectId ?? null) ?? 0,
+    );
+  };
   const [projectAccountChanges, setProjectAccountChanges] = createSignal<
     ReadonlyMap<string, number>
-  >(new Map());
+  >(projectAccountRevisions);
   // The move of each role that ended last. That end writes the person's choice of account, and one
   // that goes back changes nothing else in the role's tab.
   const [moveEnds, setMoveEnds] = createSignal<ReadonlyMap<string, string>>(
@@ -163,22 +215,42 @@ export function createCoreStore(
   const projectId = scope.project_id;
   let cursor: Cursor | undefined;
   let current: Subscription | undefined;
+  let heldChange = 0;
+  const heldProjectChanges = new Map<string, number>();
+
+  function accountsChanged(clients: readonly Common_AccountClient[]) {
+    accountReadRevision = ++accountRevision;
+    for (const client of clients)
+      clientAccountRevisions.set(client, accountRevision);
+    if (clients.length) setAccountResolveChanges(accountRevision);
+  }
+
+  function allAccountsChanged() {
+    accountReadRevision = accountSnapshotRevision = ++accountRevision;
+    clientAccountRevisions.clear();
+    setAccountResolveChanges(accountRevision);
+  }
 
   function load(snapshot: Snapshot) {
+    allAccountsChanged();
+    projectAccountRevisions = new Map();
     setCore(snapshot.core);
     setMachineLoad(snapshot.machine_load);
     setProjects(snapshot.projects ?? []);
     setWorktrees(snapshot.worktrees ?? []);
     setTerminals(snapshot.terminals ?? []);
     setOperations(snapshot.operations ?? []);
-    setAccounts(snapshot.accounts ?? []);
+    replaceAccounts(snapshot.accounts ?? []);
     // A fresh picture: the core lists its creations again after it.
     setCreations([]);
     setApprovals([]);
     setSessions([]);
     setRolesReady(false);
     setRoles([]);
-    setProjectAccountChanges(new Map());
+    heldProjectChanges.clear();
+    setHeldWork([]);
+    setProjectAccountChanges(projectAccountRevisions);
+    setLimitPolicyChanges(new Map());
     setMoveEnds(new Map());
     // A snapshot starts the picture over: a new core instance, or a journal that no longer reaches
     // back. An install record seen before it may have missed its end, so views read it again.
@@ -201,11 +273,15 @@ export function createCoreStore(
       case "project.updated":
         setProjects((items) => upsert(items, event.data.project, id));
         break;
-      case "project.removed":
-        setProjects((items) =>
-          items.filter(({ id }) => id !== event.data.project_id),
+      case "project.removed": {
+        const { project_id: projectId } = event.data;
+        heldProjectChanges.set(projectId, ++heldChange);
+        setProjects((items) => items.filter(({ id }) => id !== projectId));
+        setHeldWork((items) =>
+          items.filter((work) => work.project_id !== projectId),
         );
         break;
+      }
       case "project.creation.added":
       case "project.creation.updated":
         setCreations((items) => upsert(items, event.data.creation, id));
@@ -257,14 +333,27 @@ export function createCoreStore(
         );
         break;
       case "account.added":
-      case "account.updated":
-        setAccounts((items) => upsert(items, event.data.account, id));
+      case "account.updated": {
+        const next = event.data.account;
+        const previous = accountRows.find((account) => account.id === next.id);
+        const affected =
+          !previous || resolveInputs(previous) !== resolveInputs(next)
+            ? [next.client, previous?.client ?? next.client]
+            : [];
+        accountsChanged(affected);
+        replaceAccounts(upsert(accountRows, next, id));
         break;
-      case "account.removed":
-        setAccounts((items) =>
-          items.filter(({ id }) => id !== event.data.account_id),
+      }
+      case "account.removed": {
+        const removed = accountRows.find(
+          (account) => account.id === event.data.account_id,
+        );
+        accountsChanged(removed ? [removed.client] : []);
+        replaceAccounts(
+          accountRows.filter(({ id }) => id !== event.data.account_id),
         );
         break;
+      }
       case "account.client_version.updated": {
         const { client, program } = event.data;
         setClientVersions((versions) =>
@@ -280,8 +369,12 @@ export function createCoreStore(
         break;
       case "account.projection.updated": {
         const { account_id, projection } = event.data;
-        setAccounts((items) =>
-          items.map((item) =>
+        const affected = accountRows.find(
+          (account) => account.id === account_id,
+        );
+        accountsChanged(affected ? [affected.client] : []);
+        replaceAccounts(
+          accountRows.map((item) =>
             item.id === account_id
               ? { ...item, projection_state: projection }
               : item,
@@ -290,10 +383,25 @@ export function createCoreStore(
         setProjectionChanges((count) => count + 1);
         break;
       }
+      case "account.limit_policy.updated": {
+        const data = event.data;
+        if (data)
+          setLimitPolicyChanges((changes) =>
+            new Map(changes).set(data.project_id, ++accountRevision),
+          );
+        break;
+      }
       case "account.project.updated":
-        setProjectAccountChanges((changes) =>
-          new Map(changes).set(event.data.settings.project_id, event.ev),
+        projectAccountRevisions = new Map(projectAccountRevisions).set(
+          event.data.settings.project_id,
+          ++accountRevision,
         );
+        setProjectAccountChanges(projectAccountRevisions);
+        break;
+      case "usage.changed":
+        // The ledger changes project shares. A fresh account reading has its
+        // own account event, which is what the start list follows.
+        accountReadRevision = ++accountRevision;
         break;
       case "account.move.updated": {
         const { role_id, move_id, state } = event.data.move;
@@ -315,14 +423,29 @@ export function createCoreStore(
       }
       case "role.added":
       case "role.updated": {
-        rememberRole(event.data.role);
+        const { role } = event.data;
+        const wasEnded = roles().some(
+          (known) => known.id === role.id && known.state === "ended",
+        );
+        rememberRole(role);
+        if (
+          wasEnded ||
+          role.state === "ended" ||
+          heldWork().some((work) => work.role_id === role.id)
+        ) {
+          heldProjectChanges.set(role.project_id, ++heldChange);
+          void readHeldWork(role.project_id).catch(() => undefined);
+        }
         break;
       }
-      case "role.removed":
-        setRoles((items) =>
-          items.filter(({ id }) => id !== event.data.role_id),
-        );
+      case "role.removed": {
+        const { role_id: roleId, project_id: projectId } = event.data;
+        heldProjectChanges.set(projectId, ++heldChange);
+        setRoles((items) => items.filter(({ id }) => id !== roleId));
+        setHeldWork((items) => items.filter((work) => work.role_id !== roleId));
+        void readHeldWork(projectId).catch(() => undefined);
         break;
+      }
     }
   }
 
@@ -337,30 +460,109 @@ export function createCoreStore(
   /** The control and roles topics need their own lists after a snapshot. */
   function readControl(subscription: Subscription, sub: number) {
     const { client } = subscription;
+    const change = heldChange;
     const currentRead = () =>
       current === subscription && subscription.sub === sub;
     void Promise.allSettled([
-      readApprovals(client, currentRead),
-      client.request("control.session.list", {}, ({ sessions }) => {
-        if (currentRead()) setSessions(sessions);
-      }),
-      client.request("role.list", {}, ({ roles }) => {
-        if (!currentRead()) return;
-        setRoles(roles.filter((role) => role.removed_at === null));
-        setRolesReady(true);
-      }),
+      readApprovals(client, currentRead, true),
+      client.request(
+        "control.session.list",
+        {},
+        ({ sessions }) => {
+          if (currentRead()) setSessions(sessions);
+        },
+        { background: true },
+      ),
+      client.request(
+        "role.list",
+        {},
+        ({ roles, held_work }) => {
+          if (!currentRead()) return;
+          setRoles(roles.filter((role) => role.removed_at === null));
+          // Each change during this read has its own project refresh or removal.
+          const changed = (work: Common_person_stopped_work) =>
+            (heldProjectChanges.get(work.project_id) ?? 0) > change;
+          setHeldWork((items) => [
+            ...items.filter(changed),
+            ...(held_work ?? []).filter((work) => !changed(work)),
+          ]);
+          setRolesReady(true);
+        },
+        { background: true },
+      ),
     ]);
   }
 
+  /** Reconcile one tab after its mailbox press loses a race. */
+  async function rereadTerminal(
+    client: CoreClient,
+    terminalId: string,
+    projectId: string | null,
+  ) {
+    const subscription = current;
+    const sub = subscription?.sub;
+    if (subscription?.client !== client || sub === undefined) return false;
+    const before = terminals().find((tab) => tab.id === terminalId);
+    const result = await client.request(
+      "terminal.list",
+      projectId === null ? {} : { project_id: projectId },
+      undefined,
+      { read: true },
+    );
+    if (current !== subscription || subscription.sub !== sub) return false;
+    const fresh = result.terminals.find((tab) => tab.id === terminalId);
+    setTerminals((items) => {
+      // A terminal event or a fresh snapshot during the read already supplied this tab.
+      if (items.find((tab) => tab.id === terminalId) !== before) return items;
+      if (!fresh) return items.filter((tab) => tab.id !== terminalId);
+      if (before && fresh.generation < before.generation) return items;
+      return upsert(items, fresh, id);
+    });
+    return true;
+  }
+
+  async function readHeldWork(projectId: string) {
+    const subscription = current;
+    const sub = subscription?.sub;
+    if (!subscription || sub === undefined) return;
+    const change = heldProjectChanges.get(projectId);
+    await subscription.client.request(
+      "role.list",
+      { project_id: projectId },
+      ({ held_work }) => {
+        if (
+          current !== subscription ||
+          subscription.sub !== sub ||
+          heldProjectChanges.get(projectId) !== change
+        )
+          return;
+        setHeldWork((items) => [
+          ...items.filter((item) => item.project_id !== projectId),
+          ...(held_work ?? []),
+        ]);
+      },
+      { background: true },
+    );
+  }
+
   /** Every approval the core keeps; a refused read is said, not left out. */
-  async function readApprovals(client: CoreClient, wanted: () => boolean) {
+  async function readApprovals(
+    client: CoreClient,
+    wanted: () => boolean,
+    background: boolean,
+  ) {
     setApprovalsRead("loading");
     try {
-      await client.request("control.approval.list", {}, ({ approvals }) => {
-        if (!wanted()) return;
-        listedApprovals(approvals);
-        setApprovalsRead("ready");
-      });
+      await client.request(
+        "control.approval.list",
+        {},
+        ({ approvals }) => {
+          if (!wanted()) return;
+          listedApprovals(approvals);
+          setApprovalsRead("ready");
+        },
+        { background, read: true },
+      );
     } catch {
       if (wanted()) setApprovalsRead("failed");
     }
@@ -412,6 +614,9 @@ export function createCoreStore(
         ...topics,
         ...(withAccounts ? (["accounts"] as const) : []),
         ...(withControl ? (["control", "roles"] as const) : []),
+        ...(options.usage && client.welcome.features.includes("usage")
+          ? (["usage"] as const)
+          : []),
       ],
       ...(projectId === undefined ? {} : { project_id: projectId }),
     };
@@ -443,6 +648,7 @@ export function createCoreStore(
           cursor = resume ?? result.cursor;
           subscription.sub = result.sub;
           if (!resume && result.snapshot) load(result.snapshot);
+          else if (resume) allAccountsChanged();
           setStatus("live");
           if (synced) {
             setDialogueResync((count) => count + 1);
@@ -544,12 +750,16 @@ export function createCoreStore(
         await readApprovals(
           subscription.client,
           () => current === subscription,
+          false,
         );
     },
     listedApprovals,
     sessions,
     roles,
     rolesReady,
+    heldWork,
+    readHeldWork,
+    rereadTerminal,
     rememberRole,
     clientVersions,
     installs,
@@ -588,6 +798,27 @@ export function createCoreStore(
     dialogueResync,
     dialogueSnapshots,
     projectAccountChanges,
+    limitPolicyStamp,
+    projectAccountReadStamp(projectId: string): number {
+      return Math.max(
+        accountReadRevision,
+        limitPolicyStamp(projectId),
+        projectAccountRevisions.get(projectId) ?? 0,
+      );
+    },
+    accountResolveStamp(
+      client: Common_AccountClient,
+      projectId?: string,
+    ): number {
+      accountResolveChanges();
+      projectAccountChanges();
+      return Math.max(
+        accountSnapshotRevision,
+        clientAccountRevisions.get(client) ?? 0,
+        projectId ? (projectAccountRevisions.get(projectId) ?? 0) : 0,
+        projectId ? limitPolicyStamp(projectId) : 0,
+      );
+    },
     moveEnds,
     projectionChanges,
     lastExit,

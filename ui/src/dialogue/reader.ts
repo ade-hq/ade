@@ -2,13 +2,14 @@
 // 13.4). The newest page comes first, older pages when the view asks, and what the
 // core says has grown (`terminal.dialogue_updated`) is read from the end held.
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import { CoreError, type CoreClient } from "../ipc/client";
+import { CoreError, CoreSilent, type CoreClient } from "../ipc/client";
 import type {
   Common_CodexDialogueSetup,
   Common_DialogueUnavailable,
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
-import { createChangeEffect } from "../on-change";
+import { createChangeEffect, same } from "../on-change";
+import { createPacer } from "../usage/refresh";
 import { createFeed } from "./feed";
 
 /** Items the newest page and each older page ask for at least. */
@@ -18,14 +19,14 @@ const FOLLOW_PAGE = 200;
 export const HELD_LIMIT = 600;
 
 export type DialogueState =
-  | { phase: "loading" }
+  | { phase: "loading"; silent?: boolean }
   | {
       phase: "unavailable";
       reason: Common_DialogueUnavailable;
       codexSetup?: Common_CodexDialogueSetup;
     }
   | { phase: "empty" }
-  | { phase: "failed" }
+  | { phase: "failed"; silent?: boolean }
   | { phase: "ready" };
 
 function expired(problem: unknown): boolean {
@@ -86,16 +87,44 @@ export function createDialogue(input: {
   let session: string | undefined;
   let start = 0;
   let end = 0;
-  let following = false;
-  let again = false;
+  let reads: ReturnType<typeof createPacer> | undefined;
+  let newest = false;
+  let foreground = false;
   let started = false;
+  let visit = new AbortController();
 
-  async function load(client: CoreClient, id: string, token: number) {
+  /** What the core has told so far that asks for a read. */
+  const told = () => [untrack(input.grown), untrack(input.nudge)] as const;
+
+  async function load(
+    client: CoreClient,
+    id: string,
+    token: number,
+    background: boolean,
+  ) {
+    const [grown, nudge] = told();
+    // What comes during the load can be newer than the page it brings (core-ipc.md 7.2).
+    const overtaken = () => {
+      const now = told();
+      return !same(grown, now[0]) || !same(nudge, now[1]);
+    };
     try {
-      const result = await client.request("dialogue.read", {
-        terminal_id: id,
-        limit: PAGE,
-      });
+      const result = await client.request(
+        "dialogue.read",
+        {
+          terminal_id: id,
+          limit: PAGE,
+        },
+        undefined,
+        {
+          read: true,
+          background,
+          signal: visit.signal,
+          slow: () => {
+            if (token === epoch) showState({ phase: "loading", silent: true });
+          },
+        },
+      );
       if (token !== epoch) return;
       if (result.state === "unavailable") {
         session = undefined;
@@ -107,6 +136,7 @@ export function createDialogue(input: {
           reason: unavailable,
           codexSetup: result.codex_setup,
         });
+        if (overtaken()) reload(true);
         return;
       }
       unavailable = undefined;
@@ -117,7 +147,7 @@ export function createDialogue(input: {
       showLatest(true);
       feed.reset(result.items ?? []);
       showState({ phase: "ready" });
-      if (result.more) void follow();
+      if (result.more || overtaken()) void reads?.poke();
     } catch (problem) {
       if (token !== epoch) return;
       // The terminal exists, but the core has no adapter record for its generation.
@@ -127,27 +157,35 @@ export function createDialogue(input: {
         problem.payload.details.kind === "role_tab"
       ) {
         showState({ phase: "empty" });
+        if (overtaken()) reload(true);
       } else {
-        showState({ phase: "failed" });
+        showState({
+          phase: "failed",
+          ...(problem instanceof CoreSilent ? { silent: true } : {}),
+        });
       }
     }
   }
 
   /** Starts over from the newest page. */
-  function reload() {
+  function reload(background: boolean) {
     const client = untrack(input.client);
-    const id = untrack(input.terminalId);
     epoch += 1;
+    if (!background) {
+      visit.abort();
+      visit = new AbortController();
+    }
     session = undefined;
-    following = false;
-    again = false;
     showAsking(false);
     if (!client) {
       showState({ phase: "loading" });
       return;
     }
-    if (phase === "failed") showState({ phase: "loading" });
-    void load(client, id, epoch);
+    if (phase === "failed" || phase === "loading")
+      showState({ phase: "loading" });
+    newest = true;
+    foreground ||= !background;
+    void reads?.poke();
   }
 
   async function configureCodex(
@@ -173,49 +211,38 @@ export function createDialogue(input: {
   }
 
   async function follow() {
-    if (following) {
-      again = true;
-      return;
-    }
     const client = untrack(input.client);
     const id = untrack(input.terminalId);
     const token = epoch;
     if (!client || !onLatest || session === undefined) return;
-    following = true;
     try {
-      do {
-        again = false;
-        for (;;) {
-          const result = await client.request("dialogue.read", {
+      for (;;) {
+        const result = await client.request(
+          "dialogue.read",
+          {
             terminal_id: id,
             after: end,
             limit: FOLLOW_PAGE,
-          });
-          if (token !== epoch) return;
-          if (result.state === "unavailable" || result.session_id !== session) {
-            following = false;
-            reload();
-            return;
-          }
-          feed.append(result.items ?? []);
-          end = result.end ?? end;
-          // Page by page, so a long catch-up never holds more than the cap and one
-          // page: while the owner reads above the end, the newest overflow is
-          // dropped and the view offers the way back to the latest.
-          settle();
-          if (!onLatest || !result.more) break;
+          },
+          undefined,
+          { background: true, signal: visit.signal },
+        );
+        if (token !== epoch) return;
+        if (result.state === "unavailable" || result.session_id !== session) {
+          reload(true);
+          return;
         }
-      } while (again && onLatest && token === epoch);
+        feed.append(result.items ?? []);
+        end = result.end ?? end;
+        // Read page by page. While the owner is above the end, drop the
+        // newest overflow and offer the way back to the latest.
+        settle();
+        if (!onLatest || !result.more) break;
+      }
     } catch (problem) {
       if (token !== epoch) return;
-      if (expired(problem)) {
-        following = false;
-        reload();
-        return;
-      }
+      if (expired(problem)) reload(true);
       // The next growth or change of the agent reads again.
-    } finally {
-      if (token === epoch) following = false;
     }
   }
 
@@ -249,17 +276,22 @@ export function createDialogue(input: {
     if (!client || session === undefined) return;
     const token = epoch;
     try {
-      const result = await client.request("dialogue.read", {
-        terminal_id: untrack(input.terminalId),
-        after: end,
-        limit: 1,
-      });
+      const result = await client.request(
+        "dialogue.read",
+        {
+          terminal_id: untrack(input.terminalId),
+          after: end,
+          limit: 1,
+        },
+        undefined,
+        { background: true, signal: visit.signal },
+      );
       if (token !== epoch) return;
       if (result.state === "unavailable" || result.session_id !== session) {
-        reload();
+        reload(true);
       }
     } catch (problem) {
-      if (token === epoch && expired(problem)) reload();
+      if (token === epoch && expired(problem)) reload(true);
     }
   }
 
@@ -269,14 +301,19 @@ export function createDialogue(input: {
     const token = epoch;
     showAsking(true);
     try {
-      const result = await client.request("dialogue.read", {
-        terminal_id: untrack(input.terminalId),
-        before: start,
-        limit: PAGE,
-      });
+      const result = await client.request(
+        "dialogue.read",
+        {
+          terminal_id: untrack(input.terminalId),
+          before: start,
+          limit: PAGE,
+        },
+        undefined,
+        { read: true, signal: visit.signal },
+      );
       if (token !== epoch) return;
       if (result.state === "unavailable" || result.session_id !== session) {
-        reload();
+        reload(false);
         return;
       }
       start = result.start ?? start;
@@ -291,7 +328,7 @@ export function createDialogue(input: {
       // The file was replaced or shortened below the held start: the newest page
       // is the way on. Any other failure is offered again on the next scroll to
       // the top.
-      if (token === epoch && expired(problem)) reload();
+      if (token === epoch && expired(problem)) reload(false);
     } finally {
       if (token === epoch) showAsking(false);
     }
@@ -299,10 +336,24 @@ export function createDialogue(input: {
 
   // A new client or tab starts over.
   createChangeEffect(
-    () => [input.client(), input.terminalId()],
-    () => {
+    () => [input.client(), input.terminalId()] as const,
+    ([client, id]) => {
+      reads?.stop();
+      foreground = false;
+      reads = client
+        ? createPacer(0, async () => {
+            if (newest) {
+              newest = false;
+              const background = !foreground;
+              foreground = false;
+              await load(client, id, epoch, background);
+            } else if (onLatest) await follow();
+            else await probe();
+          })
+        : undefined;
       started = true;
-      reload();
+      showState({ phase: "loading" });
+      reload(false);
     },
   );
   // What grew reads what came after, while the newest blocks are held, and a file
@@ -312,7 +363,7 @@ export function createDialogue(input: {
     () => {
       if (!started) return;
       if (phase === "ready") {
-        if (onLatest) void follow();
+        if (onLatest) void reads?.poke();
       } else if (
         phase === "empty" ||
         (phase === "unavailable" &&
@@ -320,7 +371,7 @@ export function createDialogue(input: {
             unavailable === "file_missing" ||
             unavailable === "file_unreadable"))
       ) {
-        reload();
+        reload(true);
       }
     },
   );
@@ -333,7 +384,7 @@ export function createDialogue(input: {
         rereadSeen = true;
         return;
       }
-      if (started && phase !== "loading") reload();
+      if (started && phase !== "loading") reload(true);
     },
   );
   // A change of the agent, or events that may have been lost, reads what came
@@ -344,13 +395,14 @@ export function createDialogue(input: {
     () => {
       if (!started) return;
       if (phase === "ready") {
-        if (onLatest) void follow();
-        else void probe();
-      } else if (phase !== "loading") reload();
+        void reads?.poke();
+      } else if (phase !== "loading") reload(true);
     },
   );
   onCleanup(() => {
     epoch += 1;
+    visit.abort();
+    reads?.stop();
   });
 
   return {
@@ -362,8 +414,8 @@ export function createDialogue(input: {
     loadOlder,
     settle,
     /** The way back to the newest page. */
-    latest: reload,
-    retry: reload,
+    latest: () => reload(false),
+    retry: () => reload(false),
     configureCodex,
   };
 }

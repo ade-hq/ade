@@ -158,7 +158,10 @@ pub struct StatusResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_behavior: Option<CloseBehavior>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restore_summary: Option<Vec<RestoreEntry>>,
+    pub restore_summary: Option<Vec<RestoreSummaryEntry>>,
+    /// Some agents of the last window are not settled yet, so the summary is not whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore_pending: bool,
     #[serde(flatten)]
     pub state: CoreData,
     pub limits: Limits,
@@ -274,6 +277,8 @@ pub type UnsubscribeResponse = Success<UnsubscribeResult>;
 pub type OperationGetResponse = Success<OperationGetResult>;
 
 pub(crate) const WINDOW_CLOSE_FEATURE: &str = "window_close";
+pub(crate) const RESTORE_LIMIT_UNKNOWN_FEATURE: &str = "restore_limit_unknown";
+pub(crate) const RESTORE_NEXT_CHECK_FEATURE: &str = "restore_next_check_at";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -295,7 +300,11 @@ pub struct SetCloseBehaviorArgs {
 pub enum RestoreOutcome {
     Continued,
     Interrupted,
-    WaitingLimit { resets_at: Option<String> },
+    WaitingLimit {
+        resets_at: Option<String>,
+    },
+    /// The account gave no answer after a stop at its limit, and work past the plan may cost money.
+    LimitUnknown,
     StartedNew,
     Removed,
     Unavailable,
@@ -312,6 +321,25 @@ pub struct RestoreEntry {
     pub account_label: Option<String>,
     #[serde(flatten)]
     pub outcome: RestoreOutcome,
+}
+
+/// The last window's restore result with the current check time for this generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreSummaryEntry {
+    #[serde(flatten)]
+    pub entry: RestoreEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<String>,
+}
+
+impl RestoreEntry {
+    /// For a page without `restore_limit_unknown`, which has no words for that state.
+    pub(crate) fn before_limit_unknown(mut self) -> Self {
+        if self.outcome == RestoreOutcome::LimitUnknown {
+            self.outcome = RestoreOutcome::WaitingLimit { resets_at: None };
+        }
+        self
+    }
 }
 
 #[derive(Serialize, Deserialize)]

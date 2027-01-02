@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::callers::Binding;
 use crate::{
     ipc::{Caller, Features, error, internal},
-    store::{Store, WorktreeRecord},
+    store::{Store, WorktreeRecord, tasks::TaskRecord},
     wire::{
         JsonObject,
         agents::{AdapterRole, StartArgs},
@@ -13,7 +13,10 @@ use crate::{
         control::{ContextResult, ControlOperation, ControlProject, ControlSet, ControlStartedBy},
         requests::Request,
         strictness::SET_OP,
-        tasks::{TaskAssignmentState, TaskPurpose, TaskRef, TaskState},
+        tasks::{
+            TaskAssignment, TaskAssignmentState, TaskDispatchQueueState, TaskHolder, TaskPurpose,
+            TaskRef, TaskState,
+        },
         worktrees::Location,
     },
 };
@@ -224,6 +227,16 @@ pub(in crate::ipc) fn coarse(
     if matches!(request, Request::TerminalSend(_)) {
         return Err(super::super::dispatch::unsupported(op));
     }
+    if matches!(request, Request::AgentRelaunch(relaunch) if relaunch.args.read_mail.is_some())
+        && (!matches!(caller, Caller::Owner)
+            || !matches!(
+                principal.kind,
+                crate::wire::common::PrincipalKind::Owner
+                    | crate::wire::common::PrincipalKind::Phone
+            ))
+    {
+        return Err(denied(caller.seat(), op, "owner_only"));
+    }
     if matches!(caller, Caller::Owner) {
         use crate::wire::tasks::TaskWaitFor;
         if matches!(request, Request::MailInbox(_))
@@ -239,19 +252,22 @@ pub(in crate::ipc) fn coarse(
         {
             return Ok(());
         }
-        // The one setting a paired phone changes and the three it reads; it has no other
-        // `settings.*` (core-ipc 20).
+        use crate::settings::{DOCUMENT_LANGUAGE, PROJECT_DOCUMENT_LANGUAGE};
+        let phone_writes = [
+            crate::supervisor::settings::NEW_ROLES_PERMISSION,
+            DOCUMENT_LANGUAGE,
+            PROJECT_DOCUMENT_LANGUAGE,
+        ];
+        // A paired phone has exact setting IDs in place of a generic `settings.*` grant.
         let open_to_phone = match request {
-            Request::SettingsSet(set) => {
-                set.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
-            }
-            Request::SettingsReset(reset) => {
-                reset.args.id == crate::supervisor::settings::NEW_ROLES_PERMISSION
-            }
+            Request::SettingsSet(set) => phone_writes.contains(&set.args.id.as_str()),
+            Request::SettingsReset(reset) => phone_writes.contains(&reset.args.id.as_str()),
             Request::SettingsGet(get) => [
                 crate::settings::CLEANUP_MODE,
                 crate::settings::CLEANUP_DAYS,
                 crate::settings::CLEANUP_PROJECT_MODE,
+                DOCUMENT_LANGUAGE,
+                PROJECT_DOCUMENT_LANGUAGE,
             ]
             .contains(&get.args.id.as_str()),
             _ => false,
@@ -411,6 +427,16 @@ fn role_in_scope(
     }
 }
 
+pub(crate) fn asks_lead_promotion(principal: &Principal, args: &StartArgs) -> bool {
+    principal.kind == crate::wire::common::PrincipalKind::Role
+        && principal.set == Some(ControlSet::Pm)
+        && args.cwd.is_none()
+        && args
+            .control
+            .as_ref()
+            .is_some_and(|control| control.set == ControlSet::Lead)
+}
+
 pub(crate) fn start_scope(
     store: &Store,
     principal: &Principal,
@@ -448,7 +474,10 @@ pub(crate) fn start_scope(
     {
         return Err(out());
     }
-    if args.cwd.is_none() && matches!(set, ControlSet::Worker | ControlSet::Reviewer) {
+    if args.cwd.is_none()
+        && matches!(set, ControlSet::Worker | ControlSet::Reviewer)
+        && !asks_lead_promotion(principal, args)
+    {
         return Err(error(
             ErrorCode::InvalidArgument,
             "A worker or reviewer needs a working directory",
@@ -669,7 +698,7 @@ pub(in crate::ipc) fn scope(
                 .find(|role| role.key == start.args.role.key);
             start_scope(store, principal, &start.args, existing.as_ref())?;
             if let Some(task) = &start.args.task {
-                task_assignment_scope(store, caller, &task.task_id, project, b'H', false)?
+                task_assignment_scope(store, caller, op, &task.task_id, project, b'H', false)?
             } else {
                 true
             }
@@ -787,7 +816,15 @@ pub(in crate::ipc) fn scope(
         }
         Request::MergeApprove(merge) => {
             for member in &merge.args.members {
-                if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
+                if !task_assignment_scope(
+                    store,
+                    caller,
+                    op,
+                    &member.task_id,
+                    project,
+                    scope,
+                    false,
+                )? {
                     return Err(out());
                 }
             }
@@ -802,13 +839,21 @@ pub(in crate::ipc) fn scope(
                     return Err(out());
                 }
                 for id in task_ids {
-                    if !task_assignment_scope(store, caller, &id, project, scope, false)? {
+                    if !task_assignment_scope(store, caller, op, &id, project, scope, false)? {
                         return Err(out());
                     }
                 }
             }
             for member in merge.args.members.iter().flatten() {
-                if !task_assignment_scope(store, caller, &member.task_id, project, scope, false)? {
+                if !task_assignment_scope(
+                    store,
+                    caller,
+                    op,
+                    &member.task_id,
+                    project,
+                    scope,
+                    false,
+                )? {
                     return Err(out());
                 }
             }
@@ -822,7 +867,7 @@ pub(in crate::ipc) fn scope(
             }
             .map_err(|_| internal())?
             .ok_or_else(out)?;
-            task_assignment_scope(store, caller, &id, project, scope, false)?
+            task_assignment_scope(store, caller, op, &id, project, scope, false)?
         }
         Request::EventWait(wait) => {
             use crate::wire::tasks::TaskWaitFor;
@@ -893,6 +938,7 @@ pub(in crate::ipc) fn scope(
         _ if matches!(scope, b'H' | b'O' | b'B') => task_assignment_scope(
             store,
             caller,
+            op,
             field("task_id").ok_or_else(out)?,
             project,
             scope,
@@ -930,7 +976,34 @@ pub(in crate::ipc) fn scope(
         _ if crate::wire::tasks::OPS.contains(&op) => return Err(crate::tasks::unsupported()),
         _ => false,
     };
-    if allowed { Ok(()) } else { Err(out()) }
+    if allowed {
+        return Ok(());
+    }
+    if let Request::TaskReturn(call) = request
+        && let Caller::Role { role_id, .. } = caller
+        && let Some(task) = store
+            .task(&TaskRef::Id {
+                task_id: call.args.task_id.clone(),
+            })
+            .map_err(|_| internal())?
+            .filter(|task| task.summary.project_id == project)
+        && let Some(entry) = store
+            .task_dispatches(&task.summary.id)
+            .map_err(|_| internal())?
+            .into_iter()
+            .find(|entry| {
+                entry.state == TaskDispatchQueueState::Queued && entry.target_role_id == *role_id
+            })
+    {
+        let key = task.summary.key;
+        return Err(error(
+            ErrorCode::Conflict,
+            &format!("{key} is queued for this role. Return it after the assignment starts."),
+            true,
+            json!({"task_key": key, "reason": entry.reason}),
+        ));
+    }
+    Err(out())
 }
 
 fn task_in_project(
@@ -961,6 +1034,7 @@ fn task_id_in_project(
 fn task_assignment_scope(
     store: &Store,
     caller: &Caller,
+    op: &str,
     id: &str,
     project: &str,
     scope: u8,
@@ -976,32 +1050,114 @@ fn task_assignment_scope(
     else {
         return Ok(false);
     };
+    // A task with no planner is open to a PM: an open one to act on, a closed one to reopen.
+    if scope == b'H'
+        && (reopening || task.summary.state == TaskState::Open)
+        && crate::tasks::chain::may_succeed(store, caller, id)?
+    {
+        return Ok(true);
+    }
     let assignments = store.task_assignments(id).map_err(|_| internal())?;
     let current = |a: &crate::wire::tasks::TaskAssignment| a.state == TaskAssignmentState::Open;
-    if reopening && task.summary.state == TaskState::Closed {
+    let held = if reopening && task.summary.state == TaskState::Closed {
         let mut leaf = assignments.last();
+        let mut found = false;
         while let Some(assignment) = leaf {
             if assignment.holder == holder
                 && matches!(assignment.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
             {
-                return Ok(true);
+                found = true;
+                break;
             }
             leaf = assignment
                 .parent_id
                 .as_ref()
                 .and_then(|parent| assignments.iter().find(|entry| entry.id == *parent));
         }
-        return Ok(false);
+        found
+    } else {
+        assignments
+            .iter()
+            .filter(|entry| current(entry) && entry.holder == holder)
+            .any(|entry| match entry.purpose {
+                TaskPurpose::Plan | TaskPurpose::Lead => matches!(scope, b'H' | b'B'),
+                TaskPurpose::Work | TaskPurpose::Review => {
+                    matches!(scope, b'O' | b'B') && matches!(caller, Caller::Role { .. })
+                }
+            })
+    };
+    if !held && scope == b'H' {
+        return Err(outside_chain(store, caller, op, &task, &assignments)?);
     }
-    Ok(assignments
-        .iter()
-        .filter(|entry| current(entry) && entry.holder == holder)
-        .any(|entry| match entry.purpose {
-            TaskPurpose::Plan | TaskPurpose::Lead => matches!(scope, b'H' | b'B'),
-            TaskPurpose::Work | TaskPurpose::Review => {
-                matches!(scope, b'O' | b'B') && matches!(caller, Caller::Role { .. })
-            }
-        }))
+    Ok(held)
+}
+
+/// The refusal of a planner whom the chain shuts out of a task of its own project, with the
+/// command that helps (control.md 6.3). A task nobody could help with keeps the plain refusal.
+fn outside_chain(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    task: &TaskRecord,
+    assignments: &[TaskAssignment],
+) -> Result<Error<ErrorCode>, Error<ErrorCode>> {
+    let mut refusal = denied(caller.seat(), op, "outside_scope");
+    let key = &task.summary.key;
+    let open = |purpose| {
+        assignments
+            .iter()
+            .find(|a| a.state == TaskAssignmentState::Open && a.purpose == purpose)
+    };
+    if let Some(planner) = open(TaskPurpose::Plan).or_else(|| open(TaskPurpose::Lead)) {
+        let holder = holder_name(store, &planner.holder)?;
+        refusal.message =
+            if caller.seat() == Some(ControlSet::Pm) && planner.purpose == TaskPurpose::Plan {
+                let caller = crate::tasks::caller_holder(caller).ok_or_else(internal)?;
+                let you = holder_name(store, &caller)?;
+                format!(
+                    "{key} is held by {holder}, so nothing changed. To move it to yourself: \
+                     ade task reassign {key} --from {holder} --to {you}"
+                )
+            } else {
+                format!(
+                    "{key} is held by {holder}, so nothing changed. Ask them: \
+                     ade mail send --to {holder} --task {key} --text-file <file>"
+                )
+            };
+        refusal
+            .details
+            .insert("holder".into(), json!(planner.holder));
+    } else if caller.seat() != Some(ControlSet::Pm)
+        && store
+            .task_has_no_planner(&task.summary.id)
+            .map_err(|_| internal())?
+    {
+        let pm = store
+            .task_planning_holder(&task.summary.project_id, crate::supervisor::now())
+            .map_err(|_| internal())?
+            .filter(|(_, purpose)| *purpose == TaskPurpose::Plan);
+        refusal.message = if let Some((pm, _)) = pm {
+            let pm = holder_name(store, &pm)?;
+            format!(
+                "{key} has no PM or lead on it, and only a PM can take it over. Ask: \
+                 ade mail send --to {pm} --task {key} --text-file <file>"
+            )
+        } else {
+            format!("{key} has no PM or lead on it. Only the owner can act on it.")
+        };
+    } else {
+        return Ok(refusal);
+    }
+    refusal.details.insert("task_key".into(), json!(key));
+    Ok(refusal)
+}
+
+/// A holder as a command line names it.
+fn holder_name(store: &Store, holder: &TaskHolder) -> Result<String, Error<ErrorCode>> {
+    Ok(match holder {
+        TaskHolder::Role { role_id } => active_role(store, role_id)?.ok_or_else(internal)?.key,
+        TaskHolder::Cli { session } => format!("session:{session}"),
+    })
 }
 
 fn mail_scope(
@@ -1010,7 +1166,11 @@ fn mail_scope(
     principal: &Principal,
     args: &crate::wire::tasks::MailSendArgs,
 ) -> Result<bool, Error<ErrorCode>> {
-    use crate::wire::tasks::{TaskHolder, TaskMailTo};
+    use crate::{
+        tasks::mail,
+        wire::tasks::{TaskHolder, TaskMailTo},
+    };
+    let direct_reply = mail::is_direct_reply(caller, args);
     let standing = matches!(
         caller.seat(),
         Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
@@ -1026,7 +1186,13 @@ fn mail_scope(
             if principal.session.as_ref() == Some(session) {
                 return Err(denied(caller.seat(), "mail.send", "self"));
             }
-            return Ok(standing
+            let allowed = standing
+                || (direct_reply
+                    && mail::reply_sender(store, caller, args)?
+                        == Some(TaskHolder::Cli {
+                            session: session.clone(),
+                        }));
+            return Ok(allowed
                 && store
                     .has_control_mailbox(&args.project_id, session, crate::supervisor::now())
                     .map_err(|_| internal())?);
@@ -1049,7 +1215,15 @@ fn mail_scope(
         None => Vec::new(),
     };
     for task_id in args.task_id.iter().chain(&held) {
-        if !task_assignment_scope(store, caller, task_id, &args.project_id, b'O', false)? {
+        if !task_assignment_scope(
+            store,
+            caller,
+            "mail.send",
+            task_id,
+            &args.project_id,
+            b'O',
+            false,
+        )? {
             continue;
         }
         if store
@@ -1064,7 +1238,8 @@ fn mail_scope(
             return Ok(true);
         }
     }
-    Ok(false)
+    Ok(direct_reply
+        && mail::reply_sender(store, caller, args)? == Some(TaskHolder::Role { role_id: role.id }))
 }
 
 fn feature_enabled(features: Features, op: &str) -> bool {
@@ -1684,8 +1859,11 @@ pub(super) mod tests {
                     | "mail.inbox"
             ) && (crate::ipc::PHONE_OPS.contains(&op)
                 || crate::wire::agents::OPS.contains(&op)
+                || matches!(op, "agent.refused_start.get" | "agent.refused_start.dismiss")
                 || crate::wire::accounts::OPS.contains(&op)
+                || op == crate::wire::accounts::PACE_SET // Negotiated phone grant, core IPC §14.4.
                 || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
+                || op == "attachment.put" // Paired phone grant, control.md § attachments.
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || crate::wire::tasks::OPS.contains(&op));

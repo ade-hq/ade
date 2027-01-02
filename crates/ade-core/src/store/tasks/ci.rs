@@ -54,6 +54,16 @@ impl Store {
         )
     }
 
+    pub(crate) fn ci_head_is_open(&self, project: &str, head: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE t.project_id = ?1 AND t.head = ?2 AND t.state = 'open'
+               AND p.removed_at IS NULL AND p.task_policy IS NOT NULL)",
+            params![project, head],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn ci_history(
         &self,
         project: &str,
@@ -687,6 +697,7 @@ fn put_notice(
             acked_at: None,
             nudge: None,
             failed: None,
+            kept: None,
         },
     };
     Ok(SubscriptionData::MailUpdated(Box::new(

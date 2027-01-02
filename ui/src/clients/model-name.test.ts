@@ -14,6 +14,7 @@ describe("model names", () => {
   test.each([
     ["claude-opus-4-8", "Claude Opus 4.8"],
     ["claude-opus-5-5-20261101", "Claude Opus 5.5"],
+    ["claude-opus-5-10-20261101", "Claude Opus 5.10"],
     ["claude-haiku-5-20261101", "Claude Haiku 5"],
     ["claude-sonnet-5-5[1m]", "Claude Sonnet 5.5 (1M)"],
     ["opus", "Claude Opus"],
@@ -38,6 +39,7 @@ describe("model names", () => {
     ["gemini-4-carbon", "Gemini 4 Carbon"],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
     ["gemini-4-neon", "Gemini 4 Neon"],
+    ["gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"],
   ])("names %s as %s", (id, label) => {
     expect(modelName(id)).toBe(label);
   });
@@ -48,6 +50,7 @@ describe("model names", () => {
       "gpt-6.2-private",
       "provider/claude-opus-4-8",
       "gemini-3-custom",
+      "unlisted-vendor-model-v5",
       "qwen3-coder-custom",
       "claude-3-opus",
       "claude-unknown-5-5",

@@ -25,7 +25,7 @@ use super::{
     CatalogueFiles, HomeLocation, LaunchDirectory, ResolveArgs, Result, Service, SignInState,
     Snapshot, Source, Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
 };
-use crate::accounts::{billing_route, detection, models::valid_effort, versions};
+use crate::accounts::{billing_route, models::valid_effort, versions};
 
 const CLIENT: AccountClient = AccountClient::Codex;
 const CACHE_FILE: &str = "models_cache.json";
@@ -404,20 +404,12 @@ struct Binary {
 
 impl Binary {
     fn resolve(service: &Service, env: &Environment) -> Local<Self> {
-        let path = detection::program(&service.platform, CLIENT, env).ok_or(Why::Unsupported)?;
-        if service
-            .preferred_codex_launcher()
-            .is_some_and(|preferred| preferred != path)
-        {
-            return Err(Why::Unsupported);
-        }
+        let path = service.codex_check_program(env).ok_or(Why::Unsupported)?;
+        let paths = &service.platform.paths;
+        let file = paths.file_id(&path).map_err(|_| Why::Unsupported)?;
         let meta = fs::metadata(&path).map_err(|_| Why::Unsupported)?;
         Ok(Self {
-            file: service
-                .platform
-                .paths
-                .file_id(&path)
-                .map_err(|_| Why::Unsupported)?,
+            file,
             path,
             len: meta.len(),
             modified: meta.modified().ok(),
@@ -434,8 +426,8 @@ pub(super) fn read(
     probe: bool,
     requested_cwd: Option<&Path>,
     evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
-) -> Result<(Option<String>, Catalogue)> {
-    let unavailable = |why| (None, Catalogue::local(Err(why), false));
+) -> Result<(Option<String>, Catalogue, bool)> {
+    let unavailable = |why| (None, Catalogue::local(Err(why), false), false);
     if let Err(why) = service.catalogue_access(row) {
         return Ok(unavailable(why));
     }
@@ -464,6 +456,7 @@ pub(super) fn read(
     if service.catalogue_launch_directory(args, requested_cwd)? != directory {
         return Ok(unavailable(Why::Unsupported));
     }
+    let pending_version = matches!(input, Err(ReadFailure::UnobservedVersion));
     let result = {
         let mut scopes = scopes.lock().expect("catalogue scopes poisoned");
         scopes.codex.finish_observed(
@@ -476,6 +469,9 @@ pub(super) fn read(
     };
     let publication = match result {
         Ok(publication) => publication,
+        Err(Why::Unsupported) if pending_version => {
+            return Ok((None, Catalogue::local(Err(Why::Unsupported), false), true));
+        }
         Err(why) => return Ok(unavailable(why)),
     };
     if !service.catalogue_still_selected(args, row)?
@@ -494,7 +490,7 @@ pub(super) fn read(
     }
     let mut catalogue = publication.catalogue;
     catalogue.refreshable &= directory.is_none();
-    Ok((publication.default, catalogue))
+    Ok((publication.default, catalogue, false))
 }
 
 fn read_sources(
@@ -559,7 +555,19 @@ fn read_sources(
                 .versions
                 .observed(paths, CLIENT, &binary.path)
         };
-        let version = catalogue_version(observed(), probe, || {
+        let version = observed();
+        if version.is_none() && !probe {
+            // An absent or unreadable cache is a source error, even before the version is known.
+            let usable = cache_document(paths, &path).is_ok_and(|candidate| {
+                candidate["client_version"].as_str().is_some_and(|claimed| {
+                    codex_snapshot(&candidate, claimed, row.account.kind, now()).is_ok()
+                })
+            });
+            if !usable {
+                return Err(ReadFailure::Project(Why::Unsupported));
+            }
+        }
+        let version = catalogue_version(version, probe, || {
             // A broken or absent cache gives no reason to launch a version probe.
             let candidate = cache_document(paths, &path)?;
             cache_identity(&candidate)?;
@@ -567,7 +575,14 @@ fn read_sources(
                 return Err(Why::Unsupported);
             }
             service.catalogue_access(row)?;
-            versions::verified(service, CLIENT, &env, CODEX_VERSION_BUDGET).ok_or(Why::Unsupported)
+            versions::verified_program(
+                service,
+                CLIENT,
+                binary.path.clone(),
+                &env,
+                CODEX_VERSION_BUDGET,
+            )
+            .ok_or(Why::Unsupported)
         })?;
         service.catalogue_access(row)?;
         watch_file(Some(evidence), paths, &path, true)?;
@@ -964,11 +979,7 @@ fn configured(paths: &dyn Paths, path: &Path, kind: AccountKind) -> Local<Snapsh
     {
         return Err(Why::InvalidCatalog);
     }
-    Ok(Snapshot {
-        rows: codex_rows(&raw, kind)?,
-        source: Source::Configured,
-        fetched_at: None,
-    })
+    codex_catalogue(&raw, kind, Source::Configured, None)
 }
 
 fn cache_document(paths: &dyn Paths, path: &Path) -> Local<Value> {
@@ -1031,17 +1042,19 @@ pub(super) fn codex_snapshot<'a>(
         .map(|time| time.timestamp_millis())
         .filter(|time| *time <= at);
     Ok((
-        Snapshot {
-            rows: codex_rows(raw, kind)?,
-            source: Source::VendorCache,
-            fetched_at,
-        },
+        codex_catalogue(raw, kind, Source::VendorCache, fetched_at)?,
         &raw["identity"],
     ))
 }
 
-fn codex_rows(raw: &Value, kind: AccountKind) -> Local<Vec<super::AccountModelOption>> {
-    parse_rows(&raw["models"], |entry| {
+fn codex_catalogue(
+    raw: &Value,
+    kind: AccountKind,
+    source: Source,
+    fetched_at: Option<i64>,
+) -> Local<Snapshot> {
+    let mut codex_image_input = HashMap::new();
+    let rows = parse_rows(&raw["models"], |entry| {
         match entry["visibility"].as_str() {
             Some("list") => {}
             Some("hide" | "hidden" | "none") => return Ok(None),
@@ -1076,7 +1089,25 @@ fn codex_rows(raw: &Value, kind: AccountKind) -> Local<Vec<super::AccountModelOp
                     .collect::<Local<Vec<_>>>()
             })
             .transpose()?;
+        if let Some(modalities) = entry["input_modalities"].as_array() {
+            let image = modalities
+                .iter()
+                .any(|value| value.as_str() == Some("image"));
+            let text_only = !modalities.is_empty()
+                && modalities
+                    .iter()
+                    .all(|value| value.as_str() == Some("text"));
+            if image || text_only {
+                codex_image_input.insert(id.clone(), image);
+            }
+        }
         Ok(Some(model(id, label(&entry["display_name"]), efforts)))
+    })?;
+    Ok(Snapshot {
+        rows,
+        codex_image_input,
+        source,
+        fetched_at,
     })
 }
 
@@ -1287,6 +1318,7 @@ mod tests {
         configured.scope.auth_store = Some(AuthStore::Keyring);
         configured.source = Reading::Configured(Ok(Snapshot {
             rows: vec![model("configured".into(), None, None)],
+            codex_image_input: HashMap::new(),
             source: Source::Configured,
             fetched_at: None,
         }));

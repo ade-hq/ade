@@ -2,7 +2,7 @@
 //! stands in the way (docs/contracts/recovery.md, a terminal: a restart).
 use ade_platform::Signal;
 
-use super::*;
+use super::{super::all_accounts::works_on_all, *};
 use crate::{
     agents::{continuation, open_wait},
     notifications::Language,
@@ -10,6 +10,12 @@ use crate::{
     supervisor::duty,
     wire::agents::RecoveryCause,
 };
+
+mod asked_before_the_line;
+mod claude_reading_time;
+mod in_settings;
+mod reading_time;
+mod unnamed_token;
 
 /// The commands that the turns of the fixture's Claude start.
 struct Commands {
@@ -71,6 +77,7 @@ impl Commands {
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => ctx.write_out(b"unreadable\n").unwrap(),
                     _ => {
                         let session = args
@@ -305,6 +312,13 @@ impl Parked {
         Self(core.service().pty.park_attempt_of(role))
     }
 
+    /// The next look that would write the line to the role's dialogue, held once the client has said
+    /// who pays.
+    fn line(core: &Core, role: &Role) -> Self {
+        let terminal = role.terminal["id"].as_str().unwrap();
+        Self(core.service().pty.park_line_of(terminal))
+    }
+
     fn arrives(&self) {
         assert!(self.0.parks_within(BOUND), "waiting for the restart");
     }
@@ -325,9 +339,9 @@ async fn whatever_stands_in_the_way_at_the_role_holds_the_restart_back_alone() {
     // At one look a second: at twenty the restart at the end did not come now and then.
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let (core, _vendor, mut owner, pair) = with_pair(core).await;
-    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     core.launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
         .await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let reset = now() - 30 * MINUTE;
     has_room(&core, &pair, &role, reset).await;
     held_back(&core, &mut owner, &pair, &role, "off").await;
@@ -392,6 +406,27 @@ async fn whatever_stands_in_the_way_at_the_account_holds_the_restart_back_alone(
     assert!(lines(&core, &role).is_empty());
 
     account(&core, &pair.first, "limit_ceiling_percent", None);
+    restarted(&core, role, reset).await;
+}
+
+/// Event: a person named an account that can charge extra for one agent, and its limit has reset at
+/// night. Their word was for their own start, and nobody is there for this one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_named_by_a_person_that_can_charge_extra_is_not_restarted_without_them() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    works_on_all(&core, &pair.project);
+    account(&core, &pair.first, "overage", Some("possible"));
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    held_back(&core, &mut owner, &pair, &role, "metered").await;
+    assert!(lines(&core, &role).is_empty());
+
+    account(&core, &pair.first, "overage", Some("none"));
     restarted(&core, role, reset).await;
 }
 
@@ -609,7 +644,7 @@ async fn a_restarted_lead_is_told_to_open_its_wait_again() {
     let reset = now() - 30 * MINUTE;
     has_room(&core, &pair, &role, reset).await;
     let mut role = restarted(&core, role, reset).await;
-    let language = Language::chosen(&core.service());
+    let language = Language::English;
     let line = continuation::line(RecoveryCause::Reset, language);
     let told = format!("{line} {}", open_wait::addition(language));
     assert_eq!(first_message(&role.launch), Some(told.as_str()));
@@ -834,10 +869,10 @@ async fn a_reading_that_comes_during_a_request_of_the_duty_lets_its_next_one_thr
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     ))
     .await;
-    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let (_, launch) = core
         .launch(&mut owner, &pair.project, &pair.first.id, "duty", "duty")
         .await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
     let (mut desk, _) = core.capability(&launch).await;
     let revision = allow(&mut owner, &role, "duty", &["reset"], 0).await;
     five_hour(&core, &pair.first, (100, now() + 60 * MINUTE), now());
@@ -966,4 +1001,879 @@ async fn a_reset_gives_one_restart_across_a_restart_of_the_core() {
     held_back(&core, &mut owner, &pair, &role, "already_restarted").await;
     let sent = reasons(&core, &role);
     assert_eq!(sent.iter().filter(|reason| *reason == "sent").count(), 1);
+}
+
+/// What the client of the account said last of who pays.
+fn signed_in_with(core: &Core, account: &Account, method: &str) {
+    under_lock(core, || {
+        let told = "UPDATE accounts SET sign_in =
+            json_set(sign_in, '$.state', 'signed_in', '$.method', ?2) WHERE id = ?1";
+        let changed = core.db().execute(told, params![account.id, method]);
+        assert_eq!(changed.unwrap(), 1);
+    });
+    println!("{}: subscription, none, {method}", account.id);
+}
+
+/// Prints what the core has to go by after the reset, and what it made of it.
+async fn print_seen(core: &Core, owner: &mut Client, pair: &Pair, role: &Role, when: &str) {
+    let account =
+        "SELECT kind || ', overage ' || overage || ', ' || sign_in FROM accounts WHERE id = ?1";
+    let account: String = (core.db())
+        .query_row(account, [&pair.first.id], |row| row.get(0))
+        .unwrap();
+    println!("{when}, {}:", timestamp(now()));
+    println!("  account: {account}");
+    println!("  reading: {}", stored(core, &pair.first));
+    let seen = adapter(core, &role.terminal).unwrap_or_default();
+    println!("  agent: {}", seen["binding"]);
+    println!("  its last turn: {}", seen["turn"]);
+    let generation = role.terminal["generation"].as_i64().unwrap();
+    println!("  its end: {:?}", ended(core, role, generation));
+    println!(
+        "  awaited reset, and whether it stands: {:?}",
+        awaited(core, role)
+    );
+    println!("  the tab waits: {}", waits(owner, pair, role).await);
+    for stage in [
+        "recovery.limit_reset_proved",
+        STANDS,
+        "recovery.standing_restart",
+        "recovery.standing_restart_refused",
+        "recovery.limit_look_failed",
+    ] {
+        println!("  {stage}: {}", traced(core, stage));
+    }
+    let (episodes, history) = (episodes(core, role), reasons(core, role));
+    println!("  episodes: {episodes}, history: {history:?}");
+}
+
+/// The reset lets nobody go on where a key pays: the agent stands, and the tab says why.
+async fn stands_on_a_key(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) {
+    let generation = role.terminal["generation"].as_i64().unwrap();
+    let until = Instant::now() + BOUND;
+    while waits(owner, pair, role).await["obstacle"] != "metered" {
+        let end = ended(core, role, generation);
+        let late = Instant::now() >= until;
+        if end.is_some() || late {
+            print_seen(core, owner, pair, role, "before the failure").await;
+        }
+        assert_eq!(end, None, "the reset sent the agent on where a key pays");
+        assert!(!late, "the tab names no reason");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    print_seen(core, owner, pair, role, "a key pays").await;
+    held_back(core, owner, pair, role, "metered").await;
+}
+
+/// Event: an agent still stands at its limit, and the person has put a key into the account's
+/// settings. The reset lets nobody go on there: the next turn would cost money.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_no_agent_on_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    // An agent of its own for each: none stands on what was found for the one before.
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        let (core, vendor, mut owner, pair) =
+            with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+        let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        signed_in_with(&core, &pair.first, method);
+        let reset = now() - 30 * MINUTE;
+        has_room(&core, &pair, &role, reset).await;
+        stands_on_a_key(&core, &mut owner, &pair, &role).await;
+        assert!(lines(&core, &role).is_empty());
+
+        // By the plan's own sign-in the same agent goes on.
+        vendor.says(2, now() + 300 * MINUTE);
+        room(&core, &pair, 0);
+        signed_in_with(&core, &pair.first, "claude.ai");
+        restarted(&core, role, reset).await;
+    }
+}
+
+/// The same in adehq's dialogue, where the agent gets a line and no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays() {
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        let (core, _vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = dialogue.limited(&core, &mut owner, &pair).await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        signed_in_with(&core, &pair.first, method);
+        has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+        decided(&core, &role, &["account"]).await;
+        waits_for(&mut owner, &pair, &role, "limit_reset").await;
+        two_looks(&core).await;
+        assert_eq!(reasons(&core, &role), ["account"]);
+        assert_eq!(dialogue.told(), 0);
+    }
+}
+
+/// Event: the account is signed in with a token of the person's own subscription. That pays for the
+/// agent that is on it already, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_on_where_a_token_is_stored() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) =
+        with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "oauth_token");
+    let reset = now() - 30 * MINUTE;
+    has_room(&core, &pair, &role, reset).await;
+    vendor.says(2, now() + 300 * MINUTE);
+    room(&core, &pair, 0);
+    restarted(&core, role, reset).await;
+}
+
+/// The same in adehq's dialogue: the line is written and arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_writes_the_line_to_a_dialogue_where_a_token_is_stored() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "oauth_token");
+    payer_files::Names::Token.written(&core, &pair.first);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+}
+
+/// A Codex agent at its limit on the first account, which has room since a minute after its reset.
+async fn codex_after_its_reset(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    launches: &mpsc::Receiver<Launch>,
+    before_the_limit: impl FnOnce(),
+) -> Role {
+    codex_reset_with(core, owner, pair, launches, |_| before_the_limit()).await
+}
+
+async fn codex_reset_with(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    launches: &mpsc::Receiver<Launch>,
+    before_the_limit: impl FnOnce(&Role),
+) -> Role {
+    let role = codex_before_limit(core, owner, pair, launches).await;
+    before_the_limit(&role);
+    codex_meets_limit(core, owner, pair, &role).await;
+    // The first look asks Codex. Its answer has room and must not come over the full reading below,
+    // or no look would see a reset to wait for.
+    two_looks(core).await;
+    // Codex answers at once that there is room, so the proof can be there before the case's own.
+    two_hours_ago(core, pair, &[&role], now() - 30 * MINUTE);
+    two_looks(core).await;
+    room(core, pair, MINUTE + 1000);
+    two_looks(core).await;
+    print_seen(core, owner, pair, &role, "the first look is over").await;
+    core.service().pty.age_reset_proofs(MINUTE);
+    role
+}
+
+async fn codex_before_limit(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    launches: &mpsc::Receiver<Launch>,
+) -> Role {
+    core.service().pty.test_queue_turn_gates();
+    for account in [&pair.first, &pair.second] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        super::super::paid_sign_in::trust_hooks(core, account);
+        account.reading(core, 20, now() + 60 * MINUTE);
+    }
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(core, &pair.project, &accounts, &[], false);
+    let started = start_codex(owner, &pair.project, &pair.first, "worker").await;
+    let terminal = started["terminal"].clone();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&pair.first, &launch);
+    prove_codex(core, &terminal, &launch, false).await;
+    let role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer: core.owner().await,
+    };
+    allow(owner, &role, "ade", &["reset"], 0).await;
+    role
+}
+
+async fn codex_meets_limit(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) {
+    // Codex's own record of a turn that ended at the limit.
+    let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
+    for (event, error, state) in [
+        ("task_started", Value::Null, "running"),
+        ("task_complete", limit, "at_limit"),
+    ] {
+        let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+        let path = pair.first.home.join("sessions/2026/12/18").join(name);
+        let row = json!({"type": "event_msg", "timestamp": timestamp(now()),
+            "payload": {"type": event, "turn_id": "turn", "error": error}});
+        let mut record = fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+        wait(state, || (role.state(core) == state).then_some(())).await;
+    }
+    // The core looks at the tab's processes once a second.
+    let until = Instant::now() + BOUND;
+    while adapter(core, &role.terminal).unwrap()["turn"]["end"]["processes"] != "nothing" {
+        if Instant::now() >= until {
+            let when = "the turn's end says nothing of its processes";
+            print_seen(core, owner, pair, role, when).await;
+            panic!("{when}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_right_press_before_the_limit_holds_the_codex_restart_back() {
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let role = codex_reset_with(&core, &mut owner, &pair, &launches, |role| {
+        types(&core, role, b"\x1b[<2;7;9M");
+    })
+    .await;
+    held_back(&core, &mut owner, &pair, &role, "unsent").await;
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_message_after_a_right_press_allows_the_codex_restart() {
+    use super::super::dispatch_wake::terminal_call;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::Write as _;
+
+    let core = looks_often("");
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let role = codex_before_limit(&core, &mut owner, &pair, &launches).await;
+    let mut window = core.owner().await;
+    let attached = terminal_call(
+        &mut window,
+        "terminal.attach",
+        json!({"terminal_id":role.terminal["id"],"mode":"control"}),
+    )
+    .await;
+    let press_and_release = b"\x1b[<2;7;9M\x1b[<2;7;9m";
+    let message = "Run the check";
+    for bytes in [press_and_release.as_slice(), message.as_bytes(), b"\r"] {
+        let written = terminal_call(
+            &mut window,
+            "terminal.input",
+            json!({"stream":attached["stream"],"expect_generation":1,"data":STANDARD.encode(bytes)}),
+        )
+        .await;
+        assert_eq!(written["written"], bytes.len());
+    }
+    let after_enter = now();
+    let turn_started = wait("the turn can be dated after Enter", || {
+        let at = now();
+        (at > after_enter).then_some(at)
+    })
+    .await;
+    let rollout = pair.first.home.join(format!(
+        "sessions/2026/12/18/rollout-2026-12-18T00-00-00-{}.jsonl",
+        role.launch.session
+    ));
+    let turn = "prompt-after-right-press";
+    let mut record = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    for event in ["task_started", "task_complete"] {
+        let row = json!({"type":"event_msg","timestamp":timestamp(turn_started),
+            "payload":{"type":event,"turn_id":turn}});
+        writeln!(record, "{row}").unwrap();
+    }
+    drop(record);
+    let payload = json!({"type":"agent-turn-complete","thread-id":role.launch.session,
+        "turn-id":turn,"input-messages":[message]});
+    owner
+        .send(&json!({"t":"ntf","op":"adapter.report","args":{
+            "terminal_id":role.terminal["id"],"generation":1,"source":"codex_notify","event":null,
+            "payload":payload,"truncated":false,"payload_bytes":payload.to_string().len(),
+        }}))
+        .await;
+    wait("the rollout has put Codex back in waiting_input", || {
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["state"] == "waiting_input" && state["turn"]["end"]["at"] == turn_started)
+            .then_some(())
+    })
+    .await;
+    let idle = codex_wait(&mut owner, &role.terminal, json!(["turn_ended"])).await;
+    assert_eq!(idle["met"][0]["condition"], "turn_ended");
+    assert_eq!(idle["tabs"][0]["agent_state"], "waiting_input");
+
+    codex_meets_limit(&core, &mut owner, &pair, &role).await;
+    let again = codex_goes_on(&core, &pair, &launches).await;
+    assert_eq!(again.session, role.launch.session);
+    assert!(
+        again
+            .args
+            .windows(2)
+            .any(|args| args[0] == "resume" && args[1] == role.launch.session)
+    );
+    wait("the same terminal resumed as generation 2", || {
+        terminal_generation(&core, &role.terminal, 2)
+    })
+    .await;
+    assert_eq!(ended(&core, &role, 1).as_deref(), Some("core_stop"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standing_letter_checks_the_thread_in_an_adopted_codex_home() {
+    for provider in ["openai", "local-ollama"] {
+        let core = looks_often("");
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let pair = Pair {
+            project: core.project("team"),
+            first: Account::register(&core, &mut owner, "first", AccountClient::Codex, false).await,
+            second: Account::create_codex(&mut owner, "second").await,
+        };
+        let role = codex_reset_with(&core, &mut owner, &pair, &launches, |role| {
+            super::super::shared_codex_home::put_thread(
+                &pair.first.home.join("state_5.sqlite"),
+                &role.launch.session,
+                provider,
+            );
+        })
+        .await;
+        if provider == "openai" {
+            let next = launches
+                .recv_timeout(BOUND)
+                .expect("the standing letter went on with OpenAI");
+            assert_eq!(next.session, role.launch.session);
+            assert_eq!(
+                next.env.get(OsStr::new("CODEX_HOME")),
+                Some(pair.first.home.as_os_str())
+            );
+        } else {
+            let until = Instant::now() + BOUND;
+            loop {
+                let held = waits(&mut owner, &pair, &role).await;
+                assert!(
+                    launches.try_recv().is_err(),
+                    "the standing letter began a turn on an unverified payer: {held}"
+                );
+                if held["obstacle"] == "metered" {
+                    assert_eq!(held["paid_elsewhere"], json!({"kind":"way"}), "{held}");
+                    break;
+                }
+                assert!(Instant::now() < until, "no reason was reported: {held}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            held_back(&core, &mut owner, &pair, &role, "metered").await;
+            assert!(lines(&core, &role).is_empty());
+        }
+    }
+}
+
+/// The same for Codex, whose key is a sign-in of its own name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_no_codex_agent_on_where_a_key_pays() {
+    for method in ["apiKey", "amazonBedrock"] {
+        a_codex_agent_stands_on(method).await;
+    }
+}
+
+async fn a_codex_agent_stands_on(method: &str) {
+    let core = looks_often("");
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    let key = || signed_in_with(&core, &pair.first, method);
+    let role = codex_after_its_reset(&core, &mut owner, &pair, &launches, key).await;
+    stands_on_a_key(&core, &mut owner, &pair, &role).await;
+    assert!(launches.try_recv().is_err());
+    // By the plan's own sign-in the same agent goes on.
+    signed_in_with(&core, &pair.first, "chatgpt");
+    room(&core, &pair, 0);
+    let until = Instant::now() + BOUND;
+    let again = loop {
+        if let Ok(again) = launches.try_recv() {
+            break again;
+        }
+        if Instant::now() >= until {
+            print_seen(
+                &core,
+                &mut owner,
+                &pair,
+                &role,
+                "nobody went on by the plan",
+            )
+            .await;
+            panic!("the reset did not send the agent on by the plan's own sign-in");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    print_seen(
+        &core,
+        &mut owner,
+        &pair,
+        &role,
+        "the agent goes on by the plan",
+    )
+    .await;
+    assert_eq!(again.session, role.launch.session);
+}
+
+/// What the core learns only right before the restart.
+#[derive(Clone, Copy, Debug)]
+enum Told {
+    /// The client names a key.
+    Key,
+    /// The project's own settings carry one, of which the client says nothing.
+    ProjectKey,
+    /// The client gives no answer.
+    Nothing,
+}
+
+/// An agent whose reset is proved, and that only a hold on its account keeps from going on. The client
+/// says nothing until then: its own answer would prove the reset from now, a minute too late.
+async fn held_after_its_reset(core: &Core, owner: &mut Client, pair: &Pair, reset: i64) -> Role {
+    let role = Role::limited(core, owner, pair, "worker").await;
+    allow(owner, &role, "ade", &["reset"], 0).await;
+    write_hold(&store(core), &pair.first.id, now() + 60 * MINUTE);
+    has_room(core, pair, &role, reset).await;
+    held_back(core, owner, pair, &role, "account_held").await;
+    role
+}
+
+/// Event: an agent stands at its limit, the reset has passed and the reading of a minute ago shows
+/// room. Meanwhile the person has signed the account in with a key outside adehq.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now() {
+    if !has_a_probe() {
+        return;
+    }
+    for told in [Told::Key, Told::ProjectKey, Told::Nothing] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = held_after_its_reset(&core, &mut owner, &pair, now() - 30 * MINUTE).await;
+        vendor.says(2, now() + 300 * MINUTE);
+        let obstacle = match told {
+            Told::Key => {
+                *vendor.method.lock().unwrap() = Some("api_key");
+                "metered"
+            }
+            Told::Nothing => {
+                *vendor.method.lock().unwrap() = Some("silent");
+                "sign_in_unanswered"
+            }
+            Told::ProjectKey => {
+                let folder = core.root.path().join("team/.claude");
+                fs::create_dir_all(&folder).unwrap();
+                let settings = json!({"env": {"ANTHROPIC_API_KEY": "fixture"}});
+                fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+                "metered"
+            }
+        };
+        println!("{told:?}: the agent stands, {obstacle}");
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        held_back(&core, &mut owner, &pair, &role, obstacle).await;
+        assert!(lines(&core, &role).is_empty());
+        assert_eq!(ended(&core, &role, 1), None);
+    }
+}
+
+/// Event: the same on a plan of an organisation, whose numbers a session has told. Its client is asked
+/// too right before the restart (docs/contracts/accounts.md 4.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_on_a_plan_whose_numbers_a_session_told_asks_who_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for (method, obstacle) in [
+        ("api_key", Some("metered")),
+        ("silent", Some("sign_in_unanswered")),
+        ("claude.ai", None),
+    ] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let reset = now() - 30 * MINUTE;
+        let role = held_after_its_reset(&core, &mut owner, &pair, reset).await;
+        super::super::paid_sign_in::on_a_plan_without_numbers(&core, &pair.first, true);
+        *vendor.method.lock().unwrap() = Some(method);
+        println!("the client says {method}");
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        let Some(obstacle) = obstacle else {
+            restarted(&core, role, reset).await;
+            continue;
+        };
+        two_looks(&core).await;
+        let end = ended(&core, &role, 1);
+        assert_eq!(end, None, "the reset sent the agent on: {method}");
+        held_back(&core, &mut owner, &pair, &role, obstacle).await;
+        assert!(lines(&core, &role).is_empty());
+    }
+}
+
+/// Event: the same with the token of the person's own subscription. Where the settings name it, it
+/// pays for the agent that is there as before, so the reset sends that agent on. Where only the
+/// client names it, the agent stands, and its tab says that the payer is not known
+/// (docs/contracts/accounts.md 1.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for in_settings in [true, false] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let reset = now() - 30 * MINUTE;
+        let role = held_after_its_reset(&core, &mut owner, &pair, reset).await;
+        vendor.says(2, now() + 300 * MINUTE);
+        *vendor.method.lock().unwrap() = Some("oauth_token");
+        if in_settings {
+            let settings = json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}});
+            fs::write(pair.first.home.join("settings.json"), settings.to_string()).unwrap();
+        }
+        println!("a token, in the settings {in_settings}");
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        if !in_settings {
+            let wait = held_back(&core, &mut owner, &pair, &role, "metered").await;
+            assert_eq!(wait["paid_elsewhere"], json!({"kind": "way"}), "{wait}");
+            assert!(lines(&core, &role).is_empty());
+            assert_eq!(ended(&core, &role, 1), None);
+            continue;
+        }
+        restarted(&core, role, reset).await;
+    }
+}
+
+/// Event: Claude Code has been updated since the reading, and its sign-in has to be renewed. The bare
+/// question of who is signed in can lose it, so the one about the limits goes first
+/// (docs/contracts/accounts.md 1.5, rule 3), and a key that is named after it starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_asks_for_the_limits_first_and_not_only_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    for method in ["claude.ai", "api_key"] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let reset = now() - 30 * MINUTE;
+        let role = held_after_its_reset(&core, &mut owner, &pair, reset).await;
+        vendor.says(2, now() + 300 * MINUTE);
+        *vendor.method.lock().unwrap() = Some(method);
+        // Room by the bound of a start, and too old to prove the sign-in.
+        room(&core, &pair, 3 * MINUTE);
+        core.service().accounts.proofs.age(3 * MINUTE);
+        let (asked, told) = (vendor.asked(), vendor.status_after.lock().unwrap().len());
+        write_hold(&store(&core), &pair.first.id, now() - 1);
+        if method == "claude.ai" {
+            restarted(&core, role, reset).await;
+        } else {
+            held_back(&core, &mut owner, &pair, &role, "metered").await;
+        }
+        let after = vendor.status_after.lock().unwrap()[told..].to_vec();
+        println!("{method}: {asked} questions before, the status after {after:?}");
+        assert!(!after.is_empty(), "nobody asked who pays");
+        assert!(after.iter().all(|&after| after > asked), "{after:?}");
+    }
+}
+
+/// Event: the same with Codex in the person's own folder, whose saved sessions adehq does not look
+/// through. By the plan the agent goes on; with a key that only Codex knows nobody does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_key_pays() {
+    for key in [true, false] {
+        let core = looks_often("");
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let codex = AccountClient::Codex;
+        let pair = Pair {
+            project: core.project("team"),
+            first: Account::register(&core, &mut owner, "first", codex, false).await,
+            second: Account::register(&core, &mut owner, "second", codex, false).await,
+        };
+        let signs_in = || {
+            if key {
+                fs::write(pair.first.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+            }
+        };
+        let role = codex_after_its_reset(&core, &mut owner, &pair, &launches, signs_in).await;
+        if key {
+            held_back(&core, &mut owner, &pair, &role, "metered").await;
+            assert!(launches.try_recv().is_err());
+        } else {
+            let again = launches.recv_timeout(BOUND);
+            if again.is_err() {
+                print_seen(&core, &mut owner, &pair, &role, "nobody went on").await;
+            }
+            assert_eq!(again.unwrap().session, role.launch.session);
+        }
+    }
+}
+
+/// Room in the account's own answer, and a key pays: nothing starts, and the tab says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_sends_no_agent_on_where_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    signed_in_with(&core, &pair.first, "api_key");
+    answers_with_room(&core, &pair).await;
+    let row = held_back(&core, &mut owner, &pair, &role, "metered").await;
+    assert_eq!(row["by_room"], true, "{row}");
+    assert!(lines(&core, &role).is_empty());
+    assert_eq!(ended(&core, &role, 1), None);
+}
+
+/// The account answers with room, and adehq restarts the Codex role. Codex may have answered so by
+/// itself already: the proof is aged until the restart is there.
+async fn codex_goes_on(
+    core: &Core,
+    pair: &Pair,
+    launches: &std::sync::mpsc::Receiver<Launch>,
+) -> Launch {
+    two_looks(core).await;
+    five_hour(core, &pair.first, (20, now() + 300 * MINUTE), now());
+    let until = Instant::now() + BOUND;
+    loop {
+        two_looks(core).await;
+        core.service().pty.age_reset_proofs(MINUTE + 1000);
+        two_looks(core).await;
+        if let Ok(again) = launches.try_recv() {
+            return again;
+        }
+        assert!(Instant::now() < until, "nobody went on for room");
+    }
+}
+
+/// Codex keeps the end of its last turn only, and at the next limit that is the cut one. A turn
+/// that was done before it lifts the mark all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_done_codex_turn_lifts_the_mark_past_the_cut_one() {
+    let core = looks_often("");
+    let launches = fake_codex_with(
+        &core,
+        |_, _| {},
+        RebootCodexProcesses::observe(&core).on_launch(),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair {
+        project: core.project("team"),
+        first: Account::create_codex(&mut owner, "first").await,
+        second: Account::create_codex(&mut owner, "second").await,
+    };
+    for account in [&pair.first, &pair.second] {
+        account.catalogue(&["gpt-6.2-sol"]);
+        super::super::paid_sign_in::trust_hooks(&core, account);
+        account.reading(&core, 20, now() + 60 * MINUTE);
+    }
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let started = start_codex(&mut owner, &pair.project, &pair.first, "worker").await;
+    let terminal = started["terminal"].clone();
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&pair.first, &launch);
+    prove_codex(&core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer: core.owner().await,
+    };
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+    let rollout = pair.first.home.join("sessions/2026/12/18").join(name);
+    // Turns in Codex's own record, written in one go: one for each error that closes it.
+    let turns = |errors: &[Value]| {
+        let row = |event: &str, error: &Value| {
+            let payload = json!({"type": event, "turn_id": "turn", "error": error});
+            json!({"type": "event_msg", "timestamp": timestamp(now()), "payload": payload})
+        };
+        let mut record = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        let mut rows = String::new();
+        for error in errors {
+            let started = row("task_started", &Value::Null);
+            rows.push_str(&format!("{started}\n{}\n", row("task_complete", error)));
+        }
+        std::io::Write::write_all(&mut record, rows.as_bytes()).unwrap();
+    };
+    // The limit cut the last turn, and the core has looked at the tab's processes since.
+    let stands = |role: &Role| -> Option<()> {
+        let seen = adapter(&core, &role.terminal)?;
+        let cut = seen["binding"]["state"] == "at_limit";
+        (cut && seen["turn"]["end"]["processes"] == "nothing").then_some(())
+    };
+    let limit = json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
+    turns(std::slice::from_ref(&limit));
+    wait("the first limit", || stands(&role)).await;
+    let again = codex_goes_on(&core, &pair, &launches).await;
+    assert_eq!(again.session, role.launch.session);
+    role.terminal = json!({"id": role.terminal["id"], "generation": 2});
+    prove_codex(&core, &role.terminal, &again, true).await;
+    // A turn that was done, and the next one, which the limit cut.
+    turns(&[Value::Null, limit]);
+    wait("the second limit", || stands(&role)).await;
+    let once_more = codex_goes_on(&core, &pair, &launches).await;
+    assert_eq!(once_more.session, role.launch.session);
+}
+
+/// adehq restarted the role for room: the row of its line has no reset.
+fn restarted_for_room(core: &Core, role: Role) -> Role {
+    let before = role.terminal["generation"].as_i64().unwrap();
+    untyped(&role);
+    let role = goes_on_as(core, role, before + 1);
+    assert_eq!(ended(core, &role, before).as_deref(), Some("core_stop"));
+    let told: (String, String, Option<i64>) = core
+        .db()
+        .query_row(
+            "SELECT source, reason, due_at FROM recovery_history
+             WHERE role_id = ?1 AND to_generation = ?2 AND kind = 'continuation'
+             ORDER BY seq LIMIT 1",
+            params![role.id.as_str(), before + 1],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(told, ("core".into(), "sent".into(), None));
+    role
+}
+
+/// A role in a terminal that adehq restarted for room and that met its limit again. adehq does not
+/// go on for the room that the account shows then.
+async fn refused_after_room(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+    let role = Role::limited(core, owner, pair, "worker").await;
+    allow(owner, &role, "ade", &["reset"], 0).await;
+    answers_with_room(core, pair).await;
+    let role = restarted_for_room(core, role);
+    let role = limited_again(core, role).await;
+    answers_with_room(core, pair).await;
+    let row = held_back(core, owner, pair, &role, "limit_refused_again").await;
+    assert_eq!(row["by_room"], true, "{row}");
+    role
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_is_gone_on_for_once_until_a_turn_ends_well() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = refused_after_room(&core, &mut owner, &pair).await;
+    ends_a_turn_well(&core, &mut role).await;
+    meets_its_limit(&core, &mut role).await;
+    answers_with_room(&core, &pair).await;
+    restarted_for_room(&core, role);
+}
+
+/// A used-up window in the account's own answer and room in a later one are a new end of the
+/// limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_window_and_later_room_give_one_go_more() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = refused_after_room(&core, &mut owner, &pair).await;
+    let reset = now() + 300 * MINUTE;
+    five_hour(&core, &pair.first, (100, reset), now());
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    five_hour(&core, &pair.first, (60, reset), now());
+    restarted_for_room(&core, role);
+}
+
+/// After a refused go a used-up window in the account's own answer is waited out: at its reset
+/// the core asks by itself, and the room it reads there gives the one go more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reset_of_a_window_used_up_after_a_refused_go_is_asked_about() {
+    if !has_a_probe() {
+        return;
+    }
+    let often = looks_often("reading_min_interval_ms = 1\n");
+    let (core, vendor, mut owner, pair) = with_pair(often).await;
+    let role = refused_after_room(&core, &mut owner, &pair).await;
+    vendor.says(60, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, (100, now() + 3000), now());
+    let asked = vendor.asked_of(&pair.first);
+    two_looks(&core).await;
+    assert_eq!(vendor.asked_of(&pair.first), asked);
+    assert_no_launch(&core);
+    restarted_for_room(&core, role);
+}
+
+/// An answer that ends nothing, here a window above the move bound whose reset has passed, is
+/// asked for again, and room in a later answer ends the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_proves_nothing_is_asked_for_again() {
+    if !has_a_probe() {
+        return;
+    }
+    let often = looks_often("reading_min_interval_ms = 1\n");
+    let (core, vendor, mut owner, pair) = with_pair(often).await;
+    vendor.says(95, now() - MINUTE);
+    let _role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    wait("the question at the limit", || {
+        (vendor.asked_of(&pair.first) > 0).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let proved = traced(&core, PROVED);
+    vendor.says(60, now() + 300 * MINUTE);
+    core.service().pty.age_reset_asks(2 * MINUTE);
+    wait("the proof", || {
+        (traced(&core, PROVED) > proved).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_keeps_the_go_for_room_back_is_named() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    answers_with_room(&core, &pair).await;
+    let row = held_back(&core, &mut owner, &pair, &role, "off").await;
+    assert_eq!(row["by_room"], true, "{row}");
+
+    write_hold(&store(&core), &pair.first.id, now() + 60 * MINUTE);
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    held_back(&core, &mut owner, &pair, &role, "account_held").await;
+
+    // The project takes half of the five hours there, and 60% are used.
+    let capped = [(&pair.first, Some(50)), (&pair.second, None)];
+    plan(&core, &pair.project, &capped, &[], false);
+    write_hold(&store(&core), &pair.first.id, now() - 1);
+    held_back(&core, &mut owner, &pair, &role, "gate").await;
+
+    core.pause_project(&pair.project);
+    let open = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &open, &[], false);
+    let row = held_back(&core, &mut owner, &pair, &role, "paused").await;
+    assert_eq!(row["by_room"], true, "{row}");
+    assert!(lines(&core, &role).is_empty());
 }

@@ -19,6 +19,9 @@ use crate::{
 
 /// Both texts begin so, and neither client writes these words by itself.
 const MARK: &str = "adehq: ";
+const UNREAD_DISPATCH: &str = " Read your unread messages with ade mail inbox before continuing.";
+const UNREAD_MAIL: &str =
+    " Read your unread messages with ade mail inbox and confirm each with ade mail ack <id>.";
 const CAUSES: [RecoveryCause; 3] = [
     RecoveryCause::Reboot,
     RecoveryCause::Reset,
@@ -88,7 +91,11 @@ impl Cut {
     }
 
     /// The first message on the other account.
-    pub(crate) fn line(self, language: Language) -> Option<String> {
+    pub(crate) fn launch_line(self) -> Option<String> {
+        self.line(Language::English)
+    }
+
+    fn line(self, language: Language) -> Option<String> {
         if self.nothing() {
             return None;
         }
@@ -124,6 +131,11 @@ fn lines(language: Language) -> impl Iterator<Item = String> {
         .chain(cut.line(language))
 }
 
+/// The line a client receives now. The Russian wording is for reading past records.
+pub(crate) fn launch_line(cause: RecoveryCause) -> String {
+    line(cause, Language::English)
+}
+
 pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     match language {
         Language::Russian => format!(
@@ -145,12 +157,49 @@ pub(crate) fn line(cause: RecoveryCause, language: Language) -> String {
     }
 }
 
-/// The first message of a role that keeps a wait open: adehq's own line goes on in its language,
-/// any other message gets the lines at its end.
+/// Add the wait instruction to a new launch. Only current lines can use the continuation wording.
+pub(crate) fn launch_with_wait(message: &str) -> String {
+    let language = Language::English;
+    let line = without_mail(message);
+    if lines(language).any(|known| known == line) {
+        format!("{message} {}", open_wait::addition(language))
+    } else {
+        open_wait::first_message(message)
+    }
+}
+
+pub(crate) fn with_unread_dispatch(mut line: String) -> String {
+    line.push_str(UNREAD_DISPATCH);
+    line
+}
+
+pub(crate) fn with_mail(prompt: &str) -> String {
+    if let Some(line) = prompt.strip_suffix(UNREAD_DISPATCH) {
+        return format!("{line}{UNREAD_MAIL}");
+    }
+    if prompt.contains("ade mail inbox") {
+        return if prompt.contains("ade mail ack") {
+            prompt.to_owned()
+        } else {
+            format!("{prompt}\nConfirm each unread letter with ade mail ack <id>.")
+        };
+    }
+    format!("{prompt}{UNREAD_MAIL}")
+}
+
+fn without_mail(message: &str) -> &str {
+    message
+        .strip_suffix(UNREAD_MAIL)
+        .or_else(|| message.strip_suffix(UNREAD_DISPATCH))
+        .unwrap_or(message)
+}
+
+/// What a recorded message looked like when the client first received it, in either language.
 pub(crate) fn with_open_wait(message: &str) -> String {
+    let line = without_mail(message);
     let language = [Language::English, Language::Russian]
         .into_iter()
-        .find(|language| lines(*language).any(|line| line == message));
+        .find(|language| lines(*language).any(|known| known == line));
     language.map_or_else(
         || open_wait::first_message(message),
         |language| format!("{message} {}", open_wait::addition(language)),
@@ -177,11 +226,18 @@ fn holds(
     since: i64,
     tail: Option<u64>,
 ) -> Option<bool> {
-    let texts = [Language::English, Language::Russian].map(|language| line(cause, language));
-    let texts = texts
+    let base = [Language::English, Language::Russian].map(|language| line(cause, language));
+    let mut texts = base
         .iter()
         .flat_map(|text| [text.clone(), with_open_wait(text)])
         .collect::<Vec<_>>();
+    texts.extend(base.iter().map(|text| with_open_wait(&with_mail(text))));
+    if cause == RecoveryCause::Reset {
+        for text in base.map(with_unread_dispatch) {
+            texts.push(with_open_wait(&text));
+            texts.push(text);
+        }
+    }
     crate::dialogue::holds_message(client, path, (MARK, &texts), since, tail).ok()
 }
 
@@ -199,6 +255,24 @@ pub(crate) fn arrived(
 struct Past {
     state: Generation,
     limited: bool,
+}
+
+impl Past {
+    fn cut_turn_after(&self, sent_at: i64) -> bool {
+        if self.limited {
+            return false;
+        }
+        let state = &self.state;
+        if state.binding.client == AccountClient::Codex {
+            return codex_binding::cut_turn_after(state, sent_at);
+        }
+        let (prompt, stop) = state.own_turn();
+        prompt.is_some_and(|prompt| {
+            prompt > sent_at
+                && stop.is_none_or(|stop| stop < prompt)
+                && state.turn.end.as_ref().is_none_or(|end| end.at < prompt)
+        })
+    }
 }
 
 /// What the store knows of the launches before this one.
@@ -256,8 +330,8 @@ impl Before {
         false
     }
 
-    /// A terminal's launch: no line after a turn that is known to have ended, else at most one in
-    /// an episode, and another only when the earlier one certainly did not arrive.
+    /// A terminal's launch: a delivered line can be followed by another when the generation
+    /// that carried it began a turn and that turn was cut away from a limit.
     fn terminal(&self, cause: RecoveryCause, session: &str) -> Choice {
         if self.terminal_turn_ended() {
             return Choice::NothingOpen;
@@ -265,10 +339,21 @@ impl Before {
         let Some((generation, at, delivered)) = self.carried else {
             return Choice::Sent;
         };
-        if delivered {
-            return Choice::AlreadySent;
+        let choice = if delivered {
+            Choice::AlreadySent
+        } else {
+            self.launched_with(generation, at, cause, session)
+        };
+        if choice == Choice::AlreadySent
+            && self
+                .generations
+                .iter()
+                .any(|past| past.state.generation == generation && past.cut_turn_after(at))
+        {
+            Choice::Sent
+        } else {
+            choice
         }
-        self.launched_with(generation, at, cause, session)
     }
 
     /// A terminal's launch of a role that keeps a wait open. When the wait was open at its last
@@ -311,6 +396,16 @@ impl Before {
         else {
             return Choice::Unconfirmed;
         };
+        if let Some(delivered) = past.state.ownership_copy_delivery(session) {
+            return if delivered {
+                Choice::AlreadySent
+            } else {
+                Choice::Unconfirmed
+            };
+        }
+        if past.state.ownership_delivery_unconfirmed() {
+            return Choice::Unconfirmed;
+        }
         let held = record(&past.state, session)
             .and_then(|path| holds(past.state.binding.client, &path, cause, at, None));
         match held {
@@ -418,11 +513,16 @@ fn carried(received: Option<bool>, choice: Choice) -> Choice {
 
 #[cfg(test)]
 mod tests {
+    use std::{io::Write, time::Duration};
+
+    use ade_platform::fake::{FakeConfig, platform};
     use serde_json::json;
 
     use super::*;
     use crate::{
         claude::{Confirmation, SessionStartEvidence, StartSource},
+        pty::Manager,
+        store::EpisodeState,
         supervisor::timestamp,
         wire::agents::{AdapterBinding, AdapterSession, AdapterSessionMode, AdapterVerification},
     };
@@ -576,6 +676,225 @@ mod tests {
             std::fs::write(&path, &growing).unwrap();
             assert!(arrived(client, &path, Reboot, AT), "{client:?}");
             assert_eq!(choose(carried, |_| {}), Choice::AlreadySent, "{client:?}");
+        }
+    }
+
+    #[test]
+    fn a_turn_cut_at_its_limit_does_not_get_another_continuation() {
+        let home = tempfile::tempdir().unwrap();
+        let mut carrying = past(AccountClient::ClaudeCode, home.path(), 2);
+        carrying.state.last_prompt_submit = Some(AT + 5);
+        let mut before = Before {
+            generations: vec![carrying, past(AccountClient::ClaudeCode, home.path(), 1)],
+            carried: Some((2, AT, true)),
+        };
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::Sent);
+        before.generations[0].limited = true;
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::AlreadySent);
+    }
+
+    fn launch_with_unrecorded_delivery(client: AccountClient, home: &Path) -> Before {
+        let mut carrying = past(client, home, 2);
+        carrying.state.binding.state_since = timestamp(AT + 20);
+        Before {
+            generations: vec![carrying, past(client, home, 1)],
+            carried: Some((2, AT, false)),
+        }
+    }
+
+    fn report_launch_prompt(past: &mut Past, at: i64) {
+        let state = &mut past.state;
+        state.ended_in = Some(AdapterState::Running);
+        match state.binding.client {
+            AccountClient::ClaudeCode => state.last_prompt_submit = Some(at),
+            AccountClient::Codex => {
+                state.binding.session.bound_at = Some(Some(timestamp(AT - 1)));
+                state.confirmation = Some(Confirmation::Confirmed(SessionStartEvidence {
+                    generation: state.generation,
+                    source: StartSource::Resume,
+                    session_id: SESSION.into(),
+                    transcript_path: None,
+                }));
+            }
+            client => panic!("unexpected client {client:?}"),
+        }
+    }
+
+    fn write_codex_turn(path: &Path, at: i64, kind: &str) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let row = json!({"type": "event_msg", "timestamp": timestamp(at), "payload": {
+            "type": kind, "turn_id": "continuation"
+        }});
+        writeln!(file, "{row}").unwrap();
+    }
+
+    fn assert_a_cut_launch_with_delivery_in_the_record_resends(client: AccountClient) {
+        let home = tempfile::tempdir().unwrap();
+        let mut before = launch_with_unrecorded_delivery(client, home.path());
+        let text = line(Reboot, Language::English);
+        let path = write_record(client, home.path(), &[(&text, AT + 2)]);
+        report_launch_prompt(&mut before.generations[0], AT + 5);
+        if client == AccountClient::Codex {
+            write_codex_turn(&path, AT + 5, "task_started");
+        }
+        assert_eq!(before.terminal(Reboot, SESSION), Choice::Sent);
+    }
+
+    #[test]
+    fn a_cut_claude_launch_with_delivery_in_the_record_resends() {
+        assert_a_cut_launch_with_delivery_in_the_record_resends(AccountClient::ClaudeCode);
+    }
+
+    #[test]
+    fn a_cut_codex_launch_with_delivery_in_the_record_resends() {
+        assert_a_cut_launch_with_delivery_in_the_record_resends(AccountClient::Codex);
+    }
+
+    #[test]
+    fn delivery_in_the_record_respects_no_turn_the_limit_and_a_done_turn() {
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let mut before = launch_with_unrecorded_delivery(client, home.path());
+            let text = line(Reboot, Language::English);
+            let path = write_record(client, home.path(), &[(&text, AT + 2)]);
+            assert_eq!(
+                before.terminal(Reboot, SESSION),
+                Choice::AlreadySent,
+                "{client:?} has no turn"
+            );
+
+            let carrying = &mut before.generations[0];
+            report_launch_prompt(carrying, AT + 5);
+            carrying.limited = true;
+            carrying.state.ended_in = Some(AdapterState::AtLimit);
+            if client == AccountClient::Codex {
+                write_codex_turn(&path, AT + 5, "task_started");
+            }
+            assert_eq!(
+                before.terminal(Reboot, SESSION),
+                Choice::AlreadySent,
+                "{client:?} reached its limit"
+            );
+
+            let carrying = &mut before.generations[0];
+            carrying.limited = false;
+            carrying.state.ended_in = Some(AdapterState::WaitingInput);
+            if client == AccountClient::Codex {
+                write_codex_turn(&path, AT + 10, "task_complete");
+            } else {
+                carrying.state.last_stop = Some(AT + 10);
+            }
+            assert_eq!(
+                before.terminal(Reboot, SESSION),
+                Choice::NothingOpen,
+                "{client:?} completed the turn"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reported_turn_with_missing_or_torn_delivery_stays_unconfirmed() {
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let text = line(Reboot, Language::English);
+            for turn_at in [AT, AT + 5] {
+                let mut before = launch_with_unrecorded_delivery(client, home.path());
+                report_launch_prompt(&mut before.generations[0], turn_at);
+                let path = write_record(
+                    client,
+                    home.path(),
+                    &[("Fix the build", AT + 3), (&text, AT + 7)],
+                );
+                let whole = std::fs::read(&path).unwrap();
+                let kept = whole[..whole.len() - 1]
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .unwrap()
+                    + 1;
+                std::fs::write(&path, &whole[..kept]).unwrap();
+                if client == AccountClient::Codex {
+                    write_codex_turn(&path, turn_at, "task_started");
+                }
+                assert_eq!(before.generations[0].cut_turn_after(AT), turn_at > AT);
+                assert_eq!(
+                    before.terminal(Reboot, SESSION),
+                    Choice::Unconfirmed,
+                    "{client:?}, turn at {turn_at}, missing line"
+                );
+
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .unwrap();
+                file.write_all(&whole[kept..whole.len() - 20]).unwrap();
+                drop(file);
+                assert_eq!(
+                    before.terminal(Reboot, SESSION),
+                    Choice::Unconfirmed,
+                    "{client:?}, turn at {turn_at}, torn line"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_roles_line_proved_by_the_record_stays_already_sent() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(scratch.path())).unwrap();
+        let guard = platform.lifetime.acquire_instance().unwrap();
+        let root = platform.paths.canonicalize(scratch.path()).unwrap();
+        let service = Service::new(
+            platform,
+            guard,
+            root,
+            crate::ipc::default_limits(),
+            Manager::new(2_097_152, 1000, Duration::from_secs(3)),
+        )
+        .unwrap();
+        for client in [AccountClient::ClaudeCode, AccountClient::Codex] {
+            let home = tempfile::tempdir().unwrap();
+            let mut before = launch_with_unrecorded_delivery(client, home.path());
+            let text = line(Reset, Language::English);
+            let path = write_record(client, home.path(), &[(&text, AT + 2)]);
+            report_launch_prompt(&mut before.generations[0], AT + 5);
+            if client == AccountClient::Codex {
+                write_codex_turn(&path, AT + 5, "task_started");
+            }
+            let episode = Episode {
+                id: "episode".into(),
+                project_id: "project".into(),
+                role_id: "role".into(),
+                terminal_id: "terminal".into(),
+                generation: 1,
+                current_generation: 2,
+                cause: Reset,
+                state: EpisodeState::Watching,
+                revision: 0,
+                attempts: 1,
+                session: Some((client, SESSION.into())),
+                account_id: None,
+                wait_reason: None,
+                wait_due_at: None,
+                wait_started_at: None,
+                probe: 0,
+                checked_at: None,
+                due_at: None,
+                deadline_at: AT + 100,
+                op_id: None,
+                target_generation: None,
+                confirmed_at: Some(AT + 5),
+                reason: None,
+                mail_id: None,
+                notice_id: None,
+                notified_at: None,
+                opened_at: AT - 10,
+                closed_at: None,
+            };
+            assert_eq!(
+                before.after_line(&service, &episode, (2, AT, None), Choice::Sent),
+                Choice::AlreadySent,
+                "{client:?}"
+            );
         }
     }
 

@@ -29,12 +29,16 @@ pub(crate) struct InForce {
     /// The branch whose step counts, when it is a branch's. A part can keep the step of its
     /// parent's branch and be merged elsewhere.
     pub(super) branch: String,
+    /// The checks in `policy.ci` that only the branch the task is merged into asks for, where the
+    /// step of the task or of a task above it asks for none. None: the branch adds none.
+    pub(crate) destination_checks: Option<TaskCiChecks>,
 }
 
 impl InForce {
     pub(crate) fn show(self, summary: &mut TaskSummary) {
         summary.target = self.own_target.then_some(self.policy.target);
         summary.strictness = self.step;
+        summary.destination_checks = self.destination_checks;
     }
 
     /// Whether the step itself asks for them, whatever the policy says.
@@ -73,6 +77,7 @@ pub(crate) struct Steps {
     branches: Vec<(String, Strictness)>,
     /// Counted for the first task it matters to.
     two_makers: OnceCell<bool>,
+    previous_presets: bool,
 }
 
 impl Steps {
@@ -94,7 +99,13 @@ impl Steps {
             project: store.project_strictness(project)?,
             branches: store.strict_branches(project)?,
             two_makers: OnceCell::new(),
+            previous_presets: false,
         })
+    }
+
+    pub(super) fn previous_presets(mut self) -> Self {
+        self.previous_presets = true;
+        self
     }
 
     /// The project's policy as the person set it, without a step.
@@ -110,7 +121,7 @@ impl Steps {
         task: &TaskSummary,
         own: Link,
     ) -> Result<InForce, StoreError> {
-        let mut judged = self.under(store, task.parent_id.as_deref(), own)?;
+        let mut judged = self.under_kind(store, task.parent_id.as_deref(), own, task.kind)?;
         if task.kind == TaskKind::Critical
             && self.critical_apart(store, &task.project_id, &judged)?
             && let Some(step) = &mut judged.step
@@ -143,16 +154,27 @@ impl Steps {
         Ok(asks && self.two_makers(store, project)?)
     }
 
-    /// The same for whoever asks about no review: a commit, a folder, a task to be made.
+    /// Review rules for a task being created or for an existing task.
+    pub(crate) fn under_kind(
+        &self,
+        store: &Store,
+        parent: Option<&str>,
+        own: Link,
+        kind: TaskKind,
+    ) -> Result<InForce, StoreError> {
+        let mut line = store.task_parents(parent)?;
+        line.push(own);
+        self.for_kind(line, kind == TaskKind::Critical)
+    }
+
+    /// Commit and folder rules, before there is a task kind to apply.
     pub(crate) fn under(
         &self,
         store: &Store,
         parent: Option<&str>,
         own: Link,
     ) -> Result<InForce, StoreError> {
-        let mut line = store.task_parents(parent)?;
-        line.push(own);
-        self.in_force(line)
+        self.under_kind(store, parent, own, TaskKind::Routine)
     }
 
     fn two_makers(&self, store: &Store, project: &str) -> Result<bool, StoreError> {
@@ -165,6 +187,10 @@ impl Steps {
 
     /// For the last task of `line`, which begins with its topmost parent.
     pub(crate) fn in_force(&self, line: Vec<Link>) -> Result<InForce, StoreError> {
+        self.for_kind(line, false)
+    }
+
+    fn for_kind(&self, line: Vec<Link>, critical: bool) -> Result<InForce, StoreError> {
         let mut target = self.policy.target.clone();
         let mut own_target = false;
         let mut branch = target.branch.clone();
@@ -179,31 +205,49 @@ impl Steps {
                 own_target = true;
             }
             step = if let Some(own) = &link.strictness {
-                Some(counted(own, StrictnessSource::Task)?)
+                Some(self.counted(own, StrictnessSource::Task, critical)?)
             } else if depth == 0 {
-                self.place(&target.branch)?
+                self.place(&target.branch, critical)?
             } else {
                 let above = step.map(from_parent);
                 if moved {
-                    self.stricter(above, self.place(&target.branch)?)
+                    self.stricter(above, self.place(&target.branch, critical)?)
                 } else {
                     above
                 }
             };
-            if depth == 0 || step == self.place(&target.branch)? {
+            if depth == 0 || step == self.place(&target.branch, critical)? {
                 branch.clone_from(&target.branch);
             }
         }
         let mut policy = self.policy.clone();
         policy.target = target;
+        let mut destination_checks = None;
         if let Some(step) = &step {
             lay(&mut policy, &step.values);
+            let of_place = matches!(
+                step.source,
+                StrictnessSource::Branch | StrictnessSource::Project
+            );
+            // What a task chose for itself, or took from a task above it, does not take away the
+            // checks of the branch it is merged into. The hand-in keeps the rule of the step.
+            if !of_place && policy.ci == TaskCiChecks::None {
+                let mut place = self.policy.clone();
+                if let Some(held) = self.place(&policy.target.branch, critical)? {
+                    lay(&mut place, &held.values);
+                }
+                if place.ci != TaskCiChecks::None {
+                    policy.ci.clone_from(&place.ci);
+                    destination_checks = Some(place.ci);
+                }
+            }
         }
         Ok(InForce {
             step,
             policy,
             own_target,
             branch,
+            destination_checks,
         })
     }
 
@@ -221,13 +265,49 @@ impl Steps {
         }])
     }
 
-    fn place(&self, branch: &str) -> Result<Option<StrictnessInForce>, StoreError> {
+    fn place(&self, branch: &str, critical: bool) -> Result<Option<StrictnessInForce>, StoreError> {
         let held = self.branches.iter().find(|(name, _)| name == branch);
         match (held, &self.project) {
-            (Some((_, held)), _) => counted(held, StrictnessSource::Branch).map(Some),
-            (None, Some(held)) => counted(held, StrictnessSource::Project).map(Some),
+            (Some((_, held)), _) => self
+                .counted(held, StrictnessSource::Branch, critical)
+                .map(Some),
+            (None, Some(held)) => self
+                .counted(held, StrictnessSource::Project, critical)
+                .map(Some),
             (None, None) => Ok(None),
         }
+    }
+
+    fn counted(
+        &self,
+        held: &Strictness,
+        source: StrictnessSource,
+        critical: bool,
+    ) -> Result<StrictnessInForce, StoreError> {
+        let mut values = held_values(held)?;
+        if self.previous_presets {
+            match held.step {
+                StrictnessStep::Careful => values.tests = StrictnessTests::First,
+                StrictnessStep::Maximum => {
+                    values.review = StrictnessReview::Several;
+                    values.care = StrictnessCare::Full;
+                }
+                _ => {}
+            }
+        } else if critical {
+            match held.step {
+                StrictnessStep::Usual => values.rounds = 4,
+                StrictnessStep::Careful => values = values_for_maximum(),
+                _ => {}
+            }
+        }
+        Ok(StrictnessInForce {
+            step: held.step,
+            source,
+            values,
+            by: held.by.clone(),
+            at: held.at.clone(),
+        })
     }
 
     /// A part that is merged elsewhere than its parent loosens neither of the two places. One
@@ -289,13 +369,17 @@ pub(crate) fn judge(store: &Store, task: &TaskRecord) -> Result<Option<InForce>,
         .transpose()
 }
 
-/// The checks a task itself asks for before a merge, by the step its summary shows.
+/// The checks a task asks for before a merge, by the step its summary shows and by the branch it is
+/// merged into.
 pub(crate) fn merge_checks(policy: &TaskPolicy, task: &TaskSummary) -> TaskCiChecks {
     let mut policy = policy.clone();
     if let Some(step) = &task.strictness {
         lay(&mut policy, &step.values);
     }
-    policy.ci
+    match &task.destination_checks {
+        Some(kept) if policy.ci == TaskCiChecks::None => kept.clone(),
+        _ => policy.ci,
+    }
 }
 
 /// The risk of a start for a task on this step when nobody names one. None: as its kind has it.
@@ -310,7 +394,7 @@ pub(crate) fn risk(kind: TaskKind, step: StrictnessStep) -> Option<Risk> {
 }
 
 /// The table of strictness.md 2. None for `own`, which holds its values itself.
-pub(super) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
+pub(crate) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
     use StrictnessStep::{Careful, Draft, Fast, Maximum, Own, Usual};
     use {
         StrictnessCare as Care, StrictnessCi as Ci, StrictnessReview as Review,
@@ -320,8 +404,8 @@ pub(super) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
         Draft => (Tests::None, Review::None, 1, Care::Go, Ci::Skip),
         Fast => (Tests::None, Review::Session, 1, Care::Look, Ci::Skip),
         Usual => (Tests::OwnChange, Review::Session, 2, Care::Ask, Ci::Project),
-        Careful => (Tests::First, Review::Vendor, 2, Care::Plan, Ci::All),
-        Maximum => (Tests::First, Review::Several, 4, Care::Full, Ci::All),
+        Careful => (Tests::OwnChange, Review::Vendor, 2, Care::Plan, Ci::All),
+        Maximum => return Some(values_for_maximum()),
         Own => return None,
     };
     Some(StrictnessValues {
@@ -331,6 +415,16 @@ pub(super) fn values(step: StrictnessStep) -> Option<StrictnessValues> {
         care,
         ci,
     })
+}
+
+fn values_for_maximum() -> StrictnessValues {
+    StrictnessValues {
+        tests: StrictnessTests::First,
+        review: StrictnessReview::Vendor,
+        rounds: 4,
+        care: StrictnessCare::Plan,
+        ci: StrictnessCi::All,
+    }
 }
 
 pub(super) fn named(given: &StrictnessValues) -> StrictnessStep {
@@ -345,16 +439,6 @@ pub(super) fn held_values(held: &Strictness) -> Result<StrictnessValues, StoreEr
     values(held.step)
         .or(held.own)
         .ok_or(StoreError::InvalidData("a step of its own without values"))
-}
-
-fn counted(held: &Strictness, source: StrictnessSource) -> Result<StrictnessInForce, StoreError> {
-    Ok(StrictnessInForce {
-        step: held.step,
-        source,
-        values: held_values(held)?,
-        by: held.by.clone(),
-        at: held.at.clone(),
-    })
 }
 
 fn from_parent(mut step: StrictnessInForce) -> StrictnessInForce {

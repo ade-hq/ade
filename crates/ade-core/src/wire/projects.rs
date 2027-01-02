@@ -3,9 +3,60 @@ use serde::{Deserialize, Serialize};
 use super::{
     JsonObject,
     agents::{AccountClient, AdapterAgentMode},
-    common::{Error, Uuid7},
+    common::{Error, ErrorCode, Uuid7},
     envelope::Success,
 };
+
+pub(crate) const MEMORY_FEATURE: &str = "project_memory_discovery";
+pub(crate) const MEMORY_OPS: &[&str] = &["project.memory_preview", "project.memory_confirm"];
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryScope {
+    pub project_id: Uuid7,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<Uuid7>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConfirmArgs {
+    pub scope: MemoryScope,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    Rules,
+    Decisions,
+    Corrections,
+    Restart,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryState {
+    Suggested,
+    Connected,
+    Sensitive,
+    TooLarge,
+    Unavailable,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MemoryFile {
+    pub path: String,
+    pub kind: MemoryKind,
+    pub state: MemoryState,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MemoryPreview {
+    pub files: Vec<MemoryFile>,
+    pub required: Vec<MemoryKind>,
+    pub configured: bool,
+}
 
 pub(crate) const BRANCHES_FEATURE: &str = "project_branches";
 pub(crate) const BRANCHES_READ: &str = "project.branches";
@@ -221,6 +272,24 @@ pub struct SandboxCreateResult {
     pub project: Project,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentsBatchResult {
+    pub held_projects: Vec<HeldProject>,
+    pub failures: Vec<AgentFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldProject {
+    pub project_id: Uuid7,
+    pub role_ids: Vec<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFailure {
+    pub role_id: Uuid7,
+    pub error: Error<ErrorCode>,
+}
+
 pub type ListResponse = Success<ListResult>;
 pub type RegisterResponse = Success<RegisterResult>;
 pub type RemoveResponse = Success<RemoveResult>;
@@ -358,6 +427,8 @@ pub struct CreateArgs {
     pub key: String,
     pub code: CreateCode,
     pub agent_mode: AdapterAgentMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_up_memory: bool,
     pub roles: Vec<CreateRole>,
 }
 
@@ -480,6 +551,15 @@ pub struct PlanRepository {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanMemoryFile {
+    pub path: String,
+    pub contents: String,
+    pub kind: MemoryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreatePlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation_id: Option<Uuid7>,
@@ -501,6 +581,8 @@ pub struct CreatePlan {
     pub agent_mode: AdapterAgentMode,
     pub roles: Vec<PlanRole>,
     pub writes: Vec<PlanWrite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_files: Vec<PlanMemoryFile>,
     pub problems: Vec<PlanProblem>,
 }
 

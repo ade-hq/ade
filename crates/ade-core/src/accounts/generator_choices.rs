@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ade_platform::{Environment, FileId};
+use ade_platform::{Environment, FileId, HostOs, host_os};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -29,6 +29,7 @@ use crate::{
         manifest::{Manifest, ManifestStore},
         project::{Approvals, Engine, OwnerRoot, ProjectRequest},
         projector::{Pending, ProjectionState, StateName, StateStore as ProjectionStates},
+        provision::{self, Failure, Step},
         rows::{HomeSpec, projection_features},
         rulesync::Runtime,
         service::Action,
@@ -361,19 +362,21 @@ impl Service {
             return Ok(layer_result("checked", Vec::new())
                 .with_items(self.check_layer(&context, source, &record, &runtime)?));
         }
-        let _pass = self
-            .lan
-            .fence
-            .pass(principal)
-            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        let pass = || {
+            self.lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())
+        };
         if args.action == GeneratorLayerAction::Disable {
+            // Do not hold the phone's revocation lock during a possible download.
+            drop(pass()?);
             if record.local_file.as_deref().and_then(Path::parent) != Some(source.dir.as_path()) {
                 return Err(changed());
             }
-            let known = crate::homes::provision::find_runtime(&self.platform)
-                .ok()
-                .and_then(|runtime| self.check_layer(&context, source, &record, &runtime).ok())
-                .unwrap_or_default();
+            let (known, node_download_failed) =
+                self.check_layer_for_change(&context, source, &record, host_os());
+            let _pass = pass()?;
             let disabled = state::disable(paths, &context.fs, &known).map_err(projection_error)?;
             let mut result = match disabled.local_file {
                 state::LocalFileOutcome::Changed(path) | state::LocalFileOutcome::Moved(path) => {
@@ -385,6 +388,7 @@ impl Service {
                 }
                 _ => layer_result("off", Vec::new()),
             };
+            result.node_download_failed = node_download_failed;
             result.items = disabled
                 .remnants
                 .into_iter()
@@ -396,6 +400,7 @@ impl Service {
                 .collect();
             return Ok(result);
         }
+        let layer_pass = pass()?;
         let destination = args
             .destination
             .as_deref()
@@ -463,14 +468,41 @@ impl Service {
             Ok(result)
         })?;
         drop(_source);
+        drop(layer_pass);
         if matches!(result.state.as_str(), "written" | "shown")
-            && let Ok(runtime) = crate::homes::provision::find_runtime(&self.platform)
             && let Ok(record) = state_store.read()
-            && let Ok(items) = self.check_layer(&context, source, &record, &runtime)
         {
+            let (items, node_download_failed) =
+                self.check_layer_for_change(&context, source, &record, host_os());
             result = result.with_items(items);
+            result.node_download_failed = node_download_failed;
         }
         Ok(result)
+    }
+
+    fn check_layer_for_change(
+        &self,
+        context: &Context,
+        source: &SourceHint,
+        record: &LayerState,
+        host: HostOs,
+    ) -> (Vec<ItemStatus>, bool) {
+        let runtime = if host == HostOs::Windows {
+            self.accounts.projections.finder(&self.platform).find()
+        } else {
+            provision::find_runtime(&self.platform).map_err(ProjectionError::from)
+        };
+        match runtime {
+            Ok(runtime) => (
+                self.check_layer(context, source, record, &runtime)
+                    .unwrap_or_default(),
+                false,
+            ),
+            Err(error) => (
+                Vec::new(),
+                error.runtime_failure == Some((Step::Node, Failure::DownloadFailed)),
+            ),
+        }
     }
 
     fn check_layer(
@@ -762,6 +794,7 @@ fn layer_result(state: &'static str, paths: Vec<String>) -> GeneratorLayerResult
         state: state.into(),
         paths,
         items: Vec::new(),
+        node_download_failed: false,
     }
 }
 
@@ -839,6 +872,73 @@ mod tests {
     const CLAUDE: &str = "01a254bc-f780-7004-8004-448000000006";
     const CODEX: &str = "01a254bc-f780-7004-8004-448000000007";
     const REVIEW: &str = "01a254bc-f780-7004-8004-448000000008";
+
+    #[test]
+    fn the_windows_layer_check_flags_only_a_node_download_failure() {
+        struct OfflineRuntime(std::result::Result<Runtime, ProjectionError>);
+
+        impl crate::homes::service::RulesyncFinder for OfflineRuntime {
+            fn find(&self) -> std::result::Result<Runtime, ProjectionError> {
+                self.0.clone()
+            }
+        }
+
+        let created = fixture::created(&[CLAUDE]);
+        let service = &created.service;
+        let paths = &service.platform.paths;
+        let folder = paths.home().join("rules");
+        std::fs::create_dir_all(folder.join(".rulesync")).unwrap();
+        std::fs::write(
+            folder.join("rulesync.jsonc"),
+            r#"{"targets":["claudecode"]}"#,
+        )
+        .unwrap();
+        let folder = paths.canonicalize(&folder).unwrap().as_path().to_owned();
+        let specs = generator::specs(&created.records, paths.home());
+        let detection = generator::detect(
+            &service.platform,
+            None,
+            &specs,
+            std::slice::from_ref(&folder),
+        );
+        let context = Context {
+            spec: specs.into_iter().next().unwrap(),
+            detection,
+            fs: StdFs::new(Arc::clone(paths)),
+            env: None,
+            requested_source: Some(folder),
+        };
+        let source = context.detection.sources.first().unwrap();
+        let record = LayerState {
+            revision: Some("a".repeat(40)),
+            ..LayerState::default()
+        };
+        let runtime = Runtime::new(paths.home().join("node.exe"), paths.home().join("rulesync"));
+        // An empty layer completes the comparison without executing Rulesync.
+        assert!(
+            service
+                .check_layer(&context, source, &record, &runtime)
+                .unwrap()
+                .is_empty()
+        );
+        let failure = |step, failure| {
+            let mut error = ProjectionError::new(crate::homes::Reason::Rulesync, "test failure");
+            error.runtime_failure = Some((step, failure));
+            Err(error)
+        };
+        for (result, expected) in [
+            (failure(Step::Node, Failure::DownloadFailed), true),
+            (failure(Step::Rulesync, Failure::DownloadFailed), false),
+            (failure(Step::Node, Failure::DigestMismatch), false),
+            (Ok(runtime), false),
+        ] {
+            created.set_runtime_finder(OfflineRuntime(result));
+            let (items, node_download_failed) =
+                service.check_layer_for_change(&context, source, &record, HostOs::Windows);
+            assert!(items.is_empty());
+            assert_eq!(node_download_failed, expected);
+        }
+    }
 
     /// The row is saved before the first write, so the answer and the account afterwards have to
     /// say that nothing was written, and why.

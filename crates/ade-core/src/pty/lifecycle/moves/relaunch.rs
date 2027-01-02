@@ -5,11 +5,11 @@ use std::sync::MutexGuard;
 
 use super::*;
 use crate::{
-    accounts::claude_usage::PROOF_MS,
+    accounts::{claude_usage::PROOF_MS, departure::By},
     control::approvals::Request as ApprovalRequest,
     pty::lifecycle::roles::roles_approval::LaunchApproval,
     wire::{
-        accounts::ResolveArgs,
+        accounts::{LimitGateKind, ResolveArgs},
         agents::{AdapterRole, RelaunchArgs, RoleProfileInput},
     },
 };
@@ -19,6 +19,7 @@ pub(in crate::pty::lifecycle) struct RelaunchSource {
     pub row: TerminalRecord,
     pub binding: AdapterSession,
     pub account: String,
+    pub person_stop_release: Option<String>,
 }
 
 /// The account a relaunch goes to, and what it leaves of the role's saved account.
@@ -33,6 +34,7 @@ pub(in crate::pty::lifecycle) struct RelaunchTarget<'a> {
 pub(super) struct Launch {
     pub receipt: Receipt,
     pub approval: Option<LaunchApproval>,
+    pub person_stop_release: Option<String>,
     pub prompt: Option<String>,
     pub grace_ms: Option<u32>,
     model: Option<Option<String>>,
@@ -44,6 +46,7 @@ pub(super) struct Launch {
     /// What the finished move writes about the role's saved account (accounts.md 3.4).
     pub saved: (managed_plan::route::Choice, bool),
     pick: Option<Arc<managed_plan::Pick>>,
+    pub(super) requested_plan_resume: bool,
 }
 
 impl Launch {
@@ -141,8 +144,18 @@ impl Manager {
             if let Some(result) = receipt.check(&*db)? {
                 return Ok(result);
             }
+            let current = terminal(&db, &src.row.id)?;
+            expect_generation(current.generation, Some(src.row.generation))?;
+            let generation = db
+                .conversation_generation(
+                    &src.row.id,
+                    src.row.generation,
+                    src.binding.client,
+                    Some(id),
+                )
+                .map_err(store_failure)?;
             let adapter = db
-                .claude_generation(&src.row.id, src.row.generation)
+                .claude_generation(&src.row.id, generation)
                 .map_err(store_failure)?
                 .ok_or_else(|| not_resumable("missing"))?;
             let target_row = db
@@ -180,10 +193,17 @@ impl Manager {
             }
             let location = role_location(service, &db, &src.role.project_id, &role_cwd(&src.row))?;
             let receipt = role_receipt(receipt, &src.row, &src.role, location.task);
+            let prompt = match &args.prompt {
+                Some(prompt) => Some(prompt.clone()),
+                None => super::super::roles::read_dispatch_mail(&db, &src.role.id)?,
+            };
             let mut launch = Launch {
+                requested_plan_resume: to.pick.is_some()
+                    && managed_plan::is_person(&receipt.request.principal),
                 receipt,
                 approval: None,
-                prompt: args.prompt.clone(),
+                person_stop_release: src.person_stop_release.clone(),
+                prompt: prompt.clone(),
                 grace_ms: args.grace_ms,
                 model: picked
                     .as_ref()
@@ -224,9 +244,13 @@ impl Manager {
                     role_id: Some(role.id.clone()),
                     project_id: Some(role.project_id.clone()),
                 }),
+                session: src.binding.id.clone(),
+                // `ask_target` puts the question of a move.
+                payer: managed_plan::route::PayerAsked::ELSEWHERE,
+                unnamed: false,
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
-                prompt: args.prompt.clone(),
+                prompt,
                 same_maker: None,
                 checked: None,
             };
@@ -236,7 +260,12 @@ impl Manager {
             {
                 return Err(refusal);
             }
-            let terms = approval.terms(&db, &role, &src.row)?;
+            let terms = approval.terms(service, &db, &role, &src.row)?;
+            let _ = super::super::roles::person_stop::check_release(
+                &db,
+                &role,
+                launch.person_stop_release.as_deref(),
+            )?;
             let checked =
                 service
                     .approvals
@@ -299,6 +328,10 @@ impl Manager {
             service: service.clone(),
             store: store.clone(),
             session: session.clone(),
+            // Choice is captured before routing can fill account_id on the person's behalf.
+            copy_approved_by_press: to.choice == managed_plan::route::Choice::Person
+                && args.account_id.as_ref() == Some(&record.to_account_id),
+            returning_home: false,
             record,
             project: source.role.project_id,
             binding: source.binding,
@@ -312,7 +345,7 @@ impl Manager {
             billing_shown: false,
             codex_rights: CodexRights::default(),
         }
-        .drive_with_hold(hold);
+        .drive_on_request(hold);
         receipt
             .check(&*store.lock().expect("store poisoned"))?
             .ok_or_else(internal)
@@ -382,8 +415,18 @@ impl Pending<'_> {
                         .recovery_mark(&row.id, row.generation)
                         .map_err(store_failure)?;
                     let stopped = mark.stop.is_some();
+                    let release = super::super::roles::person_stop::check_release(
+                        &db,
+                        &role,
+                        launch.person_stop_release.as_deref(),
+                    );
+                    let person_stopped = release
+                        .as_ref()
+                        .is_err_and(|cause| cause.code == ErrorCode::Conflict);
                     // A stop wins over a relaunch that was asking (accounts.md 5.4).
-                    if stopped && asked.is_some_and(|(_, before)| !before) {
+                    if stopped && asked.is_some_and(|(_, before)| !before)
+                        || person_stopped && asked.is_some()
+                    {
                         return Err(error(
                             ErrorCode::Interrupted,
                             "The relaunch was interrupted",
@@ -391,6 +434,7 @@ impl Pending<'_> {
                             json!({"phase": "waiting_idle"}),
                         ));
                     }
+                    let _ = release?;
                     let adapter = db
                         .claude_generation(&row.id, row.generation)
                         .map_err(store_failure)?
@@ -448,6 +492,9 @@ impl Pending<'_> {
             confirm_spend: false,
             billing: None,
             permission: role.permission(),
+            by_hand: launch.pick.is_none()
+                && managed_plan::is_person(&launch.receipt.request.principal),
+            by_agent: managed_plan::route::asked_by_an_agent(&launch.receipt.request.principal),
         })
     }
 
@@ -455,12 +502,79 @@ impl Pending<'_> {
     /// this is called with no lock held.
     fn ask_target(&self, launch: &Launch) -> Result<()> {
         let request = self.target_request(launch)?;
-        if launch.pick.is_some() {
-            self.service.admit_managed_move_target(&request)?;
+        let admitted = if launch.requested_plan_resume {
+            self.service.check_plan_resume_target(&request, false)
+        } else if launch.pick.is_some() {
+            self.service.admit_managed_move_target(&request)
         } else {
-            self.service.admit_move_target(&request)?;
+            self.service.admit_move_target(&request)
+        };
+        admitted
+            .map(|_| ())
+            .map_err(|cause| managed_plan::route::unanswered(cause, self.target))
+    }
+
+    fn stopped_vendor_evidence(
+        &self,
+        db: &Store,
+        adapter: &Generation,
+        at: i64,
+    ) -> Result<Option<(AccountMoveEvidence, Option<i64>)>> {
+        let src = self.source;
+        let Some(prompt) = adapter.vendor_prompt_at_stop.as_ref() else {
+            return Ok(None);
+        };
+        if adapter.binding.client != AccountClient::ClaudeCode
+            || !adapter.profile.current()
+            || adapter.binding.client != src.binding.client
+            || adapter.binding.session.verification != AdapterVerification::Verified
+            || adapter.binding.session.id.as_deref() != Some(prompt.session_id.as_str())
+            || src.binding.id.as_deref() != Some(prompt.session_id.as_str())
+            || adapter.binding.state != AdapterState::Ended
+            || adapter.ended_in != Some(AdapterState::AtLimit)
+            || !adapter
+                .binding
+                .gate_stop
+                .as_ref()
+                .is_some_and(|stop| stop.gate == LimitGateKind::VendorLimit)
+            || !parse_limit_timestamp(&prompt.resets_at).is_some_and(|reset| reset > at)
+        {
+            return Ok(None);
         }
-        Ok(())
+        let Some(ended_at) = db
+            .generation(&src.row.id, src.row.generation)
+            .map_err(store_failure)?
+            .filter(|record| {
+                record.end_reason == Some(EndReason::Closed) && record.survivors == Survivors::None
+            })
+            .and_then(|record| record.ended_at)
+        else {
+            return Ok(None);
+        };
+        if !db
+            .claude_account(&src.row.id, src.row.generation)
+            .map_err(store_failure)?
+            .is_some_and(|binding| binding.account_id == src.account)
+            || self
+                .service
+                .reset_early(
+                    db,
+                    &src.role.id,
+                    &src.account,
+                    By::Hand {
+                        since: Some(ended_at),
+                    },
+                )
+                .map_err(store_failure)?
+        {
+            return Ok(None);
+        }
+        // The live prompt supplied this reset. A reading taken during the later move
+        // could describe another window and must not extend the departure.
+        Ok(Some(limit_prompt_evidence(
+            Some(prompt.resets_at.clone()),
+            None,
+        )))
     }
 
     /// Called with the project and lifecycle locks, a target that passed `ask_target` and, for a
@@ -472,8 +586,12 @@ impl Pending<'_> {
         hold: Option<InputHold>,
     ) -> Result<(MoveRecord, Option<i64>, Option<InputHold>)> {
         let src = self.source;
-        self.service
-            .recheck_move_target(&self.target_request(launch)?)?;
+        let request = self.target_request(launch)?;
+        if launch.requested_plan_resume {
+            self.service.check_plan_resume_target(&request, true)?;
+        } else {
+            self.service.recheck_move_target(&request)?;
+        }
         if let Some(pick) = &launch.pick {
             pick.recheck(
                 self.service,
@@ -482,11 +600,16 @@ impl Pending<'_> {
             )?;
         }
         let mut db = self.store.lock().expect("store poisoned");
+        let mut role = live_role(&db, &src.role.id)?;
         if let Some(approval) = &launch.approval {
-            let mut role = live_role(&db, &src.role.id)?;
             launch.preferences(&mut role, false);
             approval.recheck(self.service, &db, &role, &src.row)?;
         }
+        let _ = super::super::roles::person_stop::check_release(
+            &db,
+            &role,
+            launch.person_stop_release.as_deref(),
+        )?;
         let at = now();
         let reading = db
             .account(&src.account)
@@ -513,14 +636,21 @@ impl Pending<'_> {
         {
             launch.lost.push(MoveLoss::PromptInput);
         }
-        let (evidence, until) = evidence
+        let evidence = evidence
             .ok()
             .filter(|_| {
                 hold.as_ref()
                     .is_some_and(|hold| hold.0.writer.check_handover_idle(last_write, false))
             })
-            .map(|reset| limit_prompt_evidence(reset, reading))
-            .map_or((None, None), |(evidence, until)| (Some(evidence), until));
+            .map(|reset| limit_prompt_evidence(reset, reading));
+        let evidence =
+            if hold.is_none() && launch.saved == (managed_plan::route::Choice::Person, true) {
+                self.stopped_vendor_evidence(&db, adapter, at)?
+            } else {
+                evidence
+            };
+        let (evidence, until) =
+            evidence.map_or((None, None), |(evidence, until)| (Some(evidence), until));
         let record = MoveRecord {
             move_id: Uuid::now_v7().to_string(),
             op_id: Some(launch.receipt.request.op_id),

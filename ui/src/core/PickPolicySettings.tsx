@@ -20,11 +20,15 @@ import { documentPlace, type DocumentPlace } from "./document-place";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import {
   PickRuleForm,
+  createRuleCatalogs,
+  prepareRuleStrengths,
   isPolicyObject,
   sameValue,
   type Policy,
   type RuleIssue,
+  type RuleKindId,
 } from "./PickRuleForm";
+import { PickRulesOverview } from "./PickRulesOverview";
 import { policyLosses } from "./policy-losses";
 import { pickPolicySetting, settingText } from "./settings-registry";
 import "./pick-policy.css";
@@ -43,6 +47,13 @@ type PolicySnapshot = {
   path?: string;
   text?: string;
 };
+
+function overviewTables(snapshot: PolicySnapshot): Policy {
+  const kinds = snapshot.policy.kinds;
+  return isPolicyObject(kinds)
+    ? kinds
+    : (snapshot.release_kinds ?? defaultPolicy.kinds);
+}
 
 function requiredClient(client: OwnerConnection) {
   if (client?.welcome.principal.kind !== "owner")
@@ -354,6 +365,7 @@ type Press = ReturnType<typeof createPress>;
 function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const action = createAction(props.core);
   const { hold } = props.press;
+  const catalogs = createRuleCatalogs(props.core.accounts, hold);
   const [draft, setDraft] = createSignal("");
   const [base, setBase] = createSignal<PolicySnapshot>();
   const [loadFailure, setLoadError] = createSignal<{ cause: unknown }>();
@@ -379,6 +391,10 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   );
   const working = hold(action.running);
   const [advanced, setAdvanced] = createSignal(false);
+  const [ownRules, setOwnRules] = createSignal(false);
+  let policyForm: HTMLFormElement | undefined;
+  let ownHeading: HTMLHeadingElement | undefined;
+  let automaticHeading: HTMLHeadingElement | undefined;
   const [manualEditorId, setManualEditorId] = createSignal<string>();
   // Event handlers need the current editor before Solid flushes the view.
   let activeManualEditorId: string | undefined;
@@ -436,6 +452,27 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
     const policy = repairing() ? undefined : parsed();
     return policy && wholePolicy(policy);
   };
+
+  function openOwnRules(kind?: RuleKindId) {
+    if (blocked()) return;
+    if (kind && formPolicy()) setAdvanced(false);
+    setOwnRules(true);
+    onSettled(() => {
+      const target = kind
+        ? policyForm?.querySelector<HTMLDetailsElement>(
+            `.pick-rule-kind[data-pick-kind="${kind}"]`,
+          )
+        : undefined;
+      const group = target?.parentElement?.closest<HTMLDetailsElement>(
+        "details.pick-rule-group",
+      );
+      if (target && group && !advanced()) {
+        group.open = true;
+        target.open = true;
+        target.querySelector("summary")?.focus();
+      } else ownHeading?.focus();
+    });
+  }
   const comparison = () => {
     const latest = conflict()?.latest ?? (review().length ? base() : undefined);
     if (!latest?.diagnostic) return latest;
@@ -452,7 +489,10 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   createEffect(
     () => loadError() ?? diagnostic() ?? conflict(),
     (issue) => {
-      if (issue && !manualEditing()) setAdvanced(true);
+      if (issue && !manualEditing()) {
+        setOwnRules(true);
+        setAdvanced(true);
+      }
     },
   );
 
@@ -541,7 +581,11 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   function save(event: SubmitEvent) {
     event.preventDefault();
     if (blocked() || !editable()) return;
-    replace(() => parsePolicy(draft()));
+    replace(() => {
+      const policy = parsePolicy(draft());
+      prepareRuleStrengths(policy, base()?.policy);
+      return policy;
+    });
   }
 
   /** adehq's rules are a file without a change. */
@@ -642,6 +686,7 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
   const form = (
     <form
       class="core-form pick-form"
+      ref={(element) => (policyForm = element)}
       novalidate
       onPointerDown={props.press.begin}
       onSubmit={save}
@@ -660,12 +705,13 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
             {(policy) => (
               <PickRuleForm
                 policy={policy()}
-                release={base()?.release_kinds}
+                projects={props.core.cachedProjects() ?? []}
                 accounts={props.core.accounts}
+                release={base()?.release_kinds}
+                catalogs={catalogs}
                 disabled={locked()}
                 manualEditor={manualEditor}
                 issue={issue()}
-                hold={hold}
                 onChange={(next) => edit(formatted(next))}
               />
             )}
@@ -961,7 +1007,74 @@ function PolicyEditor(props: { core: CoreActions; press: Press }) {
     </form>
   );
 
-  return form;
+  return (
+    <div class="pick-settings">
+      <div hidden={ownRules()}>
+        <h4 ref={(element) => (automaticHeading = element)} tabindex={-1}>
+          {text.automaticTitle}
+        </h4>
+        <Show
+          when={base()}
+          fallback={
+            <p class="muted" role="status">
+              {text.working}
+            </p>
+          }
+        >
+          {(current) => (
+            <PickRulesOverview
+              tables={overviewTables(current())}
+              release={current().release_kinds ?? defaultPolicy.kinds}
+              accounts={props.core.accounts}
+              catalogs={catalogs}
+              onSetModel={openOwnRules}
+            />
+          )}
+        </Show>
+        <button
+          class="quiet pick-step"
+          type="button"
+          onClick={() => openOwnRules()}
+        >
+          {text.ownTitle}
+        </button>
+      </div>
+      <div hidden={!ownRules()}>
+        <button
+          class="quiet pick-step"
+          type="button"
+          disabled={blocked()}
+          onClick={() => {
+            setOwnRules(false);
+            onSettled(() => automaticHeading?.focus());
+          }}
+        >
+          {text.automaticBack}
+        </button>
+        <h4 ref={(element) => (ownHeading = element)} tabindex={-1}>
+          {text.ownTitle}
+        </h4>
+        <p class="muted">{text.ownHelp}</p>
+        <button
+          class="quiet pick-undo"
+          type="button"
+          disabled={blocked() || !changed() || !!conflict() || repairing()}
+          onClick={() => {
+            const current = base();
+            if (current && !blocked() && !conflict() && !repairing()) {
+              setOwnDraft(false);
+              setReview([]);
+              edit(original(current));
+            }
+          }}
+        >
+          {text.undoChanges}
+        </button>
+        {form}
+        <HoldsEditor core={props.core} press={props.press} />
+      </div>
+    </div>
+  );
 }
 
 type HoldImpact = { token: string; projects: string[]; outside: number };
@@ -1450,8 +1563,6 @@ export function PickPolicySettings(props: { core: CoreActions }) {
   return (
     <>
       <h3>{settingText(pickPolicySetting, "label")}</h3>
-      <p class="muted">{settingText(pickPolicySetting, "description")}</p>
-      <HoldsEditor core={props.core} press={press} />
       <PolicyEditor core={props.core} press={press} />
     </>
   );

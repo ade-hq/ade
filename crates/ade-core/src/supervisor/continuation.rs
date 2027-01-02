@@ -2,7 +2,7 @@
 //! (docs/contracts/recovery.md, going on with the work).
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -14,10 +14,11 @@ use crate::{
         managed::GoOn,
     },
     claude::Generation,
-    store::{Change, Episode, HistoryRow, RecoveryWrite, Store, StoreError},
+    pty::lifecycle::paid_elsewhere,
+    store::{AccountRecord, Change, Episode, HistoryRow, RecoveryWrite, Store, StoreError},
     wire::{
         accounts::{LimitVerdict, ResolveArgs},
-        agents::{RecoveryAuthority, RecoveryHistoryKind},
+        agents::{RecoveryAuthority, RecoveryCause, RecoveryHistoryKind},
     },
 };
 
@@ -133,7 +134,7 @@ pub(super) fn tick(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
 /// Whether nothing is left to do for this generation.
 fn look(service: &Service, store: &Arc<Mutex<Store>>, one: &mut GoingOn) -> Result<bool> {
     let at = now();
-    let (adapter, kept) = {
+    let (adapter, kept, unread_dispatch) = {
         let guard = store.lock().expect("store poisoned");
         let live = guard
             .terminal(&one.episode.terminal_id)?
@@ -146,15 +147,19 @@ fn look(service: &Service, store: &Arc<Mutex<Store>>, one: &mut GoingOn) -> Resu
             // The next launch looks for the line by itself.
             return Ok(true);
         };
-        let kept = if one.choice == Choice::AfterProof && !one.submitted {
-            kept(service, &guard, &one.episode, one.target)?
+        let (kept, unread_dispatch) = if one.choice == Choice::AfterProof && !one.submitted {
+            (
+                kept(service, &guard, &one.episode, one.target)?,
+                one.episode.cause == RecoveryCause::Reset
+                    && guard.has_unread_dispatch(&one.episode.role_id)?,
+            )
         } else {
-            None
+            (None, false)
         };
-        (adapter, kept)
+        (adapter, kept, unread_dispatch)
     };
     let reason = if one.choice == Choice::AfterProof {
-        managed(service, one, &adapter, kept, at)
+        managed(service, one, &adapter, kept, unread_dispatch, at)
     } else if arrived(store, one, &adapter)? {
         Some("delivered")
     } else {
@@ -182,6 +187,9 @@ fn arrived(store: &Arc<Mutex<Store>>, one: &mut GoingOn, adapter: &Generation) -
     let Some((client, session)) = &one.episode.session else {
         return Ok(false);
     };
+    if let Some(delivered) = adapter.ownership_copy_delivery(session) {
+        return Ok(delivered);
+    }
     if one.record.is_none() {
         one.record = continuation::record(adapter, session);
     }
@@ -192,8 +200,8 @@ fn arrived(store: &Arc<Mutex<Store>>, one: &mut GoingOn, adapter: &Generation) -
         .lock()
         .expect("store poisoned")
         .carried_line(&one.episode.role_id, &one.episode.id)?;
-    Ok(carried.is_some_and(|(_, since, _)| {
-        continuation::arrived(*client, path, one.episode.cause, since)
+    Ok(carried.is_some_and(|(generation, since, _)| {
+        generation == one.target && continuation::arrived(*client, path, one.episode.cause, since)
     }))
 }
 
@@ -202,9 +210,12 @@ fn managed(
     one: &mut GoingOn,
     adapter: &Generation,
     kept: Option<&'static str>,
+    unread_dispatch: bool,
     at: i64,
 ) -> Option<&'static str> {
-    let step = service.pty.go_on(service, &one.episode, adapter, kept);
+    let step = service
+        .pty
+        .go_on(&one.episode, adapter, kept, unread_dispatch);
     match step {
         Ok(GoOn::Received) => return Some("delivered"),
         Ok(GoOn::Kept(reason)) => return Some(reason),
@@ -239,7 +250,10 @@ fn kept(
     if !allowed {
         return Ok(Some("policy"));
     }
-    let (Some(id), Some((client, _))) = (&episode.account_id, &episode.session) else {
+    let (Some(id), Some((client, session))) = (&episode.account_id, &episode.session) else {
+        return Ok(Some("account"));
+    };
+    let Some(tab) = store.terminal(&episode.terminal_id)? else {
         return Ok(Some("account"));
     };
     // What let the role go on lets it have its line too.
@@ -252,6 +266,7 @@ fn kept(
             role_id: Some(episode.role_id.clone()),
             project_id: Some(episode.project_id.clone()),
         },
+        (Some(session), tab.cwd_canonical.as_path()),
         undated,
     )?;
     Ok(refused.then_some("account"))
@@ -259,11 +274,13 @@ fn kept(
 
 impl Service {
     /// Whether adehq may not start a turn on this account by itself now (accounts.md 4.4 and
-    /// 5.3; pick.md, holds). `undated`: room by numbers of an unknown time counts.
+    /// 5.3; pick.md, holds). `open`: the session there and its folder, whose settings can name
+    /// another payer. `undated`: room by numbers of an unknown time counts.
     pub(crate) fn refuses_line(
         &self,
         store: &Store,
         target: ResolveArgs,
+        open: (Option<&str>, &Path),
         undated: bool,
     ) -> Result<bool> {
         let account = match &target.account_id {
@@ -273,20 +290,32 @@ impl Service {
         let Some(account) = account else {
             return Ok(true);
         };
+        Ok(self.refuses_turn(store, &account, &target, undated)?
+            || paid_elsewhere(self, &account, open.0, open.1).is_some())
+    }
+
+    /// The same without the question who pays there.
+    pub(crate) fn refuses_turn(
+        &self,
+        store: &Store,
+        account: &AccountRecord,
+        target: &ResolveArgs,
+        undated: bool,
+    ) -> Result<bool> {
         let (project, fresh_ms) = (target.project_id.as_deref(), self.accounts.limits.fresh_ms);
-        let refused = match self.start_verdict(&account) {
+        let refused = match self.start_verdict(account) {
             LimitVerdict::Room => {
-                gate::start_refusal(store, &account, project, now(), fresh_ms)?.is_some()
+                gate::start_refusal(store, account, project, now(), fresh_ms)?.is_some()
             }
-            LimitVerdict::Unknown if undated && self.undated_room(&account) => {
-                gate::undated_refusal(store, &account, project, now(), fresh_ms)?.is_some()
+            LimitVerdict::Unknown if undated && self.undated_room(account) => {
+                gate::undated_refusal(store, account, project, now(), fresh_ms)?.is_some()
             }
             _ => true,
         };
         Ok(refused
-            || crate::accounts::select(store, &target).is_err()
+            || crate::accounts::select(store, target).is_err()
             || gate::refuse_held(store, &account.account.id).is_err()
-            || self.require_account_home(&account).is_err()
-            || metered_refusal(&account).is_some())
+            || self.require_account_home(account).is_err()
+            || metered_refusal(account).is_some())
     }
 }

@@ -9,7 +9,11 @@ import type {
   ProjectRunItem,
   RoleItem,
 } from "../../actions/context";
-import { expectArrival, rebaseArrival } from "../../actions/arrival";
+import {
+  arrivalTicket,
+  expectArrival,
+  rebaseArrival,
+} from "../../actions/arrival";
 import {
   focusWhen,
   projectHosts,
@@ -49,6 +53,7 @@ import { isRendered } from "../../format";
 import { hasDemoMeetings } from "../../meetings/demo";
 import type { Navigation } from "../../navigation";
 import { strings } from "../../strings";
+import { shownRoleTitle } from "../../team/role-titles";
 import { agentStateText } from "../../team/parts";
 import { projectTabRegistry } from "../../team/ProjectTabs";
 import type { TeamSource } from "../../team/team-source";
@@ -109,13 +114,14 @@ function controlName(element: HTMLElement): string {
 function settingControl(
   within: HTMLElement | null,
   label: string,
+  allowHeading = true,
 ): HTMLElement | null {
   if (!within) return null;
   const wanted = label.toLocaleLowerCase();
   const found = [...within.querySelectorAll<HTMLElement>(controls)].find(
     (element) => isRendered(element) && controlName(element).includes(wanted),
   );
-  if (found) return found;
+  if (found || !allowHeading) return found ?? null;
   const heading = within.querySelector<HTMLElement>("h3, h2");
   if (heading) heading.tabIndex = -1;
   return heading;
@@ -390,6 +396,7 @@ export function createPaletteContext(deps: {
           projectId: project.id,
           roleId: agent.role_id,
           title: terminal.title,
+          savedTitle: terminal.title_user ?? undefined,
           client: agent.client,
           state: roleStateLabel(
             terminal,
@@ -424,7 +431,8 @@ export function createPaletteContext(deps: {
         .map((role): RoleItem => ({
           projectId: project.id,
           roleId: role.id,
-          title: role.title,
+          title: shownRoleTitle(role),
+          savedTitle: role.title,
           client: role.client,
           state: strings.team.roster.live.waiting,
           waiting: true,
@@ -519,6 +527,14 @@ export function createPaletteContext(deps: {
     const terminalId = core
       ?.terminals(projectId)
       .find((terminal) => terminal.agent?.role_id === roleId)?.id;
+    if (id === "role.modeTerminal" || id === "role.modeDialogue") {
+      if (!terminalId) return;
+      terminalsThen(projectId, (host) => {
+        host.showTerminal(terminalId);
+        host.switchDialogueMode(terminalId, id === "role.modeDialogue");
+      });
+      return;
+    }
     const alone = Boolean(project && single(project));
     openProject(projectId, alone ? "overview" : "terminals");
     // The agent's screen or dialogue takes the keyboard, a single-agent
@@ -544,9 +560,18 @@ export function createPaletteContext(deps: {
         host.showTerminal(terminalId),
       );
     roleHosts.whenShown(roleId, (host) => {
-      // The header says why it cannot now, beside the button.
-      if (host.state(id)?.kind !== "ready") return;
-      host.run(id);
+      const state = host.state(id);
+      if (state?.kind === "ready") {
+        host.run(id);
+        return;
+      }
+      // The header says why it cannot now, beside the button. An agent that
+      // stopped or started since the press has the other button there.
+      if (
+        state?.reason === strings.terminal.role.stopped ||
+        state?.reason === strings.actions.reasons.running
+      )
+        host.say(state.reason);
     });
   };
 
@@ -712,7 +737,7 @@ export function createPaletteContext(deps: {
     },
     // As in «⋯»: recovery for any role with control fields, compaction
     // where the role may change it.
-    roleForms: (roleId) => {
+    roleForms: (roleId, client) => {
       const control = source.control?.();
       const set =
         control?.offered === true
@@ -722,7 +747,7 @@ export function createPaletteContext(deps: {
         recovery: set !== undefined,
         compaction:
           control?.offered === true &&
-          compactionEditable(control.actions, roleId, set),
+          compactionEditable(control.actions, roleId, set, client),
       };
     },
     get recent() {
@@ -747,14 +772,24 @@ export function createPaletteContext(deps: {
         const label = settingText(setting, "label");
         if (projectId) {
           openProject(projectId, "settings");
-          focusWhen(() =>
-            settingControl(
+          focusWhen(() => {
+            const panel =
               activePage()?.querySelector<HTMLElement>(
                 ".project-panel-settings",
-              ) ?? null,
-              label,
-            ),
-          );
+              ) ?? null;
+            if (!setting.startsWith("compaction_"))
+              return settingControl(panel, label);
+            const memory = panel?.querySelector<HTMLDetailsElement>(
+              ".compaction-project",
+            );
+            if (!memory) return null;
+            memory.open = true;
+            const advanced = memory.querySelector<HTMLDetailsElement>(
+              "[data-memory-advanced]",
+            );
+            if (advanced) advanced.open = true;
+            return settingControl(memory, label, false);
+          });
           return;
         }
         const page = settingsRegistry.find(
@@ -786,11 +821,25 @@ export function createPaletteContext(deps: {
         else setShownMail(item);
       },
       startRole(projectId, roleId) {
+        const timeout = 10_000;
+        const deadline = performance.now() + timeout;
+        const ticket = arrivalTicket();
+        const mark = ticket?.mark() ?? 0;
+        const enter = ticket?.watchStartEnter();
+        const connected = core?.terminalClient();
         openProject(projectId);
         // A refused start brings no agent's row: the focus settles on
         // «Агенты» after the core's reply, which the start's request holds
         // the palette's ticket for (reviews B34, B37).
-        projectHosts.whenShown(projectId, (host) => host.startRole(roleId));
+        projectHosts.whenShown(
+          projectId,
+          (host) => {
+            if (!ticket?.stale(mark) && core?.terminalClient() === connected)
+              host.startRole(roleId, deadline, enter);
+            else enter?.stop();
+          },
+          timeout,
+        );
       },
       runProject(projectId, intent) {
         // The header shows on every tab, so the project's tab stays. It

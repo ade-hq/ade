@@ -1,14 +1,16 @@
 //! `desktop.log` beside the core's `core.log` (contract 4.2): why the desktop window could not
-//! open (ADE-480). An installed desktop has no console, so this file is the only trace.
+//! open or why its project view opened slowly.
 
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use crate::log_file::keep_newest;
 use crate::{Paths, PlatformError, build_id};
 
 const FILE: &str = "desktop.log";
+static WRITER: Mutex<()> = Mutex::new(());
 /// The file never grows past this; a start that would pass it drops the oldest half first.
 const MAX_FILE: usize = 64 * 1024;
 /// How much of one reason is kept, from its beginning, where the error or the panic's place is.
@@ -16,6 +18,42 @@ const MAX_REASON: usize = 8 * 1024;
 
 /// Adds one reason with the time, the build and the system, and returns the file's path.
 pub fn record_desktop_failure(paths: &dyn Paths, reason: &str) -> Result<PathBuf, PlatformError> {
+    append(paths, |time| entry(time, reason))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectOpeningStep {
+    ProjectView,
+    OverviewContent,
+    FirstFrame,
+}
+
+/// Records a slow opening with a timestamp, one fixed step and elapsed milliseconds.
+pub fn record_project_opening_slow(
+    paths: &dyn Paths,
+    step: ProjectOpeningStep,
+    step_ms: u64,
+    total_ms: u64,
+) -> Result<(), PlatformError> {
+    if total_ms < 1_000 || step_ms > total_ms {
+        return Ok(());
+    }
+    let step = match step {
+        ProjectOpeningStep::ProjectView => "project_view",
+        ProjectOpeningStep::OverviewContent => "overview_content",
+        ProjectOpeningStep::FirstFrame => "first_frame",
+    };
+    append(paths, |time| {
+        format!("{time} project opening slow step={step} step_ms={step_ms} total_ms={total_ms}\n\n")
+    })
+    .map(|_| ())
+}
+
+fn append(paths: &dyn Paths, entry: impl FnOnce(&str) -> String) -> Result<PathBuf, PlatformError> {
+    let _writer = WRITER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let logs = &paths.dirs().logs;
     paths.ensure_private_dir(logs)?;
     let path = logs.join(FILE);
@@ -29,10 +67,7 @@ pub fn record_desktop_failure(paths: &dyn Paths, reason: &str) -> Result<PathBuf
         .map_err(failed)?;
     paths.ensure_private_file(&file)?;
 
-    let entry = entry(
-        &chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-        reason,
-    );
+    let entry = entry(&chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
     let length = file.seek(SeekFrom::End(0)).map_err(failed)?;
     if length + entry.len() as u64 > MAX_FILE as u64 {
         keep_newest(&mut file, MAX_FILE as u64 / 2, b"\n\n").map_err(failed)?;

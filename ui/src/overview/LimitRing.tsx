@@ -4,9 +4,10 @@
 // or the status of a spent window or a window without a percent. The exact
 // reset stays in the tooltip and accessible text.
 import { Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { quotaRemaining } from "../i18n/quota";
 import type { Common_UsageForecast } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { RiskForecast } from "../usage/Forecast";
+import { RiskForecast, riskForecastDetail } from "../usage/Forecast";
 import { ringLevel, ringLine, type Ring } from "./limit-rings";
 import { noValue } from "./parts";
 
@@ -32,13 +33,29 @@ function ResetMark() {
 }
 
 export function LimitRing(
-  props: Ring & { forecast?: Common_UsageForecast | undefined },
+  props: Ring & {
+    forecast?: Common_UsageForecast | undefined;
+    separateLabel?: boolean;
+  },
 ) {
   // The time left moves on by the minute while the card is open.
   const [now, setNow] = createSignal(Date.now());
   const timer = setInterval(() => setNow(Date.now()), minute);
   onCleanup(() => clearInterval(timer));
-  const line = createMemo(() => ringLine(props, now()));
+  const filled = () => quotaRemaining(props.percent ?? 100, props.reached);
+  const reached = () =>
+    props.reached || (props.percent !== null && filled() === 0);
+  const note = () =>
+    props.note ?? (reached() ? strings.usage.limits.reached : null);
+  const spentNote = () => {
+    if (!reached()) return null;
+    const status = note();
+    const words = strings.usage.limits;
+    return status === words.reached || status === words.quotaReached
+      ? status
+      : null;
+  };
+  const line = createMemo(() => ringLine({ ...props, note: note() }, now()));
   const left = () => {
     const shown = line();
     return shown?.kind === "left" ? shown.text : null;
@@ -47,48 +64,69 @@ export function LimitRing(
     const shown = line();
     return shown?.kind === "words" ? shown.text : null;
   };
-  const risk = () =>
-    left() && props.forecast?.verdict === "runs_out_before_reset"
-      ? props.forecast
-      : undefined;
-  const value = () =>
-    props.percent === null ? noValue : strings.percentOf(props.percent);
-  const words = (parts: readonly (string | null)[]) =>
-    strings.usage.list(parts.filter((part) => part !== null));
-  const filled = () => Math.max(0, Math.min(100, props.percent ?? 0));
+  const risk = createMemo(() => {
+    const forecast = props.forecast;
+    if (!left() || forecast?.verdict !== "runs_out_before_reset") return;
+    return {
+      forecast,
+      description: riskForecastDetail(forecast, props.resetsAt),
+    };
+  });
+  const amount = () => strings.quota.amount(filled(), "short");
+  const label = () =>
+    strings.usage.list(
+      [
+        props.name,
+        amount() === null ? null : strings.quota.left(filled()),
+        note(),
+        props.end,
+      ].filter((part) => part !== null),
+    );
+  const leftLabel = () => (
+    <small class="ov-limit-left">{strings.overview.limits.leftLabel}</small>
+  );
   return (
     <div
       class="ov-limit-window"
-      data-level={ringLevel(props.reached, props.percent)}
-      title={words([
-        props.name,
-        props.percent === null ? null : value(),
-        props.note,
-        props.end,
-      ])}
+      role="img"
+      title={label()}
+      aria-description={risk()?.description}
+      data-level={ringLevel(reached(), props.percent)}
+      data-reached={reached() ? "" : undefined}
     >
       {/* The window is the box the ring measures itself by (overview.css). */}
-      <div class="ov-limit-ring">
-        <span class="ov-limit-window-name">{props.name}</span>
+      <div class="ov-limit-ring" aria-hidden="true">
+        <span class="ov-limit-window-caption">
+          <span class="ov-limit-window-name">
+            {props.name}
+            <Show when={amount() && !props.separateLabel}>
+              {", "}
+              {leftLabel()}
+            </Show>
+          </span>
+          <Show when={amount() && props.separateLabel}>
+            {", "}
+            {leftLabel()}
+          </Show>
+        </span>
         <span class="ov-limit-dial">
           <svg viewBox="0 0 44 44" aria-hidden="true">
             <circle class="ov-limit-track" cx="22" cy="22" r="18.5" />
-            <Show when={filled() > 0}>
-              <circle
-                class="ov-limit-fill"
-                cx="22"
-                cy="22"
-                r="18.5"
-                pathLength="100"
-                stroke-dasharray={`${String(filled())} 100`}
-              />
-            </Show>
+            <circle
+              class="ov-limit-fill"
+              cx="22"
+              cy="22"
+              r="18.5"
+              pathLength="100"
+              stroke-dasharray={`${String(filled())} 100`}
+              visibility={filled() > 0 ? undefined : "hidden"}
+            />
           </svg>
           <span
             class="ov-limit-value"
-            data-full={(props.percent ?? 0) >= 100 ? "" : undefined}
+            data-full={filled() === 100 || filled() < 1 ? "" : undefined}
           >
-            {value()}
+            {amount() ?? (reached() ? null : noValue)}
           </span>
         </span>
         <Show
@@ -98,24 +136,37 @@ export function LimitRing(
               when={left()}
               fallback={
                 <Show when={said()}>
-                  {(text) => <span class="ov-limit-note">{text()}</span>}
+                  {(text) => (
+                    <span class="ov-limit-note">
+                      <Show when={spentNote()} fallback={text()}>
+                        {(status) => (
+                          <>
+                            <span class="ov-limit-reached">{status()}</span>
+                            <Show when={props.end}>
+                              {(end) => strings.usage.list(["", end()])}
+                            </Show>
+                          </>
+                        )}
+                      </Show>
+                    </span>
+                  )}
                 </Show>
               }
             >
               {(time) => (
                 <span class="ov-limit-reset">
                   <ResetMark />
-                  <span aria-hidden="true">{time()}</span>
-                  <span class="visually-hidden">
-                    {words([props.note, props.end])}
-                  </span>
+                  <span>{time()}</span>
                 </span>
               )}
             </Show>
           }
         >
           {(forecast) => (
-            <RiskForecast forecast={forecast()} resetsAt={props.resetsAt} />
+            <RiskForecast
+              forecast={forecast().forecast}
+              description={forecast().description}
+            />
           )}
         </Show>
       </div>

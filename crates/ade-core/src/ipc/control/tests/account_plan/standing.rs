@@ -6,27 +6,45 @@ use super::{
 };
 
 mod beside;
+mod brought_back;
+mod charge_recovery;
+mod display_block;
+mod extra_usage;
 mod failback;
 mod goes_on;
 mod limit_move;
 mod missing_package;
 mod model_list;
+mod refused_look;
 mod restart;
 mod resumed;
+mod stop_beside;
 mod stopped_work;
+mod undated_stop;
+mod went_on;
 
 const PROVED: &str = "recovery.limit_reset_proved";
 const STANDS: &str = "recovery.stands_after_reset";
 const MINUTE: i64 = 60_000;
+const USAGE_QUESTION: &str = "test.claude_get_usage";
 
 /// What the vendor answers to a reading without a turn, and how often it was asked.
 #[derive(Default)]
-struct Vendor {
+pub(super) struct Vendor {
+    /// Accounts for which a case replays the full captured reply with the charge switch set.
+    extra_usage: Mutex<HashMap<PathBuf, bool>>,
+    charge_reading_age: std::sync::atomic::AtomicI64,
+    charge_windows: Mutex<Option<(u64, i64)>>,
     five_hour: Mutex<Option<(u8, i64)>>,
+    given_at: Mutex<Option<i64>>,
     /// The folder of each question.
     asked: Mutex<Vec<PathBuf>>,
+    /// Exit without a reply for this account alone.
+    pub(super) unanswered: Mutex<Option<PathBuf>>,
     /// It is asked and says nothing until this ends.
     silent: AtomicBool,
+    /// The quota command attempts a model call instead of answering.
+    model_call: AtomicBool,
     /// The weekly window, without which it gives the other one alone.
     seven_day: Mutex<Option<(u64, i64)>>,
     /// The client keeps no time of its numbers.
@@ -35,12 +53,33 @@ struct Vendor {
     stays: AtomicBool,
     /// How often a client that stayed was given a second line.
     listed: AtomicUsize,
+    /// A fixture can crash its client by writing the exit command.
+    crash_on_exit: AtomicBool,
     /// The client has been updated since the accounts were added.
     updated: AtomicBool,
+    /// Who the client says is signed in. Without it, the plan.
+    method: Mutex<Option<&'static str>>,
+    /// What the question about the limits with this number meets.
+    then: Mutex<Option<(usize, Then)>>,
+    /// How many questions about the limits each question of who is signed in came after.
+    status_after: Mutex<Vec<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// No answer until the case takes this back.
+    Silent,
+    /// Nobody is signed in there any more.
+    Nobody,
 }
 
 impl Vendor {
-    fn says(&self, used: u8, resets_at: i64) {
+    pub(super) fn says(&self, used: u8, resets_at: i64) {
+        self.says_at(used, resets_at, None);
+    }
+
+    pub(super) fn says_at(&self, used: u8, resets_at: i64, given_at: Option<i64>) {
+        *self.given_at.lock().unwrap() = given_at;
         *self.five_hour.lock().unwrap() = Some((used, resets_at));
     }
 
@@ -48,12 +87,24 @@ impl Vendor {
         self.asked.lock().unwrap().len()
     }
 
+    /// One more question about the limits: in which folder, and which one it is.
+    fn asks(&self, ctx: &ProcCtx) -> (PathBuf, usize) {
+        let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+        let folder = folder.map(PathBuf::from).unwrap_or_default();
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(folder.clone());
+        (folder, asked.len())
+    }
+
     /// How often the client of this account was asked.
-    fn asked_of(&self, account: &Account) -> usize {
+    pub(super) fn asked_of(&self, account: &Account) -> usize {
         let asked = self.asked.lock().unwrap();
         asked.iter().filter(|one| **one == account.home).count()
     }
 }
+
+/// A client whose saved sign-in has expired.
+const EXPIRED: &str = "expired";
 
 /// The fixture's Claude, which also answers readings. Without figures its answer is unreadable.
 fn with_readings(core: &mut Core) -> Arc<Vendor> {
@@ -64,6 +115,7 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
     core.launches = launches;
     let double = vendor.clone();
     let registrations = claude_answers::Registrations::default();
+    let trace = core.service().platform.trace.clone();
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
@@ -76,28 +128,96 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    let status = json!({"authMethod": "claude.ai", "subscriptionType": "pro",
-                                        "configDirectory": home.map(PathBuf::from)});
+                    let asked = double.asked.lock().unwrap().len();
+                    double.status_after.lock().unwrap().push(asked);
+                    let method = double.method.lock().unwrap().unwrap_or("claude.ai");
+                    if method == "silent" {
+                        return;
+                    }
+                    if method == NOBODY {
+                        let status = json!({"authMethod": "none",
+                                            "configDirectory": home.map(PathBuf::from)});
+                        ctx.write_out(status.to_string().as_bytes()).unwrap();
+                        ctx.exit(1);
+                        return;
+                    }
+                    let mut status = json!({"authMethod": method, "subscriptionType": "pro",
+                                            "configDirectory": home.map(PathBuf::from)});
+                    add_claude_organization(&mut status, home.map(Path::new));
+                    if method == EXPIRED {
+                        status["authMethod"] = json!("claude.ai");
+                        status["loginExpiresAt"] = json!(now() - 60_000);
+                    }
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] if registrations.open(&ctx) => claude_answers::answer(&ctx),
+                ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(NOBODY) => {
+                    double.asks(&ctx);
+                    claude_answers::nobody(&ctx);
+                }
+                ["--safe-mode", ..] if *double.method.lock().unwrap() == Some(EXPIRED) => {
+                    let Some(request) = claude_answers::request(&ctx) else {
+                        return;
+                    };
+                    double.asks(&ctx);
+                    // It has a saved sign-in, and the service does not take it any more.
+                    let nobody = claude_answers::nobody_line();
+                    let mut refused: Value = serde_json::from_str(&nobody).unwrap();
+                    refused["response"]["response"]["rate_limits_available"] = json!(true);
+                    claude_answers::reply(&ctx, &request, refused);
+                }
                 ["--safe-mode", ..] => {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
-                    double.asked.lock().unwrap().push(folder);
-                    while double.silent.load(Ordering::SeqCst) {
+                    let number = {
+                        let mut asked = double.asked.lock().unwrap();
+                        let label = folder.file_name().and_then(OsStr::to_str).unwrap_or("");
+                        trace.emit(label, None, Stage::Core(USAGE_QUESTION));
+                        asked.push(folder.clone());
+                        asked.len()
+                    };
+                    if double.unanswered.lock().unwrap().as_ref() == Some(&folder) {
+                        return;
+                    }
+                    let meets = |then| *double.then.lock().unwrap() == Some((number, then));
+                    if meets(Then::Nobody) {
+                        *double.method.lock().unwrap() = Some(NOBODY);
+                        let nobody = serde_json::from_str(&claude_answers::nobody_line());
+                        claude_answers::reply(&ctx, &request, nobody.unwrap());
+                        return;
+                    }
+                    while double.silent.load(Ordering::SeqCst) || meets(Then::Silent) {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                             return;
                         }
+                    }
+                    if double.model_call.load(Ordering::SeqCst) {
+                        ctx.write_out(b"{\"type\":\"system\",\"subtype\":\"api_retry\"}\n")
+                            .unwrap();
+                        return;
+                    }
+                    let charges = double.extra_usage.lock().unwrap().get(&folder).copied();
+                    if let Some(enabled) = charges {
+                        let age = double.charge_reading_age.load(Ordering::SeqCst);
+                        let mut limits = claude_answers::Limits::recorded(now() - age);
+                        if let Some(window) = *double.charge_windows.lock().unwrap() {
+                            limits.five_hour = window;
+                        }
+                        let (reply, kept) =
+                            super::extra_usage::recorded_claude_reply(limits, json!(enabled));
+                        claude_answers::keep(&ctx, kept);
+                        claude_answers::reply(&ctx, &request, reply);
+                        return;
                     }
                     let Some((used, reset)) = *double.five_hour.lock().unwrap() else {
                         ctx.write_out(b"unreadable\n").unwrap();
                         return;
                     };
                     let limits = claude_answers::Limits {
-                        given: now(),
+                        given: double.given_at.lock().unwrap().unwrap_or_else(now),
                         five_hour: (used.into(), reset),
                         seven_day: None,
                     };
@@ -138,6 +258,12 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     while let Ok(event) = ctx.next_event(true, BOUND) {
                         match event {
                             Event::Input(bytes) => {
+                                if double.crash_on_exit.load(Ordering::SeqCst)
+                                    && bytes.trim_ascii() == b"exit"
+                                {
+                                    ctx.exit(1);
+                                    return;
+                                }
                                 input_bytes.fetch_add(bytes.len(), Ordering::Relaxed);
                             }
                             Event::Tick | Event::Resize(_) => {}
@@ -165,6 +291,27 @@ impl Role {
             .launch(owner, &pair.project, &pair.first.id, key, "worker")
             .await;
         Self::reaches_its_limit(core, &started, launch).await
+    }
+
+    /// Two of them. Both start before the first one comes to its limit: after that the core asks the
+    /// person at a start on the account.
+    async fn two_limited(
+        core: &Core,
+        owner: &mut Client,
+        pair: &Pair,
+        keys: [&str; 2],
+    ) -> (Self, Self) {
+        let (project, account) = (&pair.project, &pair.first.id);
+        let (first, first_launch) = core
+            .launch(owner, project, account, keys[0], "worker")
+            .await;
+        let (second, second_launch) = core
+            .launch(owner, project, account, keys[1], "worker")
+            .await;
+        (
+            Self::reaches_its_limit(core, &first, first_launch).await,
+            Self::reaches_its_limit(core, &second, second_launch).await,
+        )
     }
 
     async fn reaches_its_limit(core: &Core, started: &Value, launch: Launch) -> Self {
@@ -196,14 +343,6 @@ impl Role {
     fn state(&self, core: &Core) -> Value {
         adapter(core, &self.terminal).unwrap()["binding"]["state"].clone()
     }
-}
-
-/// Changes the store under the core's own lock. The core reads a generation, an account or a
-/// recovery and saves it whole in one hold: a write beside the lock would be lost in that save.
-fn under_lock<T>(core: &Core, write: impl FnOnce() -> T) -> T {
-    let store = store(core);
-    let _held = store.lock().unwrap();
-    write()
 }
 
 /// Moves the stored times instead of waiting: the roles came to the limit two hours ago, and it
@@ -297,7 +436,7 @@ async fn fixture() -> (Core, Arc<Vendor>, Client, Pair) {
     with_pair(looks_often("")).await
 }
 
-async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
+pub(super) async fn with_pair(mut core: Core) -> (Core, Arc<Vendor>, Client, Pair) {
     let vendor = with_readings(&mut core);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -322,10 +461,86 @@ fn require_probe() -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
+    let dialogue = Dialogue::install(&core)
+        .await
+        .expect("managed Claude fixture");
+    let started = ok(&owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "client": "claude_code", "managed": true,
+                "account_id": pair.first.id,
+                "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let role = Role::reaches_its_limit(&core, &started, launch).await;
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let since = shared
+        .lock()
+        .unwrap()
+        .undated_limit(terminal, 1)
+        .unwrap()
+        .unwrap()
+        .1
+        .since;
+    let reset = now() + 300 * MINUTE;
+    vendor.says(2, reset);
+    *vendor.seven_day.lock().unwrap() = Some((5, reset + 6 * 24 * 60 * MINUTE));
+    let before = vendor.asked_of(&pair.first);
+    let call = |action| json!({"terminal_id": terminal, "expect_generation": 1, "action": action});
+    ok(&owner
+        .req("dialogue.turn", call(json!({"kind":"status"})))
+        .await);
+    assert_eq!(
+        vendor.asked_of(&pair.first),
+        before,
+        "reading the dialogue asks nothing"
+    );
+    let action = call(
+        json!({"kind":"submit", "id":"8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+                            "text":"Continue the work"}),
+    );
+    ok(&owner.req("dialogue.turn", action.clone()).await);
+    wait(
+        "the dialogue message asks and saves quota for live Claude",
+        || {
+            let store = shared.lock().unwrap();
+            let asked_at = store.limits_asked_at(&pair.first.id).unwrap()?;
+            (vendor.asked_of(&pair.first) == before + 1
+                && asked_at > since
+                && store.undated_limit(terminal, 1).unwrap().is_none())
+            .then_some(())
+        },
+    )
+    .await;
+    ok(&owner.req("dialogue.turn", action).await);
+    assert_eq!(vendor.asked_of(&pair.first), before + 1);
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
     let (core, vendor, mut owner, pair) = fixture().await;
-    let watched = Role::limited(&core, &mut owner, &pair, "watched").await;
-    let plain = Role::limited(&core, &mut owner, &pair, "plain").await;
+    let (watched, plain) = Role::two_limited(&core, &mut owner, &pair, ["watched", "plain"]).await;
     ok(&owner
         .req(
             "role.recovery.set",
@@ -405,8 +620,8 @@ async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
-    let mut goes_on = Role::limited(&core, &mut owner, &pair, "goes-on").await;
-    let stays = Role::limited(&core, &mut owner, &pair, "stays").await;
+    let (mut goes_on, stays) =
+        Role::two_limited(&core, &mut owner, &pair, ["goes-on", "stays"]).await;
     let reset = now() - 30 * MINUTE;
     two_hours_ago(&core, &pair, &[&goes_on, &stays], reset);
     wait("both roles to be asked for", || {
@@ -447,6 +662,8 @@ struct Dialogue {
     /// While this is set, each message waits for what the client then says of the limits, and is
     /// refused.
     refusals: Mutex<Option<mpsc::Receiver<Value>>>,
+    /// Lets a case wait for the work inside the next turn before the client returns its result.
+    finish: Mutex<Option<mpsc::Receiver<()>>>,
     started: mpsc::Sender<Launch>,
     launches: Mutex<mpsc::Receiver<Launch>>,
 }
@@ -459,6 +676,7 @@ impl Dialogue {
             told: Mutex::default(),
             deaf: AtomicBool::new(false),
             refusals: Mutex::default(),
+            finish: Mutex::default(),
             started,
             launches: Mutex::new(launches),
         });
@@ -532,6 +750,15 @@ impl Dialogue {
                     } else if !self.deaf.load(Ordering::SeqCst) {
                         write(json!({"type": "user", "uuid": turn, "session_id": session,
                                      "isReplay": true}));
+                        if self
+                            .finish
+                            .lock()
+                            .unwrap()
+                            .take()
+                            .is_some_and(|finish| finish.recv_timeout(BOUND).is_err())
+                        {
+                            return;
+                        }
                         write(json!({"type": "result", "subtype": "success",
                                      "session_id": session, "user_message_uuid": turn}));
                     }
@@ -592,6 +819,24 @@ async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     assert_eq!(awaited(core, role), Some((reset, false)));
     let after = (2, now() + 300 * MINUTE);
     five_hour(core, &pair.first, after, now() - MINUTE - 1000);
+    wait("the second look", || {
+        (traced(core, STANDS) > stood).then_some(())
+    })
+    .await;
+}
+
+/// The account's own answer, taken after the stop, has room, and the client's minute is over.
+async fn answers_with_room(core: &Core, pair: &Pair) {
+    // The core has read the account at the limit by then, so nothing of its own lands on this
+    // answer.
+    two_looks(core).await;
+    let (proved, stood) = (traced(core, PROVED), traced(core, STANDS));
+    five_hour(core, &pair.first, (60, now() + 300 * MINUTE), now());
+    wait("the proof", || {
+        (traced(core, PROVED) > proved).then_some(())
+    })
+    .await;
+    core.service().pty.age_reset_proofs(MINUTE + 1000);
     wait("the second look", || {
         (traced(core, STANDS) > stood).then_some(())
     })
@@ -1068,4 +1313,66 @@ async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     assert_held(&press.await.unwrap(), &pair.first, &held);
     untouched(&core, &mut owner, &pair, &role, &wait).await;
+}
+
+/// The line for room has no reset. After one that met the limit, adehq writes no second one for
+/// room, until a turn has ended well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_gets_one_line_for_room_until_a_turn_ends_well() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let mut role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    answers_with_room(&core, &pair).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    for (reason, due_at, _) in lines(&core, &role) {
+        assert_eq!(due_at, None, "{reason}");
+    }
+
+    meets_its_limit(&core, &mut role).await;
+    answers_with_room(&core, &pair).await;
+    decided(&core, &role, &["sent", "delivered", "already_sent"]).await;
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
+    let row = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    assert_eq!(row["by_room"], true, "{row}");
+
+    ends_a_turn_well(&core, &mut role).await;
+    meets_its_limit(&core, &mut role).await;
+    answers_with_room(&core, &pair).await;
+    let both = ["sent", "delivered", "already_sent", "sent", "delivered"];
+    decided(&core, &role, &both).await;
+    assert_eq!(dialogue.told(), 2);
+}
+
+/// A turn of the role's is cut by its limit.
+async fn meets_its_limit(core: &Core, role: &mut Role) {
+    role.reports("UserPromptSubmit", json!({"prompt": "And the tests"}))
+        .await;
+    role.reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    wait("the limit", || {
+        (role.state(core) == "at_limit").then_some(())
+    })
+    .await;
+}
+
+/// A turn of the role's ends by itself.
+async fn ends_a_turn_well(core: &Core, role: &mut Role) {
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt": "Try once more", "prompt_id": "successful-after-room"}),
+    )
+    .await;
+    role.reports(
+        "Stop",
+        json!({"background_tasks": [], "prompt_id": "successful-after-room"}),
+    )
+    .await;
+    wait("the end of the turn", || {
+        (role.state(core) == "waiting_input").then_some(())
+    })
+    .await;
 }

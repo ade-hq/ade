@@ -7,14 +7,28 @@ const claudeFamilies = new Map([
   ["fable", "Fable"],
 ]);
 
-const claudeId = /^claude-([a-z]+)-(\d+)(?:-(\d))?(?:-\d{8})?(\[1m\])?$/;
+const claudeId = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$/;
 const claudeAlias = /^(?:claude-)?(opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/;
 const gptId =
   /^gpt-(\d+(?:\.\d+)?o?)(?:-(?:(astra|luna|sol|terra|mini|nano|pro)|(codex)(?:-(mini|max))?))?(?:-\d{4}-\d{2}-\d{2})?$/;
 const qwenId =
   /^qwen(\d+(?:\.\d+)?)(?:-(coder)(?:-(plus|flash))?|-(plus|flash|max|turbo))(?:-\d{4}-\d{2}-\d{2})?$/;
 const geminiId =
-  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?|carbon|hydrogen|neon)(?:-(preview|low|medium|high))?(?:-\d{2}-\d{2})?$/;
+  /^gemini-(\d+(?:\.\d+)?)-(pro|flash(?:-lite)?|carbon|hydrogen|neon)(?:-(preview|low|medium|high|xhigh))?(?:-\d{2}-\d{2})?$/;
+
+/** The named product family shared by versions and aliases of a known model. */
+export function modelFamily(id: string): string | undefined {
+  const claude = claudeId.exec(id) ?? claudeAlias.exec(id);
+  const claudeFamily = claude?.[1];
+  if (claudeFamily && claudeFamilies.has(claudeFamily))
+    return `claude-${claudeFamily}`;
+  const gpt = gptId.exec(id);
+  if (gpt) return ["gpt", ...gpt.slice(2, 5).filter(Boolean)].join("-");
+  const qwen = qwenId.exec(id);
+  if (qwen) return ["qwen", ...qwen.slice(2, 5).filter(Boolean)].join("-");
+  const gemini = geminiId.exec(id);
+  if (gemini) return `gemini-${gemini[2]}`;
+}
 
 function capitalize(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
@@ -61,6 +75,7 @@ export function modelName(id: string): string {
     const product = family === "flash-lite" ? "Flash-Lite" : capitalize(family);
     const name = `Gemini ${version} ${product}`;
     if (!channel) return name;
+    if (channel === "xhigh") return `${name} (XHigh)`;
     return channel === "preview"
       ? `${name} Preview`
       : `${name} (${capitalize(channel)})`;

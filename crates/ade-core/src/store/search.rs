@@ -1,9 +1,8 @@
 //! The rows `search.query` reads (docs/contracts/search.md); `crate::search` ranks them.
 
 use std::ops::ControlFlow;
-use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Row, params};
+use rusqlite::{Connection, Row, params};
 
 use super::{Store, StoreError};
 use crate::wire::search::SearchKind;
@@ -12,16 +11,13 @@ use crate::wire::search::SearchKind;
 /// visitor in bytes.
 const BODY_BYTES: usize = 4096;
 
-/// How long the reader waits for SQLite's WAL index, which a checkpoint holds briefly. It holds
-/// no lock of the core's while it waits.
-const READER_BUSY: Duration = Duration::from_secs(1);
-
 pub(crate) struct SearchRow {
     pub(crate) project_id: String,
     pub(crate) id: String,
     /// The project's folder key, the role's key, the task's key.
     pub(crate) key: Option<String>,
     pub(crate) title: String,
+    pub(crate) saved_title: Option<String>,
     pub(crate) body: String,
     pub(crate) detail: Option<String>,
     pub(crate) state: Option<String>,
@@ -38,15 +34,9 @@ impl Store {
     /// so a search reads its snapshot while the core goes on writing, and never takes the
     /// store's lock.
     pub(crate) fn search_reader(&self) -> Result<SearchReader, StoreError> {
-        let path = ade_platform::sqlite_nofollow_path(&self.path)?;
-        let connection = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        connection.busy_timeout(READER_BUSY)?;
-        Ok(SearchReader { connection })
+        Ok(SearchReader {
+            connection: super::reader::connect(&self.path)?,
+        })
     }
 }
 
@@ -56,13 +46,16 @@ pub(crate) struct SearchReader {
 
 /// The columns of each kind, read by `id` or for a whole kind.
 const PROJECT: &str = "SELECT p.id, p.key, p.name, p.path, p.state, p.updated_at FROM projects p";
-const ROLE: &str = "SELECT r.id, r.project_id, r.key, r.title, r.state, r.updated_at FROM roles r
+const ROLE: &str = "SELECT r.id, r.project_id, r.key,
+        COALESCE(r.legacy_title, r.title) AS title, r.title AS saved_title, r.state, r.updated_at
+     FROM roles r
      JOIN projects p ON p.id = r.project_id AND p.removed_at IS NULL";
 const TASK: &str = "SELECT t.id, t.project_id, t.key, t.title, substr(t.body, 1, 4096) AS body,
         t.state, json_extract(t.board, '$.archived_at') IS NOT NULL AS archived, t.updated_at
      FROM tasks t JOIN projects p ON p.id = t.project_id AND p.removed_at IS NULL";
 const MAIL: &str = "SELECT m.id, m.project_id, m.task_id, m.kind, substr(m.text, 1, 4096) AS text,
-        m.sent_at, r.title AS sender, coalesce(m.from_role_id, m.to_role_id) AS role_id,
+        m.sent_at, COALESCE(r.legacy_title, r.title) AS sender,
+        coalesce(m.from_role_id, m.to_role_id) AS role_id,
         t.key AS task_key
      FROM messages m
      JOIN projects p ON p.id = m.project_id AND p.removed_at IS NULL AND p.agent_mode = 'team'
@@ -188,6 +181,7 @@ fn project_row(row: &Row) -> rusqlite::Result<SearchRow> {
         id,
         key: Some(row.get("key")?),
         title: row.get("name")?,
+        saved_title: None,
         body: String::new(),
         detail: Some(row.get("path")?),
         state: Some(row.get("state")?),
@@ -207,6 +201,7 @@ fn role_row(row: &Row) -> rusqlite::Result<SearchRow> {
         detail: Some(key.clone()),
         key: Some(key),
         title: row.get("title")?,
+        saved_title: row.get("saved_title")?,
         body: String::new(),
         state: Some(row.get("state")?),
         task_id: None,
@@ -227,6 +222,7 @@ fn task_row(row: &Row) -> rusqlite::Result<SearchRow> {
         detail: Some(key.clone()),
         key: Some(key),
         title: row.get("title")?,
+        saved_title: None,
         body: head(row.get("body")?),
         closed: archived || state != "open",
         state: Some(if archived { "archived".into() } else { state }),
@@ -244,6 +240,7 @@ fn mail_row(row: &Row) -> rusqlite::Result<SearchRow> {
         id: row.get("id")?,
         key: None,
         title: first_line(&text),
+        saved_title: None,
         body: text,
         detail: row.get("sender")?,
         state: Some(row.get("kind")?),

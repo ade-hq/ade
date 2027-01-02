@@ -2,7 +2,7 @@
 // the error's code, and the core's own words below it for the details.
 import { refusedUnasked } from "../accounts/unmeasured";
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
-import { CoreBye, CoreError } from "../ipc/client";
+import { CoreBye, CoreError, CoreSilent } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { cutShort, neverSent } from "../data/start-reason";
 import { strings } from "../strings";
@@ -34,6 +34,8 @@ export function sandboxReason(reason: unknown) {
       return words.bubblewrap;
     case "sandbox_setup_failed":
       return words.setupFailed;
+    case "sandbox_launch_failed":
+      return words.launchFailed;
   }
 }
 
@@ -42,6 +44,26 @@ export interface ErrorText {
   text: string;
   /** The code and the core's own message, when there is one. */
   detail: string | null;
+}
+
+function codexStorageRefusal(
+  details: Record<string, unknown>,
+): ErrorText | undefined {
+  const { what, reason, storage } = details;
+  if (
+    what !== "codex_sandbox_storage" ||
+    typeof storage !== "string" ||
+    (reason !== "missing" &&
+      reason !== "other_place" &&
+      reason !== "not_writable" &&
+      reason !== "setting")
+  )
+    return undefined;
+  const words = strings.worktreeSandbox.codexStorage;
+  return {
+    text: words.title,
+    detail: `${words[reason](storage)} ${words.remedy}`,
+  };
 }
 
 function what(details: Record<string, unknown>): string | null {
@@ -60,9 +82,23 @@ function unusableText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
-  return code === "account_unusable" && typeof details.reason === "string"
-    ? text.unusable[details.reason]
-    : undefined;
+  if (code !== "account_unusable" || typeof details.reason !== "string")
+    return undefined;
+  if (details.reason === "project_threshold_reached") {
+    const words = strings.accounts.limitPolicy;
+    const { percent, limit_percent } = details;
+    return typeof percent === "number" && typeof limit_percent === "number"
+      ? words.refusedAt(percent, limit_percent)
+      : words.refused;
+  }
+  const said = text.unusable[details.reason];
+  if (details.reason === "vendor_limit_unknown")
+    return `${said} ${text.limitAdvice.unknown}`;
+  if (details.reason === "vendor_limit_reached") {
+    const reset = details.resets_at;
+    return `${said} ${text.limitAdvice.reached(typeof reset === "string" ? reset : undefined)}`;
+  }
+  return said;
 }
 
 /** Why OpenCode does not start: most often its model (adapters.md 6.8). */
@@ -100,6 +136,15 @@ function conversationOpenText(
 function clientName(client: unknown): string | undefined {
   return Object.entries(clientNames).find(([key]) => key === client)?.[1];
 }
+
+/** Somebody went on with the conversation while a start copied it (past-sessions.md). */
+const conversationChanged = (
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined =>
+  code === "not_resumable" && details.reason === "changed"
+    ? text.conversationChanged
+    : undefined;
 
 /** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
 function clientRefusalText(
@@ -187,6 +232,27 @@ export function reasonText(
   if (details.reason === "core_replaced") return text.build.replaced;
   if (details.reason === "project_paused") return text.paused.refused;
   if (details.reason === "wait_over") return text.waitOver;
+  if (code === "conflict" && details.reason === "unknown_limit_offer_changed")
+    return text.launchAccount.limitOfferChanged;
+  switch (details.reason) {
+    case "codex_hooks_pending":
+      return strings.waiting.codexStarts.waiting(
+        strings.waiting.codexStarts.task,
+      );
+    case "codex_hook_proof_pending":
+      return strings.waiting.codexStarts.checking;
+    case "codex_hook_proof_unavailable":
+      return strings.waiting.codexStarts.silent;
+    case "codex_hook_payment_changed":
+      return strings.waiting.codexStarts.paymentChanged;
+    case "codex_hook_start_reorder":
+    case "codex_hook_prompt_lost":
+      return strings.waiting.codexStarts.reorder;
+    case "codex_hook_start_cancelled":
+      return strings.waiting.codexStarts.cancelled;
+  }
+  if (code === "invalid_argument" && details.reason === "account_plan_empty")
+    return strings.accounts.plan.emptySave;
   if (lacksMaker(code, details)) return text.oneMaker.refused;
   return (
     sandboxReason(details.platform_code ?? details.what) ??
@@ -202,6 +268,7 @@ export function reasonText(
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
+    conversationChanged(code, details) ??
     clientRefusalText(details) ??
     antigravityRouteText(details) ??
     (details.what === "permission_profile_blocked"
@@ -217,6 +284,7 @@ export function reasonText(
 /** Reasons that stand for several causes: only the core's message tells which one it was. */
 const severalCauses = new Set([
   "sandbox_setup_failed",
+  "sandbox_launch_failed",
   "sandbox_linked_worktree_required",
 ]);
 
@@ -237,11 +305,26 @@ export function coreDetail(
     .join(" · ");
 }
 
+/** An answer to an agent whose stop did not end in time: the agent has not got it. */
+export const isStillStopping = (
+  code: string,
+  details: Record<string, unknown>,
+): boolean => code === "timeout" && details.what === "stop";
+
 /** A screen's own line for a code, before the general ones. */
 export type ErrorTexts = (
   code: string,
   details: Record<string, unknown>,
 ) => string | undefined;
+
+/**
+ * The words of a held Codex start's own row for its blocker (ADE-1230). They say that the start
+ * waits, so a refused first Start never gets them.
+ */
+export const heldStartText: ErrorTexts = (_code, details) =>
+  details.reason === "invalid_pick_policy"
+    ? strings.waiting.codexStarts.policyUnread
+    : undefined;
 
 export function describeError(
   error: unknown,
@@ -250,9 +333,20 @@ export function describeError(
 ): ErrorText {
   const details: Record<string, unknown> =
     error instanceof CoreError ? error.payload.details : {};
+  const storage = codexStorageRefusal(details);
+  if (storage) return storage;
   const own = (code: string, of: Record<string, unknown>) =>
     texts?.(code, of) ??
     reasonText(code, of) ??
+    // A core that has not opened its store says `locked` too, and there a press does not help.
+    (code === "store_unavailable" &&
+    of.state === "locked" &&
+    error instanceof CoreError &&
+    error.payload.retryable &&
+    !error.payload.admitted
+      ? text.storeHeld
+      : undefined) ??
+    (isStillStopping(code, of) ? text.answerUnheard : undefined) ??
     (code === "unsupported" &&
     of.what === "managed_dialogue" &&
     of.reason === undefined
@@ -264,6 +358,11 @@ export function describeError(
     (plain ? text.unexpected : text.unknownError(code));
 
   // The core said nothing, so there are no words of its own to add.
+  if (error instanceof CoreSilent)
+    return {
+      text: text.noCore.desktop.no_answer[0] ?? text.unexpected,
+      detail: null,
+    };
   if (cutShort(error)) return { text: byCode("request_cut"), detail: null };
   if (neverSent(error)) return { text: byCode("not_connected"), detail: null };
   if (plain) {

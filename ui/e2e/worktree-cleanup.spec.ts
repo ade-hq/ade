@@ -2,13 +2,7 @@
 // 4.4.9): what can go, why the rest stays, the pin, a removal and its history.
 // The shell and its IPC adapter are the built ones; the core is a bridge in
 // the page that judges a folder again when it is asked to remove it.
-import {
-  expect,
-  test,
-  type Locator,
-  type Page,
-  type TestInfo,
-} from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixtureWelcome } from "../src/ipc/fake/core";
 import type { ClientFrame } from "../src/ipc/wire";
 import type {
@@ -60,19 +54,17 @@ const tab = id(32, 1);
 const words = {
   ru: {
     title: "Уборка",
+    choose: "Убрать…",
+    cutOffLine: "Удаление прервалось на середине:",
     summary: "Можно убрать: 6. Останутся: 5.",
     pinnedSummary: "Можно убрать: 5. Останутся: 6.",
-    ready: "Можно убрать",
-    note: "Задачи закрыты, изменения уже в основной ветке.",
-    byHand: "Можно убрать вручную",
-    stays: "Останутся",
+    note: "Задача закрыта, изменения уже в основной ветке.",
     nothing: "Убирать пока нечего",
     remove: (n: number) => `Убрать выбранные (${String(n)})`,
     confirm: "Удалить эти папки? Ветки останутся.",
-    yes: "Да, удалить",
     cancel: "Отмена",
     result: "Убрано: 2. Освободилось 1,5 ГБ.",
-    kept: "Не убрано: 1. Причина указана у каждой папки.",
+    kept: "Не убрано: 1. Причина указана в её строке.",
     finish: "Закончить удаление",
     off: "Уборка выключена в настройках",
     pin: "Не убирать эту папку",
@@ -87,20 +79,18 @@ const words = {
     reasons: {
       "try-sandbox": "У папки нет задачи.",
       "old-copy": "Папку создал не adehq, сам он её не удалит.",
-      "payment-date":
-        "Есть несохранённые в Git файлы: 3. Сохраните их коммитом или удалите.",
+      "payment-date": "Останется: есть файлы, не сохранённые в Git (3).",
       "address-fields": "Задача WEB-4 ещё открыта.",
       "phone-fields":
-        "Есть файлы, которых нет в Git: .env, app (3), certs, keys, logs и ещё 2, всего файлов: 9. Проверьте их и удалите папку в её строке ниже.",
+        "Есть файлы, которых нет в Git: .env, app (3), certs, keys, logs и ещё 2, всего файлов: 9. Проверьте их и удалите папку здесь.",
       "bank-choice":
-        "Здесь открыт терминал: Разработчик экрана оплаты картой и повторных списаний 12. Завершите работу в нём.",
+        "Останется: здесь открыт терминал «Разработчик экрана оплаты картой и повторных списаний 12».",
       "wip-refund":
         "Удаление прервалось на середине, а в папке есть новые файлы: 2. Перенесите их в другое место, потом закончите удаление.",
     },
     pinnedWhy:
       "Закреплена вами. Снимите отметку «Не убирать эту папку», если она больше не нужна.",
-    newFile:
-      "Есть несохранённые в Git файлы: 1. Сохраните их коммитом или удалите.",
+    newFile: "Останется: есть файлы, не сохранённые в Git (1).",
     past: [
       "refund-note: {time}, 100 МБ, вами",
       "card-form: WEB-1, {time}, 1,4 ГБ, вами",
@@ -112,19 +102,17 @@ const words = {
   },
   en: {
     title: "Cleanup",
+    choose: "Remove…",
+    cutOffLine: "The removal was cut off half way:",
     summary: "Can be removed: 6. Will stay: 5.",
     pinnedSummary: "Can be removed: 5. Will stay: 6.",
-    ready: "Can be removed",
-    note: "The tasks are closed and the changes are already in the main branch.",
-    byHand: "Can be removed by hand",
-    stays: "Will stay",
+    note: "The task is closed and the changes are already in the main branch.",
     nothing: "Nothing to remove yet",
     remove: (n: number) => `Remove selected (${String(n)})`,
     confirm: "Delete these folders? The branches stay.",
-    yes: "Yes, delete",
     cancel: "Cancel",
     result: "Removed: 2. 1.5 GB freed.",
-    kept: "Not removed: 1. Each folder says why.",
+    kept: "Not removed: 1. Its row says why.",
     finish: "Finish the removal",
     off: "Cleanup is off in Settings",
     pin: "Do not remove this folder",
@@ -140,18 +128,18 @@ const words = {
       "try-sandbox": "The folder has no task.",
       "old-copy":
         "adehq did not make this folder and will not remove it by itself.",
-      "payment-date": "Files not saved in Git: 3. Commit or delete them.",
+      "payment-date": "It stays: some files are not saved in Git (3).",
       "address-fields": "Task WEB-4 is still open.",
       "phone-fields":
-        "It has files that are not in Git: .env, app (3), certs, keys, logs and 2 more, 9 files in all. Check them, then remove the folder from its own row below.",
+        "It has files that are not in Git: .env, app (3), certs, keys, logs and 2 more, 9 files in all. Check them, then remove the folder here.",
       "bank-choice":
-        "A terminal is open here: Developer of the card payment screen and repeated charges 12. Finish the work in it.",
+        "It stays: terminal “Developer of the card payment screen and repeated charges 12” is open here.",
       "wip-refund":
         "The removal was cut off half way, and the folder has new files: 2. Move them elsewhere, then finish the removal.",
     },
     pinnedWhy:
       "You pinned it. Clear “Do not remove this folder” if you no longer need it.",
-    newFile: "Files not saved in Git: 1. Commit or delete them.",
+    newFile: "It stays: some files are not saved in Git (1).",
     past: [
       "refund-note: {time}, 100 MB, by you",
       "card-form: WEB-1, {time}, 1.4 GB, by you",
@@ -288,6 +276,8 @@ type Setup = FixtureBuild & {
   page: number;
   /** The second page of the plan waits for ADE_GO. */
   slow: boolean;
+  /** `worktree.pin` answers only when `ADE_GO` lets it. */
+  holdPin: boolean;
   epoch: string;
   /** The core's last look at the folders by itself; none by default. */
   lastPass: Worktrees_CleanupPass | null;
@@ -377,6 +367,7 @@ function fixture(language: Language) {
     ],
     page: 5,
     slow: false,
+    holdPin: false,
     epoch,
     lastPass: null as Worktrees_CleanupPass | null,
   };
@@ -523,6 +514,13 @@ function bridge(setup: Setup) {
         const folder = judged(found.id);
         folder.reason = pinned ? "pinned" : null;
         folder.holds = pinned ? "all" : null;
+        if (setup.holdPin) {
+          go = () => {
+            publish("worktree.updated", { worktree: found });
+            reply({ worktree: found });
+          };
+          return;
+        }
         publish("worktree.updated", { worktree: found });
         return reply({ worktree: found });
       }
@@ -697,28 +695,29 @@ const change = (
   );
 
 const block = (page: Page) => page.locator(".wt-cleanup");
+/** «Убрать…» opens the list to choose from, which is also the question. */
+const choose = (page: Page, language: Language) =>
+  button(block(page), words[language].choose).click();
+const question = (page: Page, language: Language) =>
+  block(page).getByRole("group", { name: words[language].title });
+/** A folder in the list to choose from. */
 const listed = (page: Page, name: Folder) =>
-  block(page).locator(`[data-cleanup="${folderId(name)}"]`);
+  question(page, "ru")
+    .or(question(page, "en"))
+    .locator(`[data-cleanup="${folderId(name)}"]`);
 const ownRow = (page: Page, name: Folder) =>
   page.locator(`li.core-worktree[data-worktree="${folderId(name)}"]`);
-const group = (page: Page, name: "ready" | "byHand" | "stays") =>
-  block(page).locator(`[data-group="${name}"]`);
+/** Why the folder stays, in its own row. */
+const why = (page: Page, name: Folder) =>
+  ownRow(page, name).locator(".wt-row-why");
+const toggle = (row: Locator) => row.locator(".wt-row");
 const button = (area: Page | Locator, name: string) =>
   area.getByRole("button", { name, exact: true });
+const journal = (page: Page) => page.locator(".wt-cleanup-history");
 
-/** The heading, the note and the folders that can go, as they are read. */
-const readyOrder = (page: Page) =>
-  group(page, "ready")
-    .locator("h5, .wt-cleanup-note, li")
-    .evaluateAll((nodes) =>
-      nodes.map(
-        (node) => node.getAttribute("data-cleanup") ?? node.textContent,
-      ),
-    );
-
-/** No folder that stays has anything to tick. */
-async function onlyRemovableIsOffered(page: Page) {
-  await expect(group(page, "stays").getByRole("checkbox")).toHaveCount(0);
+/** Nothing that stays is in the list to choose from. */
+async function onlyRemovableIsOffered(page: Page, names: readonly Folder[]) {
+  for (const name of names) await expect(listed(page, name)).toHaveCount(0);
 }
 
 /** Nothing in `area` reaches past the window's sides or is cut. */
@@ -767,69 +766,69 @@ for (const width of [390, 1024, 1200, 1440]) {
         };
         await open(page, language);
 
-        // What can go is ticked, what only a person removes is not, and what
-        // stays has nothing to tick and says why.
-        await expect(block(page).getByRole("heading", { level: 4 })).toHaveText(
-          say.title,
-        );
+        // What stays says why in its own row.
         await expect(block(page)).toContainText(say.summary);
-        await expect(group(page, "ready").getByRole("heading")).toHaveText(
-          say.ready,
-        );
+        for (const name of staying)
+          await expect(why(page, name)).toContainText(say.reasons[name]);
+        await frame("stays", ownRow(page, "payment-date"));
+
+        // What can go is ticked, what only a person removes is not, and what
+        // stays is not in the list.
+        await choose(page, language);
+        const asking = question(page, language);
         for (const name of ready)
           await expect(listed(page, name).getByRole("checkbox")).toBeChecked();
         for (const name of byHand) {
-          await expect(
-            group(page, "byHand").locator(`[data-cleanup="${folderId(name)}"]`),
-          ).toContainText(say.reasons[name]);
+          await expect(listed(page, name)).toContainText(say.reasons[name]);
           await expect(
             listed(page, name).getByRole("checkbox"),
           ).not.toBeChecked();
         }
-        for (const name of staying)
-          await expect(
-            group(page, "stays").locator(`[data-cleanup="${folderId(name)}"]`),
-          ).toContainText(say.reasons[name]);
-        await onlyRemovableIsOffered(page);
+        await onlyRemovableIsOffered(page, staying);
         await frame("can-go-and-long-names", block(page));
-        await frame("stays", group(page, "stays"));
+        await button(asking, say.cancel).click();
 
         // A removal that was cut off is finished beside its text, and not
         // while new files lie there.
-        const half = listed(page, "refund-note");
+        const half = ownRow(page, "refund-note");
+        await toggle(half).click();
         await expect(half).toContainText(say.cutOff);
-        await expect(half.getByRole("button")).toHaveText(say.finish);
-        await expect(half.getByRole("button")).toBeEnabled();
-        await expect(
-          listed(page, "wip-refund").getByRole("button"),
-        ).toBeDisabled();
+        await expect(button(half, say.finish)).toBeEnabled();
+        const wip = ownRow(page, "wip-refund");
+        await toggle(wip).click();
+        await expect(button(wip, say.finish)).toBeDisabled();
+        // It can only be finished.
+        for (const cut of [half, wip]) {
+          await expect(cut.locator(".wt-panel button.quiet")).toHaveCount(1);
+          await expect(cut.getByRole("checkbox")).toHaveCount(0);
+        }
         await frame("cut-off", half);
 
         // The pin in the folder's own row moves it among those that stay.
         const own = ownRow(page, longFolder);
+        await toggle(own).click();
         await own.getByRole("checkbox", { name: say.pin }).click();
         await expect(own).toContainText(say.pinned);
-        await expect(
-          group(page, "stays").locator(
-            `[data-cleanup="${folderId(longFolder)}"]`,
-          ),
-        ).toContainText(say.pinnedWhy);
+        await expect(why(page, longFolder)).toContainText(say.pinnedWhy);
         await expect(block(page)).toContainText(say.pinnedSummary);
-        await onlyRemovableIsOffered(page);
         await frame("pin", own);
 
-        // The question names the folders, and a no removes nothing.
-        await button(page, say.remove(3)).click();
-        const question = block(page).getByRole("group", { name: say.title });
-        await expect(question).toContainText(say.confirm);
-        await expect(question.getByRole("listitem")).toHaveText([
-          "card-form",
-          "mail-receipts",
-          "refund-note",
+        // The question names the folders by their task or their branch, and a
+        // no removes nothing.
+        await choose(page, language);
+        await onlyRemovableIsOffered(page, [...staying, longFolder]);
+        await expect(asking).toContainText(say.confirm);
+        await expect(asking.locator(".wt-cleanup-name")).toHaveText([
+          "WEB-1 Card form",
+          "WEB-2 Receipts",
+          "feature/old-copy",
+          "feature/refund-note",
+          "feature/try-sandbox",
         ]);
-        await frame("question", question);
-        await button(question, say.cancel).click();
-        await expect(button(page, say.remove(3))).toBeFocused();
+        await expect(button(asking, say.remove(3))).toBeEnabled();
+        await frame("question", asking);
+        await button(asking, say.cancel).click();
+        await expect(button(block(page), say.choose)).toBeFocused();
         expect(await requested(page, "worktree.remove")).toEqual([]);
 
         // A file came after the list was read: its folder stays with it.
@@ -838,12 +837,11 @@ for (const width of [390, 1024, 1200, 1440]) {
           holds: "all",
           details: { modified: 0, untracked: 1 },
         });
-        await button(page, say.remove(3)).click();
-        await button(question, say.yes).click();
+        await choose(page, language);
+        await button(asking, say.remove(3)).click();
         await expect(block(page)).toContainText(say.result);
         await expect(block(page)).toContainText(say.kept);
-        await expect(listed(page, "mail-receipts")).toContainText(say.newFile);
-        await onlyRemovableIsOffered(page);
+        await expect(why(page, "mail-receipts")).toContainText(say.newFile);
         for (const name of ["card-form", "refund-note"] as const)
           await expect(ownRow(page, name)).toHaveCount(0);
         await expect(ownRow(page, "mail-receipts")).toHaveCount(1);
@@ -857,8 +855,10 @@ for (const width of [390, 1024, 1200, 1440]) {
           ),
         );
         await frame("some-stayed", block(page));
+        await choose(page, language);
+        await onlyRemovableIsOffered(page, [...staying, "mail-receipts"]);
 
-        const history = block(page).locator(".wt-cleanup-history");
+        const history = journal(page);
         await history.getByText(say.history).click();
         await expect(history.getByRole("listitem")).toHaveCount(5);
         await button(history, say.more).click();
@@ -891,9 +891,10 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(block(page)).toContainText(say.nothing);
         await expect(block(page).getByRole("checkbox")).toHaveCount(0);
         await expect(block(page).locator("button")).toHaveCount(0);
-        await block(page).getByText(say.history).click();
-        await expect(block(page)).toContainText(say.historyEmpty);
+        await journal(page).getByText(say.history).click();
+        await expect(journal(page)).toContainText(say.historyEmpty);
         await insideWindow(page, block(page));
+        await insideWindow(page, journal(page));
         await page.evaluate(() => document.fonts.ready);
         await shot(page, {
           path: info.outputPath(
@@ -912,52 +913,55 @@ test.describe("The cleanup of task folders", () => {
 
   test("never offers a folder that must stay", async ({ page }) => {
     await open(page, "en");
+    await choose(page, "en");
     await expect(button(page, say.remove(4))).toBeEnabled();
-    for (const name of staying)
-      await expect(listed(page, name).getByRole("checkbox")).toHaveCount(0);
-    await button(page, say.remove(4)).click();
+    await onlyRemovableIsOffered(page, staying);
+    // All of the list, ticked or not.
+    await expect(question(page, "en").locator(".wt-cleanup-name")).toHaveText([
+      "WEB-1 Card form",
+      "WEB-2 Receipts",
+      "feature/old-copy",
+      "feature/refund-note",
+      "WEB-3 Repeat charge",
+      "feature/try-sandbox",
+    ]);
     await expect(
-      block(page).getByRole("group", { name: say.title }).getByRole("listitem"),
-    ).toHaveText([...ready].sort());
+      question(page, "en")
+        .getByRole("listitem")
+        .filter({ has: page.getByRole("checkbox", { checked: true }) })
+        .locator(".wt-cleanup-name"),
+    ).toHaveText([
+      "WEB-1 Card form",
+      "WEB-2 Receipts",
+      "feature/refund-note",
+      "WEB-3 Repeat charge",
+    ]);
   });
 
   for (const language of ["ru", "en"] as const) {
-    const {
-      ready: title,
-      note,
-      cutOff,
-      changed,
-      remove,
-      yes,
-    } = words[language];
+    const { note, cutOff, changed, remove } = words[language];
 
     // A removal that was cut off is offered without a look at its task or at
-    // the main branch, so the note never stands over it.
+    // the main branch, so its row never has the note.
     test(`says that the changes are in the main branch only where they are, in ${language}`, async ({
       page,
     }) => {
       await open(page, language);
-      await expect(listed(page, "refund-note")).toContainText(cutOff);
-      await expect
-        .poll(() => readyOrder(page))
-        .toEqual([
-          title,
-          folderId("refund-note"),
-          note,
-          folderId("card-form"),
-          folderId("mail-receipts"),
-          folderId(longFolder),
-        ]);
-      await expect(block(page).locator(".wt-cleanup-note")).toHaveCount(1);
+      await expect(why(page, "refund-note")).toContainText(cutOff);
+      for (const name of ["card-form", "mail-receipts", longFolder] as const)
+        await expect(why(page, name)).toHaveText(note);
+      await expect(page.locator(".wt-row-why", { hasText: note })).toHaveCount(
+        3,
+      );
 
       // A folder that changed under the list leaves the note as well.
       await change(page, "card-form", { head: "b".repeat(40) });
+      await choose(page, language);
       await button(page, remove(4)).click();
-      await button(page, yes).click();
-      await expect(listed(page, "card-form")).toContainText(changed);
-      await expect
-        .poll(() => readyOrder(page))
-        .toEqual([title, folderId("card-form")]);
+      await expect(why(page, "card-form")).toContainText(changed);
+      await expect(page.locator(".wt-row-why", { hasText: note })).toHaveCount(
+        0,
+      );
     });
   }
 
@@ -970,11 +974,10 @@ test.describe("The cleanup of task folders", () => {
         setup.plan.some((folder) => folder.worktree_id === item.id),
       );
     });
-    await expect(listed(page, "refund-note")).toContainText(say.cutOff);
-    expect(await readyOrder(page)).toEqual([
-      say.ready,
-      folderId("refund-note"),
-    ]);
+    await expect(why(page, "refund-note")).toContainText(say.cutOff);
+    await expect(
+      page.locator(".wt-row-why", { hasText: say.note }),
+    ).toHaveCount(0);
   });
 
   test("counts the folders while the core judges them", async ({ page }) => {
@@ -994,8 +997,10 @@ test.describe("The cleanup of task folders", () => {
     await open(page, "en", (setup) => {
       setup.sizes = {};
     });
-    await listed(page, "refund-note").getByRole("button").click();
-    await expect(listed(page, "refund-note")).toHaveCount(0);
+    const half = ownRow(page, "refund-note");
+    await toggle(half).click();
+    await button(half, say.finish).click();
+    await expect(half).toHaveCount(0);
     expect(await requested(page, "worktree.remove")).toEqual([
       {
         worktree_id: folderId("refund-note"),
@@ -1015,12 +1020,13 @@ test.describe("The cleanup of task folders", () => {
       setup.plan = setup.plan.slice(0, 2);
       setup.worktrees = setup.worktrees.slice(0, 2);
     });
+    await choose(page, "en");
     await expect(listed(page, "card-form").getByRole("checkbox")).toBeChecked();
     await change(page, "card-form", { head: "b".repeat(40) });
     await button(page, say.remove(1)).click();
-    await button(page, say.yes).click();
-    await expect(listed(page, "card-form")).toContainText(say.changed);
+    await expect(why(page, "card-form")).toContainText(say.changed);
     await expect(block(page)).toContainText(say.kept);
+    await choose(page, "en");
     await expect(
       listed(page, "card-form").getByRole("checkbox"),
     ).not.toBeChecked();
@@ -1028,14 +1034,13 @@ test.describe("The cleanup of task folders", () => {
     // Ticked again by the person, it goes with what the list shows now.
     await listed(page, "card-form").getByRole("checkbox").check();
     await button(page, say.remove(1)).click();
-    await button(page, say.yes).click();
-    await expect(listed(page, "card-form")).toHaveCount(0);
+    await expect(ownRow(page, "card-form")).toHaveCount(0);
   });
 
   test("names no check of its own before there was one", async ({ page }) => {
     await open(page, "en");
     await expect(block(page)).toContainText(say.summary);
-    await expect(block(page)).not.toContainText(lastCheck.en);
+    await expect(journal(page)).not.toContainText(lastCheck.en);
   });
 
   test("shows only the history and the pin where the cleanup is off", async ({
@@ -1045,9 +1050,9 @@ test.describe("The cleanup of task folders", () => {
       setup.mode = "off";
     });
     await expect(block(page)).toContainText(say.off);
-    await expect(block(page).locator("[data-group]")).toHaveCount(0);
     await expect(block(page).locator("button")).toHaveCount(0);
-    await expect(block(page).getByText(say.history)).toBeVisible();
+    await expect(journal(page).getByText(say.history)).toBeVisible();
+    await toggle(ownRow(page, "card-form")).click();
     await ownRow(page, "card-form")
       .getByRole("checkbox", { name: say.pin })
       .click();
@@ -1068,7 +1073,7 @@ test.describe("The cleanup of task folders", () => {
           past(6, "old-theme", { kind: "owner" }, {}),
         );
       });
-      const history = block(page).locator(".wt-cleanup-history");
+      const history = journal(page);
       const rows = history.getByRole("listitem");
       await history.getByText(say.history).click();
       await expect(rows).toHaveCount(5);
@@ -1076,6 +1081,7 @@ test.describe("The cleanup of task folders", () => {
       await expect(rows).toHaveCount(6);
 
       // A pin updates the folder; the list of folders stays the same.
+      await toggle(ownRow(page, "card-form")).click();
       await ownRow(page, "card-form")
         .getByRole("checkbox", { name: say.pin })
         .click();
@@ -1099,7 +1105,8 @@ test.describe("The cleanup of task folders", () => {
     await open(page, "en", (setup) => {
       setup.offered = false;
     });
-    await expect(ownRow(page, "card-form")).toBeVisible();
+    await toggle(ownRow(page, "card-form")).click();
+    await expect(ownRow(page, "card-form").locator(".wt-path")).toBeVisible();
     await expect(block(page)).toHaveCount(0);
     await expect(page.getByRole("checkbox", { name: say.pin })).toHaveCount(0);
     expect(await requested(page, "worktree.cleanup.plan")).toEqual([]);
@@ -1109,13 +1116,14 @@ test.describe("The cleanup of task folders", () => {
     page,
   }) => {
     await open(page, "en");
+    const half = ownRow(page, "refund-note");
+    await toggle(half).click();
+    await choose(page, "en");
     const remove = button(page, say.remove(4));
     await expect(remove).toBeEnabled();
     await page.evaluate(() => (window as unknown as Bridge).ADE_DROP());
     await expect(remove).toBeDisabled();
-    await expect(
-      listed(page, "refund-note").getByRole("button"),
-    ).toBeDisabled();
+    await expect(button(half, say.finish)).toBeDisabled();
     await expect(
       listed(page, "card-form").getByRole("checkbox"),
     ).toBeDisabled();
@@ -1125,11 +1133,11 @@ test.describe("The cleanup of task folders", () => {
       details: { modified: 0, untracked: 1 },
     });
     await page.evaluate(() => (window as unknown as Bridge).ADE_RETURN());
-    await expect(listed(page, "card-form")).toContainText(say.newFile, {
+    await expect(why(page, "card-form")).toContainText(say.newFile, {
       timeout: 15_000,
     });
     await expect(button(page, say.remove(3))).toBeEnabled();
-    await onlyRemovableIsOffered(page);
+    await onlyRemovableIsOffered(page, [...staying, "card-form"]);
   });
 });
 
@@ -1157,18 +1165,27 @@ for (const width of [390, 1024, 1200, 1440])
           removable: 0,
           kept: { waiting: 1 },
         };
+        // One that was cut off is a link on top, by a name with no place to break.
+        const branch = `feature/${"repeat_charge_after_a_late_answer_".repeat(3)}`;
         await open(page, language, (setup) => {
           setup.lastPass = pass;
           setup.mode = "automatic";
+          for (const each of [...setup.worktrees, ...setup.plan])
+            if (each.branch === "feature/wip-refund") each.branch = branch;
         });
-        const line = block(page).getByText(lastCheck[language]);
+        await expect(
+          named(page, "cut-off").filter({ hasText: branch }),
+        ).toBeVisible();
+        await insideWindow(page, block(page));
+        await journal(page).getByText(words[language].history).click();
+        const line = journal(page).getByText(lastCheck[language]);
         await expect(line).toHaveText(
           `${lastCheck[language]}${checkedText[language]}`,
         );
-        await block(page).evaluate((node) =>
+        await journal(page).evaluate((node) =>
           node.scrollIntoView({ block: "start" }),
         );
-        await insideWindow(page, block(page));
+        await insideWindow(page, journal(page));
         await page.evaluate(() => document.fonts.ready);
         await shot(page, {
           path: info.outputPath(
@@ -1177,6 +1194,7 @@ for (const width of [390, 1024, 1200, 1440])
           animations: "disabled",
         });
 
+        await choose(page, language);
         await expect(listed(page, "card-form")).toBeVisible();
         await page.evaluate(
           ([pass, gone]) =>
@@ -1213,7 +1231,7 @@ for (const width of [390, 1024, 1200, 1440])
           setup.mode = "automatic";
           setup.log = setup.log.slice(0, 2);
         });
-        const history = block(page).locator(".wt-cleanup-history");
+        const history = journal(page);
         const rows = history.getByRole("listitem");
         await history.getByText(words[language].history).click();
         await expect(rows).toHaveCount(2);
@@ -1277,14 +1295,11 @@ for (const width of [390, 1024, 1200, 1440])
 
 const spare = (n: number) => `spare-${String(n).padStart(3, "0")}`;
 /**
- * ADE-610: `count` folders stay, the fixture's own five among them. None is a
- * removal that was cut off, and the plan comes in pages of the core's size.
+ * `count` folders stay, the fixture's own five among them, and those were made
+ * last. The plan comes in pages of the core's size.
  */
 function letStay(setup: ReturnType<typeof fixture>, count: number) {
   setup.page = 20;
-  for (const folder of setup.plan)
-    if (folder.worktree_id === folderId("wip-refund"))
-      folder.partly_removed = false;
   for (let n = 1; n <= count - staying.length; n += 1) {
     const path = `/projects/.worktrees/${teamProject.key}/${spare(n)}`;
     const branch = `feature/${spare(n)}`;
@@ -1295,6 +1310,7 @@ function letStay(setup: ReturnType<typeof fixture>, count: number) {
       path,
       canonical_path: path,
       task: spare(n),
+      created_at: ago(9000 - n),
     });
     setup.plan.push({
       ...judged("payment-date", "uncommitted", { modified: 1, untracked: 0 }),
@@ -1305,16 +1321,6 @@ function letStay(setup: ReturnType<typeof fixture>, count: number) {
 }
 
 const notRemoved = { ru: "Не удалось убрать.", en: "Could not be removed." };
-const stays = (page: Page) => group(page, "stays");
-const stayRows = (page: Page) => stays(page).getByRole("listitem");
-/** The heading's button, by the words and the number that are read out. */
-const fold = (page: Page, language: Language, count: number) =>
-  stays(page)
-    .getByRole("heading", { level: 5 })
-    .getByRole("button", {
-      name: `${words[language].stays} ${String(count)}`,
-      exact: true,
-    });
 const passed = (page: Page, gone: Folder[]) =>
   page.evaluate(
     ([pass, gone]) => (window as unknown as Bridge).ADE_PASS(pass, gone),
@@ -1331,198 +1337,463 @@ const passed = (page: Page, gone: Folder[]) =>
     ] as const,
   );
 
-for (const width of [390, 1024, 1200, 1440])
-  for (const language of ["ru", "en"] as const)
-    test.describe(`Many folders that stay at ${String(width)}px in ${language}`, () => {
-      test.use({
-        viewport: { width, height: width === 390 ? 844 : 900 },
-        isMobile: width === 390,
-        hasTouch: width === 390,
-      });
-      const say = words[language];
-      const press = (target: Locator) =>
-        width === 390 ? target.tap() : target.click();
-      const frame = async (page: Page, info: TestInfo, name: string) => {
-        await stays(page).evaluate((node) =>
-          node.scrollIntoView({ block: "start" }),
+/** The folders that a line on top names, each a way to its row. */
+const named = (page: Page, line: "outcome" | "cut-off") =>
+  block(page).locator(`.wt-cleanup-${line} .wt-cleanup-links button`);
+const newFile = {
+  reason: "uncommitted",
+  holds: "all",
+  details: { modified: 0, untracked: 1 },
+} as const;
+
+test.describe("A folder's own row", () => {
+  test.describe("on a phone", () => {
+    test.use({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test(
+      "is found among 240 by the words about its removal (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        const say = words.ru;
+        await open(page, "ru", (setup) => letStay(setup, 240));
+        const leadsTo = async (link: Locator, name: Folder) => {
+          const row = ownRow(page, name);
+          await expect(row).not.toBeInViewport();
+          await link.tap();
+          await expect(toggle(row)).toHaveAttribute("aria-expanded", "true");
+          await expect(toggle(row)).toBeInViewport({ ratio: 1 });
+          await expect(row.locator(".wt-path")).toBeInViewport({ ratio: 1 });
+        };
+        // One that was cut off some time ago.
+        await expect(block(page)).toContainText(say.cutOffLine);
+        await leadsTo(
+          named(page, "cut-off").filter({ hasText: "feature/wip-refund" }),
+          "wip-refund",
         );
-        await insideWindow(page, block(page));
-        await page.evaluate(() => document.fonts.ready);
-        await shot(page, {
-          path: info.outputPath(
-            `ade-610-${name}-${language}-${String(width)}.png`,
-          ),
-          animations: "disabled",
-        });
-      };
-
-      test("their list is folded and opens by key and by touch", async ({
-        page,
-      }, info) => {
-        await open(page, language, (setup) => letStay(setup, 240));
-        const heading = fold(page, language, 240);
-        await expect(heading).toHaveAttribute("aria-expanded", "false");
-        await expect(stays(page).locator("li")).toHaveCount(0);
-        const box = await heading.boundingBox();
-        expect(box?.height).toBeGreaterThanOrEqual(44);
-        await frame(page, info, "folded");
-
-        await heading.focus();
-        await page.keyboard.press("Enter");
-        await expect(heading).toHaveAttribute("aria-expanded", "true");
-        await expect(stayRows(page)).toHaveCount(240);
-        await expect(listed(page, "address-fields")).toContainText(
-          say.reasons["address-fields"],
-        );
-        await expect(heading).toBeFocused();
-        await page.keyboard.press("Space");
-        await expect(heading).toHaveAttribute("aria-expanded", "false");
-        await expect(stayRows(page)).toHaveCount(0);
-
-        await press(heading);
-        await expect(heading).toHaveAttribute("aria-expanded", "true");
-        await expect(stayRows(page)).toHaveCount(240);
-        await onlyRemovableIsOffered(page);
-        await frame(page, info, "open");
-        await press(heading);
-        await expect(stayRows(page)).toHaveCount(0);
-      });
-
-      test("a folder that was not removed is seen above the fold", async ({
-        page,
-      }, info) => {
-        await open(page, language, (setup) => letStay(setup, 240));
-        await expect(fold(page, language, 240)).toBeVisible();
-        await change(page, "mail-receipts", {
-          reason: "uncommitted",
-          holds: "all",
-          details: { modified: 0, untracked: 1 },
-        });
-        await button(page, say.remove(4)).click();
-        await button(page, say.yes).click();
+        // One that the last removal left.
+        await change(page, "mail-receipts", newFile);
+        await choose(page, "ru");
+        await button(page, say.remove(4)).tap();
         await expect(block(page)).toContainText(say.kept);
-
-        const heading = fold(page, language, 241);
-        await expect(heading).toHaveAttribute("aria-expanded", "false");
-        await expect(stayRows(page)).toHaveCount(1);
-        await expect(listed(page, "mail-receipts")).toBeVisible();
-        await expect(listed(page, "mail-receipts").locator("p")).toHaveText([
-          notRemoved[language],
-          say.newFile,
-        ]);
-        await frame(page, info, "failed");
-
-        await press(heading);
-        await expect(stayRows(page)).toHaveCount(241);
-        await expect(stayRows(page).first()).toHaveAttribute(
-          "data-cleanup",
-          folderId("mail-receipts"),
+        await named(page, "outcome").scrollIntoViewIfNeeded();
+        await leadsTo(named(page, "outcome"), "mail-receipts");
+        await expect(why(page, "mail-receipts")).toHaveText(
+          `${notRemoved.ru} ${say.newFile}`,
         );
-      });
-    });
+        // The number beside it is of the same answer.
+        await expect(
+          ownRow(page, "mail-receipts").locator(".wt-row-unsaved"),
+        ).toHaveText("1 изменение");
+      },
+    );
 
-test.describe("The folders that stay", () => {
-  test.use({ viewport: { width: 1200, height: 900 } });
+    test(
+      "is told by ear from another one with the same title and minute, by the branch (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        // A task has one folder, so only those without a readable name share
+        // a title.
+        const branches = { "try-sandbox": id(35, 1), "old-copy": id(35, 2) };
+        const same = ["try-sandbox", "old-copy"] as const;
+        await open(page, "en", (setup) => {
+          for (const name of same) {
+            const branch = branches[name];
+            const path = `/projects/.worktrees/payments/${branch}`;
+            const own = folderId(name);
+            const found = setup.worktrees.find((item) => item.id === own)!;
+            Object.assign(found, { branch, path, task: branch });
+            setup.plan.find((item) => item.worktree_id === own)!.branch =
+              branch;
+          }
+        });
+        for (const name of same) {
+          const row = toggle(ownRow(page, name));
+          await expect(row).toHaveAccessibleName(
+            new RegExp(`No task.*${branches[name]}`),
+          );
+          // Nothing of it is on the screen.
+          await expect(row.locator(".wt-row-branch")).toBeHidden();
+          const mark = await row
+            .getByText(branches[name], { exact: false })
+            .first()
+            .boundingBox();
+          expect(mark!.width).toBeLessThanOrEqual(1);
+          await row.tap();
+          await expect(
+            button(
+              ownRow(page, name),
+              `Delete worktree No task, ${branches[name]}`,
+            ),
+          ).toBeVisible();
+        }
+        // A title of its own needs no branch.
+        await expect(
+          toggle(ownRow(page, "card-form")),
+        ).not.toHaveAccessibleName(/feature\//);
+        await insideWindow(page, page.locator(".core-worktree-list"));
+      },
+    );
 
-  test("are listed whole up to ten", async ({ page }) => {
-    await open(page, "en", (setup) => letStay(setup, 10));
-    await expect(stayRows(page)).toHaveCount(10);
-    await expect(stays(page).getByRole("heading")).toHaveText(words.en.stays);
-    await expect(stays(page).getByRole("button")).toHaveCount(0);
+    test(
+      "stays under the finger when the reasons come late (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        const say = words.ru;
+        await open(page, "ru", (setup) => {
+          setup.slow = true;
+        });
+        // Chromium would hide a page that keeps no place by itself.
+        await page.addStyleTag({
+          content: "* { overflow-anchor: none !important }",
+        });
+        const row = ownRow(page, "payment-date");
+        await row.evaluate((node) => node.scrollIntoView({ block: "center" }));
+        await toggle(row).tap();
+        await expect(toggle(row)).toHaveAttribute("aria-expanded", "true");
+        const place = () =>
+          row.evaluate(async (node) => {
+            for (let n = 0; n < 2; n += 1)
+              await new Promise((go) => requestAnimationFrame(go));
+            const { top } = node.getBoundingClientRect();
+            const tab = node.closest(".tab-panel")!.getBoundingClientRect();
+            return { top, above: top - tab.top };
+          });
+        const before = await place();
+        await expect(why(page, "payment-date")).not.toContainText(
+          say.reasons["payment-date"],
+        );
+        await page.evaluate(() => (window as unknown as Bridge).ADE_GO());
+        await expect(why(page, "payment-date")).toContainText(
+          say.reasons["payment-date"],
+        );
+        await expect(block(page)).toContainText(say.cutOffLine);
+        const after = await place();
+        // The rows above grew and a line came in on top of them.
+        expect(after.above - before.above).toBeGreaterThan(40);
+        expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+      },
+    );
   });
 
-  test("are folded from eleven on", async ({ page }) => {
-    await open(page, "en", (setup) => letStay(setup, 11));
-    const heading = fold(page, "en", 11);
-    await expect(heading).toHaveAttribute("aria-expanded", "false");
-    await expect(stayRows(page)).toHaveCount(0);
-    await heading.click();
-    await expect(stayRows(page)).toHaveCount(11);
-  });
-
-  test("keep the fold as the person left it when they are read again", async ({
-    page,
-  }) => {
+  test.describe("on a computer", () => {
+    test.use({ viewport: { width: 1200, height: 900 } });
     const say = words.en;
-    await open(page, "en", (setup) => letStay(setup, 11));
-    await fold(page, "en", 11).click();
-    await expect(stayRows(page)).toHaveCount(11);
 
-    const isOpen = async (count: number) => {
-      const heading = fold(page, "en", count);
-      await expect(heading).toHaveAttribute("aria-expanded", "true");
-      await expect(stayRows(page)).toHaveCount(count);
-    };
-    // An event of one folder: the person pins it.
-    await ownRow(page, longFolder)
-      .getByRole("checkbox", { name: say.pin })
-      .click();
-    await isOpen(12);
-    // The core's own pass.
-    await passed(page, ["refund-note"]);
-    await expect(listed(page, "refund-note")).toHaveCount(0);
-    await isOpen(12);
-    // The end of a cleanup.
-    await button(page, say.remove(2)).click();
-    await button(page, say.yes).click();
-    await expect(block(page).locator(".wt-cleanup-outcome")).toContainText(
-      "Removed: 2.",
-    );
-    await isOpen(12);
-    // A new connection, after which Git is read again.
-    await page.evaluate(() => (window as unknown as Bridge).ADE_DROP());
-    await expect(listed(page, "old-copy").getByRole("checkbox")).toBeDisabled();
-    await change(page, "old-copy", { reason: "submodules", holds: "all" });
-    await page.evaluate(() => (window as unknown as Bridge).ADE_RETURN());
-    await expect(fold(page, "en", 13)).toBeVisible({ timeout: 15_000 });
-    await isOpen(13);
+    test(
+      "stays open as the person left it when the folders are read again (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en");
+        const row = toggle(ownRow(page, "old-copy"));
+        await row.click();
+        // An event of one folder: the person pins it.
+        const pinned = toggle(ownRow(page, longFolder));
+        await pinned.click();
+        await ownRow(page, longFolder)
+          .getByRole("checkbox", { name: say.pin })
+          .click();
+        await expect(why(page, longFolder)).toContainText(say.pinnedWhy);
+        await expect(row).toHaveAttribute("aria-expanded", "true");
+        // The core sent this very folder anew.
+        await expect(pinned).toHaveAttribute("aria-expanded", "true");
+        // The core's own pass.
+        await change(page, "try-sandbox", newFile);
+        await passed(page, []);
+        await expect(why(page, "try-sandbox")).toContainText(say.newFile);
+        await expect(row).toHaveAttribute("aria-expanded", "true");
+        // The end of a cleanup.
+        await choose(page, "en");
+        await button(page, say.remove(3)).click();
+        await expect(block(page).locator(".wt-cleanup-outcome")).toContainText(
+          "Removed: 3.",
+        );
+        await expect(row).toHaveAttribute("aria-expanded", "true");
+        // A new connection, after which Git is read again.
+        await page.evaluate(() => (window as unknown as Bridge).ADE_DROP());
+        await expect(button(block(page), say.choose)).toBeDisabled();
+        await change(page, "old-copy", newFile);
+        await page.evaluate(() => (window as unknown as Bridge).ADE_RETURN());
+        await expect(why(page, "old-copy")).toContainText(say.newFile, {
+          timeout: 15_000,
+        });
+        await expect(row).toHaveAttribute("aria-expanded", "true");
+        await expect(pinned).toHaveAttribute("aria-expanded", "true");
 
-    // Folded by the person, it stays folded.
-    await fold(page, "en", 13).click();
-    await change(page, "try-sandbox", { reason: "submodules", holds: "all" });
-    await passed(page, []);
-    await expect(fold(page, "en", 14)).toHaveAttribute(
-      "aria-expanded",
-      "false",
+        // Folded by the person, it stays folded.
+        await row.click();
+        await change(page, "try-sandbox", { reason: "submodules" });
+        await passed(page, []);
+        await expect(why(page, "try-sandbox")).not.toContainText(say.newFile);
+        await expect(row).toHaveAttribute("aria-expanded", "false");
+      },
     );
-    await expect(stayRows(page)).toHaveCount(0);
-  });
 
-  test("are folded by a removal that failed, all but its folder", async ({
-    page,
-  }) => {
-    const say = words.en;
-    await open(page, "en", (setup) => letStay(setup, 10));
-    await expect(stayRows(page)).toHaveCount(10);
-    await change(page, "card-form", {
-      reason: "uncommitted",
-      holds: "all",
-      details: { modified: 0, untracked: 1 },
-    });
-    await button(page, say.remove(4)).click();
-    await button(page, say.yes).click();
-    await expect(fold(page, "en", 11)).toHaveAttribute(
-      "aria-expanded",
-      "false",
+    test(
+      "that becomes free under the open question comes in unticked and is not removed by the press (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en");
+        await choose(page, "en");
+        await expect(listed(page, "bank-choice")).toHaveCount(0);
+        await expect(button(page, say.remove(4))).toBeEnabled();
+        // Its terminal was closed, and another folder got a new commit.
+        await change(page, "bank-choice", {
+          reason: null,
+          holds: null,
+          details: {},
+        });
+        await change(page, "card-form", { head: "b".repeat(40) });
+        await passed(page, []);
+        const tick = (name: Folder) => listed(page, name).getByRole("checkbox");
+        await expect(tick("bank-choice")).toBeVisible();
+        await expect(tick("bank-choice")).not.toBeChecked();
+        await expect(tick("card-form")).not.toBeChecked();
+        await expect(tick("mail-receipts")).toBeChecked();
+        await button(question(page, "en"), say.remove(3)).click();
+        await expect(block(page).locator(".wt-cleanup-outcome")).toContainText(
+          "Removed: 3.",
+        );
+        const sent = await requested(page, "worktree.remove");
+        expect(sent.map(({ worktree_id }) => worktree_id)).toEqual(
+          (["mail-receipts", "refund-note", longFolder] as const).map(folderId),
+        );
+      },
     );
-    await expect(stayRows(page)).toHaveCount(1);
-    await expect(listed(page, "card-form")).toContainText(say.newFile);
-  });
 
-  test("show a removal that was cut off above the fold", async ({ page }) => {
-    await open(page, "en", (setup) => {
-      letStay(setup, 11);
-      for (const folder of setup.plan)
-        if (folder.worktree_id === folderId("wip-refund"))
-          folder.partly_removed = true;
-    });
-    await expect(fold(page, "en", 11)).toHaveAttribute(
-      "aria-expanded",
-      "false",
+    test(
+      "without a task is told from another one in the question by the time it was made (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        const made = {
+          "try-sandbox": new Date(2026, 2, 5, 12, 40),
+          "old-copy": new Date(2026, 2, 5, 12, 41),
+        };
+        const marks = {
+          "try-sandbox": "created Mar 5, 12:40",
+          "old-copy": "created Mar 5, 12:41",
+        };
+        const same = ["try-sandbox", "old-copy"] as const;
+        await open(page, "en", (setup) => {
+          for (const [n, name] of same.entries()) {
+            const branch = id(36, n + 1);
+            Object.assign(
+              setup.worktrees.find((item) => item.id === folderId(name))!,
+              { branch, task: branch, created_at: made[name].toISOString() },
+            );
+          }
+        });
+        await choose(page, "en");
+        for (const name of same) {
+          await expect(
+            listed(page, name).locator(".wt-cleanup-name"),
+          ).toHaveText(`No task ${marks[name]}`);
+          // The row says by ear what stands in the question.
+          await expect(toggle(ownRow(page, name))).toHaveAccessibleName(
+            new RegExp(`No task ?, ${marks[name]}`),
+          );
+        }
+        // A title of its own has nothing after it.
+        await expect(
+          listed(page, "card-form").locator(".wt-cleanup-name"),
+        ).toHaveText("WEB-1 Card form");
+      },
     );
-    await expect(stayRows(page)).toHaveCount(1);
-    await expect(listed(page, "wip-refund")).toContainText(
-      words.en.reasons["wip-refund"],
+
+    test(
+      "keeps the focus on the block when the pressed button goes (ADE-935)",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        await open(page, "en", (setup) => {
+          for (const folder of setup.plan)
+            if (folder.holds === "all") folder.partly_removed = true;
+            else if (folder.worktree_id !== folderId("card-form"))
+              Object.assign(folder, newFile);
+        });
+        await expect(named(page, "cut-off")).toHaveCount(4);
+        await named(page, "cut-off").last().focus();
+        await page.keyboard.press("Enter");
+        await expect(named(page, "cut-off").nth(3)).toBeFocused();
+
+        await choose(page, "en");
+        await change(page, "card-form", newFile);
+        await passed(page, []);
+        await expect(listed(page, "card-form")).toHaveCount(0);
+        await button(question(page, "en"), say.cancel).focus();
+        await page.keyboard.press("Enter");
+        await expect(block(page).locator(".wt-cleanup-summary")).toBeFocused();
+      },
+    );
+
+    test(
+      "is named on top once, and the fourth and later ones on a press (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en", (setup) => {
+          for (const folder of setup.plan)
+            if (
+              folder.worktree_id === folderId("payment-date") ||
+              folder.worktree_id === folderId("address-fields")
+            )
+              folder.partly_removed = true;
+        });
+        await change(page, "mail-receipts", newFile);
+        // The removal itself is cut off: it can be finished, so it is not
+        // among those that were not removed.
+        await change(page, "card-form", { ...newFile, partly_removed: true });
+        await choose(page, "en");
+        await button(page, say.remove(4)).click();
+        await expect(block(page)).toContainText(say.kept);
+        await expect(named(page, "outcome")).toHaveText(["WEB-2 Receipts"]);
+        await expect(block(page)).toContainText(say.cutOffLine);
+        const shown = [
+          "WEB-4 Address fields",
+          "WEB-1 Card form",
+          "feature/payment-date",
+        ];
+        await expect(named(page, "cut-off")).toHaveText([
+          ...shown,
+          "and 1 more",
+        ]);
+        await named(page, "cut-off").last().click();
+        await expect(named(page, "cut-off")).toHaveText([
+          ...shown,
+          "feature/wip-refund",
+        ]);
+      },
+    );
+
+    test(
+      "says what to do first when the removal is pressed, and asks after it (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en");
+        const press = async (name: Folder) => {
+          await button(ownRow(page, name), removal(name)).click();
+        };
+        const removal = (name: Folder) => `Delete worktree feature/${name}`;
+        const first = (name: Folder) =>
+          ownRow(page, name)
+            .getByRole("status")
+            .filter({ hasText: /^First / });
+
+        await toggle(ownRow(page, "bank-choice")).click();
+        await expect(ownRow(page, "bank-choice")).not.toContainText("First ");
+        await press("bank-choice");
+        await expect(first("bank-choice")).toHaveText(
+          `First finish the work in terminal “${say.worker}”.`,
+        );
+
+        await toggle(ownRow(page, "payment-date")).click();
+        await press("payment-date");
+        await expect(first("payment-date")).toHaveText(
+          "First commit the files or delete them.",
+        );
+
+        await expect(page.locator(".wt-panel .core-confirm")).toHaveCount(0);
+
+        // The person saved them, and the page has not heard of it.
+        await change(page, "payment-date", {
+          reason: null,
+          holds: null,
+          details: {},
+        });
+        await press("payment-date");
+        await expect(
+          ownRow(page, "payment-date").locator(".core-confirm"),
+        ).toContainText("/payment-date?");
+        await expect(first("payment-date")).toHaveCount(0);
+      },
+    );
+
+    test(
+      "asks about the person's own programs and forbids nothing (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        await open(page, "en");
+        const row = ownRow(page, "try-sandbox");
+        await change(page, "try-sandbox", {
+          reason: "outside_program",
+          holds: "all",
+          details: { programs: ["vite", "node"] },
+        });
+        await passed(page, []);
+        await expect(why(page, "try-sandbox")).toHaveText(
+          "It stays: programs “vite” and “node” are running in the folder.",
+        );
+        // The list leaves the folder out.
+        await choose(page, "en");
+        await onlyRemovableIsOffered(page, ["try-sandbox"]);
+        await toggle(row).click();
+        await button(row, "Delete worktree feature/try-sandbox").click();
+        const asking = row.locator(".core-confirm");
+        await expect(asking).toContainText(
+          "Programs “vite” and “node” are running in the folder, and their unsaved work can be lost. Delete it anyway?",
+        );
+        await button(asking, say.cancel).click();
+        expect(await requested(page, "worktree.remove")).toEqual([]);
+        await button(row, "Delete worktree feature/try-sandbox").click();
+        await button(asking, "Delete").click();
+        await expect
+          .poll(() => requested(page, "worktree.remove"))
+          .toMatchObject([{ worktree_id: folderId("try-sandbox") }]);
+      },
     );
   });
 });
+
+// ADE-918: the core may try a refused press again for a while.
+for (const width of [390, 1440])
+  test(
+    `the pin shows the choice while it is saved, at ${String(width)}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "the badge and the line for saving meet at 390 and stand far apart at 1440",
+      },
+    },
+    async ({ page }, info) => {
+      const say = words.ru;
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, "ru", (setup) => {
+        setup.holdPin = true;
+      });
+      const own = ownRow(page, "card-form");
+      await toggle(own).click();
+      const pin = own.getByRole("checkbox", { name: say.pin });
+      const saving = own.getByText("Сохраняем…", { exact: true });
+      const badge = own.getByText(say.pinned, { exact: true });
+      const height = async () => (await own.boundingBox())!.height;
+      for (const pinned of [true, false]) {
+        const before = await height();
+        await pin.click();
+        await expect(saving).toBeVisible();
+        await expect(pin).toBeChecked({ checked: pinned });
+        // It says what was saved before, and at 390 it stands where the line for saving does.
+        await expect(badge.filter({ visible: true })).toHaveCount(0);
+        expect(await height()).toBe(before);
+        await insideWindow(page, own);
+        await shot(own, {
+          path: info.outputPath(
+            `ade-918-pin-${pinned ? "on" : "off"}-${String(width)}.png`,
+          ),
+          animations: "disabled",
+        });
+        await page.evaluate(() => (window as unknown as Bridge).ADE_GO());
+        await expect(saving).toHaveCount(0);
+        await expect(pin).toBeChecked({ checked: pinned });
+        await expect(badge).toHaveCount(pinned ? 1 : 0);
+      }
+      expect(await requested(page, "worktree.pin")).toEqual(
+        [true, false].map((pinned) => ({
+          worktree_id: folderId("card-form"),
+          pinned,
+        })),
+      );
+    },
+  );

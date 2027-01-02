@@ -144,7 +144,14 @@ for (const width of [390, 1440])
         page,
         {
           name: "account.added",
-          data: { account: { ...any, id: spareAccount, client: "codex" } },
+          data: {
+            account: {
+              ...any,
+              id: spareAccount,
+              client: "codex",
+              sign_in: { ...any.sign_in, method: "chatgpt" },
+            },
+          },
         },
         { [teamId]: careful(false, "test-server") },
       );

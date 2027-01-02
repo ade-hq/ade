@@ -59,6 +59,14 @@ export function isTicked(
   return folder.reason === null && !refused;
 }
 
+/** What the question to remove showed of a folder; a change of it is not agreed to. */
+export const shownAs = ({
+  branch,
+  head,
+  reason,
+}: Pick<CleanupFolder, "branch" | "head" | "reason">) =>
+  JSON.stringify([branch, head, reason]);
+
 /** The plan of these folders, or of all of them, page after page. */
 export async function readPlan(
   client: Pick<CoreClient, "request">,
@@ -163,6 +171,10 @@ export function ignoredNames(details: Worktrees_FolderDetails): string {
 export const closedAt = (until: string, days: number) =>
   new Date(Date.parse(until) - days * DAY).toISOString();
 
+/** The files that the core found unsaved when it judged the folder. */
+export const notInGit = ({ details }: CleanupFolder) =>
+  (details.modified ?? 0) + (details.untracked ?? 0);
+
 function reasonLine(
   folder: CleanupFolder,
   plan: Pick<CleanupPlan, "mode" | "days">,
@@ -185,9 +197,7 @@ function reasonLine(
     case "locked":
       return say.locked(details.lock_reason || null);
     case "uncommitted":
-      return say.uncommitted(
-        (details.modified ?? 0) + (details.untracked ?? 0),
-      );
+      return say.uncommitted(notInGit(folder));
     case "not_in_main":
     case "pushed_only":
       return say[folder.reason](details.merge_recorded === true);
@@ -207,15 +217,32 @@ function reasonLine(
   }
 }
 
+/** What a person does before the removal; null when the page knows of nothing. */
+export function firstLine(
+  { reason, details, partly_removed }: CleanupFolder,
+  names: CleanupNames,
+): string | null {
+  const { first } = strings.core.worktrees;
+  // One that was cut off says what to do in its own words.
+  if (partly_removed) return null;
+  switch (reason) {
+    case "in_use":
+      return first.terminals(known(details.terminal_ids, names.terminal));
+    case "uncommitted":
+      return first.files;
+    default:
+      return null;
+  }
+}
+
 /** Why the folder stays and what to do, one sentence group in a line. */
 export function reasonLines(
   folder: CleanupFolder,
   plan: Pick<CleanupPlan, "mode" | "days">,
   names: CleanupNames,
 ): string[] {
-  const { details } = folder;
   if (folder.partly_removed && folder.reason === "uncommitted")
-    return [text.cutOffNew((details.modified ?? 0) + (details.untracked ?? 0))];
+    return [text.cutOffNew(notInGit(folder))];
   return [
     folder.partly_removed ? text.cutOff : "",
     reasonLine(folder, plan, names),

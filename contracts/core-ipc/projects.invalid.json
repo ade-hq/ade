@@ -1,6 +1,9 @@
 {
   "$comment": "Conformance cases for docs/contracts/core-ipc.md, family projects. Each case must fail its ref (section 2.10).",
   "cases": [
+    {"name":"memory preview accepts a registered project ID","ref":"projects.schema.json#/$defs/memory_preview_request","why":"checkout is derived by the core","message":{"t":"req","id":4,"op":"project.memory_preview","args":{"project_id":"01a254bc-f780-7001-8001-5eed00000001","path":"/fixture/demo"}}},
+    {"name":"memory confirmation rejects duplicate paths","ref":"projects.schema.json#/$defs/memory_confirm_request","why":"each selected path occurs once","message":{"t":"req","id":5,"op":"project.memory_confirm","args":{"scope":{"project_id":"01a254bc-f780-7001-8001-5eed00000001"},"paths":["team/TEAM.md","team/TEAM.md"]}}},
+    {"name":"memory preview cannot carry file contents","ref":"projects.schema.json#/$defs/memory_preview_response","why":"the user confirms names and statuses","message":{"t":"res","id":4,"ok":true,"ev":3,"result":{"files":[{"kind":"rules","path":"team/TEAM.md","state":"suggested","text":"Fake rules"}],"required":[],"configured":false}}},
     {"name": "register without op_id", "ref": "projects.schema.json#/$defs/register_request", "why": "writes need op_id",
      "message": { "t": "req", "id": 11, "op": "project.register", "args": { "path": "/home/user/project/demo" } }},
     {"name": "register with a relative path", "ref": "projects.schema.json#/$defs/register_request", "why": "path is non-empty",

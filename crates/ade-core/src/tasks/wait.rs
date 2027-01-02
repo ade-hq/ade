@@ -206,8 +206,19 @@ impl Registry {
     /// Whether this generation of a role has a wait open that takes its mail (tasks.md 3.3). A
     /// wait of an ended generation stays here until its slice is over.
     pub(crate) fn takes_mail_now(&self, role: &str, terminal: &str, generation: u64) -> bool {
+        self.takes_notice_now(role, terminal, generation, None)
+    }
+
+    /// A dispatch is a notice, so a wait for its task can receive it too.
+    pub(crate) fn takes_notice_now(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+        task: Option<&str>,
+    ) -> bool {
         self.state().main.get(role).is_some_and(|main| {
-            main.mail
+            (main.mail || task.is_some_and(|task| main.tasks.iter().any(|id| id == task)))
                 && main.generation.as_ref().is_some_and(|waits| {
                     waits.terminal == terminal && waits.generation == generation
                 })
@@ -523,6 +534,12 @@ pub(crate) struct EventWait {
     conditions: Vec<(u64, Condition)>,
     ci: ci_receipts::CiWait,
     deadline: Instant,
+    /// When the caller itself stops waiting, which begins a turn of its agent.
+    end: Option<Instant>,
+    /// A single look, as with `--timeout 0`. It asks no client.
+    looks: bool,
+    /// It asks for nothing but the delivery of the agent's own messages.
+    confirms: bool,
     place: Option<Place>,
     _slot: WaitSlot,
 }
@@ -559,7 +576,9 @@ pub(crate) fn prepare(
     args: &EventWaitArgs,
 ) -> Result<EventWait, TaskFault> {
     const OP: &str = "event.wait";
-    let deadline = Instant::now() + Duration::from_millis(args.wait_ms);
+    let begun = Instant::now();
+    let deadline = begun + Duration::from_millis(args.wait_ms);
+    let end = (args.ends_in_ms).map(|ms| deadline.min(begun + Duration::from_millis(ms)));
     // The request's scope allowed each target already.
     let ci = ci_receipts::prepare_wait(service, &Caller::Owner, args)?;
     let store = service.store_handle().ok_or_else(internal)?;
@@ -623,6 +642,7 @@ pub(crate) fn prepare(
     }
     let slot = service.pty.wait_slot()?;
     let mail_alone = (args.r#for.iter()).all(|target| matches!(target, TaskWaitFor::Mail));
+    let confirms = (args.r#for.iter()).all(|on| matches!(on, TaskWaitFor::Delivered { .. }));
     let role = TrackedRole::of(&store, caller, mail_alone)?;
     let place = service.mail.waits.register(
         reader
@@ -637,6 +657,9 @@ pub(crate) fn prepare(
         conditions,
         ci,
         deadline,
+        end,
+        looks: args.wait_ms == 0 && args.ends_in_ms.is_none(),
+        confirms,
         place: Some(place),
         _slot: slot,
     })
@@ -663,12 +686,37 @@ impl EventWait {
                     return Ok(finished);
                 }
             }
+            let at = Instant::now();
+            let next = self.end.filter(|end| at < *end).unwrap_or(self.deadline);
             tokio::select! {
                 _ = changed => {}
                 _ = read => {}
-                _ = sleep_until(self.deadline.min(Instant::now() + LOOK_AGAIN)) => {}
+                _ = sleep_until(next.min(at + LOOK_AGAIN)) => {}
             }
         }
+    }
+
+    /// The answers of the person that this wait may bring while the rest waits.
+    fn answers(
+        &self,
+        store: &Store,
+        skipped: &[String],
+        all_mail: bool,
+        tasks: &[&str],
+    ) -> Result<Vec<TaskMail>, TaskFault> {
+        let Some((terminal, generation)) = self.tab() else {
+            return Ok(Vec::new());
+        };
+        let pty = &self.service.pty;
+        let answers = pty.answers_let_through(&self.service, store, (&terminal, generation));
+        let mut found = Vec::new();
+        for id in answers.iter().filter(|id| !skipped.contains(id)) {
+            let answer = store.mail(id).map_err(|_| internal())?;
+            found.extend(answer.filter(|answer| {
+                all_mail || (answer.task_id.as_deref()).is_some_and(|task| tasks.contains(&task))
+            }));
+        }
+        Ok(found)
     }
 
     fn look(
@@ -680,6 +728,7 @@ impl EventWait {
             met,
             messages,
             note: None,
+            held: None,
             now: timestamp(now()),
         };
         if self
@@ -752,7 +801,7 @@ impl EventWait {
                         .map_err(|_| internal())?
                         .filter(|message| message.delivery.state != TaskMailDeliveryState::Queued);
                     if let Some(message) = &mut message {
-                        message.delivery.reach = mail::reach(&self.service, store, message);
+                        mail::shows_its_way(&self.service, store, message);
                     }
                     message.is_some()
                 }
@@ -765,14 +814,60 @@ impl EventWait {
                 });
             }
         }
-        if met.is_empty() && Instant::now() < self.deadline {
+        let at = Instant::now();
+        let over = at >= self.deadline;
+        let ends = self.end.is_some_and(|end| at >= end);
+        if met.is_empty() && !over && !ends {
             return Ok(None);
+        }
+        // Its end begins a turn, and once another payer has come the core holds it back until a person
+        // lets the agent go on (accounts.md 1.7). Nothing is taken from the mailbox, so all of it comes later.
+        let held = self.tab().is_some_and(|(terminal, generation)| {
+            let tab = (terminal.as_str(), generation);
+            let pty = &self.service.pty;
+            // The word that a message has come belongs to the command that sent it. It begins a turn
+            // only where that one is over.
+            if self.confirms && pty.turn_runs(store, tab) {
+                return false;
+            }
+            let ends = ends || !met.is_empty() && !self.looks;
+            !pty.wait_may_end(&self.service, store, tab, ends)
+        });
+        // The person's own answer can go where they read what is not known. All else waits.
+        let answers = if held {
+            self.answers(store, &skipped, all_mail, &tasks)?
+        } else {
+            Vec::new()
+        };
+        if held && answers.is_empty() {
+            let mut later = answer(EventWaitResultState::Timeout, Vec::new(), Vec::new());
+            later.held = Some(true);
+            return Ok(over.then_some((later, None)));
+        }
+        let mut receipts = receipts;
+        if held {
+            receipts.clear();
+            met.retain(|item| {
+                let on = self
+                    .conditions
+                    .iter()
+                    .find(|(index, _)| *index == item.index);
+                on.is_some_and(|(_, on)| match on {
+                    Condition::Mail => true,
+                    Condition::Task(task) => {
+                        (answers.iter()).any(|answer| answer.task_id.as_ref() == Some(task))
+                    }
+                    Condition::Delivered(_) => false,
+                })
+            });
         }
         met.sort_by_key(|item| item.index);
         let mut messages = Vec::new();
         let mut delivery = None;
         if let Some(reader) = &self.reader {
-            let found = if all_mail {
+            let found = if held {
+                answers
+            } else if all_mail {
                 unread(None, MESSAGES)?
             } else {
                 let mut found = Vec::new();

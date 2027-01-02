@@ -40,6 +40,8 @@ export type FolderTaskRead = readonly Task[] | "failed" | null;
 export interface FolderLinks {
   terminal(id: string): void;
   task(key: string): void;
+  /** To the folder's own row, which it opens. */
+  folder(worktree: Worktree): void;
 }
 
 /** What the project's folders share: one reading for all of their rows. */

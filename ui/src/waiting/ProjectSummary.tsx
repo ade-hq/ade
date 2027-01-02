@@ -19,6 +19,7 @@ import {
   type CoreActions,
   type Project,
 } from "../data/projects-source";
+import { quotaRemaining } from "../i18n/quota";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { shownAccounts } from "../overview/limit-rings";
@@ -29,6 +30,7 @@ import { opensInPlace } from "../shell/Sections";
 import { strings } from "../strings";
 import { projectHref } from "../team/roster-target";
 import { usageHref } from "../usage/address";
+import { limitRenewalLine } from "../usage/renewal-copy";
 import { readsOnOpen } from "../usage/refresh";
 import { windowName, windowView } from "../usage/texts";
 import {
@@ -39,7 +41,6 @@ import {
 import {
   inOrder,
   limitNow,
-  percentLeft,
   projectAccounts,
   projectNow,
   type ProjectNow,
@@ -183,7 +184,12 @@ function Line(props: {
         keepRow(event.currentTarget);
         const { task, terminal } = line();
         if (task) props.open.task(props.projectId, task.key);
-        else props.open.terminal(props.projectId, terminal.id);
+        else
+          props.open.terminal(
+            props.projectId,
+            terminal.id,
+            action() === strings.overview.waiting.openTerminal,
+          );
       }}
     >
       <span class="state-dot" aria-hidden="true" />
@@ -274,21 +280,27 @@ function LimitCell(props: {
         : text.unknown;
     const { reached, used_percent } = limit.window;
     if (reached || used_percent === null) return text.reached;
-    const left = percentLeft(used_percent);
-    return text.left(
-      left === null ? `< ${strings.percentOf(1)}` : strings.percentOf(left),
-    );
+    const amount = strings.quota.amount(quotaRemaining(used_percent), "short");
+    return amount === null ? text.reached : text.left(amount);
   };
   /** Beside the value: a phone shows no more than that of the reading. */
   const stale = () =>
-    account() && known()?.stale ? strings.usage.limits.stale : null;
+    props.watch.result()?.visible_refresh
+      ? limitRenewalLine(account() ?? undefined)
+      : account() && known()?.stale
+        ? strings.usage.limits.stale
+        : null;
+  const isSpent = (window: { reached: boolean; used_percent: number | null }) =>
+    window.reached || (window.used_percent ?? 0) >= 100;
   /** «5 ч», and of a spent window when it resets. */
   const window = () => {
     const limit = known();
     if (!limit || !account()) return null;
     const name = windowName(limit.window);
     const { end } = windowView(limit.window);
-    return limit.window.reached && end ? strings.usage.list([name, end]) : name;
+    return isSpent(limit.window) && end
+      ? strings.usage.list([name, end])
+      : name;
   };
   const others = () => {
     const limit = now();
@@ -311,9 +323,8 @@ function LimitCell(props: {
     const label: BasisPart = { kind: "account", said: named.label };
     const before: BasisPart[] = first ? [{ kind: "window", said: first }] : [];
     const after: BasisPart[] = last ? [{ kind: "others", said: last }] : [];
-    const rows = limit?.window.reached
-      ? [before, [label]]
-      : [[...before, label]];
+    const rows =
+      limit && isSpent(limit.window) ? [before, [label]] : [[...before, label]];
     if (limit?.unknown) rows.push(after);
     else rows.at(-1)?.push(...after);
     return rows;
@@ -490,6 +501,17 @@ function createLimits(
   const watch = source.watchLimits(() => {
     const projectId = through();
     return projectId ? { projectId, reads: "project" } : null;
+  });
+  watch.showAccounts?.(() => {
+    const all = watch.result()?.accounts ?? [];
+    return shown().flatMap((projectId) => {
+      const tabs = terminals(projectId);
+      const limit = limitNow(accountsOf(all, projectId, tabs), {
+        projectId,
+        terminals: tabs,
+      });
+      return limit.state === "none" ? [] : [limit.account.account_id];
+    });
   });
   let reader: CoreClient | undefined;
   const seen = new Set<string>();

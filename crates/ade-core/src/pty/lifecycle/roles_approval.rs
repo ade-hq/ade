@@ -12,6 +12,7 @@ use crate::{
     },
 };
 
+use super::super::managed_plan::route::PayerAsked;
 use super::{
     AccountBinding, AdapterRole, AdapterSession, ErrorCode, Result, Service, State, Store,
     TerminalRecord, error, internal, json, not_found, store_failure,
@@ -47,7 +48,15 @@ pub(in crate::pty::lifecycle) fn resume_source(
             .map_err(store_failure)
             .map(|held| held.map(|held| held.account_id))
     };
-    if let Some(account) = account(row.generation)? {
+    let source = store
+        .conversation_generation(
+            &row.id,
+            row.generation,
+            binding.client,
+            binding.id.as_deref(),
+        )
+        .map_err(store_failure)?;
+    if let Some(account) = account(source)? {
         return Ok(Some(account));
     }
     // A start that was refused to a handover of the core's own holds no account: the session
@@ -94,6 +103,11 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub op: String,
     pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
+    /// The session that goes on: Codex keeps the provider that it was begun with.
+    pub session: Option<String>,
+    pub payer: PayerAsked,
+    /// Nobody named the account of the selection, and no session goes on there.
+    pub unnamed: bool,
     pub new_role: bool,
     pub managed: bool,
     pub prompt: Option<String>,
@@ -120,6 +134,7 @@ impl LaunchApproval {
 
     pub(in crate::pty::lifecycle) fn terms(
         &self,
+        service: &Service,
         store: &Store,
         role: &AdapterRole,
         row: &TerminalRecord,
@@ -148,13 +163,16 @@ impl LaunchApproval {
         if let Some(prompt) = &self.prompt {
             let mut characters = prompt.chars();
             subject.text = Some(characters.by_ref().take(2_000).collect());
-            subject.text_truncated = Some(characters.next().is_some());
+            if !self.request.promotes_role() {
+                subject.text_truncated = Some(characters.next().is_some());
+            }
         }
-        if self.new_role
-            && matches!(
-                subject.terms.set,
-                Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
-            )
+        if self.request.promotes_role()
+            || (self.new_role
+                && matches!(
+                    subject.terms.set,
+                    Some(ControlSet::Pm | ControlSet::Lead | ControlSet::Duty)
+                ))
         {
             terms.reasons.push(ControlApprovalReason::StandingRole);
         }
@@ -182,6 +200,12 @@ impl LaunchApproval {
         }
         if let Some(selection) = &self.selection {
             let (id, _) = crate::accounts::select(store, selection)?;
+            // The person's choice for this very role names it, also where no plan reads it.
+            let unnamed = self.unnamed
+                && store
+                    .role_choice(&role.id)
+                    .map_err(store_failure)?
+                    .is_none_or(|(client, chosen)| client != role.client || chosen != id);
             let account = store
                 .account(&id)
                 .map_err(store_failure)?
@@ -190,11 +214,56 @@ impl LaunchApproval {
             subject.terms.account_id = Some(id);
             subject.terms.account_kind = Some(account.account.kind);
             subject.terms.overage = Some(account.account.overage);
-            terms
-                .reasons
-                .extend(consent::launch_reasons(store, &role.project_id, &account)?);
+            let mut reasons = consent::launch_reasons(store, &role.project_id, &account)?;
+            // What is stored does not say it yet: the client has named a key, or the settings do.
+            if !reasons.contains(&ControlApprovalReason::ApiAccount) {
+                let cwd = row.cwd_canonical.as_path();
+                let elsewhere =
+                    super::moves::paid_elsewhere(service, &account, self.session.as_deref(), cwd)
+                        .or_else(|| self.payer.paid_elsewhere(service));
+                match elsewhere {
+                    None => {}
+                    Some(named) if named.is_key() => {
+                        reasons = vec![ControlApprovalReason::ApiAccount];
+                    }
+                    named => {
+                        subject.terms.paid_elsewhere = named;
+                        reasons.push(ControlApprovalReason::PayerUnknown);
+                    }
+                }
+            }
+            // Neither an answer on extra charges nor the project's consent to them says whose
+            // subscription pays, so the person is asked at each such start (accounts.md 3.4). The
+            // reason stands beside `overage_account` too: a consent that comes while the request
+            // waits takes that one away, and this one is not new then (control.md 5.2).
+            if unnamed
+                && !role.client.definition().capabilities.payer_shown
+                && !reasons.iter().any(|reason| {
+                    matches!(
+                        reason,
+                        ControlApprovalReason::ApiAccount | ControlApprovalReason::PayerUnknown
+                    )
+                })
+            {
+                reasons.push(ControlApprovalReason::PayerUnknown);
+            }
+            terms.reasons.extend(reasons);
         }
         Ok(terms)
+    }
+
+    /// A start that nobody may be asked for goes nowhere when its terms hold a reason to ask.
+    /// The check publishes the card itself, so this comes before it.
+    pub(super) fn refuse_asking(terms: &Terms) -> Result<()> {
+        if terms.reasons.is_empty() {
+            return Ok(());
+        }
+        Err(error(
+            ErrorCode::AccountUnusable,
+            "A start on this account would need a person's approval",
+            false,
+            json!({"account_id": terms.subject.terms.account_id, "reason": "approval_needed"}),
+        ))
     }
 
     pub(super) fn require_planned_account(
@@ -222,6 +291,6 @@ impl LaunchApproval {
         row: &TerminalRecord,
     ) -> Result<()> {
         let checked = self.checked.as_ref().ok_or_else(internal)?;
-        checked.recheck(service, &self.terms(store, role, row)?)
+        checked.recheck(service, &self.terms(service, store, role, row)?)
     }
 }

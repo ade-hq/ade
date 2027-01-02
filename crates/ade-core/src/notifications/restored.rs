@@ -11,14 +11,32 @@ use crate::{
 };
 
 impl Notifications {
+    /// The recoveries of these agents are open by now: they tell who starts one after its reset.
     pub(crate) fn window_restored(&self, service: &Arc<Service>, entries: &[RestoreEntry]) {
+        let next_check = |entry: &RestoreEntry| {
+            let store = service.store_handle()?;
+            store
+                .lock()
+                .ok()?
+                .restore_next_check_at(&entry.role_id, &entry.terminal_id, entry.generation)
+                .ok()
+                .flatten()
+        };
+        let by_adehq = |entry: &RestoreEntry| {
+            service.store_handle().is_some_and(|store| {
+                let store = store.lock().expect("store poisoned");
+                let recovery = store.role_recovery_view(&entry.role_id).ok().flatten();
+                recovery.is_some_and(|recovery| recovery.adehq_starts())
+            })
+        };
         let language = Language::chosen(service);
         let mut first_link = None;
-        let mut counts = [0; 5];
+        let mut counts = [0; 6];
         let text = entries
             .iter()
             .map(|entry| {
-                let (index, state) = state(entry, language);
+                let next = next_check(entry);
+                let (index, state) = state(entry, language, next.as_deref(), by_adehq);
                 counts[index] += 1;
                 let mut line = format!("{}: {state}", entry.title);
                 if !matches!(entry.outcome, RestoreOutcome::Removed)
@@ -44,7 +62,12 @@ impl Notifications {
 }
 
 /// What became of one agent, and its place in the counts of the summary.
-fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
+fn state(
+    entry: &RestoreEntry,
+    language: Language,
+    next: Option<&str>,
+    by_adehq: impl Fn(&RestoreEntry) -> bool,
+) -> (usize, String) {
     let (index, english, russian) = match &entry.outcome {
         RestoreOutcome::Continued => (0, "session resumed".into(), "сессия возобновлена".into()),
         RestoreOutcome::Interrupted => (
@@ -67,11 +90,32 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
                     format!(", {}", russian_date(&at)),
                 )
             });
+            let (press, russian_press) = if next.is_some() || by_adehq(entry) {
+                ("", "")
+            } else {
+                (
+                    ". After the reset, press Start",
+                    ". После сброса нажмите «Запустить»",
+                )
+            };
             (
                 2,
-                format!("waiting for the account limit to reset{account}{at}"),
-                format!("ждёт сброса лимита{account}{russian_at}"),
+                format!("waiting for the account limit to reset{account}{at}{press}"),
+                format!("ждёт сброса лимита{account}{russian_at}{russian_press}"),
             )
+        }
+        RestoreOutcome::LimitUnknown => {
+            let account = entry
+                .account_label
+                .as_ref()
+                .map_or_else(String::new, |account| format!(" ({account})"));
+            let mut english = format!("could not check the limit{account}");
+            let mut russian = format!("не удалось узнать лимит{account}");
+            if next.is_none() {
+                english.push_str(". Press Start to try again");
+                russian.push_str(". Нажмите «Запустить», чтобы попробовать ещё раз");
+            }
+            (5, english, russian)
         }
         RestoreOutcome::StartedNew => {
             let client = client_name(entry.client);
@@ -96,16 +140,30 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
             "не удалось восстановить сессию".into(),
         ),
     };
-    let text = match language {
+    let mut text = match language {
         Language::English => english,
         Language::Russian => russian,
     };
+    if let Some(at) = next
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Local))
+    {
+        let check = match language {
+            Language::English => format!(
+                ". adehq will check the limit again at {}",
+                at.format("%d %b %H:%M")
+            ),
+            Language::Russian => format!(". adehq проверит лимит снова, {}", russian_date(&at)),
+        };
+        text.push_str(&check);
+    }
     (index, text)
 }
 
 /// The window's own summary (`summaryCount` in ui/src/i18n).
-fn summary(counts: [usize; 5], language: Language) -> String {
-    let [resumed, interrupted, waiting, anew, skipped] = counts;
+fn summary(counts: [usize; 6], language: Language) -> String {
+    let [resumed, interrupted, waiting, anew, skipped, unknown] = counts;
+    // An agent that adehq could not start is not restored.
     let restored = resumed + interrupted + waiting + anew;
     let (total, parts) = match language {
         Language::English => (
@@ -119,6 +177,7 @@ fn summary(counts: [usize; 5], language: Language) -> String {
                 format!("{waiting} waiting for a limit reset"),
                 format!("{anew} started anew"),
                 format!("{skipped} skipped"),
+                format!("{unknown} not started: limit unknown"),
             ],
         ),
         Language::Russian => {
@@ -136,6 +195,10 @@ fn summary(counts: [usize; 5], language: Language) -> String {
                     verb(waiting, "ждёт сброса лимита", "ждут сброса лимита"),
                     verb(anew, "начал заново", "начали заново"),
                     format!("пропущено {skipped}"),
+                    format!(
+                        "{}: лимит неизвестен",
+                        verb(unknown, "не запущен", "не запущены")
+                    ),
                 ],
             )
         }

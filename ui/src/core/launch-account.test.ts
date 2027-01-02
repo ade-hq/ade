@@ -13,6 +13,7 @@ import {
   accountsOf,
   askedClient,
   changedAccount,
+  resumeAfterChange,
   changedOn,
   choiceReason,
   clientAtLimit,
@@ -21,6 +22,7 @@ import {
   launchErrorText,
   launchLine,
   newSessionPair,
+  chargedHint,
   planItem,
   planPick,
   refusedBeforePress,
@@ -28,6 +30,7 @@ import {
   shownArgs,
   startsNobody,
   unnamedReason,
+  withCharged,
   type AttemptedLaunch,
   type LaunchPreview,
 } from "./launch-account";
@@ -234,6 +237,38 @@ test("a plan's answer without an account starts nobody, unless a chosen account 
   ).toBe(false);
 });
 
+test("the resume button offers the new account only when no choice would be cleared", () => {
+  const args = {
+    role_id: "role",
+    session: "resume",
+    expect_generation: 1,
+    expect_account_id: "b",
+  } as const;
+  const error = refusal({
+    reason: "account_changed",
+    expected_account_id: "b",
+    account_id: "c",
+  });
+  const retry = resumeAfterChange({ op: "agent.relaunch", args }, error);
+  expect(retry?.role).toBe("role");
+  expect(retry?.offer(undefined)).toBeUndefined();
+  expect(retry?.offer(preview("b", {}))).toBeUndefined();
+  expect(retry?.offer(preview("b", { applies: false }))).toBeUndefined();
+  expect(retry?.offer(preview("b"))).toBe("c");
+  expect(
+    resumeAfterChange(
+      { op: "agent.relaunch", args: { ...args, account_id: "b" } },
+      error,
+    ),
+  ).toBeUndefined();
+  expect(
+    resumeAfterChange(
+      { op: "agent.relaunch", args: { ...args, by_plan: true } },
+      error,
+    ),
+  ).toBeUndefined();
+});
+
 test("an account that changed names both", () => {
   const changed = refusal({
     reason: "account_changed",
@@ -351,12 +386,35 @@ test("the accounts of every client stand under its name, one client after anothe
   ];
   const all = accountsOf(listed, ["claude_code", "codex"]);
   expect(accountOptions(all, true)).toEqual([
-    { value: "b", label: "B", group: "Claude Code" },
-    { value: "a", label: "A", group: "Codex" },
-    { value: "c", label: "C", group: "Codex" },
+    {
+      value: "b",
+      label: "B",
+      group: "Claude Code",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
+    {
+      value: "a",
+      label: "A",
+      group: "Codex",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
+    {
+      value: "c",
+      label: "C",
+      group: "Codex",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
   ]);
   expect(accountOptions(accountsOf(listed, ["claude_code"]), false)).toEqual([
-    { value: "b", label: "B" },
+    {
+      value: "b",
+      label: "B",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
   ]);
 });
 
@@ -457,4 +515,102 @@ test("the client field says nothing of a limit until the plan is read", () => {
   );
   expect(clientAtLimit("keeps_client", undefined, true)).toBeUndefined();
   expect(clientAtLimit("changes_client", undefined, false)).toBeUndefined();
+});
+
+// ADE-946: the only account has room, and only the person starts an agent on it.
+test("a plan that leaves its account to the person says so, not that none has room", () => {
+  const listed = (id: string) =>
+    ({
+      id,
+      label: name(id),
+      kind: "subscription",
+      client: "claude_code",
+      overage: "possible",
+      sign_in: { state: "signed_in", method: "claude.ai" },
+    }) as Common_Account;
+  const answer = (ids: string[], retry_at: string | null = null) =>
+    withCharged(
+      {
+        next: null,
+        reason: "metered",
+        retry_at,
+        skipped: ids.map((account_id) => ({ account_id, reason: "metered" })),
+      } as unknown as Parameters<typeof withCharged>[0],
+      { list: () => ids.map(listed) },
+    );
+  const { leftToPerson } = strings.accounts.extraCharges;
+  const one = answer(["a"]);
+  for (const chosen of [undefined, "claude_code"] as const) {
+    // The list asks for an account, and the sentence stands under it.
+    expect(planItem(one, name, chosen)).toBe(strings.wizard.core.pickAccount);
+    expect(unnamedReason(one, chosen)).toBe(`${leftToPerson(["A"])}.`);
+  }
+  expect(chargedHint(one)).toBe(`${leftToPerson(["A"])}.`);
+  expect(chargedHint(preview("a"))).toBeUndefined();
+  expect(launchLine(one, "new", undefined, name)).toBe(
+    `${leftToPerson(["A"])}.`,
+  );
+  // Another account waits for its limit: the person can act on this one now, so only it is named.
+  expect(unnamedReason(answer(["a"], until))).toBe(`${leftToPerson(["A"])}.`);
+  // An answer with an account has nothing to explain.
+  const named = preview("a");
+  expect(withCharged(named, { list: () => [listed("a")] })).toBe(named);
+});
+
+// An answer that nothing extra is charged leaves the token where it was, and so does the form's line.
+test("a plan that passes over a token names it, answered or not", () => {
+  const { leftByToken } = strings.accounts.extraCharges;
+  for (const [overage, reason] of [
+    ["unknown", "metered"],
+    ["none", "billing_unverified"],
+  ] as const) {
+    const own = {
+      id: "a",
+      label: "A",
+      kind: "subscription",
+      client: "claude_code",
+      overage,
+      sign_in: { state: "signed_in", method: "oauth_token" },
+    } as Common_Account;
+    const answer = withCharged(
+      {
+        next: null,
+        reason,
+        retry_at: null,
+        skipped: [{ account_id: "a", reason }],
+      } as unknown as Parameters<typeof withCharged>[0],
+      { list: () => [own] },
+    );
+    expect(planItem(answer, name)).toBe(strings.wizard.core.pickAccount);
+    expect(chargedHint(answer)).toBe(`${leftByToken(["A"])}.`);
+    expect(unnamedReason(answer, "claude_code")).toBe(`${leftByToken(["A"])}.`);
+  }
+});
+
+test("the words of a token follow how many accounts there are", () => {
+  const words = (catalog: typeof ru) => catalog.accounts.extraCharges;
+  expect(words(ru).byToken(["A"])).toBe(
+    "Аккаунт «A» подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам. Можно запустить на нём.",
+  );
+  expect(words(ru).leftByToken(["A", "B"])).toBe(
+    "Аккаунты «A» и «B» подключены по токену, и adehq не видит, чьи это подписки, поэтому не выбирает их сам",
+  );
+  expect(words(en).leftByToken(["A", "B"])).toBe(
+    "The accounts “A” and “B” are connected by a token, and adehq cannot tell whose subscriptions they are, so it does not choose them on its own",
+  );
+  expect(words(en).byToken(["A"])).toBe(
+    "The account “A” is connected by a token, and adehq cannot tell whose subscription it is, so it does not choose it on its own. You can start on it.",
+  );
+});
+
+test("the names of the accounts are joined, and of many only three are said", () => {
+  const { leftToPerson } = ru.accounts.extraCharges;
+  expect(leftToPerson(["A", "B"])).toContain("На аккаунтах «A» и «B» возможна");
+  expect(leftToPerson(["A", "B", "C"])).toContain("«A», «B» и «C» возможна");
+  expect(leftToPerson(["A", "B", "C", "D", "E"])).toContain(
+    "«A», «B», «C» и ещё 2 возможна",
+  );
+  expect(en.accounts.extraCharges.leftToPerson(["A", "B"])).toContain(
+    "on “A” and “B”, so",
+  );
 });

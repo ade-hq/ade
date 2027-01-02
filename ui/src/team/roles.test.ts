@@ -2,7 +2,8 @@
 // the form says it will cost. A wrong answer here starts a role on a spent
 // account or adds a second role under a name the team already has.
 import { describe, expect, test } from "vitest";
-import { catalogs, language, setLanguage, strings } from "../strings";
+import { catalogs, language, setLanguage } from "../strings";
+import { shownRoleTitle } from "./role-titles";
 import {
   emptyDraft,
   forecast,
@@ -15,7 +16,11 @@ import {
   toChoice,
   type RoleDraft,
 } from "./roles";
-import type { RoleOptions } from "./team-source";
+import {
+  availableRoleName,
+  roleAreaNames,
+  type RoleOptions,
+} from "./team-source";
 
 const options: RoleOptions = {
   accounts: [
@@ -162,6 +167,16 @@ describe("nameProblem", () => {
     expect(nameProblem("Дизайн", team)).toBeNull();
   });
 
+  test("a saved Russian default reserves its displayed English name", () => {
+    const saved = { title: "Разработка", legacy_title: "Development" };
+    const oldRole = { name: shownRoleTitle(saved), state: "idle" as const };
+    expect(shownRoleTitle({ title: saved.title })).toBe("Разработка");
+    expect(nameProblem("Development", [oldRole])).toBe("taken");
+    expect(availableRoleName("Development", [oldRole.name])).toBe(
+      "Development 2",
+    );
+  });
+
   test("an empty name or one over 40 characters is refused", () => {
     expect(nameProblem("   ", team)).toBe("empty");
     expect(nameProblem("я".repeat(40), team)).toBeNull();
@@ -201,7 +216,7 @@ describe("toChoice", () => {
       toChoice(
         draft(),
         options,
-        [{ name: strings.team.roleForm.areas.marketing, state: "working" }],
+        [{ name: roleAreaNames.marketing, state: "working" }],
         nothingPlanned,
       ),
     ).toBeNull();

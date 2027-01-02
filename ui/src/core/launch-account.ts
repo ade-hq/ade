@@ -2,9 +2,23 @@
 // sent with it, and the words of a refusal about it.
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
+import { entryName, modelEntry } from "../clients/model-entry";
 import { clientFacts } from "../accounts/clients";
+import {
+  accountLimitLeft,
+  hasAccountLimitDetail,
+  previewLimitLeft,
+} from "../accounts/limit-left";
+import {
+  labelsOf,
+  leftReason,
+  leftToPerson,
+  type LeftToPerson,
+} from "../accounts/extra-charges";
+import { paidBilling, usesPaidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
-import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
+import type { PlanAtLimit, PlanMode } from "../accounts/AccountPlanStatus";
+import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
@@ -13,23 +27,60 @@ import type {
   Common_AccountClient,
   Common_AccountModelOption,
   Common_AdapterRole,
+  Common_PaidElsewhere,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
+import {
+  createEarlyChargeCheck,
+  previewChargeAccounts,
+} from "./launch-charge-check";
+import { isOwnServerModel } from "./roster-model";
 
 const text = strings.core.launchAccount;
 const paused = strings.core.paused;
 
 type Asked = Args<"account.plan.preview">;
-export type LaunchPreview = Result<"account.plan.preview">;
+export type LaunchPreview = Result<"account.plan.preview"> & {
+  /** The names of the accounts that adehq leaves to the person. */
+  left?: LeftToPerson<string>;
+};
 export type LaunchSession = "new" | "resume";
 type Name = (accountId: string) => string;
+
+/** Whether the form lets the launch order choose the account. */
+export function usesAccountLaunchOrder(
+  accounts: readonly Common_Account[],
+  selection: {
+    mode?: PlanMode;
+    account?: string;
+    requiresChoice?: boolean;
+  },
+): boolean {
+  return (
+    (selection.mode ?? "none") === "none" &&
+    !selection.account &&
+    !selection.requiresChoice &&
+    accounts.length > 0
+  );
+}
 
 export function accountName(actions: AccountActions | null, id: string) {
   return (
     actions?.list().find((account) => account.id === id)?.label ??
     strings.accounts.start.unknownAccount
   );
+}
+
+/** An answer that names no account, with the names of those that only the person starts. */
+export function withCharged(
+  preview: Result<"account.plan.preview">,
+  actions: Pick<AccountActions, "list">,
+): LaunchPreview {
+  if (preview.next || preview.charge_check || !preview.skipped?.length)
+    return preview;
+  const found = leftToPerson(preview.skipped, undefined, actions.list());
+  return found ? { ...preview, left: labelsOf(found) } : preview;
 }
 
 /**
@@ -39,51 +90,106 @@ export function accountName(actions: AccountActions | null, id: string) {
 export function createLaunchPreview(input: {
   actions: () => AccountActions | null;
   args: () => Asked | undefined;
-  /** Whatever can change the answer besides the press itself. */
-  version: () => unknown;
+  /** The values that can change the answer without changing the request. */
+  version: () => readonly unknown[];
+  /** An older answer can stand only for the same launch context. */
+  scope?: () => unknown;
+  /** A start form or menu is open. Previews used only as descriptions make no extra reads. */
+  checkCharges?: () => boolean;
 }) {
-  const [answer, setAnswer] = createSignal<{
-    key: string;
-    preview?: LaunchPreview;
-  }>();
+  const [refresh, setRefresh] = createSignal(0);
   const key = () => {
     const args = input.args();
     return args && JSON.stringify(args);
   };
-  createEffect(
-    () => ({
-      actions: input.actions(),
-      key: key(),
-      version: input.version(),
-    }),
-    ({ actions, key }) => {
-      if (!actions || !key) return;
-      // An earlier lookup of this press failed, and this one may name the account after all.
-      setAnswer((held) =>
-        held?.key === key && !held.preview ? undefined : held,
-      );
-      let active = true;
-      actions.previewPlan(JSON.parse(key) as Asked).then(
-        (preview) => {
-          if (active) setAnswer({ key, preview });
-        },
-        // The press goes without the account then, and the core still picks it.
-        () => {
-          if (active) setAnswer({ key });
-        },
-      );
-      return () => {
-        active = false;
-      };
+  const request = createMemo(
+    () => {
+      const actions = input.actions();
+      const connection = actions?.shownConnection();
+      return [
+        actions,
+        key(),
+        connection,
+        input.scope?.(),
+        refresh(),
+        ...input.version(),
+      ] as const;
     },
+    { equals: sameStamp },
   );
+  const [answer, setAnswer] = createSignal<{
+    stamp: ReturnType<typeof request>;
+    key: string;
+    preview?: LaunchPreview;
+    receivedAt: number;
+  }>();
+  let asked:
+    { stamp: ReturnType<typeof request>; pending: boolean } | undefined;
+  createEffect(request, (stamp) => {
+    const [actions, key] = stamp;
+    if (!actions || !key) return;
+    // An earlier lookup of this press failed, and this one may name the account after all.
+    setAnswer((held) =>
+      held?.key === key && !held.preview ? undefined : held,
+    );
+    const current = { stamp, pending: true };
+    asked = current;
+    const finish = (preview?: LaunchPreview) => {
+      if (!current.pending || request() !== stamp) return;
+      current.pending = false;
+      setAnswer({ stamp, key, preview, receivedAt: performance.now() });
+    };
+    actions.previewPlan(JSON.parse(key) as Asked).then(
+      (preview) => finish(withCharged(preview, actions)),
+      // The press goes without the account then, and the core still picks it.
+      () => finish(),
+    );
+    return () => {
+      current.pending = false;
+    };
+  });
   const own = () => {
     const held = answer();
-    return held && held.key === key() ? held : undefined;
+    const [actions, key, connection, scope] = request();
+    return held &&
+      held.key === key &&
+      held.stamp[0] === actions &&
+      held.stamp[2] === connection &&
+      held.stamp[3] === scope
+      ? held
+      : undefined;
   };
+  if (input.checkCharges) {
+    const open = input.checkCharges;
+    createEarlyChargeCheck(input.actions, () => {
+      if (!open()) return;
+      const preview = own()?.preview;
+      return preview ? previewChargeAccounts(preview) : [];
+    });
+  }
   return {
     preview: () => own()?.preview,
+    currentPreview: () => {
+      const held = own();
+      return held?.stamp === request() ? held?.preview : undefined;
+    },
     loading: () => key() !== undefined && own() === undefined,
+    /** Reuse a recent answer or wait for the next answer to this request. */
+    checkFresh(maxAge: number) {
+      const stamp = request();
+      const [actions, key] = stamp;
+      if (!actions || !key) return;
+      const previous = own();
+      if (asked?.stamp === stamp && !asked.pending) {
+        if (previous && performance.now() - previous.receivedAt < maxAge)
+          return;
+        setRefresh((revision) => revision + 1);
+      }
+      return () => {
+        const next = own();
+        return !next || next === previous || next.key !== key;
+      };
+    },
   };
 }
 
@@ -96,6 +202,78 @@ export function shownAccount(
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
 }
 
+/** What use of the account named for this start may cost. */
+export function launchCostHint(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+  listed: readonly Common_Account[] | undefined,
+): string | undefined {
+  return accountCostHint(launchCostAccount(preview, role, listed));
+}
+
+export function launchCostAccount(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+  listed: readonly Common_Account[] | undefined,
+): Common_Account | undefined {
+  if (preview?.choice?.applies && preview.choice.reason) return undefined;
+  if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
+  const accountId = shownAccount(preview);
+  return listed?.find((entry) => entry.id === accountId);
+}
+
+export const antigravityCloudWarning = (account: Common_Account | undefined) =>
+  account?.client === "antigravity" && account.antigravity_google_cloud
+    ? strings.core.antigravityRoute.warning
+    : undefined;
+
+export function conversationPayerWarning(
+  payer: Common_PaidElsewhere | undefined,
+  account: Common_Account | undefined,
+  start: { client?: Common_AccountClient; resume: boolean },
+): string | undefined {
+  if (!payer) return;
+  if (
+    payer.kind === "key" &&
+    !payer.path &&
+    !payer.variable &&
+    account &&
+    usesPaidBilling(account)
+  )
+    return;
+  const words = strings.waiting.payer;
+  const warning = words.unknown(payer);
+  if (payer.path || payer.variable) return warning;
+  const client = account?.client ?? start.client;
+  const advice =
+    client === "codex" && start.resume
+      ? words.resumeCodex
+      : client === "claude_code" && payer.kind === "way"
+        ? words.signInClaude
+        : words.retry;
+  return `${warning} ${advice}`;
+}
+
+export function accountCostHint(
+  account: Common_Account | undefined,
+  context?: "full-limit",
+): string | undefined {
+  if (!account) return undefined;
+  const cloud = antigravityCloudWarning(account);
+  if (cloud) return cloud;
+  const billing = paidBilling(account);
+  if (billing === "paid") return text.paidStart;
+  if (billing === "unknown") return text.maybePaidStart;
+  if (account.overage === "possible")
+    return context === "full-limit"
+      ? text.overageStart
+      : text.overagePossible(account.label);
+  if (account.overage === "unknown")
+    return context === "full-limit"
+      ? strings.accounts.extraCharges.unchecked
+      : text.overageUnknown(account.label);
+}
+
 /**
  * The core has answered, and a press by this answer would start nobody. A paused project says so
  * itself, and a chosen account that cannot start has its own refusal.
@@ -106,6 +284,7 @@ export const startsNobody = (
 ) =>
   preview !== undefined &&
   !isPaused(preview) &&
+  preview.charge_check === undefined &&
   shownAccount(preview, byPlan) === undefined;
 
 /** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
@@ -136,8 +315,32 @@ export function planItem(
 ) {
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
-  return next ? text.byPlan(name(next.account_id)) : noAccount(preview, chosen);
+  if (next) return text.byPlan(name(next.account_id));
+  if (chargeCheckHint(preview)) return strings.accounts.plan.title;
+  // A sentence is no value of a list: it stands under the field (`chargedHint`).
+  return preview.left && !isPaused(preview) && !isOverloaded(preview)
+    ? strings.wizard.core.pickAccount
+    : noAccount(preview, chosen);
 }
+
+/** Under a field that asks for an account: whose it is to start, and why adehq does not choose. */
+export const chargedHint = (preview: LaunchPreview | undefined) =>
+  preview?.left &&
+  !chargeCheckHint(preview) &&
+  !preview.next &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
+    ? `${leftReason(preview.left)}.`
+    : undefined;
+
+export const chargeCheckHint = (preview: LaunchPreview | undefined) =>
+  preview?.charge_check &&
+  !preview.next &&
+  !preview.choice?.applies &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
+    ? text.byPlanChargeCheck
+    : undefined;
 
 function noAccount(
   preview: LaunchPreview,
@@ -145,6 +348,9 @@ function noAccount(
 ): string {
   if (isPaused(preview)) return paused.planItem;
   if (isOverloaded(preview)) return text.byPlanOverloaded;
+  const check = chargeCheckHint(preview);
+  if (check) return check;
+  if (preview.left) return leftReason(preview.left);
   const client = chosen && strings.accounts.clients[chosen];
   if (client && preview.reason === "no_account_in_plan")
     return text.byPlanNoAccountOf(client);
@@ -154,7 +360,7 @@ function noAccount(
 }
 
 /** ADE-519: slowing down near a limit is why the plan names no account. A pause comes before it. */
-const isSlowed = (preview: LaunchPreview) =>
+export const isSlowed = (preview: LaunchPreview) =>
   !!preview.slowed_from && !isPaused(preview);
 
 /**
@@ -163,6 +369,7 @@ const isSlowed = (preview: LaunchPreview) =>
  */
 export const saysNoRoom = (preview: LaunchPreview | undefined) =>
   preview !== undefined &&
+  preview.charge_check === undefined &&
   (isSlowed(preview) || (!isPaused(preview) && endsWithReset(preview))) &&
   shownAccount(preview) === undefined;
 
@@ -172,9 +379,12 @@ function noAccountLine(
   chosen?: Common_AccountClient,
 ): string {
   const until = preview.retry_at ?? undefined;
+  const check = chargeCheckHint(preview);
+  if (check) return check;
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);
+  if (preview.left) return `${noAccount(preview)}.`;
   if (!chosen) return until ? text.byPlanNoneUntil(until) : noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.
   return chosenClientLine(
@@ -262,19 +472,19 @@ export const unnamedReason = (
 ) =>
   preview
     ? noAccountLine(preview, chosen)
-    : strings.terminal.single.limitsUnavailable;
+    : strings.terminal.single.limitsNoAnswer;
 
 /** `models`: the list of the account the plan names. It names a model better than its id does. */
-const givenModel = (
-  { model }: NonNullable<LaunchPreview["next"]>,
-  models: readonly Common_AccountModelOption[] | undefined,
-) => models?.find(({ id }) => id === model)?.display_name ?? modelName(model);
-
-/** The model of a replacement on the plan's account: the person has picked its client. */
-export const planModel = (
+export const planModelName = (
   next: LaunchPreview["next"] | undefined,
   models: readonly Common_AccountModelOption[] | undefined,
-) => (next ? text.planModel(givenModel(next, models)) : undefined);
+  named?: string,
+) => {
+  if (!next?.model || (named !== undefined && next.account_id !== named))
+    return undefined;
+  const entry = modelEntry(models ?? [], next.model);
+  return entry ? entryName(entry) : modelName(next.model);
+};
 
 /**
  * What a new agent on the plan's item starts with: the plan sets the model and the effort, and the
@@ -288,12 +498,36 @@ export function planPick(
   chosen?: Common_AccountClient,
 ): string | undefined {
   if (!next || next.account_id !== named) return undefined;
-  if (chosen) return planModel(next, models);
-  return text.planPick(
-    strings.accounts.clients[next.client],
-    givenModel(next, models),
-  );
+  const name = planModelName(next, models);
+  if (!name) return undefined;
+  return chosen
+    ? text.planModel(name)
+    : text.planPick(strings.accounts.clients[next.client], name);
 }
+
+/** The option keeps its label and exposes the second line as a description. */
+export const limitDetails = (hint: string | undefined) => ({
+  hint,
+  description: hint,
+});
+
+const accountLimitModel = (
+  client: Common_AccountClient,
+  selection?: LaunchPair,
+) => (selection?.client === client ? (selection.model ?? "") : "");
+
+/** The closed control describes a named account's known quota or billing. */
+export const describeAccountLimit = (
+  account: Common_Account | undefined,
+  selection: LaunchPair,
+  now: number,
+) =>
+  !!account &&
+  hasAccountLimitDetail(
+    account,
+    accountLimitModel(account.client, selection),
+    now,
+  );
 
 /**
  * The accounts that a start form offers: the picked client's own, or those of every client under
@@ -302,12 +536,32 @@ export function planPick(
 export const accountOptions = (
   listed: readonly Common_Account[],
   everyClient: boolean,
+  selection?: LaunchPair,
+  now = Date.now(),
 ) =>
-  listed.map(({ id, label, client }) => ({
-    value: id,
-    label,
-    ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
-  }));
+  listed.map((account) => {
+    const { id, label, client } = account;
+    const model = accountLimitModel(client, selection);
+    const hint = accountLimitLeft(account, model, now);
+    return {
+      value: id,
+      label,
+      ...limitDetails(hint),
+      ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
+    };
+  });
+
+/** The plan has already named this account and model in the preview. */
+export function previewAccountHint(
+  preview: LaunchPreview | undefined,
+  accounts: readonly Common_Account[] | undefined,
+  now: number,
+) {
+  const next = preview?.next;
+  const account = next && accounts?.find(({ id }) => id === next.account_id);
+  if (!next || !account) return undefined;
+  return previewLimitLeft(account, next.model, now);
+}
 
 export type ModelNames = {
   client: Common_AccountClient;
@@ -450,7 +704,8 @@ export function launchLine(
   const line = accountLine(preview, session, current, name);
   if (isPaused(preview))
     return line === undefined ? noPlan : paused.starts(line);
-  if (line === undefined) return noAccountLine(preview);
+  if (line === undefined)
+    return chargeCheckHint(preview) ?? noAccountLine(preview);
   const starts = !(preview.choice?.applies && preview.choice.reason);
   const overloaded = starts ? overloadedLine(preview) : undefined;
   return overloaded ? `${overloaded} ${line}` : line;
@@ -522,6 +777,30 @@ export function changedAccount(error: unknown): string | undefined {
     : undefined;
 }
 
+/** The preview may still show the silent account. Only the refusal names its replacement. */
+export function resumeAfterChange(
+  attempted: AttemptedLaunch | undefined,
+  error: unknown,
+) {
+  if (
+    attempted?.op !== "agent.relaunch" ||
+    attempted.args.session !== "resume" ||
+    attempted.args.account_id ||
+    attempted.args.by_plan
+  )
+    return;
+  // The role is already on its current generation. Use that tab's ordinary action.
+  if (typeof details(error).current === "number") return;
+  const account = changedAccount(error);
+  if (!account) return;
+  return {
+    role: attempted.args.role_id,
+    // Retrying by the plan would clear even a choice that does not apply now.
+    offer: (preview: LaunchPreview | undefined) =>
+      preview?.choice === null ? account : undefined,
+  };
+}
+
 /** The client of a start that somebody chose, for the plan's preview of the same start. */
 export const askedClient = (args: Args<"agent.start">) =>
   args.client_chosen && args.client ? { client: args.client } : {};
@@ -586,4 +865,6 @@ export type AttemptedLaunch =
       args: Args<"agent.relaunch">;
       /** Pressed in «Заменить агента», with or without a pack. */
       replaces?: boolean;
+      /** Pressed in the project's «Агенты» row. */
+      roster?: true;
     };

@@ -1,6 +1,5 @@
-/* «Лимиты» and «Ресурсы». On a phone a list whose first screen holds five
-   rows and the lines under them (docs/contracts/usage.md 6.7); from 60rem a
-   table. A row opens in place. */
+/* «Лимиты» and «Ресурсы». A list on a phone, a table from 60rem.
+   A row opens in place (docs/contracts/usage.md 6.7). */
 
 .section-page:is(
   [data-section="limits"],
@@ -28,12 +27,6 @@
   align-items: center;
   gap: 0 var(--space-3);
   min-inline-size: 0;
-}
-
-.usage-updated {
-  margin-inline-start: auto;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
 }
 
 .usage-scope {
@@ -94,19 +87,16 @@
   margin-block-start: 0.25rem;
 }
 
+.usage-forecast-short {
+  display: none;
+}
+
 .usage-choice {
   justify-self: start;
 }
 
 .usage-choice button {
   padding-inline: 0.625rem;
-}
-
-/* Beside the title comes the project; the read time keeps the line's end. */
-@media (min-width: 44rem) {
-  .usage-updated {
-    order: 1;
-  }
 }
 
 @media (max-width: 43.99rem) {
@@ -277,7 +267,7 @@
 .usage-percent {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  white-space: nowrap;
+  text-align: end;
 }
 
 .usage-limit-text {
@@ -506,30 +496,6 @@
   overflow-wrap: normal;
 }
 
-.usage-grant-update {
-  margin: 0;
-  padding: 0 var(--space-3) var(--space-2);
-  font-size: var(--text-xs);
-}
-
-.usage-window {
-  display: grid;
-  gap: 0.125rem;
-  min-inline-size: 0;
-}
-
-.usage-window-value {
-  display: grid;
-  grid-template-columns: minmax(2rem, 1fr) auto;
-  align-items: center;
-  gap: var(--space-2);
-  max-inline-size: 16rem;
-}
-
-.usage-window[data-muted] .usage-window-value {
-  opacity: 0.6;
-}
-
 :is(.usage-window-text, .usage-window-room) {
   color: var(--text-muted);
   font-size: var(--text-xs);
@@ -538,19 +504,6 @@
 .usage-slowdowns {
   display: grid;
   gap: var(--space-1);
-}
-
-/* Under the name, from the edge of its letters: past the mark, the mark's
-   margin in a button and the gap. */
-.usage-table th > .usage-chip[data-slowed] {
-  display: inline-block;
-  margin-inline-start: calc(1.25rem + var(--space-1) + var(--space-2));
-}
-
-.usage-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-3);
 }
 
 .usage-projects,
@@ -582,6 +535,18 @@
 
 .usage-read > .ov-button {
   flex-shrink: 0;
+}
+
+.usage-read-label {
+  display: inline-grid;
+}
+
+.usage-read-label > span {
+  grid-area: 1 / 1;
+}
+
+.usage-read-label > [data-inactive] {
+  visibility: hidden;
 }
 
 .usage-read > :is([aria-disabled="true"], :disabled) {
@@ -669,16 +634,25 @@
   inline-size: 44%;
 }
 
-.usage-limits-table thead [data-column="account"] {
-  inline-size: 28%;
+.usage-summary-title {
+  margin-block-start: var(--space-2);
+  font-size: var(--text-md);
 }
 
-.usage-limits-table thead [data-column="read"] {
-  inline-size: 12%;
+.usage-period-ledger {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  min-inline-size: 0;
 }
 
-.usage-limits-table thead [data-column="projects"] {
-  inline-size: 19%;
+.ov-link.usage-spend-details {
+  justify-self: start;
+  white-space: normal;
+}
+
+.usage-spend-details > .icon {
+  flex: none;
 }
 
 .usage-spend-table thead th:nth-child(1) {
@@ -741,11 +715,6 @@
   border-radius: 0.5rem;
   background: transparent;
   text-align: start;
-}
-
-.usage-window-cell {
-  display: grid;
-  overflow-wrap: normal;
 }
 
 .usage-detail-line > td {
@@ -883,6 +852,20 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+
+.usage-matrix-table [data-account-heading] > .usage-matrix-sort {
+  min-inline-size: 0;
+  max-inline-size: min(9rem, 25vi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.usage-matrix-table [data-account-heading] > .usage-matrix-sort:focus-visible {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .usage-matrix-sort:not(:disabled):active {

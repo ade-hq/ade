@@ -1,6 +1,7 @@
 {
   "$comment": "Usage feature conformance cases (usage.md 5.8).",
   "cases": [
+    {"name":"usage.limits.watch request with non-UUID account_ids","ref":"usage.schema.json#/$defs/limits_watch_request","message":{"t":"req","id":312,"op":"usage.limits.watch","args":{"account_ids":["not-a-uuid","also-not-a-uuid"]}},"why":"account_ids entries must be UUIDv7 strings"},
     {"name":"usage.spend without period","ref":"usage.schema.json#/$defs/spend_request","message":{"t":"req","id":302,"op":"usage.spend","args":{"by":"model","filter":{"project_id":"01a254bc-f780-7001-8001-5eed00000001"}}},"why":"period is required"},
     {"name":"usage.spend with by: day","ref":"usage.schema.json#/$defs/spend_request","message":{"t":"req","id":302,"op":"usage.spend","args":{"period":"7d","by":"day","filter":{"project_id":"01a254bc-f780-7001-8001-5eed00000001"}}},"why":"not a dimension"},
     {"name":"usage.spend with period: 1h","ref":"usage.schema.json#/$defs/spend_request","message":{"t":"req","id":302,"op":"usage.spend","args":{"period":"1h","by":"model","filter":{"project_id":"01a254bc-f780-7001-8001-5eed00000001"}}},"why":"not a period"},

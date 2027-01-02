@@ -4,22 +4,26 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
 use crate::{
+    claude::Generation,
     events::Written,
     handover::RoleMessages,
     ipc::{Caller, internal},
     notifications::Asks,
     store::{
         Millis, Store, StoreError,
-        tasks::{Inbox, NewMail, PlainNotice},
+        tasks::{Inbox, NewMail, Notice, PlainNotice},
     },
     supervisor::{Service, now, timestamp},
     wire::{
+        accounts::parse_limit_timestamp,
         agents::{AdapterHandoverUnavailable as Unavailable, AdapterRole},
         common::{AuthScheme, Principal, PrincipalKind},
         control::ControlSet,
@@ -37,6 +41,12 @@ const PAGE: u64 = 20;
 const PAGE_BYTES: usize = 512 * 1024;
 const TEXT_BYTES: usize = 16 * 1024;
 
+// Leave time for the connection and reply within the hook's one-second STOP_BOUND.
+const STOP_DELIVERY_BOUND: Duration = Duration::from_millis(400);
+
+#[cfg(test)]
+pub(crate) mod delivery_test;
+
 /// What the core keeps about mail between requests. Everything a message is
 /// lives in the store; this tracks waits and in-flight deliveries.
 pub(crate) struct Mail {
@@ -44,6 +54,8 @@ pub(crate) struct Mail {
     pub(crate) claims: Arc<Claims>,
     /// `mail_lease_ms`: how long a delivery waits for its confirmation.
     pub(crate) lease_ms: Millis,
+    #[cfg(test)]
+    pub(crate) delivery_test: Mutex<Option<Arc<delivery_test::Gate>>>,
 }
 
 impl Default for Mail {
@@ -52,6 +64,8 @@ impl Default for Mail {
             waits: Default::default(),
             claims: Default::default(),
             lease_ms: 600_000,
+            #[cfg(test)]
+            delivery_test: Default::default(),
         }
     }
 }
@@ -71,6 +85,8 @@ struct HeldState {
 struct Held {
     project_id: String,
     holder: TaskHolder,
+    generation: Option<(String, u64)>,
+    dropped: watch::Sender<()>,
     /// The queued messages it carries.
     ids: Vec<String>,
     /// Those of them that are confirmed once it is written.
@@ -100,6 +116,28 @@ impl Claims {
     /// Those of them that no inbox shows again once the answer is written.
     fn confirmed(&self, store: &Store, inbox: Inbox<'_>) -> Result<Vec<String>, StoreError> {
         self.of(store, inbox, |held| &held.confirmed)
+    }
+
+    /// Listen for the claims already open for this role and generation.
+    pub(crate) fn pending(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+    ) -> Vec<watch::Receiver<()>> {
+        self.state()
+            .held
+            .values()
+            .filter(|held| {
+                matches!(&held.holder, TaskHolder::Role { role_id } if role_id == role)
+                    && held
+                        .generation
+                        .as_ref()
+                        .is_some_and(|(id, number)| id == terminal && *number == generation)
+                    && !(held.ids.is_empty() && held.receipts.is_empty())
+            })
+            .map(|held| held.dropped.subscribe())
+            .collect()
     }
 
     fn of(
@@ -136,6 +174,32 @@ struct Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         self.claims.state().held.remove(&self.ticket);
+    }
+}
+
+impl Mail {
+    pub(crate) async fn wait_for_delivery(&self, pending: Vec<watch::Receiver<()>>) {
+        if pending.is_empty() {
+            return;
+        }
+        let bound = STOP_DELIVERY_BOUND;
+        #[cfg(test)]
+        let bound = self.delivery_test().map_or(bound, |gate| {
+            gate.stop_waiting.notify_one();
+            gate.bound
+        });
+        let _ = tokio::time::timeout(bound, async {
+            for mut dropped in pending {
+                // Closing the channel signals that the claim is gone, with or without a record.
+                let _ = dropped.changed().await;
+            }
+        })
+        .await;
+    }
+
+    #[cfg(test)]
+    fn delivery_test(&self) -> Option<Arc<delivery_test::Gate>> {
+        self.delivery_test.lock().unwrap().clone()
     }
 }
 
@@ -234,7 +298,7 @@ impl Reader {
                         message.delivery.state = TaskMailDeliveryState::Delivered;
                     }
                 }
-                message.delivery.reach = reach(service, store, &message);
+                shows_its_way(service, store, &mut message);
                 message
             })
             .collect();
@@ -242,6 +306,8 @@ impl Reader {
         let claim = service.mail.claims.claim(Held {
             project_id: self.project_id.clone(),
             holder: self.holder.clone(),
+            generation: self.generation.clone(),
+            dropped: watch::channel(()).0,
             ids: ids.clone(),
             confirmed,
             receipts: receipts.clone(),
@@ -282,6 +348,13 @@ impl Delivery {
 
     fn commit(self, service: &Service) {
         if self.ids.is_empty() && self.receipts.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(gate) = service.mail.delivery_test()
+            && matches!(&self.reader.holder, TaskHolder::Role { role_id } if *role_id == gate.role)
+            && !gate.record()
+        {
             return;
         }
         let Some(store) = service.store_handle() else {
@@ -348,7 +421,7 @@ fn read(service: &Service, store: &Store, ids: &[String]) -> Result<Vec<TaskMail
                 .mail(id)
                 .map_err(|_| internal())?
                 .ok_or_else(internal)?;
-            message.delivery.reach = reach(service, store, &message);
+            shows_its_way(service, store, &mut message);
             Ok(message)
         })
         .collect()
@@ -366,8 +439,37 @@ fn mailbox_holder(to: &TaskMailbox) -> Option<TaskHolder> {
     })
 }
 
-/// How the recipient can reach this message now (tasks.md 3.3).
-pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> TaskMailDeliveryReach {
+/// What only the running core knows of a message: how it can arrive now, and what keeps it.
+pub(crate) fn shows_its_way(service: &Service, store: &Store, message: &mut TaskMail) {
+    let kept = kept(service, store, message);
+    message.delivery.reach = reach(service, store, message, kept);
+    message.delivery.kept = kept;
+}
+
+fn kept(service: &Service, store: &Store, message: &TaskMail) -> Option<TaskMailKept> {
+    match &message.to {
+        TaskMailbox::Role { role_id }
+            if message.delivery.state == TaskMailDeliveryState::Queued =>
+        {
+            if service
+                .pty
+                .lets_through(service, store, role_id, &message.id)
+            {
+                return None;
+            }
+            service.pty.letter_kept(service, store, role_id)
+        }
+        _ => None,
+    }
+}
+
+/// How the recipient can reach this message now (tasks.md 3.3), with what is `kept` from it.
+fn reach(
+    service: &Service,
+    store: &Store,
+    message: &TaskMail,
+    kept: Option<TaskMailKept>,
+) -> TaskMailDeliveryReach {
     use TaskMailDeliveryReach as Reach;
     let Some(holder) = mailbox_holder(&message.to) else {
         return Reach::Owner;
@@ -391,6 +493,7 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
         .mail
         .waits
         .takes(&message.project_id, &holder, message)
+        && !matches!(kept, Some(TaskMailKept::Key | TaskMailKept::Unknown))
     {
         Reach::Waiting
     } else {
@@ -398,20 +501,28 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
     }
 }
 
-/// How much of a role's mail no open wait is about to take. A stopped role's
-/// mail counts too: nothing wakes it, so the mark is how the owner learns of it.
+/// How much of a role's mail no open wait is about to take, and whether any came from the owner.
+/// A stopped role's mail counts too: nothing wakes it.
 pub(crate) fn role_unread(
     service: &Service,
     store: &Store,
     role: &str,
-) -> std::result::Result<u64, crate::store::StoreError> {
-    Ok(store
-        .role_queued_mail(role)?
-        .iter()
-        .filter(|mail| reach(service, store, mail) != TaskMailDeliveryReach::Waiting)
-        .count() as u64)
+) -> std::result::Result<(u64, bool), crate::store::StoreError> {
+    let queued = store.role_queued_mail(role)?;
+    if queued.is_empty() {
+        return Ok((0, false));
+    }
+    let kept = service.pty.letter_kept(service, store, role);
+    Ok(unread_summary(queued.iter().filter(|mail| {
+        reach(service, store, mail, kept) != TaskMailDeliveryReach::Waiting
+    })))
 }
 
+pub(crate) fn unread_summary<'a>(mail: impl IntoIterator<Item = &'a TaskMail>) -> (u64, bool) {
+    mail.into_iter().fold((0, false), |(count, owner), mail| {
+        (count + 1, owner || mail.from == TaskActor::Owner)
+    })
+}
 /// Publish a change of the task feature with the reach a message has now.
 pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionData) {
     if let SubscriptionData::TaskUpdated(update) = &mut data
@@ -424,7 +535,7 @@ pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionDa
     }
     let mail = matches!(data, SubscriptionData::MailUpdated(_));
     if let SubscriptionData::MailUpdated(update) = &mut data {
-        update.message.delivery.reach = reach(service, store, &update.message);
+        shows_its_way(service, store, &mut update.message);
         if let TaskMailbox::Role { role_id } = &update.message.to {
             service.pty.publish_role_mail(service, store, role_id);
         }
@@ -458,13 +569,17 @@ pub(crate) fn flush(service: &Service, store: &Store) {
     }
 }
 
-/// The part of the mail that moves with time (tasks.md 3.2 and 3.6).
-pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) {
-    if store.expire_mail(service.mail.lease_ms, at).is_err() {
+/// The part of the mail that moves with time (tasks.md 3.2 and 3.6). Whether another program holds
+/// the database: each write waits for it under the store lock, so the pass ends at the first one
+/// refused for this, and the rest stays owed to the next pass.
+pub(crate) fn tick(service: &Arc<Service>, store: &mut Store, at: Millis) -> bool {
+    let expired = store.expire_mail(service.mail.lease_ms, at);
+    if expired.is_err() {
         service.trace("mail.expiry_failed");
     }
-    super::raised::tick(service, store, at);
+    let held = expired.is_err_and(|error| error.busy()) || super::raised::tick(service, store, at);
     flush(service, store);
+    held
 }
 
 impl Service {
@@ -472,9 +587,12 @@ impl Service {
         let Some(store) = self.store_handle() else {
             return;
         };
+        let asked = Instant::now();
         let mut store = store.lock().expect("store poisoned");
-        tick(self, &mut store, now());
-        self.approvals.retry(self, &store);
+        store.waited(asked.elapsed());
+        if !tick(self, &mut store, now()) {
+            self.approvals.retry(self, &store);
+        }
     }
 }
 
@@ -485,6 +603,8 @@ pub(crate) struct Outgoing {
     pub(crate) answered: Option<PlainNotice>,
     pub(crate) result: MailResult,
     pub(crate) comparison_assignment: Option<TaskAssignment>,
+    /// What the person read beside the button about a client that does not say who pays.
+    pub(crate) held_shown: Option<String>,
 }
 
 pub(crate) fn prepare_send(
@@ -600,14 +720,17 @@ pub(crate) fn prepare_send(
             acked_at: None,
             nudge: None,
             failed: None,
+            kept: None,
         },
     };
-    message.delivery.reach = reach(service, store, &message);
+    shows_its_way(service, store, &mut message);
     Ok(Outgoing {
         mail,
         answered,
         result: MailResult { message },
         comparison_assignment,
+        held_shown: (args.held_shown.clone())
+            .filter(|_| kind == TaskMailKind::Answer && matches!(caller, Caller::Owner)),
     })
 }
 
@@ -749,6 +872,13 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
     let Caller::Role { role_id, .. } = caller else {
         return Ok(None);
     };
+    Ok(work_dispatcher(store, role_id)?.map(|(holder, task, _)| (holder, task)))
+}
+
+fn work_dispatcher(
+    store: &Store,
+    role_id: &str,
+) -> Result<Option<(TaskHolder, String, String)>, TaskFault> {
     for id in store.task_open_for_role(role_id).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "mail.send", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -757,10 +887,151 @@ fn dispatcher(store: &Store, caller: &Caller) -> Result<Option<(TaskHolder, Stri
                 && matches!(assignment.purpose, TaskPurpose::Work | TaskPurpose::Review)
                 && matches!(&assignment.holder, TaskHolder::Role { role_id: held } if held == role_id)
         }) {
-            return Ok(chain::dispatcher(&assignments, assignment).map(|holder| (holder, id)));
+            return Ok(chain::dispatcher(&assignments, assignment)
+                .map(|holder| (holder, id, assignment.id.clone())));
         }
     }
     Ok(None)
+}
+
+pub(crate) enum UnreadRecipient {
+    Owner,
+    RoleMail {
+        to: TaskHolder,
+        work: Option<(String, String)>,
+    },
+}
+
+pub(crate) fn unread_recipient(
+    store: &Store,
+    adapter: &Generation,
+    queued: &[TaskMail],
+    at: Millis,
+) -> Result<UnreadRecipient, TaskFault> {
+    // A person already told of this wait still sees it until the letter changes.
+    if let Some(told) = &adapter.turn.told_unread
+        && !told.role_mail
+        && queued
+            .first()
+            .is_some_and(|letter| letter.id == told.letter)
+    {
+        return Ok(UnreadRecipient::Owner);
+    }
+    let role_id = &adapter.binding.role_id;
+    let role = store.role(role_id).map_err(|_| internal())?;
+    let Some(role) = role.filter(|role| {
+        role.control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+    }) else {
+        return Ok(UnreadRecipient::Owner);
+    };
+
+    let reachable = |to: &TaskHolder| recipient_reachable(store, &role.project_id, to, at);
+    let (dispatcher, work) = work_dispatcher(store, role_id)?
+        .map_or((None, None), |(to, task, assignment)| {
+            (Some(to), Some((task, assignment)))
+        });
+    let to = if let Some(to) = dispatcher
+        && reachable(&to)?
+    {
+        to
+    } else {
+        let Some(pm) = crate::supervisor::duty::pm_of(store, &role.project_id, None)
+            .map_err(|_| internal())?
+        else {
+            return Ok(UnreadRecipient::Owner);
+        };
+        let to = TaskHolder::Role { role_id: pm };
+        if !reachable(&to)? {
+            return Ok(UnreadRecipient::Owner);
+        }
+        to
+    };
+    if told_unreachable(store, role_id, queued, reachable)? {
+        return Ok(UnreadRecipient::Owner);
+    }
+    Ok(UnreadRecipient::RoleMail { to, work })
+}
+
+fn recipient_reachable(
+    store: &Store,
+    project: &str,
+    holder: &TaskHolder,
+    at: Millis,
+) -> Result<bool, TaskFault> {
+    match holder {
+        TaskHolder::Role { role_id } => store.live_generation(role_id).map(|live| live.is_some()),
+        TaskHolder::Cli { session } => store.has_control_mailbox(project, session, at),
+    }
+    .map_err(|_| internal())
+}
+
+/// A notice that has already gone to a mailbox that is now unreachable falls to the person.
+fn told_unreachable(
+    store: &Store,
+    role: &str,
+    queued: &[TaskMail],
+    reachable: impl Fn(&TaskHolder) -> Result<bool, TaskFault>,
+) -> Result<bool, TaskFault> {
+    let Some(since) = queued
+        .iter()
+        .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+        .min()
+    else {
+        return Ok(false);
+    };
+    for told in store
+        .unread_notice_recipients(role, since)
+        .map_err(|_| internal())?
+    {
+        for letter in queued {
+            if let Some(to) = told.get(&letter.id)
+                && !reachable(to)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The idle agent's unread mail has a notice in its recipient's normal mailbox.
+pub(crate) fn unread_notice(
+    to: TaskHolder,
+    work: Option<(String, String)>,
+    title: &str,
+    oldest: &TaskMail,
+    count: usize,
+    at: Millis,
+) -> PlainNotice {
+    let (task_id, assignment_id) = work.map_or((None, None), |(task, assignment)| {
+        (Some(task), Some(assignment))
+    });
+    PlainNotice {
+        project_id: oldest.project_id.clone(),
+        task_id,
+        at,
+        notice: Notice {
+            to: Some(to),
+            text: format!(
+                "{title} has been idle and has not read its mail. Unread messages: {count}."
+            ),
+            data: TaskNotice {
+                queued_dispatch_id: None,
+                error: None,
+                subject: None,
+                message_id: Some(oldest.id.clone()),
+                event: TaskNoticeEvent::Unread,
+                n: None,
+                assignment_id,
+                receipt_id: None,
+                result: None,
+                run: None,
+            },
+            event_index: 0,
+        },
+    }
 }
 
 /// A message that the caller may reply to: its own, or a question that went up to it because nobody
@@ -791,6 +1062,36 @@ fn replied_to(
     }
 }
 
+/// A direct note or answer can go back to the sender without a task grant.
+pub(crate) fn is_direct_reply(caller: &Caller, args: &MailSendArgs) -> bool {
+    matches!(
+        caller.seat(),
+        Some(ControlSet::Worker | ControlSet::Reviewer)
+    ) && args.reply_to.is_some()
+        && args.task_id.is_none()
+        && args.expected_task.is_none()
+        && args.kind != Some(MailSendArgsKind::Question)
+        && matches!(
+            args.to,
+            TaskMailTo::Role { .. } | TaskMailTo::RoleKey { .. } | TaskMailTo::Cli { .. }
+        )
+}
+
+pub(crate) fn reply_sender(
+    store: &Store,
+    caller: &Caller,
+    args: &MailSendArgs,
+) -> Result<Option<TaskHolder>, TaskFault> {
+    let Some(id) = &args.reply_to else {
+        return Ok(None);
+    };
+    Ok(store
+        .mail(id)
+        .map_err(|_| internal())?
+        .filter(|message| message.project_id == args.project_id && own_mail(message, caller))
+        .and_then(|message| chain::actor_holder(&message.from)))
+}
+
 /// A message of this project that is the caller's: to confirm, or to reply to.
 fn addressed_to(
     store: &Store,
@@ -804,18 +1105,21 @@ fn addressed_to(
         .map_err(|_| internal())?
         .filter(|message| message.project_id == project)
         .ok_or_else(|| missing(caller, op, "message", id))?;
-    let own = match (&message.to, caller) {
+    if !own_mail(&message, caller) {
+        return Err(super::denied(caller, op, "outside_scope"));
+    }
+    Ok(message)
+}
+
+fn own_mail(message: &TaskMail, caller: &Caller) -> bool {
+    match (&message.to, caller) {
         (TaskMailbox::Owner, Caller::Owner) => true,
         (TaskMailbox::Role { role_id }, Caller::Role { role_id: own, .. }) => role_id == own,
         (TaskMailbox::Cli { session }, Caller::Cli { session: own, .. }) => {
             Some(session) == own.as_ref()
         }
         _ => false,
-    };
-    if !own {
-        return Err(super::denied(caller, op, "outside_scope"));
     }
-    Ok(message)
 }
 
 /// What follows a stored message: the owner hears of a question, and the
@@ -959,7 +1263,7 @@ pub(crate) fn list(
     super::project(store, caller, "mail.list", &args.project_id)?;
     let mut result = store.mail_list(args).map_err(|_| internal())?;
     for message in &mut result.messages {
-        message.delivery.reach = reach(service, store, message);
+        shows_its_way(service, store, message);
     }
     Ok(result)
 }
@@ -994,7 +1298,7 @@ impl RoleMessages for Service {
                     TaskActor::Role { role_id, .. } => store
                         .mail_role(role_id)
                         .map_err(unreadable)?
-                        .map_or_else(|| "a removed role".into(), |(key, ..)| key),
+                        .map_or_else(|| "a removed role".into(), |(_, title, _)| title),
                 };
                 Ok(format!(
                     "Message {} from {from}, sent {}:\n{}",

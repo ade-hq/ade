@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use ade_platform::Paths;
@@ -10,8 +10,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    Manager, Result, Running, Session, Store, TerminalRecord, ensure_open, expect_generation,
-    terminal,
+    Manager, Result, Running, Session, Store, TerminalRecord,
+    brought_back::{answer_let_through, keeps_letters, may_begin},
+    ensure_open, expect_generation, terminal,
 };
 use crate::{
     agents::{
@@ -24,6 +25,7 @@ use crate::{
         opencode::monitor::Monitor,
         waits::{Asked, Reset},
     },
+    claude::Generation,
     ipc::{error, internal},
     store::{Episode, account_plan::AccountPlanMode},
     supervisor::{Service, timestamp},
@@ -75,6 +77,55 @@ pub(super) fn prepare_inherited(
         crate::claude::managed_package::prepare(service)?;
     }
     Ok(())
+}
+
+/// The tab says that a restart downloads the dialogue's Claude Code. It ends with this value,
+/// however the download ends.
+struct Downloading<'a> {
+    service: &'a Service,
+    store: &'a Mutex<Store>,
+    session: Arc<Session>,
+}
+
+impl<'a> Downloading<'a> {
+    fn begin(service: &'a Service, store: &'a Mutex<Store>, row: &TerminalRecord) -> Result<Self> {
+        let session = service.pty.session(row)?;
+        session.downloads.fetch_add(1, Ordering::AcqRel);
+        let shown = Self {
+            service,
+            store,
+            session,
+        };
+        shown.publish();
+        Ok(shown)
+    }
+
+    fn publish(&self) {
+        if let Ok(store) = self.store.lock()
+            && let Ok(Some(row)) = store.terminal(&self.session.id)
+        {
+            let _ = self.service.pty.publish_updated(self.service, &store, row);
+        }
+    }
+}
+
+impl Drop for Downloading<'_> {
+    fn drop(&mut self) {
+        self.session.downloads.fetch_sub(1, Ordering::AcqRel);
+        self.publish();
+    }
+}
+
+/// `prepare` for the restart of this tab, called before its locks.
+pub(super) fn prepare_restart(
+    service: &Service,
+    store: &Mutex<Store>,
+    row: &TerminalRecord,
+) -> Result<()> {
+    let _shown = managed_package::needs_download(service)
+        .then(|| Downloading::begin(service, store, row))
+        .transpose()?;
+    managed_package::prepare(service)
 }
 
 /// What an attempt finds of the package that the agent needs on an account.
@@ -243,36 +294,41 @@ impl Manager {
         };
         let path = queue_path(service.platform.paths.as_ref(), terminal, session);
         let queue = Queue::load(&path).map_err(|_| internal())?;
-        let shared = service.store_handle().ok_or_else(internal)?;
-        let store = shared.lock().expect("store poisoned");
-        for (id, mail, from) in queue.sent_by_others() {
-            let id = id.to_string();
-            let from = if mail {
-                store
-                    .mail(&id)
-                    .map_err(super::store_failure)?
-                    .map(|message| message.from)
-            } else {
-                from.cloned()
-            };
-            let role = match &from {
-                // A role removed since then keeps its name on what it sent.
-                Some(TaskActor::Role { role_id, .. }) => store
-                    .role_record(role_id, true)
-                    .map_err(super::store_failure)?,
-                _ => None,
-            };
-            senders.insert(
-                id,
-                match (from, role) {
-                    (_, Some(role)) => DialogueSender::Role { title: role.title },
-                    (Some(TaskActor::Cli { session }), _) => DialogueSender::Session { session },
-                    // The notice itself is adehq's, also when the person wrote the letter.
-                    _ => DialogueSender::Core,
-                },
-            );
-        }
-        Ok(senders)
+        // The answer has the number from before its first read, not the one from before this.
+        service.read_rows(&mut None, |store| {
+            for (id, mail, from) in queue.sent_by_others() {
+                let id = id.to_string();
+                let from = if mail {
+                    store
+                        .mail(&id)
+                        .map_err(super::store_failure)?
+                        .map(|message| message.from)
+                } else {
+                    from.cloned()
+                };
+                let role = match &from {
+                    // A role removed since then keeps its name on what it sent.
+                    Some(TaskActor::Role { role_id, .. }) => store
+                        .role_record(role_id, true)
+                        .map_err(super::store_failure)?,
+                    _ => None,
+                };
+                senders.insert(
+                    id,
+                    match (from, role) {
+                        (_, Some(role)) => DialogueSender::Role {
+                            title: role.shown_title().into(),
+                        },
+                        (Some(TaskActor::Cli { session }), _) => {
+                            DialogueSender::Session { session }
+                        }
+                        // The notice itself is adehq's, also when the person wrote the letter.
+                        _ => DialogueSender::Core,
+                    },
+                );
+            }
+            Ok(senders)
+        })
     }
 
     /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
@@ -280,10 +336,10 @@ impl Manager {
     /// found against it. A generation that runs no more has nothing to give it to.
     pub(crate) fn go_on(
         &self,
-        service: &Service,
         episode: &Episode,
         adapter: &crate::claude::Generation,
         kept: Option<&'static str>,
+        unread_dispatch: bool,
     ) -> Result<GoOn> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&episode.terminal_id).ok_or_else(offline)?;
@@ -297,10 +353,12 @@ impl Manager {
             _ => kept,
         };
         let id = Uuid::parse_str(&episode.id).map_err(|_| internal())?;
-        let text = continuation::line(
-            episode.cause,
-            crate::notifications::Language::chosen(service),
-        );
+        let text = continuation::launch_line(episode.cause);
+        let text = if unread_dispatch {
+            continuation::with_unread_dispatch(text)
+        } else {
+            text
+        };
         let held = process.writer.handover_held() || session.moving().is_some();
         let mut runtime = process.managed.lock().expect("managed transport poisoned");
         runtime
@@ -364,7 +422,10 @@ impl Manager {
             written: reset.written || in_dialogue && asked.addressed,
             ..reset
         });
-        asked.obstacle = self.obstacle(terminal, generation);
+        (asked.obstacle, asked.paid_elsewhere) = self.obstacle(terminal, generation);
+        asked.letters_kept = process.letters_kept();
+        asked.payer_changed = process.payer_changed();
+        asked.by_room = self.by_room(terminal, generation);
         asked.limit_of = self.limit_of(terminal, generation);
         let open_wait = process.open_wait.lock().expect("open wait poisoned");
         asked.unwoken = open_wait.unwoken.idle();
@@ -381,9 +442,8 @@ impl Manager {
         let shared = service.store_handle().ok_or_else(internal)?;
         let row = terminal(&shared.lock().expect("store poisoned"), &args.terminal_id)?;
         let session = self.session(&row)?;
-        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let _pass = super::enter(&service.lan.fence, principal)?;
-        let (adapter, lease_ended, may_move) = {
+        let lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let (adapter, lease_ended, may_move, quota) = {
             let store = shared.lock().expect("store poisoned");
             let row = terminal(&store, &args.terminal_id)?;
             ensure_open(&row)?;
@@ -404,6 +464,7 @@ impl Manager {
                         .contains(&AdapterNote::ManagedDialogue)
                 });
             if adapter.is_none() {
+                let _pass = super::enter(&service.lan.fence, principal)?;
                 if store
                     .role_id(&row.id)
                     .map_err(super::store_failure)?
@@ -427,32 +488,48 @@ impl Manager {
                 return Ok(queue.view(id, false));
             }
             let adapter = adapter.ok_or_else(internal)?;
-            (adapter, ended, may_move(&store, &row)?)
+            let quota = if row.state == super::State::Running
+                && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+                && matches!(
+                    args.action,
+                    DialogueTurnAction::Submit { .. } | DialogueTurnAction::SendWaiting { .. }
+                ) {
+                super::message_limit_question(service, &store, &row.id, row.generation)
+            } else {
+                None
+            };
+            (adapter, ended, may_move(&store, &row)?, quota)
         };
+        let pass = super::enter(&service.lan.fence, principal)?;
         if let Some(process) = session
             .running()
             .filter(|process| process.generation == args.expect_generation)
-            && let Some(runtime) = process
-                .managed
-                .lock()
-                .expect("managed transport poisoned")
-                .as_mut()
         {
-            if !matches!(
-                args.action,
-                DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
-            ) {
-                session.refuse_moving()?;
-                if process.writer.handover_held() {
-                    return Err(super::input::handover_conflict());
+            let mut managed = process.managed.lock().expect("managed transport poisoned");
+            if let Some(runtime) = managed.as_mut() {
+                if !matches!(
+                    args.action,
+                    DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
+                ) {
+                    session.refuse_moving()?;
+                    if process.writer.handover_held() {
+                        return Err(super::input::handover_conflict());
+                    }
                 }
+                let sends = quota.is_some() && runtime.sends_message(&args.action);
+                let mut result = runtime.action(&args.action)?;
+                result.hold = runtime.held_until().map(|until| ManagedHold {
+                    until: timestamp(until),
+                    may_move,
+                });
+                drop(managed);
+                drop(pass);
+                drop(lifecycle);
+                if sends {
+                    service.read_limits_after_message(quota);
+                }
+                return Ok(result);
             }
-            let mut result = runtime.action(&args.action)?;
-            result.hold = runtime.held_until().map(|until| ManagedHold {
-                until: timestamp(until),
-                may_move,
-            });
-            return Ok(result);
         }
         let vendor = adapter
             .binding
@@ -490,47 +567,87 @@ impl Manager {
     }
 }
 
+/// The letter that a dialogue at rest is to be told of.
+fn letter_for(
+    service: &Service,
+    store: &Store,
+    session: &Session,
+    process: &Running,
+    adapter: &Generation,
+    noticed: &[String],
+) -> Option<Uuid> {
+    let row = store.terminal(&session.id).ok()??;
+    if adapter.binding.session.verification != AdapterVerification::Verified
+        || adapter.binding.state != AdapterState::WaitingInput
+        || adapter.continuation == Some(Choice::AfterProof)
+            && service
+                .recovery
+                .holds_mail(store, &adapter.binding.role_id, process.generation)
+    {
+        return None;
+    }
+    store
+        .managed_mail_notice(
+            row.project_id.as_deref()?,
+            &adapter.binding.role_id,
+            noticed,
+        )
+        .ok()
+        .flatten()
+        .and_then(|id| Uuid::parse_str(&id).ok())
+}
+
 pub(super) fn tick(
     service: &Service,
     store: &Mutex<Store>,
     session: &Session,
     process: &Running,
 ) -> Option<Permission> {
-    let noticed = {
+    let (noticed, others, admitted_prompt, stands) = {
         let runtime = process.managed.lock().expect("managed transport poisoned");
         let runtime = runtime.as_ref()?;
-        runtime.idle().then(|| runtime.noticed())
+        (
+            runtime.idle().then(|| runtime.noticed()),
+            runtime.others_wait(),
+            runtime.has_admitted_prompt(),
+            runtime.stands(),
+        )
     };
     let held = process.writer.handover_held() || session.moving().is_some();
-    let mail = noticed.filter(|_| !held).and_then(|noticed| {
-        let store = store.lock().expect("store poisoned");
-        let row = store.terminal(&session.id).ok()??;
-        let adapter = store
-            .claude_generation(&session.id, process.generation)
-            .ok()??;
-        if adapter.binding.session.verification != AdapterVerification::Verified
-            // A letter wakes a dialogue that was resumed at its limit, as any resumed one.
-            || (adapter.binding.state != AdapterState::WaitingInput
-                && adapter.carried().is_none())
-            || adapter.continuation == Some(Choice::AfterProof)
-                && service
-                    .recovery
-                    .holds_mail(&store, &adapter.binding.role_id, process.generation)
-        {
-            return None;
-        }
-        store
-            .managed_mail_notice(
-                row.project_id.as_deref()?,
-                &adapter.binding.role_id,
-                &noticed,
-            )
-            .ok()
-            .flatten()
-            .and_then(|id| Uuid::parse_str(&id).ok())
-    });
+    let looked = (!held && (noticed.is_some() || others || admitted_prompt))
+        .then(|| {
+            let store = store.lock().expect("store poisoned");
+            let adapter = store
+                .claude_generation(&session.id, process.generation)
+                .ok()??;
+            let mail = noticed.as_ref().and_then(|noticed| {
+                letter_for(service, &store, session, process, &adapter, noticed)
+            });
+            // Only something that would begin a turn is a reason to look who pays for it.
+            let keeps = (mail.is_some() || others)
+                && !may_begin(service, &store, &session.id, process, &adapter, stands);
+            let mail = if keeps && mail.is_some() {
+                // The person's own answer can go where they read what is not known.
+                let noticed = noticed.as_deref().unwrap_or_default();
+                answer_let_through(service, &store, &session.id, process, &adapter, noticed)
+            } else {
+                mail
+            };
+            let keeps_admitted = admitted_prompt
+                && keeps_letters(service, &store, &session.id, process, &adapter).is_some();
+            Some((mail, keeps, keeps_admitted))
+        })
+        .flatten();
+    // Without the record what others wrote waits for the next look.
+    let (mail, keeps, keeps_admitted) = looked.unwrap_or((None, true, true));
     let mut runtime = process.managed.lock().expect("managed transport poisoned");
     let runtime = runtime.as_mut()?;
+    if !held {
+        // One that came since the look above waits for the next.
+        let keeps = keeps && runtime.others_wait();
+        runtime.keep_others(keeps);
+        runtime.keep_admitted_prompt(keeps_admitted);
+    }
     if runtime.tick(mail, held).is_err() {
         service.trace("managed_turn.update_failed");
     }
@@ -728,6 +845,8 @@ mod tests {
             resize: Mutex::default(),
             resize_unsettled: false.into(),
             agent: None,
+            claude_resume: false,
+            ownership_dialog: Mutex::default(),
             adapter_dirty: false.into(),
             dialogue: Mutex::default(),
             hand_session: None,
@@ -737,8 +856,14 @@ mod tests {
             turn_processes: Default::default(),
             open_wait: Mutex::default(),
             mail_wake: Default::default(),
+            payer: Default::default(),
             gate_pending: false.into(),
+            start_bound_move: false.into(),
+            end_started: false.into(),
             returns: Mutex::default(),
+            ending: Mutex::default(),
+            told: Mutex::default(),
+            owed_reports: Mutex::default(),
             return_stop: Mutex::default(),
         });
         *session.running.lock().unwrap() = Some(process.clone());

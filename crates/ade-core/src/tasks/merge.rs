@@ -60,7 +60,18 @@ impl Input {
                 return Err(super::missing(caller, op, "task", id));
             }
             if let Some(heads) = heads {
-                reviews::planning_holder(store, caller, op, &task)?;
+                if let Err(refusal) = reviews::planning_holder(store, caller, op, &task) {
+                    if op == "merge.approve"
+                        && refusal.code == ErrorCode::NotHolder
+                        && let Some(hold) = store
+                            .task_reviews(id)
+                            .map_err(|_| internal())?
+                            .review_hold(&task)
+                    {
+                        return Err(reviews::hold_refusal(&task, &hold));
+                    }
+                    return Err(refusal);
+                }
                 require_head(heads[index], task.summary.head.as_deref())?;
             }
             let report = if task.summary.head.is_none() {
@@ -208,6 +219,7 @@ impl Input {
 
     pub(crate) fn approve(
         &self,
+        store: &Store,
         caller: &Caller,
         check: Check,
         at: Millis,
@@ -215,9 +227,18 @@ impl Input {
         let check = check.wire;
         if !check.ready {
             let failures = |task_id: Option<String>, items: &[TaskMergeCheckItem]| {
-                items.iter().filter(|item| !CheckItem::passes(item)).map(move |item| {
-                    json!({"name":item.name, "task_id":task_id, "reason":item.reason})
-                }).collect::<Vec<_>>()
+                items
+                    .iter()
+                    .filter(|item| !CheckItem::passes(item))
+                    .map(move |item| {
+                        let mut row =
+                            json!({"name":item.name, "task_id":task_id, "reason":item.reason});
+                        if let Some(hold) = &item.evidence.review_hold {
+                            row["review_hold"] = json!(hold);
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()
             };
             let mut items = failures(None, &check.items);
             for member in &check.members {
@@ -227,6 +248,14 @@ impl Input {
                 .evidence
                 .detail
                 .as_deref()
+                .or_else(|| {
+                    check
+                        .members
+                        .iter()
+                        .flat_map(|member| &member.items)
+                        .filter(|item| item.name == TaskMergeCheckItemName::ReviewIndependent)
+                        .find_map(|item| item.evidence.detail.as_deref())
+                })
                 .unwrap_or("The merge check does not pass");
             return Err(error(
                 TaskErrorCode::MergeRefused.into(),
@@ -245,6 +274,7 @@ impl Input {
             .zip(&receipt.members)
             .map(|(member, merged)| {
                 let mut task = member.task.clone();
+                chain::succeed(store, caller, &mut task, at)?;
                 let mut mutation = TaskMutation::default();
                 task.summary.step = TaskStep::Merge;
                 for coverage in &merged.covered_by {
@@ -267,9 +297,9 @@ impl Input {
                     at,
                     event_data(&receipt.id, task_head(&merged.subject)),
                 );
-                (task, mutation)
+                Ok((task, mutation))
             })
-            .collect();
+            .collect::<Result<_, TaskFault>>()?;
         Ok(Write { receipt, tasks })
     }
 

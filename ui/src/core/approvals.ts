@@ -3,8 +3,13 @@
 import { lastSegment } from "../format";
 import type { ControlAccount } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
-import type { Common_ControlApproval } from "../ipc/wire.generated";
+import type {
+  Common_ControlApproval,
+  Common_strictness_get_result,
+} from "../ipc/wire.generated";
+import { needsMaker } from "../overview/strictness";
 import { strings } from "../strings";
+import { checksNamed, sourceLine } from "../team/task-strictness";
 import { lacksMaker, type ErrorTexts } from "./errors";
 
 const text = strings.control.waiting;
@@ -32,7 +37,8 @@ export function pendingApprovals(
 
 /**
  * The consent «Разрешать в этом проекте» gives (control.md 5.4): only for
- * `overage_account`, in the approval's project, for the account it resolved.
+ * `overage_account`, in the approval's project, for the account it resolved. It
+ * says nothing of who pays, so where nobody knows that it would end no question.
  */
 export function overageConsent(
   approval: Common_ControlApproval,
@@ -40,6 +46,7 @@ export function overageConsent(
   const accountId = approval.subject.terms.account_id;
   if (
     !approval.reasons.includes("overage_account") ||
+    approval.reasons.includes("payer_unknown") ||
     !approval.project_id ||
     !accountId
   )
@@ -59,18 +66,38 @@ export function approvalWho(approval: Common_ControlApproval): string {
   return requester.session ? text.session(requester.session) : text.cli;
 }
 
-/** The step a PM proposes for a branch, in words (strictness.md 4). */
+/** The step a PM proposes for a branch or a task, in words (strictness.md 4). */
 export function proposedStep(approval: Common_ControlApproval): {
   branch: string;
   now: string;
   next: string;
   /** Agents there stop asking about money and data. */
   loose: boolean;
+  /** The task whose own step it is, with the checks its merge still waits for. */
+  task?: { key: string; checks: string };
 } | null {
   const proposed = approval.subject.terms.strictness;
   if (!proposed) return null;
   const { steps, none, asProject } = text.strictness;
-  const { branch, from, before, step, after } = proposed;
+  const { branch, from, before, step, after, task } = proposed;
+  if (task) {
+    const told = (counts: typeof after, source: typeof task.after_source) =>
+      counts
+        ? source
+          ? `${steps[counts]} · ${sourceLine(source)}`
+          : steps[counts]
+        : none;
+    return {
+      branch,
+      now: told(before, task.before_source),
+      next: told(after, task.after_source),
+      loose: after === "draft" || after === "fast",
+      task: {
+        key: task.key,
+        checks: checksNamed(task.checks) ?? text.strictness.task.noChecks,
+      },
+    };
+  }
   const project = (counts: typeof after) =>
     asProject(counts ? steps[counts] : none);
   return {
@@ -92,6 +119,27 @@ export function reapNames(
   return listed.split(", ").map(roleTitle);
 }
 
+/** A promotion carries a core-written notice instead of a quoted first task. */
+export function standingRolePromotion(approval: Common_ControlApproval): {
+  role: string;
+  task?: string;
+} | null {
+  const { subject } = approval;
+  if (
+    approval.op !== "agent.start" ||
+    !approval.reasons.includes("standing_role") ||
+    subject.terms.set !== "lead" ||
+    subject.text_truncated !== undefined
+  )
+    return null;
+  const [notice, task] = subject.text?.split("\n") ?? [];
+  if (notice !== "Promote this role to lead.") return null;
+  return {
+    role: subject.role_title ?? subject.role_key ?? text.agent,
+    task: task?.startsWith("Task: ") ? task.slice("Task: ".length) : undefined,
+  };
+}
+
 /**
  * What for, in the owner's words; an operation without words keeps its name.
  * `roleTitle` names the agents of a `role.reap`, which the core lists by key
@@ -102,7 +150,11 @@ export function approvalWhat(
   roleTitle: (key: string) => string = (key) => key,
 ): string {
   const { subject } = approval;
+  const promotion = standingRolePromotion(approval);
+  if (promotion) return text.promotion.what(promotion.role);
   const proposed = proposedStep(approval);
+  if (proposed?.task)
+    return text.strictness.task.what(proposed.task.key, proposed.next);
   if (proposed) return text.strictness.what(proposed.branch, proposed.next);
   // A start keeps its own words: the press starts an agent too.
   if (subject.same_maker && approval.op !== "agent.start")
@@ -122,13 +174,28 @@ export function approvalWhat(
 }
 
 export function approvalWhy(approval: Common_ControlApproval): string {
-  return text.why(
-    approval.reasons.map((reason) =>
+  // What hides the payer is a sentence of its own.
+  const others = approval.reasons.filter(
+    (reason) => reason !== "payer_unknown",
+  );
+  const why = text.why(
+    others.map((reason) =>
       reason === "strictness" && approval.subject.same_maker
         ? text.sameMaker.why
-        : text.reasons[reason],
+        : reason === "standing_role" && standingRolePromotion(approval)
+          ? text.tags.standing_role
+          : text.reasons[reason],
     ),
   );
+  if (!approval.reasons.includes("payer_unknown")) return why;
+  const payer = approval.subject.terms.paid_elsewhere ?? { kind: "way" };
+  const sentence =
+    approval.subject.terms.client === "antigravity" &&
+    payer.kind === "way" &&
+    payer.path === "~/.gemini/config/config.json"
+      ? strings.core.antigravityRoute.warning
+      : strings.waiting.payer.unknown(payer);
+  return why ? `${why}. ${sentence}` : sentence;
 }
 
 /** What is said when the branch's step changed while its proposal waited (strictness.md 4). */
@@ -141,9 +208,41 @@ export function proposalWithdrawn(
     cause instanceof CoreError &&
     cause.code === "approval_invalid" &&
     cause.payload.details.reason === "terms_changed"
-    ? text.strictness.withdrawn(proposed.branch)
+    ? proposed.task
+      ? text.strictness.task.withdrawn(proposed.task.key)
+      : text.strictness.withdrawn(proposed.branch)
     : null;
 }
+
+/**
+ * Why a yes to this card is closed before the press (strictness.md 4): the
+ * named step proposed for a task asks for a review by another maker, and the
+ * project's steps as last read have models of one. The words are the
+ * picker's. null: open. A step taken away, a step of a branch and a reading
+ * that has not come stay open, and the core decides at the press.
+ */
+export function taskStepClosed(
+  approval: Common_ControlApproval,
+  read: Pick<Common_strictness_get_result, "makers"> | undefined,
+): string | null {
+  const proposed = approval.subject.terms.strictness;
+  if (!proposed?.task || !read) return null;
+  return proposed.step === "careful" || proposed.step === "maximum"
+    ? needsMaker({ makers: read.makers, alone: false })
+    : null;
+}
+
+/**
+ * The project cannot hold the step proposed for a task now, so the core
+ * refused the yes and the request still waits (strictness.md 4).
+ */
+export const taskStepUnavailable = (
+  approval: Common_ControlApproval,
+  cause: unknown,
+): boolean =>
+  approval.subject.terms.strictness?.task !== undefined &&
+  cause instanceof CoreError &&
+  lacksMaker(cause.code, cause.payload.details);
 
 /**
  * control.md 6.2: `conflict` is an approval no longer pending. A step that the

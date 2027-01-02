@@ -1,6 +1,7 @@
 //! Linux login shell and cached base environment (contract 5).
 
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr, OsString};
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -11,6 +12,17 @@ use crate::{
     BASE_ENVIRONMENT_BOUND, BaseEnvironment, EnvSource, EnvWarning, Environment, NativeContext,
     Paths, PlatformError, ProcessSupervisor, ShellInfo, Shells,
 };
+
+/// `pw_dir` of the current user, as the record spells it. None when the lookup fails.
+pub(crate) fn recorded_home() -> Option<PathBuf> {
+    let home = shell::user_record(|user| {
+        // SAFETY: the entry's strings are NUL-terminated and live during this call.
+        unsafe { CStr::from_ptr(user.pw_dir) }.to_bytes().to_vec()
+    })
+    .ok()
+    .flatten()?;
+    Some(PathBuf::from(OsString::from_vec(home))).filter(|home| home.is_absolute())
+}
 
 pub(super) fn shells(
     ctx: &Arc<NativeContext>,

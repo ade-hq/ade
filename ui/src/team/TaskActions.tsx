@@ -5,6 +5,7 @@ import {
   createSignal,
   createUniqueId,
   onCleanup,
+  useContext,
 } from "solid-js";
 import { CoreError } from "../ipc/client";
 import type {
@@ -12,8 +13,15 @@ import type {
   Common_TaskMergeReceipt,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { TaskPlacesContext } from "./PartyLink";
 import { MergeItems } from "./TaskParts";
-import { taskActionCopy as copy } from "./task-actions-copy";
+import { waitingLetter } from "./waiting-letter";
+import {
+  dispatchError,
+  dispatchUnread,
+  errorText,
+  taskActionCopy as copy,
+} from "./task-actions-copy";
 import {
   approvalArgs,
   displayedComparison,
@@ -29,20 +37,13 @@ import {
   type TaskJournalActions,
 } from "./task-actions";
 import type { Task } from "./team-source";
+import type { TeamSession } from "./session";
+import { itemOf } from "./task-wire";
 import "./task-actions.css";
 
 interface Props {
   actions: TaskJournalActions;
   task: Task;
-}
-
-function errorText(error: Common_Error): string {
-  const reason = error.details.reason;
-  const code =
-    typeof reason === "string" && reason !== error.code
-      ? `${error.code}, ${reason}`
-      : error.code;
-  return `${copy().refused} (${code}). ${error.message}`;
 }
 
 function mergeLabel(catalog: object, key: string): string {
@@ -136,18 +137,23 @@ function unavailable(
   return state === "phoneDenied" ? copy().phoneMergeDenied : copy().mergeDenied;
 }
 
-function actionError(error: unknown, next: string): string {
+function actionError(
+  error: unknown,
+  next: string,
+  describe?: (error: Common_Error) => string,
+): string {
   if (error instanceof TaskActionBlocked) {
     return copy()[error.reason];
   }
   return error instanceof CoreError
-    ? `${errorText(error.payload)} ${next}`
+    ? (describe?.(error.payload) ?? `${errorText(error.payload)} ${next}`)
     : copy().unavailable;
 }
 
 function Outcome<T>(props: {
   value: ActionOutcome<T> | undefined;
   retry: string;
+  describe?: (error: Common_Error) => string;
   lookup: () => void;
   looking: boolean;
 }) {
@@ -161,7 +167,10 @@ function Outcome<T>(props: {
       case "notAdmitted":
         return copy().notAdmitted;
       case "refused":
-        return `${errorText(value.error)} ${props.retry}`;
+        return (
+          props.describe?.(value.error) ??
+          `${errorText(value.error)} ${props.retry}`
+        );
       default:
         return undefined;
     }
@@ -188,6 +197,7 @@ function Receipt(props: { id: string }) {
 }
 
 export function TaskDispatch(props: Props) {
+  const places = useContext(TaskPlacesContext);
   const [purpose, setPurpose] = createSignal<DispatchPurpose>("work");
   const [role, setRole] = createSignal("");
   const [options, setOptions] = createSignal<DispatchOptions>();
@@ -207,6 +217,12 @@ export function TaskDispatch(props: Props) {
     const current = outcome();
     return current?.kind === "accepted" && current.result.task?.id === id()
       ? current
+      : undefined;
+  };
+  const openAgent = () => {
+    const holder = accepted()?.result.task.holder?.holder;
+    return holder?.kind === "role"
+      ? places.terminal(holder.role_id)
       : undefined;
   };
   const queue = () => {
@@ -351,6 +367,7 @@ export function TaskDispatch(props: Props) {
             <Outcome
               value={outcome()}
               retry={copy().retryDispatch}
+              describe={dispatchError}
               looking={busy()}
               lookup={() =>
                 void act(() => props.actions.reconcile(id(), action))
@@ -367,6 +384,23 @@ export function TaskDispatch(props: Props) {
                         {copy().assignment}{" "}
                         <code translate="no">{assignment}</code>
                       </p>
+                      <Show when={accepted()?.result.unread_dispatch} keyed>
+                        {(unread) => (
+                          <p>
+                            {dispatchUnread(unread)}
+                            <Show when={openAgent()}>
+                              {" "}
+                              <button
+                                type="button"
+                                class="team-link"
+                                onClick={() => openAgent()?.()}
+                              >
+                                {copy().openAgentTab}
+                              </button>
+                            </Show>
+                          </p>
+                        )}
+                      </Show>
                       <Receipt
                         id={
                           accepted()?.result.receipt_id ??
@@ -393,9 +427,7 @@ export function TaskDispatch(props: Props) {
                   </Show>
                   <Show when={item.error} keyed>
                     {(error) => (
-                      <p>
-                        {errorText(error)} {copy().retryDispatch}
-                      </p>
+                      <p>{waitingLetter(item) ?? dispatchError(error)}</p>
                     )}
                   </Show>
                   <Show when={item.assignment_id} keyed>
@@ -415,7 +447,9 @@ export function TaskDispatch(props: Props) {
       </Show>
       <Show when={error()}>
         {(error) => (
-          <p role="status">{actionError(error(), copy().retryDispatch)}</p>
+          <p role="status">
+            {actionError(error(), copy().retryDispatch, dispatchError)}
+          </p>
         )}
       </Show>
     </details>
@@ -448,7 +482,7 @@ function ApprovalReceipt(props: { receipt: Common_TaskMergeReceipt }) {
 }
 
 export function TaskMergeApproval(
-  props: Props & { TaskInspection?: TaskInspectionSlot },
+  props: Props & { TaskInspection?: TaskInspectionSlot; session?: TeamSession },
 ) {
   const blockerId = createUniqueId();
   const [busy, setBusy] = createSignal(false);
@@ -630,7 +664,13 @@ export function TaskMergeApproval(
                                 </>
                               )}
                             </Show>
-                            <MergeItems label={label} items={member.items} />
+                            <MergeItems
+                              label={label}
+                              items={member.items.map(itemOf)}
+                              session={props.session}
+                              taskId={label}
+                              actionable
+                            />
                           </section>
                         );
                       }}

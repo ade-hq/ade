@@ -6,7 +6,10 @@ use super::{
     accounts::{AccountClient, LimitGateKind},
     common::{Timestamp, Topic, Uuid7},
     present_nullable,
-    strictness::StrictnessInForce,
+    strictness::{
+        StrictnessInForce, StrictnessSource, StrictnessStep, StrictnessUnavailable,
+        StrictnessValues,
+    },
 };
 
 pub const FEATURE: &str = "tasks";
@@ -16,6 +19,8 @@ pub const DIFF_OP: &str = "task.diff";
 /// the person's «seen».
 pub const NOT_DONE_FEATURE: &str = "not_done";
 pub const NOT_DONE_OP: &str = "task.not_done.seen";
+/// The end that an `event.wait` was given by its caller (tasks.md 4.2).
+pub const WAIT_END_FEATURE: &str = "wait_end";
 pub const TOPIC: Topic = Topic::Tasks;
 pub const OPS: &[&str] = &[
     "task.list",
@@ -254,6 +259,10 @@ pub struct TaskWorkerEnded {
     /// The client's own code of a failed turn, never its message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `no_account`: this client of another account did not say who is signed in there. With
+    /// `goes_on` it is asked again at `until`; without, the person has to start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<AccountClient>,
 }
 
 wire_enum!(TaskWorkerWarningKind {
@@ -325,7 +334,37 @@ pub struct TaskAssignmentEnd {
 wire_enum!(TaskAssignmentState { Open, Ended });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskReviewPartSpec {
+    pub id: String,
+    pub scope: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskReviewPart {
+    pub id: String,
+    pub scope: String,
+    pub paths: Vec<String>,
+    pub position: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskReviewProgress {
+    pub round: u64,
+    pub declared: u64,
+    pub submitted: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_continue: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskAssignment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_round: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<TaskReviewPart>,
     pub id: Uuid7,
     pub task_id: Uuid7,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -466,7 +505,23 @@ wire_enum!(TaskReviewSummaryVerdict { Approve, Changes });
 wire_enum!(TaskReviewSummaryAcceptedBy { Review, Lead });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskReviewGrant {
+    pub opening: Timestamp,
+    pub rounds_used: u64,
+    pub max_rounds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReviewSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Box<TaskReviewHold>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub round_granted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<TaskReviewProgress>,
     pub rounds_used: u64,
     pub max_rounds: u64,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -474,6 +529,18 @@ pub struct TaskReviewSummary {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub accepted_by: Option<TaskReviewSummaryAcceptedBy>,
     pub covers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskReviewHold {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<TaskCurrentHolder>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_assignment_id: Option<Uuid7>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts_left: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_approval: Option<bool>,
 }
 
 wire_enum!(TaskCiState {
@@ -552,6 +619,11 @@ pub struct TaskSummary {
     /// The step that counts for the task (strictness.md 3). Absent: none does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strictness: Option<StrictnessInForce>,
+    /// The checks of the branch the task is merged into that the merge still waits for, where the
+    /// step of the task or of a task above it asks for none (strictness.md 3). Absent: the branch
+    /// adds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_checks: Option<TaskCiChecks>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -681,6 +753,46 @@ pub struct TaskDetail {
     pub earlier_closes: Vec<TaskClose>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_dispatches: Vec<TaskQueuedDispatch>,
+    /// The picker of the task's own step (strictness.md 4). Absent for a closed task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strictness_picker: Option<TaskStrictnessPicker>,
+}
+
+/// What the picker of a task's own step shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStrictnessPicker {
+    /// The branch the task is merged into.
+    pub destination: String,
+    /// What each choice would give the task: inheritance first, then the five named steps.
+    pub choices: Vec<TaskStrictnessChoice>,
+}
+
+/// One choice in the picker of a task's own step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStrictnessChoice {
+    /// `null`: the task holds no step of its own and inherits.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub step: Option<StrictnessStep>,
+    /// The step that counts for the task with this choice. Absent: none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<StrictnessStep>,
+    /// Where that step comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StrictnessSource>,
+    /// What it asks for from a task of this kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<StrictnessValues>,
+    /// The most reviews per opening of the task then.
+    pub rounds: u64,
+    /// The checks the merge waits for then.
+    pub checks: TaskCiChecks,
+    /// Those of `checks` that only the branch the task is merged into asks for. Absent: it adds
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_checks: Option<TaskCiChecks>,
+    /// Why the project cannot hold this step now. Absent: it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<StrictnessUnavailable>,
 }
 
 wire_enum!(TaskEventKind {
@@ -698,6 +810,7 @@ wire_enum!(TaskEventKind {
     Raised,
     HeadChanged,
     ReviewSubmitted,
+    ReviewSplitCalledOff,
     FindingResolved,
     FixVerified,
     SameMakerAllowed,
@@ -719,11 +832,14 @@ wire_enum!(TaskEventDataCause {
     Handover,
     Limit,
     Exited,
-    Replaced
+    Replaced,
+    NoPlanner
 });
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskEventData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_review_round: Option<TaskReviewGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_dispatch: Option<TaskQueuedDispatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -858,6 +974,15 @@ wire_enum!(TaskMailDeliveryNudgeResult {
     Pending
 });
 
+// What keeps a letter from its agent until the plan pays again or a person lets the agent go on
+// (accounts.md 1.7), or until the client has said who pays. The sender learns no more than that: no
+// file, variable or account.
+wire_enum!(TaskMailKept {
+    Key,
+    Unknown,
+    Asking
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMailDeliveryNudge {
     pub at: Timestamp,
@@ -882,6 +1007,8 @@ pub struct TaskMailDelivery {
     pub nudge: Option<TaskMailDeliveryNudge>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub failed: Option<TaskMailDeliveryFailed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<TaskMailKept>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1002,6 +1129,10 @@ pub struct TaskReviewReceiptFiles {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReviewReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_round: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<TaskReviewPart>,
     pub id: Uuid7,
     pub task_id: Uuid7,
     pub assignment_id: Uuid7,
@@ -1185,6 +1316,8 @@ wire_enum!(TaskMergeCheckItemState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMergeCheckItemEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_hold: Option<Box<TaskReviewHold>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_ids: Option<Vec<Uuid7>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1396,6 +1529,10 @@ wire_enum!(TaskDispatchPurpose { Lead, Work, Review });
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskAssignArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_plan: Option<Vec<TaskReviewPartSpec>>,
     pub task_id: Uuid7,
     pub purpose: TaskDispatchPurpose,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1569,9 +1706,21 @@ pub struct TaskResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_dispatch: Option<TaskQueuedDispatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread_dispatch: Option<TaskUnreadDispatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskUnreadDispatch {
+    pub role: String,
+    pub title: String,
+    pub resume: bool,
+    pub resume_by_owner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<TaskMailKept>,
 }
 
 wire_enum!(TaskDispatchQueueState {
@@ -1584,7 +1733,8 @@ wire_enum!(TaskDispatchQueueState {
 
 wire_enum!(TaskDispatchQueueReason {
     AuthorRunning,
-    ApprovalPending
+    ApprovalPending,
+    StoppedByPerson
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1610,6 +1760,8 @@ pub struct TaskQueuedDispatch {
 #[serde(deny_unknown_fields)]
 pub struct TaskUpdateArgs {
     pub task_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_review_round: Option<TaskReviewGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<TaskBoardPatch>,
     #[serde(
@@ -1669,6 +1821,10 @@ pub struct TaskArchiveArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskDispatchArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_plan: Option<Vec<TaskReviewPartSpec>>,
     pub task_id: Uuid7,
     pub to: TaskHolder,
     pub purpose: TaskDispatchPurpose,
@@ -1706,6 +1862,8 @@ pub struct TaskNotDoneSeenArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRecallArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_round: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignment_id: Option<Uuid7>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1824,6 +1982,9 @@ pub struct MailSendArgs {
     pub expected_task: Option<ExpectedTask>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Uuid7>,
+    /// With a person's answer: the `payer_unanswered` of the tab whose line stood beside the button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_shown: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1889,6 +2050,9 @@ pub struct MailListResult {
 pub struct EventWaitArgs {
     pub r#for: Vec<TaskWaitFor>,
     pub wait_ms: u64,
+    /// In how many milliseconds the caller itself stops waiting, where that comes within `wait_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_in_ms: Option<u64>,
 }
 
 wire_enum!(EventWaitResultState {
@@ -1922,6 +2086,8 @@ pub struct EventWaitResult {
     pub messages: Vec<TaskMail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
     pub now: Timestamp,
 }
 

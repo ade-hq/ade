@@ -758,6 +758,56 @@ fn windowed(read_at: i64, five: f64, week: f64) -> AccountLimitReading {
 }
 
 #[test]
+fn a_project_share_only_reports_attribution_for_measured_usage() {
+    let fixture = Fixture::new();
+    fixture.project("p1", 10, false);
+    fixture.project("p2", 20, false);
+    let mut account = claude("k1", 1);
+    account.ceiling = Some(90);
+    account.reading = Some(windowed(AS_OF, 50.0, 30.0));
+    fixture.account(account);
+    fixture.allow("p1", "k1", 0);
+    let share = || {
+        let answer = at(&fixture, Some("p1"), AS_OF);
+        let account = find(&answer, "k1");
+        let ceiling = serde_json::to_value(account.ceiling.as_ref().unwrap()).unwrap();
+        assert!(ceiling.get("attributed_percent").is_none());
+        let project = account
+            .projects
+            .iter()
+            .find(|row| row.project_id == "p1")
+            .unwrap();
+        serde_json::to_value(project.share.as_ref().unwrap()).unwrap()
+    };
+
+    let fallback = share();
+    assert_eq!(fallback["gate"]["percent"], 50);
+    assert!(fallback.get("attributed_percent").is_none());
+
+    fixture.bucket(BucketSpec {
+        terminal: "other",
+        ..BucketSpec::new("p2", "r2", Some("k1"), "m", BASE, [100, 0, 0, 0])
+    });
+    let other = share();
+    assert_eq!(other["gate"]["percent"], 0);
+    assert_eq!(other["attributed_percent"], 0);
+
+    fixture.bucket(BucketSpec {
+        terminal: "measured",
+        ..BucketSpec::new("p1", "r1", Some("k1"), "m", BASE, [100, 0, 0, 0])
+    });
+    let measured = share();
+    assert_eq!(measured["gate"]["percent"], 25);
+    assert_eq!(measured["attributed_percent"], 25);
+
+    manage(&fixture, "p1", vec![primary("k1", Some(60), None)], vec![]);
+    let managed = share();
+    assert_eq!(managed["limit_percent"], 60);
+    assert_eq!(managed["attributed_percent"], managed["gate"]["percent"]);
+    assert_eq!(managed["attributed_percent"], 15);
+}
+
+#[test]
 fn ceilings_and_shares_equal_the_ones_account_list_and_account_project_get_return() {
     let fixture = Fixture::new();
     // Windows end at least an hour from the test clock, so both reads see the same state.
@@ -1207,6 +1257,7 @@ fn manage(
             project,
             0,
             AccountPlan {
+                accounts: None,
                 auto_move: true,
                 allowed,
                 overflow,
@@ -1470,6 +1521,9 @@ fn stale_partial_and_unreadable_usage_are_unknown_but_zero_always_stops() {
         assert!(gate::stopping(lifecycle_gates(&fixture, "project", account, AS_OF)).is_none());
     }
     let gap = projected(&result, "gap", "project");
+    let gap_project = &find(&result, "gap").projects[0];
+    let share = serde_json::to_value(gap_project.share.as_ref().unwrap()).unwrap();
+    assert!(share.get("attributed_percent").is_none());
     assert_eq!(
         managed_gate(gap, FiveHourShare).gate.state,
         LimitGateState::Under

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Manager, Running, Session, State, unread::Unwoken};
+use super::{Manager, Running, Session, State, brought_back::keeps_letters, unread::Unwoken};
 use crate::{
     agents::{
         antigravity,
@@ -19,8 +19,8 @@ use crate::{
     wire::{
         accounts::MoveState,
         agents::{
-            AdapterNote, AdapterReportSource, AdapterRole, AdapterState, AdapterVerification,
-            PromptContextArgs, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterRole, AdapterState,
+            AdapterVerification, PromptContextArgs, ReportArgs,
         },
     },
 };
@@ -191,30 +191,31 @@ impl Running {
 }
 
 impl Manager {
+    /// Give the delivery and a wait still on its way a chance to settle before counting mail.
+    pub(crate) async fn stop_request_after_wait(
+        service: &std::sync::Arc<Service>,
+        args: PromptContextArgs,
+        received: i64,
+        look: bool,
+        pending: Vec<tokio::sync::watch::Receiver<()>>,
+    ) -> Option<String> {
+        tokio::join!(service.mail.wait_for_delivery(pending), async {
+            if look {
+                service
+                    .mail
+                    .waits
+                    .opens(&args.terminal_id, args.generation, ON_ITS_WAY)
+                    .await;
+            }
+        });
+        let service = service.clone();
+        tokio::task::spawn_blocking(move || service.pty.stop_request_of(&service, &args, received))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The words for a `Stop` that names no open wait. `None` lets the turn end.
-    pub(crate) fn stop_request(
-        &self,
-        service: &Service,
-        args: &PromptContextArgs,
-    ) -> Option<String> {
-        // Before any lock: a hook that waited too long for them has reported its `Stop` since.
-        self.stop_request_of(service, args, now())
-    }
-
-    /// The same for a client whose `Stop` does not name its commands.
-    pub(crate) async fn stop_request_after_look(
-        &self,
-        service: &Service,
-        args: &PromptContextArgs,
-    ) -> Option<String> {
-        let received = now();
-        let waits = &service.mail.waits;
-        waits
-            .opens(&args.terminal_id, args.generation, ON_ITS_WAY)
-            .await;
-        self.stop_request_of(service, args, received)
-    }
-
     pub(crate) fn stop_request_of(
         &self,
         service: &Service,
@@ -246,7 +247,7 @@ impl Manager {
             }
             process.last_task_report.store(now(), Ordering::Release);
             let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id);
-            Some(open_wait::request(unread.unwrap_or_default(), &wakes))
+            Some(open_wait::request(unread.unwrap_or_default().0, &wakes))
         })
     }
 
@@ -425,6 +426,8 @@ impl Manager {
         else {
             return false;
         };
+        // No letter need come for another payer to be noticed.
+        keeps_letters(service, store, terminal, &process, adapter);
         let (waits, role) = (&service.mail.waits, &adapter.binding.role_id);
         let mut wait = process.open_wait.lock().expect("open wait poisoned");
         let quiet = || {
@@ -454,7 +457,17 @@ impl Manager {
             && self.keeps_wait(store, adapter, terminal);
         let deafness = std::mem::replace(&mut wait.deaf, deaf) != deaf;
         let tab = (&*session, &*process, adapter);
-        wait.unwoken.look(service, store, tab, deaf, at) || deafness
+        let changed = wait.unwoken.look(service, store, tab, deaf, at);
+        let late_mail = deaf && wait.unwoken.idle().is_some();
+        drop(wait);
+        if late_mail
+            || (adapter.binding.client == AccountClient::Codex
+                && (adapter.binding.session.verification == AdapterVerification::Pending
+                    || (adapter.binding.state == AdapterState::WaitingInput && stands(adapter))))
+        {
+            self.look_for_late_mail(service, store, &session, &process, adapter, at);
+        }
+        changed || deafness
     }
 }
 
@@ -472,6 +485,30 @@ impl Manager {
             .unwrap()
             .unwrap();
         self.look_for_wait(service, &mut store, terminal, &adapter, at)
+    }
+
+    /// The same observation the monitor makes, with a test-controlled monotonic time.
+    pub(crate) fn test_observe_mail_tab(
+        &self,
+        service: &std::sync::Arc<Service>,
+        terminal: &str,
+        time: std::time::Instant,
+    ) {
+        let session = self.get(terminal).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        let agent = process.agent.as_ref().unwrap();
+        agent.observe(service, session.ring.head(), time);
+    }
+
+    /// Emulate a client clearing the visible line without submitting a prompt.
+    pub(crate) fn test_clear_mail_draft(&self, terminal: &str) -> (u64, u64) {
+        let session = self.get(terminal).unwrap();
+        let _fence = session.lifecycle.lock().unwrap();
+        let process = session.running().unwrap();
+        process.writer.test_clear_mail_draft();
+        let input = process.writer.owner_input();
+        (input.position, input.submissions)
     }
 
     /// What is asked before the agent is stopped (control.md 7.1).

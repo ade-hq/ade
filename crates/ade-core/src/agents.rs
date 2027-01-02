@@ -21,6 +21,7 @@ pub(crate) mod codex_binding;
 pub(crate) mod continuation;
 pub(crate) mod folder_trust;
 pub mod introduction;
+pub(crate) mod introductions;
 pub(crate) mod managed;
 pub mod mcp;
 pub mod memory;
@@ -787,7 +788,7 @@ impl Service {
         self.record_adapter_report(Some(&args.terminal_id), outcome);
     }
 
-    fn record_adapter_report(&self, terminal: Option<&str>, outcome: ReportOutcome) {
+    pub(crate) fn record_adapter_report(&self, terminal: Option<&str>, outcome: ReportOutcome) {
         self.adapter_reports.record(outcome);
         self.platform.trace.emit(
             terminal.unwrap_or("ade-core"),

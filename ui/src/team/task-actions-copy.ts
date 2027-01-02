@@ -1,4 +1,8 @@
-import { language } from "../strings";
+import type {
+  Common_Error,
+  Common_TaskUnreadDispatch,
+} from "../ipc/wire.generated";
+import { language, strings } from "../strings";
 
 const en = {
   dispatch: "Dispatch an agent",
@@ -39,11 +43,32 @@ const en = {
   refused: "Refused by the core",
   retryDispatch:
     "Check the task and refresh eligible agents before trying again.",
+  dispatchNotIdle:
+    "The agent could not take the task. Check its tab and dispatch the task again.",
+  dispatchUnread: (name: string) =>
+    `Task assigned, but ${name} will not read it on its own.`,
+  dispatchRestart: (restart: string) =>
+    `In the agent’s tab, press ‘${restart}’ to start the task.`,
+  dispatchInspect: "Check the agent’s tab before restarting.",
+  dispatchKept: {
+    key: "Its work may be billed to an API key, not to the subscription. Decide in the agent’s tab whether it goes on.",
+    unknown:
+      "It is not known who pays for its work. Decide in the agent’s tab whether it goes on.",
+    asking: "It waits: adehq is asking who pays for the agent’s work.",
+  },
+  openAgentTab: "Open agent’s tab",
+  dispatchExisting: (restart: string) =>
+    `The agent already has a task it has not read. Press ‘${restart}’ in its tab to start that task.`,
+  dispatchOwner: "Ask the owner to restart the agent in the same session.",
+  dispatchLimit:
+    "The account has reached its limit. Wait for the limit to reset or choose another agent.",
+  dispatchReset: (time: string) => `Reset at ${time}.`,
   retryMerge: "Refresh the merge check and inspect the changes again.",
   assignment: "Assignment accepted",
   queued: "Dispatch queued",
   author_running: "Waiting for the previous turn to finish.",
   approval_pending: "Waiting for the owner’s approval. Check Approvals.",
+  stopped_by_person: "Waiting because a person stopped the agent.",
   admitted: "Queued dispatch admitted",
   withdrawn: "Dispatch withdrawn",
   superseded: "Dispatch superseded",
@@ -99,11 +124,32 @@ const ru: typeof en = {
   notAdmitted: "Ядро не приняло запрос. Перед повтором обновите данные задачи.",
   refused: "Ядро отклонило запрос",
   retryDispatch: "Проверьте задачу и обновите список подходящих агентов.",
+  dispatchNotIdle:
+    "Агент не смог принять задачу. Проверьте его вкладку и передайте задачу снова.",
+  dispatchUnread: (name) =>
+    `Задача назначена, но агент ${name} сам её не прочитает.`,
+  dispatchRestart: (restart) =>
+    `Во вкладке агента нажмите «${restart}», чтобы он начал задачу.`,
+  dispatchInspect: "Проверьте вкладку агента перед перезапуском.",
+  dispatchKept: {
+    key: "Его работа может оплачиваться по ключу API, а не по подписке. Решите во вкладке агента, продолжать ли ему.",
+    unknown:
+      "Неизвестно, кто оплачивает его работу. Решите во вкладке агента, продолжать ли ему.",
+    asking: "Задача ждёт: adehq выясняет, кто оплачивает работу агента.",
+  },
+  openAgentTab: "Открыть вкладку агента",
+  dispatchExisting: (restart) =>
+    `У агента уже есть непрочитанная задача. Нажмите «${restart}» в его вкладке, чтобы он начал её выполнять.`,
+  dispatchOwner: "Попросите владельца перезапустить агента в той же сессии.",
+  dispatchLimit:
+    "Аккаунт достиг лимита. Дождитесь его сброса или выберите другого агента.",
+  dispatchReset: (time) => `Сброс в ${time}.`,
   retryMerge: "Обновите проверку слияния и просмотрите изменения снова.",
   assignment: "Агенту назначена задача",
   queued: "Передача в очереди",
   author_running: "Ожидается завершение предыдущего хода агента.",
   approval_pending: "Ожидается решение владельца. Откройте раздел «Одобрения».",
+  stopped_by_person: "Работа ждёт: человек остановил агента.",
   admitted: "Задача передана из очереди",
   withdrawn: "Передача отозвана",
   superseded: "Передача заменена",
@@ -124,3 +170,53 @@ const ru: typeof en = {
 };
 
 export const taskActionCopy = () => (language() === "ru" ? ru : en);
+
+export function errorText(error: Common_Error): string {
+  const reason = error.details.reason;
+  const code =
+    typeof reason === "string" && reason !== error.code
+      ? `${error.code}, ${reason}`
+      : error.code;
+  return `${taskActionCopy().refused} (${code}). ${error.message}`;
+}
+
+export function dispatchError(error: Common_Error): string {
+  const words = taskActionCopy();
+  if (error.code === "not_idle") return words.dispatchNotIdle;
+  const reason = error.details.reason;
+  if (
+    error.code === "account_unusable" &&
+    (reason === "at_limit" ||
+      reason === "restore_limit" ||
+      reason === "vendor_limit_reached" ||
+      reason === "ceiling_reached" ||
+      reason === "share_reached" ||
+      reason === "overflow_maximum_exceeded")
+  ) {
+    const at = error.details.retry_at ?? error.details.resets_at;
+    const reset = typeof at === "string" ? new Date(at) : undefined;
+    return reset && Number.isFinite(reset.getTime())
+      ? `${words.dispatchLimit} ${words.dispatchReset(reset.toLocaleString())}`
+      : words.dispatchLimit;
+  }
+  if (error.code === "role_busy" && error.details.resume_only === true) {
+    if (typeof error.details.resume_role === "string")
+      return words.dispatchExisting(strings.terminal.role.restartSession);
+    if (error.details.resume_by_owner === true) return words.dispatchOwner;
+  }
+  return `${errorText(error)} ${words.retryDispatch}`;
+}
+
+export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
+  const words = taskActionCopy();
+  // It still goes by itself where the plan pays.
+  if (unread.kept === "asking") return words.dispatchKept.asking;
+  const next = unread.kept
+    ? words.dispatchKept[unread.kept]
+    : unread.resume
+      ? words.dispatchRestart(strings.terminal.role.restartSession)
+      : unread.resume_by_owner
+        ? words.dispatchOwner
+        : words.dispatchInspect;
+  return `${words.dispatchUnread(unread.title)} ${next}`;
+}

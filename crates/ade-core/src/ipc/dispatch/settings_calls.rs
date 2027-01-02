@@ -3,9 +3,14 @@ use serde_json::{Value, json};
 use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
     settings::{
-        CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, Definition, REGISTRY, Scope, definition,
+        CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE,
+        DOCUMENT_LANGUAGE_INHERIT, Definition, PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope,
+        definition,
     },
-    supervisor::{Service, settings::NEW_ROLES_PERMISSION},
+    supervisor::{
+        Service,
+        settings::{DocumentLanguage, NEW_ROLES_PERMISSION},
+    },
     wire::{
         JsonObject,
         common::{Error, ErrorCode, Principal, PrincipalKind},
@@ -58,6 +63,38 @@ impl Service {
             ));
         }
         let project = self.setting_scope(principal, setting, project, op)?;
+        if matches!(id, DOCUMENT_LANGUAGE | PROJECT_DOCUMENT_LANGUAGE) {
+            if change.is_some()
+                && !matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            {
+                return Err(crate::ipc::control::grants::denied(
+                    principal.set,
+                    op,
+                    "owner_only",
+                ));
+            }
+            let change = match change {
+                None => None,
+                Some(SettingChange::Set(value)) if !setting.accepts(value) => {
+                    return Err(invalid_value(setting));
+                }
+                Some(SettingChange::Set(value))
+                    if value.as_str() != Some(DOCUMENT_LANGUAGE_INHERIT) =>
+                {
+                    Some(Some(value.clone()))
+                }
+                Some(_) => Some(None),
+            };
+            let saved = self.document_language_preference(principal, id, project, change)?;
+            return Ok(object(SettingResult {
+                setting: setting.clone(),
+                value: saved.map_or_else(
+                    || DocumentLanguage::default_preference(setting.scope),
+                    |value| json!(value),
+                ),
+                configured: saved.is_some(),
+            }));
+        }
         let value = match change {
             None => None,
             Some(change) => {
@@ -314,15 +351,36 @@ impl Service {
             | "compaction_records_directory" => {
                 let project_id = project.ok_or_else(internal)?;
                 let handle = self.store_handle().ok_or_else(internal)?;
-                let store = handle.lock().map_err(|_| internal())?;
-                let project = store
-                    .project(project_id)
-                    .map_err(|_| internal())?
-                    .filter(|project| project.removed_at.is_none())
-                    .ok_or_else(|| not_found("project", project_id))?;
-                let mut settings = store
-                    .compaction_settings(project_id)
-                    .map_err(|_| internal())?;
+                let changing = change.is_some();
+                let read = |store: &crate::store::Store| {
+                    let project = store
+                        .project(project_id)
+                        .map_err(|_| internal())?
+                        .filter(|project| project.removed_at.is_none())
+                        .ok_or_else(|| not_found("project", project_id))?;
+                    let settings = store
+                        .compaction_settings(project_id)
+                        .map_err(|_| internal())?;
+                    let controls = if changing {
+                        store
+                            .roles(Some(project_id), false)
+                            .map_err(|_| internal())?
+                            .into_iter()
+                            .filter_map(|role| {
+                                let control =
+                                    role.control.filter(|control| control.idle_compaction)?;
+                                Some((role.id, control))
+                            })
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    Ok::<_, Error<ErrorCode>>((project, settings, controls))
+                };
+                let (project, mut settings, controls) = {
+                    let store = handle.lock().map_err(|_| internal())?;
+                    read(&store)?
+                };
                 if let Some(value) = change {
                     use crate::claude::compaction;
                     let invalid_path = |reason| {
@@ -333,6 +391,7 @@ impl Service {
                             json!({"pointer": "/args/value", "reason": reason}),
                         )
                     };
+                    let before = settings.clone();
                     let paths = self.platform.paths.as_ref();
                     match setting.id.as_str() {
                         "compaction_rule_paths" => {
@@ -351,19 +410,34 @@ impl Service {
                         }
                     }
                     let checkout = &project.canonical_path;
-                    compaction::validate(paths, checkout, &settings, None).map_err(invalid_path)?;
-                    for role in store
-                        .roles(Some(project_id), false)
-                        .map_err(|_| internal())?
+                    compaction::validate_update(
+                        paths,
+                        checkout,
+                        &before,
+                        &settings,
+                        controls.iter().map(|(_, control)| (control, control)),
+                    )
+                    .map_err(invalid_path)?;
+                    let store = handle.lock().map_err(|_| internal())?;
+                    let (fresh, current, active) = read(&store)?;
+                    let policy = |roles: &[(String, crate::wire::control::ControlRole)]| {
+                        roles
+                            .iter()
+                            .map(|(id, control)| {
+                                (
+                                    id.clone(),
+                                    control.restart_path.clone(),
+                                    control.corrections_path.clone(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    if fresh.canonical_path != project.canonical_path
+                        || fresh.file_id != project.file_id
+                        || current != before
+                        || policy(&active) != policy(&controls)
                     {
-                        if let Some(control) = role
-                            .control
-                            .as_ref()
-                            .filter(|control| control.idle_compaction)
-                        {
-                            compaction::validate(paths, checkout, &settings, Some(control))
-                                .map_err(invalid_path)?;
-                        }
+                        return Err(invalid_path("memory_selection_changed"));
                     }
                     store
                         .set_compaction_settings(project_id, &settings)

@@ -366,6 +366,7 @@ for (const locale of ["ru", "en"] as const) {
         ...account,
         label: i ? "Studio" : "Work",
         client: "codex" as const,
+        sign_in: { ...account.sign_in, method: "chatgpt" },
         overage: "none" as const,
         home: { ...account.home, path: `/accounts/codex-${i}` },
       }));
@@ -613,13 +614,19 @@ for (const locale of ["ru", "en"] as const) {
       );
       await page.goto(`/?project=${teamProject.id}&tab=settings`);
       const editor = page.locator(".account-plan");
-      await editor.getByRole("button", { name: plan.edit }).click();
-      const first = editor.locator("[data-account-id]").first();
+      const words = strings.accounts.choice;
+      const first = editor.locator("li[data-account]").first();
       await expect(first).toContainText("Work");
-      await expect(first.getByLabel(plan.weekly)).toHaveValue("35");
-      await first.locator("summary").click();
-      await expect(first.locator("details")).toContainText("12");
-      await expect(editor.getByLabel(plan.automatic)).toBeChecked();
+      await first
+        .getByRole("button", { name: `${words.setLimit} · Work` })
+        .click();
+      await expect(
+        first.getByRole("spinbutton", { name: words.limitWeek }),
+      ).toHaveValue("35");
+      await expect(
+        first.getByRole("spinbutton", { name: words.limitFive }),
+      ).toHaveValue("12");
+      await expect(editor.getByRole("switch")).toBeChecked();
       if (width >= 1024) await expect(page.locator("#projects")).toBeVisible();
       if (width >= 1200) await expect(page.locator(".sections")).toBeVisible();
       await editor
@@ -649,6 +656,7 @@ for (const locale of ["ru", "en"] as const) {
           ...account,
           label: index ? "Studio" : "Work",
           client: "codex",
+          sign_in: { ...account.sign_in, method: "chatgpt" },
           overage: "none",
           home: { ...account.home, path: `/accounts/codex-${index}` },
         })),
@@ -755,6 +763,7 @@ for (const locale of ["ru", "en"] as const) {
           ...account,
           label: index ? "Studio" : "Work",
           client: "codex",
+          sign_in: { ...account.sign_in, method: "chatgpt" },
           overage: "none",
           home: { ...account.home, path: `/accounts/codex-${index}` },
         })),

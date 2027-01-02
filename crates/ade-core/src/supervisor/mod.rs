@@ -5,8 +5,11 @@ mod continuation;
 #[cfg(test)]
 pub(crate) mod dispatch_tests;
 pub(crate) mod duty;
+mod gate_restart;
 mod machine;
+mod reads;
 mod recovery;
+pub(crate) mod recovery_reason;
 pub(crate) mod settings;
 mod views;
 mod window_close;
@@ -26,7 +29,7 @@ use std::{
 
 use ade_platform::{
     CanonicalPath, EnvSource, InstanceGuard, InstancePhase, IpcConnection, IpcListener, Platform,
-    PlatformError, SHUTDOWN_BUDGET, Stage, accept_error_passes,
+    PlatformError, SHUTDOWN_BUDGET, ShutdownReady, Stage, accept_error_passes,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -37,8 +40,8 @@ use crate::{
     events::Hub,
     git::{self, GitContext, GitRunner, RepositoryQueue},
     ipc::{self, Authentication, Decoder, Local, connection},
-    pty::Manager,
-    store::{Store, StoreError, UnitKind, daily},
+    pty::{Manager, lifecycle::REFUSED_PAUSE},
+    store::{Store, StoreError, UnitKind, daily, store_attempt},
     wire::{
         agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
@@ -52,6 +55,8 @@ pub(crate) use recovery::{check_trees, survivor_evidence};
 pub(crate) use views::{project as project_view, snapshot, terminal as terminal_view};
 
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
+const STORE_CLOSE_RECHECK_BOUND: Duration = Duration::from_secs(1);
+const STORE_CLOSE_RECHECK_INTERVAL: Duration = Duration::from_millis(5);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
 /// From the stop signal to the end of the last client in an account's folder (accounts.md 1.5).
@@ -149,11 +154,17 @@ pub(crate) struct Service {
     // The slot controls the connection's lifetime. Modules share the inner
     // mutex and acquire it only for their store transactions.
     pub(crate) store: RwLock<Option<Arc<Mutex<Store>>>>,
+    reads: reads::Reads,
     // Dispatchers share read permits. The supervisor drains them after setting Stopping.
     pub(crate) active_requests: Arc<tokio::sync::RwLock<()>>,
     settings_change: Mutex<()>,
     window_close_pending: Mutex<Option<crate::events::ConnectionId>>,
     window_close_step: Arc<tokio::sync::Mutex<()>>,
+    /// The agents of the last window whose accounts are asked once the core is ready.
+    restore_asks: Mutex<Option<window_close::AskedRestore>>,
+    /// Until every agent of `restore_asks` is settled and in the summary.
+    restore_pending: AtomicBool,
+    gate_restarts: gate_restart::Holds,
     pub(crate) sandbox_operations: Mutex<()>,
     /// One creation of a new project runs at a time (projects.md 2.2), and a cancel waits for it.
     pub(crate) creation_lock: Mutex<()>,
@@ -170,6 +181,7 @@ pub(crate) struct Service {
     pub(crate) self_weak: std::sync::OnceLock<std::sync::Weak<Service>>,
     pub(crate) runtime_handle: std::sync::OnceLock<tokio::runtime::Handle>,
     pub(crate) mail: crate::tasks::mail::Mail,
+    pub(crate) attachments: crate::ipc::dispatch::attachments::Uploads,
     pub(crate) owner_pages_previews: crate::ipc::dispatch::owner_pages::import::Previews,
     pub(crate) git: GitRunner,
     pub(crate) project_branches: crate::git::project_branches::Catalogue,
@@ -208,8 +220,6 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
     cleanup: Arc<cleanup::Cleanup>,
-    /// Held by the one look at the main folders that runs now (ADE-851).
-    folder_look: Mutex<()>,
     environment_reload: Mutex<()>,
     state: Mutex<CoreData>,
     /// Wakes the opener that waits for a held store when the core stops.
@@ -229,6 +239,13 @@ impl Service {
             return processes.clone();
         }
         Arc::new(crate::homes::codex_process::ProcProcs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_codex_processes(
+        &self,
+    ) -> Option<&(dyn crate::homes::codex_process::Procs + Send + Sync)> {
+        self.codex_processes.get().map(Arc::as_ref)
     }
 
     #[cfg(test)]
@@ -334,10 +351,14 @@ impl Service {
             hub: Hub::new(instance_id, limits.clone()),
             limits,
             store: RwLock::new(None),
+            reads: Default::default(),
             active_requests: Arc::default(),
             settings_change: Mutex::new(()),
             window_close_pending: Default::default(),
             window_close_step: Arc::default(),
+            restore_asks: Default::default(),
+            restore_pending: AtomicBool::new(false),
+            gate_restarts: Default::default(),
             sandbox_operations: Mutex::new(()),
             creation_lock: Mutex::new(()),
             machine_load: Mutex::default(),
@@ -345,6 +366,7 @@ impl Service {
             ci: crate::ci::Cache::default(),
             ci_receipts: crate::tasks::ci_receipts::Reader::default(),
             task_status: crate::tasks::status::Coalescer::default(),
+            attachments: Default::default(),
             owner_pages_previews: Default::default(),
             task_status_last: Mutex::new(std::collections::HashMap::new()),
             self_weak: std::sync::OnceLock::new(),
@@ -378,7 +400,6 @@ impl Service {
             unit_kind,
             recovery: duty::Duty::default(),
             cleanup: Arc::default(),
-            folder_look: Mutex::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
             state_changed: Condvar::new(),
@@ -554,10 +575,6 @@ impl Service {
 
     /// ADE-851: a branch switched outside ADE reaches the screens without a `worktree.list`.
     fn follow_main_folders(&self) {
-        // A look that still runs is not joined by a second one.
-        let Ok(_one) = self.folder_look.try_lock() else {
-            return;
-        };
         let stopping = self.pty.check_stopping().is_err();
         let Some(store) = self.store_handle().filter(|_| !stopping) else {
             return;
@@ -603,6 +620,8 @@ impl Service {
         {
             self.trace("store.retention_failed");
         }
+        drop(slot);
+        self.attachments.reclaim(self, false);
     }
 
     /// Try a store that another connection holds until it opens or fails in another way, or give
@@ -668,6 +687,7 @@ impl Service {
         let opened = opened.and_then(|mut store| {
             store.hold_instance(self.guard.clone());
             store.set_profile_paths(self.platform.paths.clone());
+            store.account_reading_fresh_ms = self.accounts.limits.fresh_ms;
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;
@@ -680,6 +700,11 @@ impl Service {
             if self.renumber_homes(&mut store).is_err() {
                 self.trace("account.home_renumber_failed");
             }
+            if crate::strictness::presets_upgraded(&store, self.platform.paths.as_ref(), now())
+                .is_err()
+            {
+                self.trace("strictness.upgrade_notice_failed");
+            }
             let store = Arc::new(Mutex::new(store));
             recovery::recover(self, &store)?;
             store.lock().expect("store poisoned").retain(now())?;
@@ -690,28 +715,55 @@ impl Service {
                 let mut slot = self.store.write().expect("store slot poisoned");
                 *slot = Some(store.clone());
                 drop(slot);
-                if self.restore_window_close(&store, false).is_err() {
-                    self.trace("window_close.restore_failed");
-                }
+                self.open_reader(&store.lock().expect("store poisoned"));
+                let restored = match self.restore_window_close(&store) {
+                    Ok((asked, restored)) => {
+                        self.restore_pending
+                            .store(asked.is_some(), Ordering::Release);
+                        *self.restore_asks.lock().expect("window restore poisoned") = asked;
+                        restored
+                    }
+                    Err(_) => {
+                        self.trace("window_close.restore_failed");
+                        Vec::new()
+                    }
+                };
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
+                let deferred = gate_restart::prepare(self, &store.lock().expect("store poisoned"));
+                let deferred = match deferred {
+                    Ok(deferred) => deferred,
+                    Err(_) => {
+                        self.trace("recovery.gate_prepare_failed");
+                        false
+                    }
+                };
                 let reconciled = duty::reconcile(self, &store);
+                // Only now is it known which of these agents adehq starts by itself.
+                self.tell_restored(&restored);
                 let mut held = store.lock().expect("store poisoned");
-                let told = crate::tasks::ended::untold(self, &mut held);
                 // Both have read the intents of the last orderly stop. A start that ends before
                 // this leaves them to the next one, which finds what is done already.
-                let consumed =
-                    reconciled.and_then(|()| if told { held.clear_drains() } else { Ok(()) });
+                let consumed = if deferred {
+                    let told = gate_restart::tell_other_stops(self, &mut held, reconciled.is_ok());
+                    reconciled.and(told)
+                } else {
+                    let told = crate::tasks::ended::untold(self, &mut held);
+                    reconciled.and_then(|()| if told { held.clear_drains() } else { Ok(()) })
+                };
                 drop(held);
                 if consumed.is_err() {
                     self.trace("recovery.reconcile_failed");
                 }
+                self.attachments.reclaim(self, true);
                 if self.set_state(CoreState::Ready, Some(status), Some(installation_id)) {
                     self.trace("core.ready");
+                    self.pty.wait_changed.notify_waiters();
                     // A cancel of a new project that the last stop interrupted goes on (projects.md 7.4).
                     crate::projects::create::resume_cancels(self);
                     Some(backup)
                 } else {
+                    self.close_reader();
                     self.store.write().expect("store slot poisoned").take();
                     None
                 }
@@ -1242,9 +1294,47 @@ async fn accept_local(
     }
 }
 
+/// A timer of `supervise` that works on a blocking thread. No pass starts while the last one still
+/// runs: where another program holds the database, passes would queue up for the core's store
+/// lock, each to wait for that program in its turn, and a person's request behind them. For the
+/// same reason the timer rests after a pass that met such a database, so no request stands behind
+/// two passes of one timer. What a pass that did not start would have done is still owed to the
+/// next one.
+#[derive(Default)]
+struct Timer(Arc<tokio::sync::Mutex<Option<Instant>>>);
+
+impl Timer {
+    fn pass(
+        &self,
+        clients: &mut JoinSet<()>,
+        service: &Arc<Service>,
+        work: impl FnOnce(&Arc<Service>) + Send + 'static,
+    ) {
+        // This lock is let go on every way out of the pass, and a panic does not poison it.
+        let Ok(mut rests_until) = self.0.clone().try_lock_owned() else {
+            return;
+        };
+        if rests_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        let service = service.clone();
+        clients.spawn_blocking(move || {
+            *rests_until = None;
+            let ((), attempt) = store_attempt(|| work(&service));
+            if attempt.held {
+                *rests_until = Some(Instant::now() + REFUSED_PAUSE);
+            }
+        });
+    }
+}
+
 async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), StartError> {
     let machine = tokio::spawn(machine::sample(Arc::downgrade(&service)));
+    let visible_limits = tokio::spawn(crate::usage::visible::run(Arc::downgrade(&service)));
     let dispatch_queue = tokio::spawn(crate::pty::watch_dispatch_queue(Arc::downgrade(&service)));
+    let codex_task_starts = tokio::spawn(crate::pty::watch_codex_task_starts(Arc::downgrade(
+        &service,
+    )));
     let ci = tokio::spawn(crate::tasks::ci_receipts::poll_open_heads(Arc::downgrade(
         &service,
     )));
@@ -1283,6 +1373,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         recovery_period,
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
+    let [mail, limits, payers, asked, blocks, duties, gate_restarts] =
+        std::array::from_fn(|_| Timer::default());
     let accept_pause = ACCEPT_PAUSE;
     #[cfg(test)]
     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
@@ -1298,6 +1391,15 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 ready_backup = backup;
                 let settling = service.clone();
                 clients.spawn_blocking(move || settling.settle_homes());
+                let asks = service.restore_asks.lock().expect("window restore poisoned").take();
+                if let Some(asks) = asks {
+                    let restoring = service.clone();
+                    clients.spawn_blocking(move || {
+                        if restoring.restore_asked(asks).is_err() {
+                            restoring.trace("window_close.restore_failed");
+                        }
+                    });
+                }
                 cleanup = Some(tokio::spawn(cleanup::run(
                     Arc::downgrade(&service),
                     service.cleanup.clone(),
@@ -1335,8 +1437,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 match stream {}
             }
             _ = retention.tick() => {
-                let service = service.clone();
-                clients.spawn_blocking(move || service.prune_expired_records());
+                records.pass(&mut clients, &service, |service| service.prune_expired_records());
             }
             _ = daily_tick.tick(), if ready_backup.is_some() && daily_backup.is_empty() => {
                 let at = Utc::now();
@@ -1363,42 +1464,47 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 }
             }
             _ = lan_refresh.tick() => {
-                let service = service.clone();
-                clients.spawn_blocking(move || service.lan.refresh(&service));
+                lan.pass(&mut clients, &service, |service| service.lan.refresh(service));
             }
             _ = projection_tick.tick() => {
-                let following = service.clone();
-                clients.spawn_blocking(move || following.follow_main_folders());
-                let service = service.clone();
-                clients.spawn_blocking(move || service.projection_tick());
+                folders.pass(&mut clients, &service, |service| service.follow_main_folders());
+                projections.pass(&mut clients, &service, |service| service.projection_tick());
             }
             _ = mail_tick.tick() => {
-                let service = service.clone();
-                clients.spawn_blocking(move || service.mail_tick());
+                mail.pass(&mut clients, &service, Service::mail_tick);
             }
             _ = recovery_tick.tick(), if initialized => {
-                // On a thread of its own: a vendor's reader can take seconds.
-                let standing = service.clone();
-                clients.spawn_blocking(move || standing.pty.look_at_limits(&standing));
-                let service = service.clone();
-                clients.spawn_blocking(move || {
-                    crate::pty::lifecycle::managed_plan::follow_holds(&service);
-                    crate::pty::lifecycle::managed_plan::follow_ends(&service);
-                    duty::tick(&service);
+                // Each on a thread of its own: a vendor's reader can take seconds.
+                limits.pass(&mut clients, &service, |service| service.pty.look_at_limits(service));
+                payers.pass(&mut clients, &service, |service| service.pty.ask_who_pays(service));
+                asked.pass(&mut clients, &service, |service| {
+                    service.pty.says_who_is_asked(service);
+                    service.pty.tells_of_silence(service);
                 });
+                blocks.pass(&mut clients, &service, |service| {
+                    crate::pty::lifecycle::managed_plan::follow_holds(service);
+                    crate::pty::lifecycle::managed_plan::follow_ends(service);
+                    crate::ipc::dispatch::refused_starts::refresh(service);
+                });
+                duties.pass(&mut clients, &service, duty::tick);
+                gate_restarts.pass(&mut clients, &service, gate_restart::tick);
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }
     };
 
     let asked_to_stop = Instant::now();
+    // First, so that whoever hears of the stop below as a client without an answer finds it here.
+    service.pty.begin_stop();
     // No client starts in an account's folder any more. One that runs there ends by itself.
     service.accounts.folders.begin_stop();
     stop_daily.store(true, Ordering::Relaxed);
     daily_backup.abort_all();
     machine.abort();
     ci.abort();
+    visible_limits.abort();
     dispatch_queue.abort();
+    codex_task_starts.abort();
     // A pass that runs now ends by itself at its next folder.
     if let Some(cleanup) = cleanup {
         cleanup.abort();
@@ -1409,11 +1515,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();
     let remote = service.remote.shutdown();
-    service.pty.begin_stop();
     service.meetings.stop();
     // A running installer is stopped, and its staged script removed, before the process ends.
     service.accounts.installs.begin_stop();
-    let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
+    let shutdown_deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+    let stopped = tokio::time::timeout_at(shutdown_deadline, async {
         let stopping = service.clone();
         let notified = tokio::task::spawn_blocking(move || {
             let phase = stopping.guard.set_phase(InstancePhase::Stopping);
@@ -1434,11 +1540,13 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             service.trace("requests.drain_timeout");
         }
         let stopping = service.clone();
-        tokio::task::spawn_blocking(move || {
-            stopping.pty.stop_all(&stopping);
-            if stopping.commit_window_close().is_err() {
+        let prepared = tokio::task::spawn_blocking(move || {
+            let terminals = stopping.pty.stop_all(&stopping);
+            let restore = stopping.commit_window_close();
+            if restore.is_err() {
                 stopping.trace("window_close.commit_failed");
             }
+            terminals && restore.unwrap_or(false)
         })
         .await
         .map_err(|_| StartError::internal())?;
@@ -1473,11 +1581,46 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         // Terminal and client shutdown can proceed while a backup finishes its
         // current filesystem operation. The store stays open until it joins.
         while daily_backup.join_next().await.is_some() {}
+        service.accounts.limits.drain_codex_reads().await;
         let closing = service.clone();
+        let prepared = prepared && notified.is_ok() && result.is_ok();
         tokio::task::spawn_blocking(move || {
             drop(io);
-            drop(closing.store.write().expect("store slot poisoned").take());
-            closing.trace("store.closed");
+            closing.close_reader();
+            let store = closing.store.write().expect("store slot poisoned").take();
+            let closed = match store {
+                None => true,
+                Some(store) => {
+                    take_store_for_shutdown(&closing, store, shutdown_deadline.into_std())
+                        .is_some_and(|store| {
+                            store
+                                .into_inner()
+                                .expect("store poisoned")
+                                .close_for_shutdown()
+                                .is_ok()
+                        })
+                }
+            };
+            if closed {
+                closing.trace("store.closed");
+                if prepared {
+                    let held_client = closing.accounts.folders.still_running().and_then(|client| {
+                        match serde_json::to_value(client).ok()? {
+                            Value::String(id) => Some(id),
+                            _ => None,
+                        }
+                    });
+                    if closing
+                        .guard
+                        .set_shutdown_ready(ShutdownReady { held_client })
+                        .is_err()
+                    {
+                        closing.trace("core.shutdown_ready_failed");
+                    }
+                }
+            } else {
+                closing.trace("store.close_unconfirmed");
+            }
             closing.platform.trace.flush(Duration::from_secs(2));
         })
         .await
@@ -1500,6 +1643,38 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             Err(StartError::stop_timeout())
         }
     }
+}
+
+/// A quota read can drain before its caller releases an outer store handle.
+fn take_store_for_shutdown(
+    service: &Service,
+    store: Arc<Mutex<Store>>,
+    shutdown_deadline: Instant,
+) -> Option<Mutex<Store>> {
+    let mut held = match Arc::try_unwrap(store) {
+        Ok(store) => return Some(store),
+        Err(store) => store,
+    };
+    service.trace("store.close_wait_begin");
+    let started = Instant::now();
+    let deadline = (started + STORE_CLOSE_RECHECK_BOUND).min(shutdown_deadline);
+    let store = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break None;
+        }
+        std::thread::sleep(left.min(STORE_CLOSE_RECHECK_INTERVAL));
+        match Arc::try_unwrap(held) {
+            Ok(store) => break Some(store),
+            Err(store) => held = store,
+        }
+    };
+    service.platform.trace.emit(
+        &format!("ade-core waited_ms={}", started.elapsed().as_millis()),
+        None,
+        Stage::Core("store.close_wait_end"),
+    );
+    store
 }
 
 #[cfg(feature = "test-loopback")]

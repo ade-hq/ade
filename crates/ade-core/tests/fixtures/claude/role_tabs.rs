@@ -160,6 +160,7 @@ impl Fixture {
         }
         let bin = root.path().canonicalize().unwrap().join("bin");
         let status_home = account_home.clone();
+        let natural_exit = root.path().join("fixture-natural-exit");
         machine.register_program(
             bin.join("claude"),
             Arc::new(move |process, args| {
@@ -180,6 +181,17 @@ impl Fixture {
                     process.catch_signals();
                 }
                 process.write_out(b"ADE role fixture\n").unwrap();
+                if natural_exit.is_file() {
+                    use ade_platform::fake::Event;
+                    while let Ok(event) = process.next_event(true, BOUND) {
+                        match event {
+                            Event::Input(bytes) if bytes == b"exit fixture\n" => return,
+                            Event::Eof => return,
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
                 let signal = process.sleep(Duration::from_secs(60));
                 if let Some(record) = &stop_record
                     && matches!(signal, Ok(Some(_)))
@@ -592,6 +604,56 @@ fn restart_keeps_the_tab_and_records_session_history() {
     assert_eq!(
         replacement["role"]["history"][1]["id"],
         first["terminal"]["agent"]["session"]["id"]
+    );
+}
+
+#[test]
+fn claude_statusline_model_follows_the_session_without_pinning_the_restart() {
+    let mut fixture = Fixture::new(FakeContainment::Cgroup);
+    fixture.account();
+    let first = fixture.start();
+    fixture.verify(&first, "startup");
+    let terminal = &first["terminal"];
+
+    for model in ["claude-haiku-5-5", "claude-sonnet-5-6"] {
+        let payload = json!({
+            "session_id": terminal["agent"]["session"]["id"],
+            "model": {"id": model},
+            "effort": {"level": "high"}
+        });
+        fixture.core.write(&mut *fixture.connection, &json!({
+            "t":"ntf","op":"adapter.report","args":{
+                "terminal_id":terminal["id"],"generation":terminal["generation"],"source":"claude_statusline",
+                "event":null,"payload_bytes":payload.to_string().len(),"payload":payload,"truncated":false
+            },
+        }));
+        let bound = Instant::now() + BOUND;
+        loop {
+            let tabs = fixture.listed();
+            let binding = &tabs[0]["agent"];
+            if binding["observed_model"] == model {
+                assert_eq!(binding.get("model"), Some(&Value::Null));
+                assert_eq!(binding["effort"], "high");
+                break;
+            }
+            assert!(
+                Instant::now() < bound,
+                "missing observed {model}: {binding}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let restarted = ok(fixture.relaunch(&first, "new", json!({})));
+    assert_eq!(restarted["role"].get("model"), Some(&Value::Null));
+    assert_eq!(
+        restarted["terminal"]["agent"].get("model"),
+        Some(&Value::Null)
+    );
+    assert!(
+        restarted["terminal"]["agent"]
+            .get("observed_model")
+            .is_none()
     );
 }
 

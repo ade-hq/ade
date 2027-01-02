@@ -45,7 +45,8 @@ const labels = {
       other_authority: "роль возвращает не adehq",
       unsupported: "Claude Code нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
-      metered: "аккаунт может тратить сверх плана",
+      metered: "работа на этом аккаунте может стоить денег",
+      extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
@@ -56,6 +57,7 @@ const labels = {
       background_unknown: "неизвестно, остались ли фоновые команды",
       limit_again: "лимит аккаунта снова исчерпан",
       no_reading: "нет свежих данных о лимите",
+      sign_in_unanswered: "Claude Code не ответил, кто вошёл в аккаунт",
       gate: "достигнут потолок аккаунта или предел проекта",
       paused: "проект на паузе",
       refused: "запуск сейчас не разрешён",
@@ -79,7 +81,9 @@ const labels = {
       other_authority: "adehq is not the one who brings this role back",
       unsupported: "Claude Code cannot be restarted with a message",
       unverified: "the session is not confirmed",
-      metered: "the account can spend past its plan",
+      metered: "work on this account can cost money",
+      extra_charges_unchecked:
+        "could not check whether there are extra charges",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",
@@ -90,6 +94,8 @@ const labels = {
         "it is not known whether background commands are left",
       limit_again: "the account's limit is used up again",
       no_reading: "there is no fresh limit reading",
+      sign_in_unanswered:
+        "Claude Code did not say who is signed in to the account",
       gate: "the account's ceiling or the project's limit is reached",
       paused: "the project is paused",
       refused: "a start is not allowed right now",
@@ -97,7 +103,13 @@ const labels = {
   },
 } satisfies Record<
   string,
-  { reasons: Record<Common_RestartObstacle, string> } & Record<string, unknown>
+  // That the limit refused again is a whole line of its own, not a reason after the general one.
+  {
+    reasons: Record<
+      Exclude<Common_RestartObstacle, "limit_refused_again">,
+      string
+    >;
+  } & Record<string, unknown>
 >;
 
 /** The worker's tab, which stands after its limit has reset. */

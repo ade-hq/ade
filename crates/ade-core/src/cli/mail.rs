@@ -7,7 +7,7 @@ use crate::tasks::mail::{COMMAND_GUIDANCE, PHONE_GUIDANCE};
 use super::{
     Args, Client, Failure,
     args::Options,
-    commands::is_uuid,
+    commands::{is_uuid, match_role, role_not_found},
     events,
     output::{field, items},
     tasks,
@@ -103,6 +103,16 @@ impl Command {
             Self::Send { input, task, wait } => {
                 let mut input = input.clone();
                 input["project_id"] = project.into();
+                if let Some(name) = input["to"]["key"].as_str() {
+                    let roles = client
+                        .call("role.list", json!({"project_id":project}))
+                        .await?;
+                    let target = match_role(&roles, name, |key| {
+                        format!("ade mail send --to {key} --text-file FILE")
+                    })?
+                    .ok_or_else(role_not_found)?;
+                    input["to"] = json!({"kind":"role","role_id":target["id"]});
+                }
                 if let Some(key) = task {
                     input["task_id"] = tasks::get(client, project, Some(key)).await?["id"].clone();
                 }
@@ -166,6 +176,9 @@ fn print(result: &Value, json_output: bool, inbox: bool) {
             field(message, "kind"),
             field(&message["delivery"], "state")
         );
+        if let Some(why) = kept(&message["delivery"]) {
+            println!("{why}");
+        }
         if inbox {
             print_owner_context(message);
             println!("{}", field(message, "text"));
@@ -173,6 +186,21 @@ fn print(result: &Value, json_output: bool, inbox: bool) {
     }
     if inbox && result["more"].as_u64().is_some_and(|more| more > 0) {
         println!("{} more messages", result["more"]);
+    }
+}
+
+/// Why a letter or a task waits for its agent, where its payer keeps it.
+pub(super) fn kept(said: &Value) -> Option<&'static str> {
+    match said["kept"].as_str()? {
+        "asking" => {
+            Some("It waits: adehq is asking who pays for the agent's work. Do not send it again.")
+        }
+        "key" => Some(
+            "It waits: the agent's work may be billed to an API key, not to the subscription. It comes once the subscription pays again or a person lets the agent go on in its tab. Do not send it again.",
+        ),
+        _ => Some(
+            "It waits: adehq does not know who pays for the agent's work. It comes once the subscription pays again or a person lets the agent go on in its tab. Do not send it again.",
+        ),
     }
 }
 
@@ -195,6 +223,20 @@ mod tests {
     use super::*;
 
     const ID: &str = "01a254bc-f780-7001-8001-5eed00000001";
+
+    #[test]
+    fn a_kept_letter_says_why_and_not_to_send_it_again() {
+        for (reason, why) in [
+            ("key", "may be billed to an API key"),
+            ("unknown", "does not know who pays"),
+            ("asking", "is asking who pays"),
+        ] {
+            let said = kept(&json!({"state": "queued", "kept": reason})).unwrap();
+            assert!(said.contains(why), "{reason}: {said}");
+            assert!(said.ends_with("Do not send it again."), "{reason}: {said}");
+        }
+        assert_eq!(kept(&json!({"state": "queued"})), None);
+    }
 
     #[test]
     fn a_reply_answers_unless_it_says_that_it_does_not() {

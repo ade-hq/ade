@@ -311,6 +311,10 @@ impl Mortal {
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                         return;
                     }
+                    ["mcp", "serve"] => {
+                        claude_answers::answer(&ctx);
+                        return;
+                    }
                     ["--safe-mode", ..] if registrations.open(&ctx) => {
                         claude_answers::answer(&ctx);
                         return;
@@ -558,6 +562,17 @@ impl Agent {
 
     /// The owner stops the agent and starts it again.
     async fn comes_back(self, core: &Core, team: &mut Team, session: &str) -> Self {
+        let next = self.relaunches(core, team, session).await;
+        let source = if session == "resume" {
+            "resume"
+        } else {
+            "startup"
+        };
+        next.begins_session(core, source);
+        next
+    }
+
+    async fn relaunches(self, core: &Core, team: &mut Team, session: &str) -> Self {
         if session == "resume" {
             until("a session to resume", || {
                 self.adapter(core).binding.session.resumable
@@ -573,18 +588,28 @@ impl Agent {
         args["session"] = json!(session);
         let answer = team.owner.mutation("agent.relaunch", args, Uuid::now_v7());
         let terminal = ok(&answer.await)["terminal"].clone();
-        let next = Self {
+        Self {
             started: json!({"role": self.started["role"], "terminal": terminal}),
             launch: core.launches.recv_timeout(BOUND).unwrap(),
-        };
-        let source = if session == "resume" {
-            "resume"
-        } else {
-            "startup"
-        };
-        next.begins_session(core, source);
-        next
+        }
     }
+}
+
+/// The vendor has just said that the account has room. Without that a person's press after a stop
+/// at the limit gets a question (docs/contracts/accounts.md 4.4).
+async fn has_room_again(core: &Core, account: &str) {
+    passed(now()).await;
+    let at = now();
+    let reading = json!({"source": "claude_usage_control", "read_at": timestamp(at),
+        "asked_at": at, "verdict": "room", "windows": [{"name": "five_hour", "used_percent": 20,
+        "resets_at": timestamp(at + 60 * MINUTE), "window_minutes": 300, "reached": false}]});
+    let sql = "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+               ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading,
+                   read_at=excluded.read_at";
+    assert_eq!(
+        edits(core, sql, params![account, reading.to_string(), at]).unwrap(),
+        1
+    );
 }
 
 /// A case's own edit of a launch record. The core reads a record and saves it under one hold of its
@@ -812,6 +837,85 @@ async fn a_limit_is_told_at_once_and_what_is_learned_later_reaches_only_the_wind
     assert_eq!(work.told(&core).len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_says_when_the_decision_left_no_reason() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let spare = core.root.path().join("spare");
+    fs::create_dir_all(&spare).unwrap();
+    let answer = team
+        .owner
+        .mutation(
+            "account.register",
+            json!({"client": "claude_code", "kind": "subscription", "path": spare}),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&answer);
+    let mut lead = team.lead(&core).await;
+    let worker = team.worker(&core, "worker").await;
+    let work = lead.gives(&worker.started).await;
+    worker.begins(&core, "Count the rows");
+    worker.reports(&core, "StopFailure", json!({"error": "rate_limit"}));
+    let (_, at) = worker.finds_no_account(&core, &team);
+    worker.looks(&core, at);
+
+    let told = work.told(&core);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].1.contains(
+            "Its usage limit is used up. The reason why no other account took it is not known."
+        ),
+        "the letter must say the reason is unknown: {told:?}"
+    );
+    assert!(!told[0].1.contains("no other account has room"), "{told:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_uses_the_generic_billing_reason_of_an_old_block() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    let spare = core.root.path().join("spare");
+    fs::create_dir_all(&spare).unwrap();
+    let registered = team
+        .owner
+        .mutation(
+            "account.register",
+            json!({"client": "claude_code", "kind": "subscription", "path": spare}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let spare = &ok(&registered)["account"]["id"];
+    let mut lead = team.lead(&core).await;
+    let worker = team.worker(&core, "worker").await;
+    let work = lead.gives(&worker.started).await;
+    worker.begins(&core, "Count the rows");
+    worker.reports(&core, "StopFailure", json!({"error": "rate_limit"}));
+    let (block, at) = worker.finds_no_account(&core, &team);
+    let evidence = json!({
+        "signal": "claude_stop_failure_rate_limit", "detail": "At its limit", "reading": null,
+    });
+    let skipped = json!([{"account_id": spare, "reason": "metered"}]);
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE account_move_blocks SET evidence = ?2, skipped = ?3 WHERE block_id = ?1",
+                params![block, evidence.to_string(), skipped.to_string()],
+            )
+            .unwrap(),
+        1
+    );
+    worker.looks(&core, at);
+
+    assert_eq!(work.ended(&core)["wait"], block);
+    let told = work.told(&core);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].1.contains("Work on this account can cost money."),
+        "{told:?}"
+    );
+}
+
 /// The order of the table, where two reasons hold at the same time. An account move that was
 /// refused is told at once, and it is the lower one beside a lost sign-in, whose minute still runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -819,11 +923,13 @@ async fn of_two_reasons_that_hold_at_once_only_the_higher_one_is_told() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::of(&core).await;
     let mut lead = team.lead(&core).await;
-    for (key, error) in [
-        ("no-account", "rate_limit"),
-        ("signed-out", "authentication_failed"),
+    // Both start before the first stop: after it a start on the account gets a question.
+    let no_account = team.worker(&core, "no-account").await;
+    let signed_out = team.worker(&core, "signed-out").await;
+    for (key, error, worker) in [
+        ("no-account", "rate_limit", no_account),
+        ("signed-out", "authentication_failed", signed_out),
     ] {
-        let worker = team.worker(&core, key).await;
         let work = lead.gives(&worker.started).await;
         worker.begins(&core, "Count the rows");
         worker.reports(&core, "StopFailure", json!({"error": error}));
@@ -1176,6 +1282,7 @@ async fn a_notice_that_a_wait_took_comes_again_unless_a_whole_turn_followed() {
         } else {
             agent.reports(&core, "StopFailure", json!({"error": "rate_limit"}));
             assert_eq!(state(), "delivered");
+            has_room_again(&core, &team.account).await;
         }
         let agent = agent.comes_back(&core, &mut team, "resume").await;
         let mut lead = agent.leads(&core, &team).await;

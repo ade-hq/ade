@@ -15,7 +15,7 @@ use crate::git::{CommandResult, GitContext, GitOutput, read_isolated};
 use crate::ipc::{Receipt, internal as ipc_internal, module_error};
 use crate::store::{
     Change, Completion, CreationRecord, EndReason, OperationLookup, OperationProgress,
-    OperationRequest, OperationTarget, Store, Substep, UnitKind,
+    OperationRequest, OperationTarget, Store, StoreError, Substep, UnitKind,
 };
 use crate::supervisor::{Service, now};
 use crate::wire::JsonObject;
@@ -278,6 +278,14 @@ fn broken(failure: Error) -> Stop {
     Stop::Broken(failure)
 }
 
+fn memory_project_changed(project_id: &str) -> Error {
+    error(
+        "conflict",
+        "The new project moved or was removed",
+        json!({"project_id": project_id}),
+    )
+}
+
 /// The admission's answer: a run, or the stored result of the request admitted first.
 enum Admit<'a, 'c> {
     Running(Box<Run<'a, 'c>>),
@@ -411,7 +419,16 @@ impl<'a, 'c> Run<'a, 'c> {
                     refusal.admitted = false;
                     return Err(refusal);
                 }
-                Input::continuing(fresh, None, BTreeSet::new())?;
+                let read = Input::continuing(fresh, None, BTreeSet::new())?;
+                // The person can have removed or started the saved role since the plan: its choice
+                // is then refused as the plan refuses it, before the admission writes anything.
+                if let (Kind::Choose(key), Some(mut current)) = (kind, read.record)
+                    && guard
+                        .settle_unneeded_start(&mut current, key)
+                        .map_err(store_error)?
+                {
+                    return Err(plan::invalid("/choose/key", "no_such_start"));
+                }
             }
             let admitted = Receipt {
                 request: request.clone(),
@@ -448,6 +465,7 @@ impl<'a, 'c> Run<'a, 'c> {
         self.repository()?;
         self.register()?;
         self.roles()?;
+        self.memory()?;
         self.start()?;
         Ok(())
     }
@@ -457,6 +475,15 @@ impl<'a, 'c> Run<'a, 'c> {
     /// Persist the journal with the operation's phase, and the changes that belong to the same
     /// transaction, unless a cancel has committed (projects.md 7.4).
     fn persist(&mut self, step: CreationStepName, extra: &[Change<'_>]) -> Outcome<()> {
+        self.persist_record(step, extra, None)
+    }
+
+    fn persist_record(
+        &mut self,
+        step: CreationStepName,
+        extra: &[Change<'_>],
+        mut staged: Option<CreationRecord>,
+    ) -> Outcome<()> {
         let at = now();
         {
             let mut guard = lock(self.store).map_err(broken)?;
@@ -464,19 +491,36 @@ impl<'a, 'c> Run<'a, 'c> {
                 .creation(&self.record.id)
                 .map_err(store_error)
                 .map_err(broken)?;
-            match current.map(|row| row.state) {
+            match current.as_ref().map(|row| row.state) {
                 Some(CreationState::Running) => {}
                 Some(CreationState::Cancelling) => return Err(Stop::Cancelled { step }),
+                Some(CreationState::Failed)
+                    if step == CreationStepName::Roles
+                        && !self.record.plan.memory_files.is_empty()
+                        && let Some(failure) =
+                            current.as_ref().and_then(|row| row.failure.as_ref())
+                        && failure.error.details.get("removed") == Some(&Value::Bool(true)) =>
+                {
+                    return Err(Self::failed(step, failure.error.clone()));
+                }
                 _ => return Err(broken(internal("The creation is no longer running"))),
             }
-            self.record.updated_at = at;
+            let record = staged.as_mut().unwrap_or(&mut self.record);
+            record.updated_at = at;
             self.progress.phase = Some(step_text(step));
-            let mut changes = vec![Change::PutCreation(&self.record)];
+            let mut changes = vec![Change::PutCreation(record)];
             changes.extend_from_slice(extra);
             guard
                 .update_operation(self.request.op_id, &self.progress, None, at, &changes)
-                .map_err(store_error)
-                .map_err(broken)?;
+                .map_err(|cause| match cause {
+                    StoreError::CreationProjectChanged { project_id } => {
+                        Self::failed(step, memory_project_changed(&project_id))
+                    }
+                    cause => broken(store_error(cause)),
+                })?;
+        }
+        if let Some(record) = staged {
+            self.record = record;
         }
         publish_updated(self.service, &self.record);
         Ok(())
@@ -1002,6 +1046,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .transpose()
                 .map_err(|failure| Self::failed(step, plain(failure)))?;
             let role = AdapterRole {
+                refused_starts: Vec::new(),
                 local,
                 sandbox: None,
                 sandbox_by: None,
@@ -1010,6 +1055,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 project_id: project_id.clone(),
                 key: wanted.key.clone(),
                 title: wanted.title.clone(),
+                legacy_title: None,
                 client: wanted.client,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),
@@ -1072,6 +1118,100 @@ impl<'a, 'c> Run<'a, 'c> {
         Ok(())
     }
 
+    fn memory(&mut self) -> Outcome<()> {
+        let files = self.record.plan.memory_files.clone();
+        if self.record.kind != CreationKind::New
+            || files.is_empty()
+            || self.record.steps.done("memory:connected")
+        {
+            return Ok(());
+        }
+        let step = CreationStepName::Roles;
+        let project_id = self
+            .record
+            .project_id
+            .clone()
+            .ok_or_else(|| broken(internal("The creation has no project")))?;
+        let project = lock(self.store)
+            .map_err(broken)?
+            .project(&project_id)
+            .map_err(store_error)
+            .map_err(broken)?
+            .filter(|project| {
+                project.removed_at.is_none()
+                    && project.canonical_path.as_str() == self.record.plan.target.canonical
+            })
+            .ok_or_else(|| Self::failed(step, memory_project_changed(&project_id)))?;
+        let paths = self.service.platform.paths.as_ref();
+        for file in &files {
+            let key = format!("memory:{}", file.path);
+            let entered = self.record.steps.entered(&key);
+            let done = self.record.steps.done(&key);
+            self.enter(&key, step)?;
+            let result = if paths
+                .file_id(project.canonical_path.as_path())
+                .ok()
+                .as_ref()
+                == Some(&project.file_id)
+            {
+                super::memory::write(paths, &project.canonical_path, file, entered, done)
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            };
+            if let Err(cause) = result {
+                let mut failure = os_error(&cause);
+                failure.details.insert("path".into(), json!(file.path));
+                return Err(Self::failed(step, failure));
+            }
+            fault::point("memory_file_written");
+            self.done(&key, step)?;
+        }
+
+        fault::point("before_memory_connect");
+        if paths
+            .file_id(project.canonical_path.as_path())
+            .ok()
+            .as_ref()
+            != Some(&project.file_id)
+        {
+            return Err(Self::failed(step, memory_project_changed(&project_id)));
+        }
+        let mut staged = self.record.clone();
+        staged
+            .steps
+            .substeps
+            .insert("memory:connected".into(), Substep::Done);
+        let roles = self.record.steps.roles.clone();
+        self.persist_record(
+            step,
+            &[Change::PutCreatedMemory {
+                project: &project,
+                roles: &roles,
+                files: &files,
+            }],
+            Some(staged),
+        )?;
+        let updated = {
+            let store = lock(self.store).map_err(broken)?;
+            store
+                .roles(Some(&project_id), false)
+                .map_err(store_error)
+                .map_err(broken)?
+        };
+        for role in updated {
+            if files
+                .iter()
+                .any(|file| file.role_key.as_deref() == Some(&role.key))
+            {
+                self.service.hub.publish(
+                    SubscriptionData::RoleUpdated { role },
+                    Some(project_id.clone()),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn start(&mut self) -> Outcome<()> {
         let step = CreationStepName::Start;
         let project_id = self
@@ -1090,7 +1230,11 @@ impl<'a, 'c> Run<'a, 'c> {
             .filter(|role| role.start == CreateStart::Now)
         {
             let substep = format!("start:{}", wanted.key);
-            if self.record.steps.done(&substep) {
+            if self.record.steps.done(&substep) || self.record.steps.removed.contains(&substep) {
+                continue;
+            }
+            // Removal comes before the child's generation: a removed role gets no Restart.
+            if self.settle_unneeded(&wanted.key, step)? {
                 continue;
             }
             // A start counts as made when a generation exists for its child, whatever the receipt
@@ -1101,6 +1245,13 @@ impl<'a, 'c> Run<'a, 'c> {
             {
                 continue;
             }
+            let saved = self
+                .record
+                .steps
+                .roles
+                .get(&wanted.key)
+                .cloned()
+                .ok_or_else(|| broken(internal("The creation saved no role for a start")))?;
             let (child, stored) = self.child(&substep, step)?;
             if stored.is_some() {
                 self.done(&substep, step)?;
@@ -1114,6 +1265,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 .find(|role| role.key == wanted.key)
                 .and_then(|role| role.account_id.clone());
             let start = StartArgs {
+                refusal_id: None,
                 local: wanted.local.clone(),
                 sandbox: None,
                 profile: None,
@@ -1121,7 +1273,7 @@ impl<'a, 'c> Run<'a, 'c> {
                 project_id: project_id.clone(),
                 role: RoleName {
                     key: wanted.key.clone(),
-                    title: wanted.title.clone(),
+                    title: Some(wanted.title.clone()),
                 },
                 client: Some(wanted.client),
                 client_chosen: false,
@@ -1131,9 +1283,14 @@ impl<'a, 'c> Run<'a, 'c> {
                 account_id,
                 by_plan: false,
                 expect_account_id: None,
+                confirm_full_limit: None,
+                confirm_unknown_limit: None,
                 model: wanted.model.clone(),
                 effort: wanted.effort.clone(),
-                prompt: wanted.prompt.clone(),
+                prompt: wanted
+                    .prompt
+                    .as_deref()
+                    .map(|text| crate::agents::introductions::team(text).into_owned()),
                 size: None,
                 control: None,
                 task: None,
@@ -1143,19 +1300,37 @@ impl<'a, 'c> Run<'a, 'c> {
             self.persist(step, &[])?;
             // The plan of the creation names an account for every start; only the wizard's own
             // field is the person's choice.
-            let started = self.service.pty.start_role(
+            let started = self.service.pty.start_saved_role(
                 self.service,
                 self.store,
                 &Receipt { request },
                 &start,
                 wanted.account_id.is_some(),
+                Some(&saved),
             );
             if let Err(failure) = started {
+                // The person can have removed or started the saved role since the look.
+                if self.settle_unneeded(&wanted.key, step)? {
+                    continue;
+                }
                 return Err(Self::failed(step, plain(failure)));
             }
             self.done(&substep, step)?;
         }
         Ok(())
+    }
+
+    /// A saved role that the person removed or started gets no start from this creation.
+    fn settle_unneeded(&mut self, key: &str, step: CreationStepName) -> Outcome<bool> {
+        let settled = lock(self.store)
+            .map_err(broken)?
+            .settle_unneeded_start(&mut self.record, key)
+            .map_err(store_error)
+            .map_err(broken)?;
+        if settled {
+            self.persist(step, &[])?;
+        }
+        Ok(settled)
     }
 
     /// The evidence that a start was made (projects.md 7.2): the generation its admission recorded.
@@ -1333,6 +1508,8 @@ impl<'a, 'c> Run<'a, 'c> {
                 // that reads its state: a cancel that committed first wins (projects.md 7.4), and
                 // a creation another transaction already ended is left as it is.
                 let mut guard = lock(self.store)?;
+                // The role can be removed or started between the refused start and this write.
+                guard.offer_retry(&mut failed, None).map_err(store_error)?;
                 let state = guard
                     .creation(&self.record.id)
                     .map_err(store_error)?

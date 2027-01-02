@@ -1,5 +1,7 @@
 //! Rows of role mail and their delivery states (tasks.md 3.2).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -147,6 +149,23 @@ pub(in crate::store) fn acknowledge(
     Ok(())
 }
 
+pub(in crate::store) fn clear_pending_document_mail(
+    connection: &Connection,
+    role: &str,
+    keep: Option<&str>,
+) -> Result<(), StoreError> {
+    let prefix = crate::agents::role_profile::DOCUMENT_LANGUAGE_MAIL_PREFIX;
+    connection.execute(
+        "DELETE FROM messages WHERE to_role_id = ?1 AND kind = 'note'
+              AND state = 'queued' AND deliveries = 0
+              AND json_extract(from_actor, '$.kind') = 'core'
+              AND substr(text, 1, length(?2)) = ?2
+              AND text IS NOT ?3",
+        params![role, prefix, keep],
+    )?;
+    Ok(())
+}
+
 /// None also for an event that only a newer adehq writes. Such a letter is read by its text, and
 /// the letters beside it are read as well.
 fn notice(row: &Row<'_>) -> Result<Option<TaskNotice>, StoreError> {
@@ -203,6 +222,7 @@ pub(super) fn row(row: &Row<'_>) -> Result<TaskMail, StoreError> {
                 .get::<_, Option<String>>("failed")?
                 .map(|_| from_text(row, "failed"))
                 .transpose()?,
+            kept: None,
         },
     })
 }
@@ -480,14 +500,14 @@ impl Store {
         Ok(())
     }
 
-    /// A role that was not removed: its key, title and client.
+    /// A role that was not removed: its key, displayed title and client.
     pub(crate) fn mail_role(
         &self,
         id: &str,
     ) -> Result<Option<(String, String, AccountClient)>, StoreError> {
         read_one(
             &self.connection,
-            "SELECT key, title, client FROM roles WHERE id = ?1 AND removed_at IS NULL",
+            "SELECT key, COALESCE(legacy_title, title), client FROM roles WHERE id = ?1 AND removed_at IS NULL",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, from_text(row, "client")?)),
         )
@@ -510,6 +530,51 @@ impl Store {
             &format!("{MAIL} WHERE to_role_id = ?1 AND state = 'queued'"),
             [role],
             row,
+        )
+    }
+
+    pub(crate) fn has_unread_dispatch(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages m
+             JOIN task_assignments a ON a.id = json_extract(m.notice, '$.assignment_id')
+             JOIN tasks t ON t.id = a.task_id
+             WHERE m.to_role_id = ?1 AND m.state = 'queued' AND m.kind = 'notice'
+               AND json_extract(m.notice, '$.event') = 'dispatched'
+               AND a.role_id = ?1 AND a.ended_at IS NULL AND t.state = 'open')",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn role_waits_for_answer(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM messages m
+                 WHERE m.from_role_id = ?1 AND m.state <> 'failed' AND ",
+                super::raised::open_question!(),
+                " AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t
+                       WHERE t.id = m.task_id AND t.state = 'open')))"
+            ),
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Recipients of unread notices from generations that were still open at `since`.
+    pub(crate) fn unread_notice_recipients(
+        &self,
+        role: &str,
+        since: Millis,
+    ) -> Result<Vec<BTreeMap<String, TaskHolder>>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT json_extract(g.launch, '$.adapter.turn.told_roles') AS told_roles
+             FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             WHERE t.role_id = ?1 AND (g.ended_at IS NULL OR g.ended_at > ?2)
+               AND json_type(g.launch, '$.adapter.turn.told_roles') = 'object'
+             ORDER BY g.started_at DESC, g.n DESC",
+            params![role, since],
+            |row| from_json(row, "told_roles"),
         )
     }
 

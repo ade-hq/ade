@@ -17,11 +17,11 @@ use crate::{
     wire::{
         JsonObject,
         agents::AdapterRole,
-        common::Principal,
+        common::{ErrorCode, Principal},
         control::{ControlApprovalReason, ControlApprovalSubject},
         events::SubscriptionData,
         requests::Request,
-        strictness::StrictnessSetResult,
+        strictness::{StrictnessSetArgs, StrictnessSetResult},
         tasks::*,
         terminals::Survivors,
     },
@@ -80,6 +80,9 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let mut effects = ReplyEffects::default();
         let result = self.dispatch_task(caller, principal, call, request, &mut effects)?;
+        if let Some(read) = effects.closing_ci_read.take() {
+            read.wait();
+        }
         if let Some(commit) = effects.written {
             commit();
         }
@@ -145,6 +148,9 @@ impl Service {
         {
             return Err(tasks::denied(caller, op, "owner_only"));
         }
+        if let Some(rows) = self.dispatch_rows(caller, op, request, effects) {
+            return rows;
+        }
         if let Request::TaskDiff(call) = request {
             return task_diff::read(self, &store, caller, &call.args).map(object);
         }
@@ -166,13 +172,7 @@ impl Service {
                     )
                 })
                 .transpose()?;
-            return self.dispatch_merge(
-                caller,
-                principal,
-                request,
-                receipt,
-                &mut effects.closed_tasks,
-            );
+            return self.dispatch_merge(caller, principal, request, receipt, effects);
         }
         if let Request::ReviewResolve(call) = request {
             return self.dispatch_review_resolve(&store, caller, principal, op, &call.args);
@@ -201,10 +201,7 @@ impl Service {
         }
         if matches!(
             request,
-            Request::MailSend(_)
-                | Request::MailInbox(_)
-                | Request::MailAck(_)
-                | Request::MailList(_)
+            Request::MailSend(_) | Request::MailInbox(_) | Request::MailAck(_)
         ) {
             return self.dispatch_mail(caller, principal, call, request, &mut effects.written);
         }
@@ -293,9 +290,6 @@ impl Service {
             | Request::TaskGet(_)
             | Request::TaskNotDoneSeen(_)
             | Request::StrictnessSet(_)
-            | Request::SprintList(_)
-            | Request::SprintGet(_)
-            | Request::TaskEvents(_)
             | Request::TaskReport(_) => None,
             _ => return Err(tasks::unsupported()),
         };
@@ -340,9 +334,7 @@ impl Service {
             return Ok(result);
         }
         match request {
-            Request::SprintList(_)
-            | Request::SprintGet(_)
-            | Request::SprintCreate(_)
+            Request::SprintCreate(_)
             | Request::SprintUpdate(_)
             | Request::SprintStart(_)
             | Request::SprintPreview(_)
@@ -367,6 +359,7 @@ impl Service {
                             })
                             .map_err(|_| internal())?
                             .ok_or_else(internal)?;
+                        summary.step = task.summary.step;
                         task.summary = summary.clone();
                         if task.summary.state == TaskState::Closed {
                             let policy = reviews::policy(&store, &task)?;
@@ -418,20 +411,6 @@ impl Service {
                 detail.verifications = journal.verifications;
                 detail.same_maker = journal.same_maker;
                 Ok(object(TaskGetResult { task: detail }))
-            }
-            Request::TaskEvents(request) => {
-                record::find(
-                    &store,
-                    caller,
-                    op,
-                    &TaskRef::Id {
-                        task_id: request.args.task_id.clone(),
-                    },
-                )?;
-                store
-                    .task_events(&request.args)
-                    .map(object)
-                    .map_err(|_| internal())
             }
             Request::TaskReport(request) => {
                 let id = &request.args.report_id;
@@ -486,6 +465,10 @@ impl Service {
                     .map(object)
                     .map_err(|_| internal())
             }
+            Request::StrictnessSet(request) if request.args.task_id.is_some() => {
+                let receipt = receipt.ok_or_else(internal)?;
+                self.set_task_step(&mut store, caller, &request.args, receipt)
+            }
             Request::StrictnessSet(request) => {
                 let mut receipt = receipt.ok_or_else(internal)?;
                 let args = &request.args;
@@ -525,7 +508,8 @@ impl Service {
                 let changes = if unchanged { vec![] } else { vec![change] };
                 let result = self.complete_journal(&mut store, receipt, result, &changes)?;
                 if unchanged && let Some(branch) = &args.branch {
-                    self.approvals.proposal_held(self, &args.project_id, branch);
+                    let place = approvals::Place::Branch(branch);
+                    self.approvals.proposal_held(self, &args.project_id, place);
                 }
                 Ok(result)
             }
@@ -623,6 +607,38 @@ impl Service {
         }
     }
 
+    /// What only shows stored rows, read beside the store's lock (core-ipc.md 7.2). `None`: another
+    /// operation.
+    fn dispatch_rows(
+        &self,
+        caller: &Caller,
+        op: &str,
+        request: &Request,
+        effects: &mut ReplyEffects,
+    ) -> Option<Result<JsonObject, TaskFault>> {
+        let at = &mut effects.read_at;
+        Some(match request {
+            Request::SprintList(call) => self.read_rows(at, |store| {
+                sprint_calls::list(store, caller, op, &call.args)
+            }),
+            Request::SprintGet(call) => {
+                self.read_rows(at, |store| sprint_calls::get(store, caller, op, &call.args))
+            }
+            Request::TaskEvents(call) => self.read_rows(at, |store| {
+                let task_id = call.args.task_id.clone();
+                record::find(store, caller, op, &TaskRef::Id { task_id })?;
+                store
+                    .task_events(&call.args)
+                    .map(object)
+                    .map_err(|_| internal())
+            }),
+            Request::MailList(call) => self.read_rows(at, |store| {
+                mail::list(self, store, caller, &call.args).map(object)
+            }),
+            _ => return None,
+        })
+    }
+
     fn dispatch_mail(
         self: &Arc<Self>,
         caller: &Caller,
@@ -633,9 +649,6 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let shared = self.store_handle().ok_or_else(internal)?;
         let mut store = shared.lock().expect("store poisoned");
-        if let Request::MailList(request) = request {
-            return mail::list(self, &store, caller, &request.args).map(object);
-        }
         let pass = self
             .lan
             .fence
@@ -671,7 +684,8 @@ impl Service {
                         &call.args,
                     )
                 };
-                if send.args.expected_task.is_some() {
+                // Keep a reply's resolved sender check under the same store lock as admission.
+                if send.args.expected_task.is_some() || mail::is_direct_reply(caller, &send.args) {
                     check_scope(&store)?;
                 }
                 let outgoing = mail::prepare_send(self, &store, caller, principal, &send.args)?;
@@ -755,6 +769,12 @@ impl Service {
         changes.extend(outgoing.answered.as_ref().map(Change::PutPlainNotice));
         // Admission takes the fence and holds it through the commit.
         let result = self.complete_journal(store, receipt, object(outgoing.result), &changes)?;
+        if let (Some(shown), TaskMailbox::Role { role_id }) =
+            (outgoing.held_shown, &outgoing.mail.to)
+        {
+            self.pty
+                .answered_at_silence(store, role_id, &outgoing.mail.id, shown);
+        }
         mail::sent(self, store, &outgoing.mail);
         Ok(result)
     }
@@ -776,13 +796,68 @@ impl Service {
         self.complete_journal(store, receipt, object(result), changes)
     }
 
+    /// `strictness.set` for the own step of a task: the person sets it, and a PM asks the person.
+    fn set_task_step(
+        self: &Arc<Self>,
+        store: &mut Store,
+        caller: &Caller,
+        args: &StrictnessSetArgs,
+        mut receipt: receipts::Receipt,
+    ) -> Result<JsonObject, TaskFault> {
+        let task_id = args.task_id.as_deref().ok_or_else(internal)?;
+        let project = &args.project_id;
+        let (held, moved) = if matches!(caller, Caller::Owner) {
+            let moved = strictness::set_task(store, caller, args, task_id, now())?;
+            (moved.task.own_strictness.clone(), Some(moved))
+        } else {
+            match strictness::propose(store, caller, args, now())? {
+                Proposal::Held(held) => (held, None),
+                Proposal::Ask(subject) => {
+                    let terms = Terms {
+                        project: project.clone(),
+                        subject: *subject,
+                        reasons: vec![ControlApprovalReason::Strictness],
+                    };
+                    let asked = approvals::Request::for_receipt(&receipt.request, None);
+                    return Err(self.approvals.propose(self, store, &asked, terms));
+                }
+            }
+        };
+        receipt.request.scope.project_id = Some(project.clone());
+        receipt.request.scope.task = Some(task_id.to_owned());
+        receipt.request.target = Some(OperationTarget {
+            kind: "task".into(),
+            id: task_id.to_owned(),
+        });
+        let result = object(StrictnessSetResult { strictness: held });
+        let change = moved.as_ref().and_then(|moved| {
+            let entry = moved.entry.as_ref()?;
+            Some(Change::UpdateTask(&moved.task, entry))
+        });
+        let changes: Vec<_> = change.into_iter().collect();
+        let result = self.complete_journal(store, receipt, result, &changes)?;
+        if moved.is_none() {
+            let place = approvals::Place::Task(task_id);
+            self.approvals.proposal_held(self, project, place);
+        }
+        Ok(result)
+    }
+
     fn publish_steps(&self, changes: &[Change<'_>]) {
         for change in changes {
-            if let Change::SetStrictness { project, .. } = change {
-                let project_id = (*project).to_owned();
-                let updated = SubscriptionData::StrictnessUpdated { project_id };
-                self.hub.publish(updated, None);
-            }
+            let project = match change {
+                Change::SetStrictness { project, .. } => *project,
+                // The tasks below it may inherit another step now.
+                Change::UpdateTask(task, entry)
+                    if (entry.data.fields.iter().flatten()).any(|field| field == "strictness") =>
+                {
+                    task.summary.project_id.as_str()
+                }
+                _ => continue,
+            };
+            let project_id = project.to_owned();
+            let updated = SubscriptionData::StrictnessUpdated { project_id };
+            self.hub.publish(updated, None);
         }
     }
 
@@ -810,6 +885,20 @@ impl Service {
             return Ok(replayed);
         }
         tasks::publish(self, store, since);
+        for change in changes {
+            let Change::MutateTask(_, mutation) = change else {
+                continue;
+            };
+            for write in &mutation.writes {
+                if let TaskWrite::DocumentLanguageFirstTask(terminal, generation) = write
+                    && let Ok(Some(row)) = store.terminal(terminal)
+                    && row.generation == *generation
+                    && row.closed_at.is_none()
+                {
+                    let _ = self.pty.publish_updated(self, store, row);
+                }
+            }
+        }
         tasks::sprints::publish_changes(self, changes);
         self.publish_steps(changes);
         crate::projects::create::publish_operation(self, store, op_id);
@@ -839,6 +928,7 @@ impl Service {
         for _ in 0..3 {
             let mut store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
+                effects.closing_ci_read = self.closing_ci_read(request, &result);
                 return Ok(result);
             }
             let (task_id, override_tree) = match request {
@@ -914,6 +1004,9 @@ impl Service {
             }
             let mut ready_checkout = None;
             let mut subject = None;
+            let scoped =
+                matches!(request, Request::TaskDispatch(call) if call.args.review_part.is_some());
+            let mut review_manifest = scoped.then(crate::git::ReviewManifest::new);
             let ready_return = match request {
                 Request::TaskReturn(call) => {
                     let assignments = chain::assignments(&store, &task)?;
@@ -951,7 +1044,16 @@ impl Service {
                             } else {
                                 Err(internal())
                             };
-                            return Ok((None, Some(tip), review.then_some(reviewed)));
+                            let manifest = if scoped && review {
+                                Some(tasks::review_parts::manifest(
+                                    self,
+                                    Some(checkout),
+                                    Some(reviewed.as_ref().map_err(Clone::clone)?),
+                                )?)
+                            } else {
+                                None
+                            };
+                            return Ok((None, Some(tip), review.then_some(reviewed), manifest));
                         }
                         let ready = match request {
                             Request::TaskReturn(call) => checkout.ready(
@@ -965,7 +1067,7 @@ impl Service {
                             }
                             _ => return Err(internal()),
                         };
-                        Ok((Some(ready), None, None))
+                        Ok((Some(ready), None, None, None))
                     } else if matches!(request, Request::TaskReturn(call) if call.args.head.is_some())
                         && task.summary.worktree_id.is_none()
                     {
@@ -973,7 +1075,7 @@ impl Service {
                     } else if update || review || task.summary.worktree_id.is_some() {
                         Err(returns::git_unavailable())
                     } else {
-                        Ok((None, None, None))
+                        Ok((None, None, None, None))
                     }
                 })();
                 store = shared.lock().expect("store poisoned");
@@ -996,7 +1098,7 @@ impl Service {
                 {
                     continue;
                 }
-                let (ready, tip, reviewed) = observation?;
+                let (ready, tip, reviewed, manifest) = observation?;
                 if let Some(tip) = tip {
                     let since = store.task_max_event().map_err(|_| internal())?;
                     store
@@ -1007,6 +1109,9 @@ impl Service {
                 }
                 ready_checkout = ready;
                 subject = reviewed.transpose()?;
+                if manifest.is_some() {
+                    review_manifest = manifest;
+                }
             }
             let mut review_pool = None;
             if let Request::TaskDispatch(call) = request
@@ -1053,6 +1158,7 @@ impl Service {
             }
             let at = now();
             let mut allowed = None;
+            let mut unread_dispatch = None;
             let (mutation, assignment) = match request {
                 Request::TaskDispatch(call) => {
                     let args = &call.args;
@@ -1075,30 +1181,136 @@ impl Service {
                         note: args.note.clone(),
                         continues: args.continues.clone(),
                         same_maker: args.same_maker.clone(),
+                        review_plan: args.review_plan.clone(),
+                        review_part: args.review_part.clone(),
                     };
                     let returning =
                         tasks::dispatch_queue::returning(&store, role.as_ref(), args.purpose)?;
-                    if let Some(terminal) = returning.as_ref() {
-                        let plan = chain::dispatch(
+                    let mut assigned = task.clone();
+                    let mut plan = chain::dispatch(
+                        &store,
+                        &mut assigned,
+                        chain::Dispatch {
+                            caller,
+                            op,
+                            args: &assignment,
+                            to: args.to.clone(),
+                            role: role.as_ref(),
+                            launch: returning.as_ref(),
+                            subject,
+                            review_pool: review_pool.as_ref(),
+                            review_manifest: review_manifest.as_ref(),
+                            checks,
+                            at,
+                        },
+                    )
+                    .map_err(|mut refusal| {
+                        if refusal.code != ErrorCode::RoleBusy {
+                            return refusal;
+                        }
+                        let Some(role) = role
+                            .as_ref()
+                            .filter(|role| store.has_unread_dispatch(&role.id).unwrap_or(false))
+                        else {
+                            return refusal;
+                        };
+                        let verified = role.session.as_ref().is_some_and(|session| {
+                            session.client != crate::wire::agents::AccountClient::OpenCode2
+                                && session.verification
+                                    == crate::wire::agents::AdapterVerification::Verified
+                                && session.resumable
+                        });
+                        let terminal = role
+                            .terminal_id
+                            .as_deref()
+                            .and_then(|id| store.terminal(id).ok().flatten());
+                        let can_restart = terminal.is_some_and(|row| match row.state {
+                            crate::wire::terminals::State::Starting
+                            | crate::wire::terminals::State::Running => {
+                                let task = refusal
+                                    .details
+                                    .get("task_id")
+                                    .and_then(serde_json::Value::as_str);
+                                task.is_some_and(|task| {
+                                    match self.pty.dispatch_idle(
+                                        self,
+                                        &store,
+                                        &receipt.request.principal,
+                                        &row,
+                                        role,
+                                        task,
+                                    ) {
+                                        Ok(crate::pty::DispatchReadiness::Resume(_)) => true,
+                                        Ok(crate::pty::DispatchReadiness::Unread(unread)) => {
+                                            unread.resume || unread.resume_by_owner
+                                        }
+                                        _ => false,
+                                    }
+                                })
+                            }
+                            _ => verified,
+                        });
+                        if can_restart {
+                            if crate::ipc::control::grants::check_role_mutation(
+                                &store,
+                                &receipt.request.principal,
+                                "agent.relaunch",
+                                &role.id,
+                            )
+                            .is_ok()
+                            {
+                                refusal
+                                    .details
+                                    .insert("resume_role".into(), role.key.clone().into());
+                                refusal.details.insert("resume_only".into(), true.into());
+                            } else {
+                                refusal
+                                    .details
+                                    .insert("resume_by_owner".into(), true.into());
+                                refusal.details.insert("resume_only".into(), true.into());
+                            }
+                        }
+                        refusal
+                    })?;
+                    let mut idle_input = None;
+                    let mut resume = returning;
+                    if resume.is_none()
+                        && let Some(role) = role.as_ref()
+                        && let Some(id) = role.terminal_id.as_deref()
+                        && let Some(terminal) = store.terminal(id).map_err(|_| internal())?
+                    {
+                        match self.pty.dispatch_idle(
+                            self,
                             &store,
-                            &mut task.clone(),
-                            chain::Dispatch {
-                                caller,
-                                op,
-                                args: &assignment,
-                                to: args.to.clone(),
-                                role: role.as_ref(),
-                                launch: Some(terminal),
-                                subject,
-                                review_pool: review_pool.as_ref(),
-                                checks,
-                                at,
-                            },
-                        )?;
+                            &receipt.request.principal,
+                            &terminal,
+                            role,
+                            task_id,
+                        )? {
+                            crate::pty::DispatchReadiness::Resume(idle) => {
+                                if store
+                                    .idle_dispatch_queued(&role.id, terminal.generation, task_id)
+                                    .map_err(|_| internal())?
+                                {
+                                    return Err(chain::conflict("changed"));
+                                }
+                                idle_input = Some(idle.position);
+                                resume = Some(terminal);
+                            }
+                            crate::pty::DispatchReadiness::Unread(unread) => {
+                                unread_dispatch = Some(unread);
+                            }
+                            crate::pty::DispatchReadiness::Mail => {}
+                        }
+                    }
+                    if let Some(terminal) = resume.as_ref() {
                         let mut mutation = crate::store::tasks::TaskMutation::default();
+                        // The dispatcher holds the task while its request waits.
+                        chain::succeed(&store, caller, &mut task, at)?;
                         tasks::dispatch_queue::supersede(&store, &mut task, &mut mutation, at)?;
                         let dispatcher = record::actor(caller)?;
-                        let dispatch = tasks::dispatch_queue::new_dispatch(
+                        let mut dispatch = tasks::dispatch_queue::new_dispatch(
+                            &store,
                             &receipt,
                             args,
                             terminal,
@@ -1106,6 +1318,7 @@ impl Service {
                             plan.attempt,
                             at,
                         )?;
+                        dispatch.idle_input = idle_input;
                         let pending = dispatch.view.clone();
                         tasks::dispatch_queue::added(&mut task, &mut mutation, dispatch, at);
                         let mut result = record::result(&task, None);
@@ -1117,22 +1330,7 @@ impl Service {
                             &[Change::MutateTask(&task, &mutation)],
                         );
                     }
-                    let mut plan = chain::dispatch(
-                        &store,
-                        &mut task,
-                        chain::Dispatch {
-                            caller,
-                            op,
-                            args: &assignment,
-                            to: args.to.clone(),
-                            role: role.as_ref(),
-                            launch: None,
-                            subject,
-                            review_pool: review_pool.as_ref(),
-                            checks,
-                            at,
-                        },
-                    )?;
+                    task = assigned;
                     tasks::dispatch_queue::supersede(&store, &mut task, &mut plan.mutation, at)?;
                     allowed = self.same_maker_allowed(
                         &store,
@@ -1194,12 +1392,10 @@ impl Service {
             } else {
                 std::slice::from_ref(&change)
             };
-            let result = self.complete_task(
-                &mut store,
-                receipt,
-                &record::result(&task, assignment),
-                changes,
-            )?;
+            let mut result = record::result(&task, assignment);
+            result.unread_dispatch = unread_dispatch;
+            let result = self.complete_task(&mut store, receipt, &result, changes)?;
+            effects.closing_ci_read = self.closing_ci_read(request, &result);
             if let Some(allowed) = &allowed {
                 self.approvals.consume(self, allowed);
             }
@@ -1209,6 +1405,22 @@ impl Service {
             return Ok(result);
         }
         Err(chain::conflict("changed"))
+    }
+
+    pub(super) fn closing_ci_read(
+        &self,
+        request: &Request,
+        result: &JsonObject,
+    ) -> Option<tasks::ci_receipts::ClosingRead> {
+        match request {
+            Request::TaskClose(_) => self
+                .ci_receipts
+                .closing_read(result.get("task").into_iter()),
+            Request::MergeRecord(_) => self
+                .ci_receipts
+                .closing_read(result.get("tasks")?.as_array()?.iter()),
+            _ => None,
+        }
     }
 
     pub(super) fn spawn_closed_task_reap(
@@ -1243,9 +1455,11 @@ impl Service {
 }
 
 struct ReviewSummaryInputs {
+    round_granted: bool,
     policy: TaskPolicy,
     checkout: Option<returns::Checkout>,
     report: Option<TaskSubject>,
+    assignments: Vec<TaskAssignment>,
 }
 
 impl ReviewSummaryInputs {
@@ -1262,7 +1476,12 @@ impl ReviewSummaryInputs {
             self.checkout.as_ref(),
             self.report,
             &self.policy,
+            &self.assignments,
         );
+        if let Some(review) = &mut task.summary.review {
+            review.opening = Some(crate::supervisor::timestamp(task.opened_at));
+            review.round_granted = self.round_granted;
+        }
     }
 }
 
@@ -1271,7 +1490,10 @@ fn review_inputs(
     task: &crate::store::tasks::TaskRecord,
     journal: &crate::store::tasks::Reviews,
 ) -> Result<Option<ReviewSummaryInputs>, TaskFault> {
-    if journal.latest(task).is_none() {
+    if journal.latest(task).is_none()
+        && journal.latest_plan(task).is_none()
+        && journal.review_hold(task).is_none()
+    {
         return Ok(None);
     }
     let report = if task.summary.report_id.is_some() {
@@ -1279,15 +1501,31 @@ fn review_inputs(
     } else {
         None
     };
+    let policy = reviews::policy(store, task)?;
+    let max = task.max_review_rounds.unwrap_or(policy.max_review_rounds);
+    let round_granted = store
+        .task_review_grant(task, journal.rounds_used, max)
+        .map_err(|_| internal())?
+        .is_some();
     Ok(Some(ReviewSummaryInputs {
-        policy: reviews::policy(store, task)?,
+        round_granted,
+        policy,
         checkout: returns::Checkout::load(store, task, None)?,
         report,
+        assignments: if journal.latest_plan(task).is_some_and(|plan| plan.split())
+            || journal
+                .latest_slot(task)
+                .is_some_and(|slot| slot.called_off)
+        {
+            chain::assignments(store, task)?
+        } else {
+            Vec::new()
+        },
     }))
 }
 
 enum ReviewObservation {
-    Submission(Option<TaskReviewReceiptFiles>, bool),
+    Submission(Option<TaskReviewReceiptFiles>, bool, Option<TaskSubject>),
     Verification(Box<(TaskRecord, TaskMutation, TaskResult)>),
     SameMaker(Pool),
 }
@@ -1370,7 +1608,18 @@ impl Service {
             let mut verification_evidence = None;
             let planned = match request {
                 Request::ReviewSubmit(call) => {
-                    let (_, subject) = reviews::submitting(caller, &task, &list, &call.args.of)?;
+                    let (assignment, subject) =
+                        reviews::submitting(caller, &task, &list, &call.args.of)?;
+                    let slot = if assignment.part.is_some() {
+                        store
+                            .task_review_slots(id, Some(task.opened_at), true)
+                            .map_err(|_| internal())?
+                            .into_iter()
+                            .find(|(id, _)| id == &assignment.id)
+                            .map(|(_, slot)| slot)
+                    } else {
+                        None
+                    };
                     let report = task
                         .summary
                         .report_id
@@ -1379,7 +1628,13 @@ impl Service {
                         .transpose()?
                         .flatten();
                     drop(store);
-                    let files = reviews::files(self, checkout.as_ref(), subject, &call.args.report);
+                    let files = reviews::files(
+                        self,
+                        checkout.as_ref(),
+                        subject,
+                        &call.args.report,
+                        slot.as_ref(),
+                    );
                     let current = reviews::offered(
                         self,
                         checkout.as_ref(),
@@ -1392,16 +1647,29 @@ impl Service {
                         .and_then(|checkout| checkout.path(self).ok())
                         .map(|path| (&self.git, path));
                     let covers = current.as_ref().is_some_and(|current| {
+                        if let Some(slot) = &slot {
+                            return slot.subject == *current
+                                || tasks::review_parts::manifest(
+                                    self,
+                                    checkout.as_ref(),
+                                    Some(current),
+                                )
+                                .is_ok_and(|manifest| {
+                                    matches!(current, TaskSubject::Commit { .. })
+                                        && slot.covers(&manifest, &[])
+                                });
+                        }
                         tasks::coverage::coverage(repo, subject, current)
                             .is_ok_and(|evidence| evidence != tasks::coverage::Coverage::Stale)
                     });
                     store = shared.lock().expect("store poisoned");
-                    files.map(|files| ReviewObservation::Submission(files, covers))
+                    files.map(|files| ReviewObservation::Submission(files, covers, current))
                 }
                 Request::ReviewVerifyFix(call) => {
                     let evidence = reviews::verify_evidence(&store, &task, &call.args)?;
-                    drop(store);
                     let mut updated = task.clone();
+                    chain::succeed(&store, caller, &mut updated, now())?;
+                    drop(store);
                     let observed = reviews::verify(
                         self,
                         caller,
@@ -1457,7 +1725,10 @@ impl Service {
             }
             let mut allowed = None;
             let (mutation, result) = match (request, planned?) {
-                (Request::ReviewSubmit(call), ReviewObservation::Submission(files, covers)) => {
+                (
+                    Request::ReviewSubmit(call),
+                    ReviewObservation::Submission(files, covers, current),
+                ) => {
                     let list = chain::assignments(&store, &task)?;
                     let (mut mutation, result) = reviews::submit(
                         &store,
@@ -1465,7 +1736,7 @@ impl Service {
                         &mut task,
                         &call.args,
                         &list,
-                        (files, covers),
+                        (files, covers, current.as_ref()),
                         now(),
                     )?;
                     *return_stop =
@@ -1541,7 +1812,7 @@ impl Service {
             project: task.summary.project_id.clone(),
             subject: ControlApprovalSubject {
                 role_key: reviewer.map(|role| role.key.clone()),
-                role_title: reviewer.map(|role| role.title.clone()),
+                role_title: reviewer.map(|role| role.shown_title().into()),
                 same_maker: Some(asked),
                 ..ControlApprovalSubject::default()
             },

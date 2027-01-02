@@ -2,6 +2,7 @@
 //! steps themselves are in the cases of `tasks/tests/mail/raised.rs`.
 
 use super::*;
+use crate::wire::agents::AdapterState;
 
 const STEP: i64 = 15 * MINUTE;
 const HOLD: i64 = 60 * MINUTE;
@@ -150,6 +151,10 @@ async fn a_dispatcher_whose_tab_waits_for_the_person_adds_a_row_and_no_second_no
         tick(&core, at + 10 * HOLD);
         assert_eq!(steps(&core, &notice), taken, "{key}");
         assert_eq!(told_person(&core), notified, "{key}");
+        if key == "limit" {
+            // The next lead and its worker start on this account.
+            has_room_again(&core, &team.account).await;
+        }
     }
 }
 
@@ -196,6 +201,36 @@ async fn a_letter_that_went_up_during_a_turn_has_its_row_after_it_and_no_second_
     until("the notice of the new letter", || told_idle() == 1).await;
 }
 
+fn notice_clock(core: &Core, notice: &str) -> (String, i64, Option<i64>) {
+    core.db()
+        .query_row(
+            "SELECT state, sent_at, json_extract(notice, '$.again_at') FROM messages WHERE id = ?1",
+            [notice],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+}
+
+fn mailbox_launch(core: &Core, agent: &Agent, notice: &str) -> Generation {
+    let adapter = agent.adapter(core);
+    assert!(adapter.prompt_passed(), "the launch needs a first prompt");
+    assert!(adapter.launch_mail.iter().any(|id| id == notice));
+    assert!(adapter.turn.end.is_none());
+    adapter
+}
+
+fn end_mailbox_turn(core: &Core, agent: &Agent, notice: &str) -> i64 {
+    let adapter = mailbox_launch(core, agent, notice);
+    assert_eq!(adapter.binding.state, AdapterState::Running);
+    agent.stops(core);
+    agent
+        .adapter(core)
+        .turn
+        .end
+        .expect("the client's Stop recorded the end of the mailbox turn")
+        .at
+}
+
 /// tasks.md 3.2 rule 3: only a notice that was read comes once more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notice_read_yesterday_has_the_time_of_the_fresh_session_and_an_unread_one_keeps_its_own()
@@ -228,23 +263,109 @@ async fn a_notice_read_yesterday_has_the_time_of_the_fresh_session_and_an_unread
     assert!(steps(&core, &notice).is_empty(), "nothing at once");
     // A role that starts afresh again and again gets no new time by it.
     passed(again).await;
-    agent.comes_back(&core, &mut team, "new").await;
+    let agent = agent.comes_back(&core, &mut team, "new").await;
+    assert_eq!(state(), ("queued".into(), Some(again)));
+    let end = end_mailbox_turn(&core, &agent, &notice);
     assert_eq!(state(), ("queued".into(), Some(again)));
     tick(&core, again + STEP - 1);
     assert!(steps(&core, &notice).is_empty());
     tick(&core, again + STEP);
-    tick(&core, again + STEP + MINUTE);
-    assert_eq!(steps(&core, &notice), [pm(again + STEP)]);
+    assert!(steps(&core, &notice).is_empty());
+    let first = end + STEP;
+    tick(&core, first - 1);
+    assert!(steps(&core, &notice).is_empty());
+    tick(&core, first);
+    tick(&core, first + MINUTE);
+    assert_eq!(steps(&core, &notice), [pm(first)]);
     assert_eq!(told_pm(&core), 1);
 
     let agent = team.starts(&core, "never", "lead").await;
     let (notice, at) = unread(&core, &mut team, &agent, "never", 10 * MINUTE).await;
-    agent.comes_back(&core, &mut team, "new").await;
+    let agent = agent.comes_back(&core, &mut team, "new").await;
+    let end = end_mailbox_turn(&core, &agent, &notice);
+    assert_eq!(notice_clock(&core, &notice), ("queued".into(), at, None));
     tick(&core, at + STEP - 1);
     assert!(steps(&core, &notice).is_empty());
     tick(&core, at + STEP);
-    assert_eq!(steps(&core, &notice), [pm(at + STEP)]);
+    assert!(steps(&core, &notice).is_empty());
+    let first = end + STEP;
+    tick(&core, first - 1);
+    assert!(steps(&core, &notice).is_empty());
+    tick(&core, first);
+    assert_eq!(steps(&core, &notice), [pm(first)]);
     assert_eq!(told_pm(&core), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mailbox_launch_holds_either_notice_only_until_the_hour() {
+    for (key, reports_turn) in [
+        ("read", true),
+        ("never", true),
+        ("read", false),
+        ("never", false),
+    ] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut team = Team::of(&core).await;
+        team.starts(&core, "planner", "pm").await;
+        let agent = team.starts(&core, key, "lead").await;
+        let (notice, at) = unread(&core, &mut team, &agent, key, 10 * MINUTE).await;
+        let (agent, original, again) = if key == "read" {
+            let read = agent.leads(&core, &team).await.inbox().await;
+            assert_eq!(ids(&read), slice::from_ref(&notice));
+            until("the delivery", || notice_clock(&core, &notice).0 == "acked").await;
+            let original = now() - 10 * HOLD;
+            sent(&core, &notice, original);
+            let agent = agent.comes_back(&core, &mut team, "new").await;
+            let again = notice_clock(&core, &notice)
+                .2
+                .expect("the time it came once more");
+            passed(again).await;
+            (agent, original, Some(again))
+        } else {
+            (agent, at, None)
+        };
+        let oldest = again.unwrap_or(original);
+        let agent = agent.relaunches(&core, &mut team, "new").await;
+        if reports_turn {
+            agent.begins_session(&core, "startup");
+            let prompt = agent
+                .launch
+                .args
+                .windows(2)
+                .find(|args| args[0] == "--")
+                .expect("the launch carries a first prompt");
+            agent.begins(&core, &prompt[1]);
+        }
+        let expected = if reports_turn {
+            AdapterState::Running
+        } else {
+            AdapterState::Starting
+        };
+        let case = format!("{key}, {expected:?}");
+        let adapter = mailbox_launch(&core, &agent, &notice);
+        assert_eq!(adapter.binding.state, expected, "{case}");
+        assert_eq!(adapter.began_turn(), reports_turn, "{case}");
+        assert_eq!(
+            notice_clock(&core, &notice),
+            ("queued".into(), original, again)
+        );
+
+        tick(&core, oldest + STEP);
+        assert!(steps(&core, &notice).is_empty(), "{case}");
+        tick(&core, oldest + HOLD - 1);
+        assert!(steps(&core, &notice).is_empty(), "{case}");
+        assert_eq!(told_pm(&core), 0, "{case}");
+        assert_eq!(agent.adapter(&core).binding.state, expected, "{case}");
+        assert!(agent.adapter(&core).turn.end.is_none(), "{case}");
+
+        let first = oldest + HOLD;
+        tick(&core, first);
+        assert_eq!(steps(&core, &notice), [pm(first)], "{case}");
+        assert_eq!(told_pm(&core), 1, "{case}");
+        tick(&core, first + 1);
+        assert_eq!(steps(&core, &notice), [pm(first)], "{case}");
+        assert_eq!(told_pm(&core), 1, "{case}");
+    }
 }
 
 fn told_idle(core: &Core) -> usize {

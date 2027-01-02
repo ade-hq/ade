@@ -8,10 +8,27 @@ use super::*;
 use crate::pty::tests_hook::Gate;
 
 mod after_reset;
+mod drain;
+mod failed_press;
+mod silent_sign_in;
 
 const ENDED: &str = "Its process ended and the task is not handed in.";
+/// The agent ended with adehq's own stop and no return is set for it (ADE-1239).
+const WITH_CORE: &str = "adehq itself stopped and ended its process. The task is not handed in, \
+                         and nobody starts it again by itself.";
+/// Whoever gave out the work may not start this agent.
+const PERSON: &str = "A person has to start it.";
 /// The recovery looks twenty times a second and watches an agent for ten minutes.
 const WATCHES: &str = "recovery_confirm_ms = 5000\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";
+
+/// The copy of the conversation that the move under way has made.
+fn carried_copy(core: &Core, terminal: &str) -> String {
+    let copy =
+        "SELECT json_extract(carried, '$[0].path') FROM account_moves WHERE terminal_id = ?1";
+    (core.db())
+        .query_row(copy, [terminal], |row| row.get(0))
+        .unwrap()
+}
 
 struct Team {
     lead: Lead,
@@ -135,7 +152,17 @@ fn ended_at(core: &Core, terminal: &Value) -> Option<i64> {
 fn ended(core: &Core, terminal: &Value, work: &Work, key: &str) -> (Value, String) {
     let at = ended_at(core, terminal).expect("the agent has ended");
     let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
-    (record, work.notice(key, ENDED, at, None, at))
+    let what = format!("{WITH_CORE} {PERSON}");
+    (record, work.notice(key, &what, at, None, at))
+}
+
+/// The same for an agent that a move of the core's own lost: its process had ended before the core
+/// did, so the notice has the words of any exit.
+#[track_caller]
+fn told_as_lost(core: &Core, terminal: &Value, work: &Work, key: &str) {
+    let at = ended_at(core, terminal).expect("the agent has ended");
+    let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
+    work.told_once(core, &record, &work.notice(key, ENDED, at, None, at));
 }
 
 #[track_caller]
@@ -187,6 +214,59 @@ async fn an_agent_that_ended_with_the_core_is_told_once_at_the_next_start() {
         two_looks(&team.core).await;
         told_as_ended(&team.core, &role.terminal, &work, "worker");
         assert_eq!(count(&team.core, "recovery_drains"), 0);
+        person_hears_nothing(&team.core);
+    }
+    assert_no_launch(&team.core);
+}
+
+/// Event: adehq is updated while a worker that the lead started works, and no return is set for the
+/// worker. The lead hears that adehq's own stop ended it, that nobody starts it again, and the
+/// command that does (ADE-1239).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_ended_with_the_core_and_is_not_brought_back_is_told_so_with_the_command() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (seat, lead_launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &pair.project, &seat, &lead_launch).await;
+    let (mut hand, _) = core.capability(&lead_launch).await;
+    let start = json!({"project_id": pair.project,
+        "role": {"key": "worker", "title": "worker"}, "client": "claude_code",
+        "account_id": pair.first.id, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}});
+    let answer = hand.mutation("agent.start", start, Uuid::now_v7()).await;
+    let started = ok(&answer).clone();
+    let launch = last_launch(&core);
+    let work = lead.gives(&started).await;
+    let terminal = started["terminal"].clone();
+    let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+    idle(&core, &mut peer, &terminal, &launch).await;
+    let mut team = Team {
+        lead,
+        seat,
+        owner,
+        pair,
+        core,
+    };
+    told_nothing(&team.core, &work);
+    let what = format!("{WITH_CORE} To start it: `ade role relaunch worker --resume`.");
+    for _ in 0..2 {
+        team.restarts().await;
+        two_looks(&team.core).await;
+        let at = ended_at(&team.core, &terminal).expect("the agent has ended");
+        let record = json!({"reason": "exited", "evidence": "process_exit", "at": timestamp(at)});
+        work.told_once(
+            &team.core,
+            &record,
+            &work.notice("worker", &what, at, None, at),
+        );
+        assert_eq!(count(&team.core, "recovery_episodes"), 0);
         person_hears_nothing(&team.core);
     }
     assert_no_launch(&team.core);
@@ -424,22 +504,47 @@ async fn a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process() {
 /// stopped there and has not started here, so the core's stop finds nothing that runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_way_back_ends_with_the_core_is_told_once_at_the_next_start() {
-    way_back_ends_with_the_core(false).await;
+    way_back_ends_with_the_core(
+        false, /* approve_copy_to_second */ true, /* approve_copy_to_first */ true,
+    )
+    .await;
 }
 
 /// The earlier account cannot take the session, so a new one is to go on from its record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_whose_way_back_in_a_new_session_ends_with_the_core_is_told_once() {
-    way_back_ends_with_the_core(true).await;
+    way_back_ends_with_the_core(
+        true, /* approve_copy_to_second */ true, /* approve_copy_to_first */ false,
+    )
+    .await;
 }
 
-async fn way_back_ends_with_the_core(in_a_new_session: bool) {
+async fn way_back_ends_with_the_core(
+    in_a_new_session: bool,
+    approve_copy_to_second: bool,
+    approve_copy_to_first: bool,
+) {
     let mut team = Team::of("").await;
     let reset = far_reset();
+    if approve_copy_to_second {
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.second]);
+    }
     let (started, away, mut peer) =
         move_at_gate(&team.core, &mut team.owner, &team.pair, reset).await;
-    let work = team.lead.gives(&started).await;
+    if approve_copy_to_first {
+        approve_claude_copy(&team.core, &team.pair.project, &[&team.pair.first]);
+    }
     let terminal = json!({"id": started["terminal"]["id"], "generation": 2});
+    let mut listening = wait_for_dispatch(&team.core, &started, &away).await;
+    let work = team.lead.gives(&started).await;
+    read_dispatch(
+        &team.core,
+        &started,
+        &mut listening,
+        &work.task,
+        "Count the rows",
+    )
+    .await;
     let reset = reset_comes(&team.core, reset);
     reset_window(&team.core, &team.pair.first, reset).await;
     observe_clear(&team.core, &team.pair).await;
@@ -469,7 +574,7 @@ async fn way_back_ends_with_the_core(in_a_new_session: bool) {
         assert_eq!(count(&team.core, failed), 0);
     }
     for _ in 0..2 {
-        told_as_ended(&team.core, &terminal, &work, "worker");
+        told_as_lost(&team.core, &terminal, &work, "worker");
         person_hears_nothing(&team.core);
         team.restarts().await;
     }
@@ -530,4 +635,170 @@ async fn an_agent_that_ended_with_the_core_without_its_intent_tells_the_lead_not
     .await;
     assert!(ended_at(&team.core, &role.terminal).is_some());
     told_nothing(&team.core, &work);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_starts_the_moved_agent_before_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Owner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_starts_the_moved_agent_after_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Rested).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leads_dispatch_starts_the_moved_agent_before_it_reports_idle() {
+    dispatch_after_move(DispatchAfterMove::Lead).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_wait_takes_the_dispatch_to_the_silently_moved_agent() {
+    dispatch_after_move(DispatchAfterMove::OpenWait).await;
+}
+
+enum DispatchAfterMove {
+    Owner,
+    Rested,
+    Lead,
+    OpenWait,
+}
+
+async fn wait_for_dispatch(core: &Core, worker: &Value, launch: &Launch) -> Client {
+    let (mut listening, _) = core.capability(launch).await;
+    let args = json!({"for": [{"kind": "mail"}], "wait_ms": 60_000});
+    listening
+        .send(&json!({"t": "req", "id": 1, "op": "event.wait", "args": args}))
+        .await;
+    let role = worker["role"]["id"].as_str().unwrap();
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let service = core.service();
+    wait("the moved worker's mail wait", || {
+        service
+            .mail
+            .waits
+            .takes_mail_now(role, terminal, 2)
+            .then_some(())
+    })
+    .await;
+    listening
+}
+
+async fn read_dispatch(
+    core: &Core,
+    worker: &Value,
+    listening: &mut Client,
+    task: &str,
+    title: &str,
+) {
+    let answer = listening.read().await;
+    let letters = ok(&answer)["messages"].as_array().unwrap();
+    assert_eq!(letters.len(), 1, "{answer}");
+    assert_eq!(letters[0]["task_id"], task, "{answer}");
+    assert_eq!(letters[0]["notice"]["event"], "dispatched", "{answer}");
+    assert!(
+        letters[0]["text"].as_str().unwrap().contains(title),
+        "{answer}"
+    );
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let service = core.service();
+    wait("the end of the mail wait", || {
+        service
+            .mail
+            .waits
+            .calls(terminal, 2)
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+}
+
+async fn dispatch_after_move(scene: DispatchAfterMove) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, lead) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    approve_claude_copy(&core, &pair.project, &[&pair.second]);
+    let (worker, launch, mut peer) = move_at_gate(&core, &mut owner, &pair, far_reset()).await;
+    let terminal = json!({"id": worker["terminal"]["id"], "generation": 2});
+    let state = adapter(&core, &terminal).expect("the moved adapter");
+    assert!(state["binding"]["idle_confirmed_at"].is_null(), "{state}");
+    assert_eq!(state["prompt_passed"], false, "{:?}", launch.args);
+    if matches!(scene, DispatchAfterMove::Rested) {
+        idle(&core, &mut peer, &terminal, &launch).await;
+    }
+    let mut listening = if matches!(scene, DispatchAfterMove::OpenWait) {
+        Some(wait_for_dispatch(&core, &worker, &launch).await)
+    } else {
+        None
+    };
+    let mut dispatcher = if matches!(scene, DispatchAfterMove::Lead) {
+        core.capability(&lead).await.0
+    } else {
+        owner
+    };
+    let title = "Count the rows after the account move";
+    let task = dispatcher
+        .mutation(
+            "task.create",
+            json!({"project_id": pair.project, "kind": "research", "title": title}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task_id = ok(&task)["task"]["id"].as_str().unwrap();
+    let response = dispatcher
+        .mutation(
+            "task.dispatch",
+            json!({
+                "task_id": task_id,
+                "to": {"kind": "role", "role_id": worker["role"]["id"]},
+                "purpose": "work",
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let receipt = ok(&response);
+    if let Some(wait) = &mut listening {
+        assert!(receipt["assignment_id"].is_string(), "{receipt}");
+        assert!(receipt["queued_dispatch"].is_null(), "{receipt}");
+        assert!(receipt["unread_dispatch"].is_null(), "{receipt}");
+        read_dispatch(&core, &worker, wait, task_id, title).await;
+        assert_no_launch(&core);
+        assert!(terminal_generation(&core, &terminal, 2).is_some());
+        return;
+    }
+    assert!(receipt["queued_dispatch"].is_object(), "{receipt}");
+    let started = last_launch(&core);
+    assert_eq!(started.session, launch.session);
+    assert!(
+        started.args.iter().any(|arg| arg.contains(title)),
+        "{:?}",
+        started.args
+    );
+    wait("the brief's generation", || {
+        terminal_generation(&core, &terminal, 3)
+    })
+    .await;
+    let assignments =
+        "SELECT count(*) FROM task_assignments WHERE task_id = ?1 AND purpose = 'work'";
+    let given: i64 = core
+        .db()
+        .query_row(assignments, [task_id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(given, 1);
+    let role = worker["role"]["id"].as_str().unwrap();
+    let notices = "SELECT count(*) FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+                   AND json_extract(notice, '$.event') = 'dispatched'";
+    let letters: i64 = core
+        .db()
+        .query_row(notices, [task_id, role], |row| row.get(0))
+        .unwrap();
+    assert_eq!(letters, 0, "a dispatch letter accompanied the brief");
+    assert_no_launch(&core);
 }

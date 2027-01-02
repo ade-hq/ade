@@ -86,6 +86,10 @@ pub(crate) fn checks_readable(service: &Service, registered: &ProjectRecord) -> 
     origin(service, registered).is_none_or(|origin| origin.commit_checks)
 }
 
+pub(crate) fn origin_has_no_ci(service: &Service, registered: &ProjectRecord) -> bool {
+    origin(service, registered).is_some_and(|origin| !origin.present)
+}
+
 fn origin(service: &Service, registered: &ProjectRecord) -> Option<Origin> {
     let url = origin_url(&service.git, registered.canonical_path.as_path()).ok()?;
     Some(Origin::resolve(&service.hosts, url.as_deref()))

@@ -11,11 +11,11 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs,
-    path::PathBuf,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -59,6 +59,11 @@ impl Limits {
         let mut good = recorded["good"].take();
         let mut kept = recorded["kept"].take();
         kept[GIVEN] = json!(self.given);
+        // Existing cases use this recording as a quota reply without an extra-charge answer.
+        good["response"]["response"]["rate_limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extra_usage");
         self.put(&mut good["response"]["response"]["rate_limits"]);
         self.put(&mut kept["utilization"]);
         (good, kept)
@@ -96,12 +101,12 @@ fn recorded() -> Value {
     serde_json::from_str(RECORDED).unwrap()
 }
 
-/// Whether the client was started for the question.
+/// Whether the client was started for the question, or only to be introduced.
 pub fn asked<S: AsRef<str>>(args: &[S]) -> bool {
     let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
     matches!(
         args[..],
-        ["--safe-mode", .., "--input-format", "stream-json"]
+        ["--safe-mode", .., "--input-format", "stream-json"] | ["mcp", "serve"]
     )
 }
 
@@ -177,8 +182,15 @@ fn named() -> Value {
     named
 }
 
-/// The question, or `None` when the client is stopped before it.
+/// The question, or `None` when the client is stopped before it. A client that is only introduced
+/// says so here, stays until its input is closed as the real one does, and has no question for the
+/// case either.
 pub fn request(ctx: &ProcCtx) -> Option<Value> {
+    request_until(ctx, || false)
+}
+
+/// The same for a case that lets its clients go itself: the introduced one also leaves once `goes`.
+pub fn request_until(ctx: &ProcCtx, goes: impl Fn() -> bool) -> Option<Value> {
     let mut line = Vec::new();
     while !line.contains(&b'\n') {
         match ctx.next_event(true, Duration::from_secs(10)) {
@@ -188,8 +200,59 @@ pub fn request(ctx: &ProcCtx) -> Option<Value> {
         }
     }
     let request: Value = serde_json::from_slice(&line).unwrap();
+    if introduces(&request) {
+        let folder = folder(ctx).map(|folder| real(Path::new(&folder)));
+        *introductions().entry(folder).or_default() += 1;
+        introduced(ctx, &request);
+        while !goes()
+            && !matches!(
+                ctx.next_event(true, Duration::from_millis(20)),
+                Ok(Event::Eof | Event::Signal(_)) | Err(_)
+            )
+        {}
+        return None;
+    }
     assert_eq!(request["request"]["subtype"], "get_usage", "{request}");
     Some(request)
+}
+
+/// The clients that were only introduced, by their account's folder. They are no question and no
+/// status, so no case that counts those counts them.
+static INTRODUCTIONS: Mutex<BTreeMap<Option<PathBuf>, usize>> = Mutex::new(BTreeMap::new());
+
+fn introductions() -> MutexGuard<'static, BTreeMap<Option<PathBuf>, usize>> {
+    INTRODUCTIONS.lock().unwrap()
+}
+
+/// How many clients were introduced in `folder`.
+pub fn introduced_in(folder: &Path) -> usize {
+    let folder = Some(real(folder));
+    introductions().get(&folder).copied().unwrap_or_default()
+}
+
+/// One folder has one name here, whichever way a case and the core came to it.
+fn real(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
+}
+
+fn folder(ctx: &ProcCtx) -> Option<OsString> {
+    let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+    folder.map(Into::into)
+}
+
+pub fn introduces(request: &Value) -> bool {
+    request["method"] == "initialize"
+}
+
+pub fn introduced(ctx: &ProcCtx, request: &Value) {
+    let line = format!("{}\n", introduction(&request["id"]));
+    let _ = ctx.write_out(line.as_bytes());
+}
+
+fn introduction(id: &Value) -> Value {
+    json!({"result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": true}},
+                      "serverInfo": {"name": "claude/tengu", "version": "2.1.358"}},
+           "jsonrpc": "2.0", "id": id})
 }
 
 /// Whether the core still took the answer.
@@ -205,16 +268,11 @@ pub struct Registrations(Mutex<HashSet<Option<OsString>>>);
 
 impl Registrations {
     pub fn status(&self, ctx: &ProcCtx) {
-        self.0.lock().unwrap().insert(Self::folder(ctx));
+        self.0.lock().unwrap().insert(folder(ctx));
     }
 
     pub fn open(&self, ctx: &ProcCtx) -> bool {
-        !self.0.lock().unwrap().contains(&Self::folder(ctx))
-    }
-
-    fn folder(ctx: &ProcCtx) -> Option<OsString> {
-        let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-        folder.map(Into::into)
+        !self.0.lock().unwrap().contains(&folder(ctx))
     }
 }
 
@@ -225,11 +283,17 @@ pub fn script() -> String {
     let (good, mut kept) = Limits::recorded(Utc::now().timestamp_millis()).told();
     kept[GIVEN] = json!(0);
     let kept = json!({KEPT: kept}).to_string();
-    let named = named();
+    let (named, introduced) = (named(), introduction(&json!(1)));
     let (before, after) = kept.split_once(&format!("\"{GIVEN}\":0")).unwrap();
     let after = after.strip_suffix('}').unwrap();
     format!(
-        r#"if [ "$1" = --safe-mode ]; then
+        r#"if [ "$1" = mcp ]; then
+  read -r request
+  printf '%s\n' '{introduced}'
+  sleep 2
+  exit 0
+fi
+if [ "$1" = --safe-mode ]; then
   read -r request
   file="${{CLAUDE_CONFIG_DIR:-$HOME}}/.claude.json"
   if grep -q '"{GIVEN}"' "$file" 2>/dev/null; then

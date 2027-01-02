@@ -21,6 +21,9 @@ use tokio::io::AsyncReadExt;
 use super::*;
 use crate::claude_answers;
 
+#[path = "ownership_replay.rs"]
+mod ownership_replay;
+
 /// What the fake `claude` says about its limits for one config directory.
 #[derive(Clone, Copy)]
 enum Usage {
@@ -172,7 +175,7 @@ fn moving_with(
     lines: String,
     before_resolve: Option<Arc<ResolveHook>>,
 ) -> Option<(Fixture, Arc<Claude>)> {
-    if std::env::consts::OS != "linux" {
+    if ade_platform::host_os() != ade_platform::HostOs::Linux {
         ade_platform::fixture_fs::left_out(
             "the Claude move fixture is Linux-only, and Windows does not have the Claude probe (ADE-473)",
         );
@@ -225,11 +228,13 @@ fn moving_with(
                         .get(&home)
                         .copied()
                         .unwrap_or("claude.ai");
-                    let status = json!({
+                    let mut status = json!({
                         "configDirectory": home, "authMethod": method, "subscriptionType": "pro",
                     });
+                    ownership_replay::add_status_owner(&home, &mut status);
                     process.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&process),
                 question if claude_answers::asked(question) => {
                     *shared
                         .probes
@@ -285,6 +290,9 @@ fn moving_with(
                         config,
                         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
                     });
+                    if ownership_replay::serve(&process, &home, &args) {
+                        return;
+                    }
                     process.write_out(b"ADE role fixture\n").unwrap();
                     let _ = process.sleep(Duration::from_secs(60));
                 }
@@ -478,7 +486,13 @@ impl Fixture {
 }
 
 /// A request on `stream`, answered after the events that precede its response.
-fn mv_request(core: &Core, stream: &mut dyn IpcStream, id: u32, op: &str, args: Value) -> Value {
+pub(super) fn mv_request(
+    core: &Core,
+    stream: &mut dyn IpcStream,
+    id: u32,
+    op: &str,
+    args: Value,
+) -> Value {
     core.write(
         stream,
         &json!({"t": "req", "id": id, "op": op, "args": args}),
@@ -492,7 +506,7 @@ fn mv_request(core: &Core, stream: &mut dyn IpcStream, id: u32, op: &str, args: 
 }
 
 /// The next JSON frame of a stream; the tab's output chunks (binary) are skipped.
-fn mv_frame(core: &Core, stream: &mut dyn IpcStream) -> Value {
+pub(super) fn mv_frame(core: &Core, stream: &mut dyn IpcStream) -> Value {
     core.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
@@ -659,6 +673,7 @@ fn a_verified_claude_limit_prompt_moves_automatically() {
     let first = fixture.start();
     fixture.verify(&first, "startup");
     fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    fixture.approve_automatic_copy(&target);
     ok(fixture.read(
         "account.project.set",
         json!({
@@ -981,6 +996,29 @@ fn a_session_that_is_not_idle_at_the_limit_prompt_is_refused_and_not_stopped() {
     assert_eq!(moved["move"]["state"], "waiting_turn_end");
 }
 
+/// The role left the target on a limit whose announced reset is ahead, and the target's own answer
+/// shows room at the press: the reset was early, and the move by hand is admitted.
+#[test]
+fn a_hand_move_to_the_account_left_on_a_limit_is_admitted_on_room_shown_now() {
+    let Some(mut setup) = at_limit() else { return };
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    let home = setup.target_home.clone();
+    setup.claude.usage.lock().unwrap().insert(home, Usage::Room);
+    setup
+        .fixture
+        .db()
+        .execute(
+            "INSERT INTO account_departures (role_key, account_id, until) VALUES (?1, ?2, ?3)",
+            params![
+                role,
+                setup.target.as_str().unwrap(),
+                (unix_seconds() + 3_600) * 1000
+            ],
+        )
+        .unwrap();
+    assert_eq!(setup.start_move()["state"], "waiting_turn_end");
+}
+
 #[test]
 fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
     let Some(mut setup) = at_limit() else { return };
@@ -1050,7 +1088,7 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
         .usage
         .lock()
         .unwrap()
-        .insert(home.clone(), Usage::Room);
+        .insert(home.clone(), Usage::Full);
     setup
         .fixture
         .db()
@@ -1749,6 +1787,7 @@ fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
     let Some(mut setup) = at_limit() else { return };
     let default_home = setup.fixture.account_home.clone();
     let hold = setup.claude.hold(&default_home, Held::Version);
+    setup.fixture.approve_automatic_copy(&setup.target);
     ok(setup.fixture.read(
         "account.project.set",
         json!({
@@ -1775,6 +1814,50 @@ fn automatic_move_rechecks_the_billing_route_after_launch_planning() {
         setup.fixture.mv_wait(&id, "failed")["failure"]["details"]["skipped"]["reason"],
         "billing_route_unknown"
     );
+}
+
+/// Event: right before the start on the target it becomes known that a key pays there, or that nobody
+/// knows of extra charges past its plan. Only the second is told as charges.
+#[test]
+fn automatic_move_names_a_key_that_shows_during_the_launch_planning() {
+    for (change, code) in [
+        (
+            "sign_in = json_set(sign_in, '$.method', 'api_key')",
+            "no_move_target",
+        ),
+        ("overage = 'unknown'", "metered_target"),
+    ] {
+        let Some(mut setup) = at_limit() else { return };
+        let default_home = setup.fixture.account_home.clone();
+        let hold = setup.claude.hold(&default_home, Held::Version);
+        setup.fixture.approve_automatic_copy(&setup.target);
+        ok(setup.fixture.read(
+            "account.project.set",
+            json!({
+                "project_id":setup.fixture.project,"auto_move":true,
+                "allowed":[{"account_id":setup.target,"spend_cap":null}],
+            }),
+        ));
+        poll("the launch planning", || hold.reached().then_some(()));
+        let change = format!("UPDATE accounts SET {change} WHERE id = ?1");
+        let changed = (setup.fixture.db()).execute(&change, [setup.target.as_str()]);
+        assert_eq!(changed.unwrap(), 1);
+        let id = setup
+            .fixture
+            .mv_row(
+                "SELECT move_id FROM account_moves WHERE trigger = 'limit_prompt'",
+                [],
+            )
+            .unwrap();
+        hold.release();
+        setup.rolled_back_without_the_target(&json!({"move_id":id}), code);
+        let failure = setup.fixture.mv_wait(&id, "failed")["failure"].clone();
+        println!("{code}: {failure}");
+        if code == "no_move_target" {
+            let reason = &failure["details"]["skipped"]["reason"];
+            assert_eq!(reason, "billing_route_unknown", "{failure}");
+        }
+    }
 }
 
 #[test]
@@ -1832,8 +1915,7 @@ fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
     setup.fixture.mv_wait(&started["move_id"], "verifying");
     let current = generation + 1;
 
-    // A second role's launch holds the project lock needed to commit the move.
-    // The target's adapter can still receive both reports under its own tab lock.
+    // Keep the concurrent launch, but planning no longer holds the project lock.
     let (reached, planning) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     *pause.lock().unwrap() = Some((reached, resume));
@@ -1847,13 +1929,29 @@ fn a_binding_unverified_after_the_resume_hook_rolls_the_move_back() {
     planning
         .recv_timeout(BOUND)
         .expect("the sibling's launch planning");
+    // This resume has no ownership prompt. Once verifying, the move first
+    // checks the live process with the adapter snapshot read from the hook.
+    // Let the second report land before the move can enter done.
+    let (seen, snapshot) = mpsc::channel();
+    let (commit, proceed) = mpsc::channel();
+    let once = Mutex::new(Some((seen, proceed)));
+    setup.fixture.machine.before_try_wait(move || {
+        if std::thread::current().name() == Some("account-move")
+            && let Some((seen, proceed)) = once.lock().unwrap().take()
+        {
+            seen.send(()).unwrap();
+            proceed.recv_timeout(BOUND).expect("the second report");
+        }
+    });
     let carried = setup.carried();
     setup.resume_confirmed(current, &carried);
     assert_eq!(
         setup.fixture.mv_tab(&tab)["agent"]["session"]["verification"],
         "verified"
     );
+    snapshot.recv_timeout(BOUND).expect("the first proof read");
     setup.unverify(current);
+    commit.send(()).unwrap();
     release.send(()).unwrap();
     ok(setup.fixture.core.read(&mut *sibling));
 
@@ -1959,6 +2057,17 @@ fn a_resume_after_a_crash_in_the_move_runs_on_the_source_whatever_the_default_is
     assert_eq!(last.config, None);
 }
 
+impl Fixture {
+    fn approve_automatic_copy(&self, target: &Value) {
+        self.db()
+            .execute(
+                "INSERT INTO project_claude_copy_accounts (project_id, account_id) VALUES (?1, ?2)",
+                params![self.project, target.as_str().unwrap()],
+            )
+            .unwrap();
+    }
+}
+
 /// A role in a project whose accounts change by themselves, before its limit.
 fn switching() -> Option<(Fixture, Value)> {
     let (mut fixture, _) = moving(120_000)?;
@@ -1967,6 +2076,7 @@ fn switching() -> Option<(Fixture, Value)> {
     let first = fixture.start();
     fixture.verify(&first, "startup");
     fs::write(fixture.transcript(&first), "one\ntwo\n").unwrap();
+    fixture.approve_automatic_copy(&target);
     ok(fixture.read(
         "account.project.set",
         json!({

@@ -25,8 +25,8 @@ use crate::{
     supervisor::{now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitWindow, HomeState, LimitSource, SignInState,
-            parse_limit_timestamp,
+            AccountClient, AccountKind, AccountLimitWindow, ClientVersion, HomeState, LimitSource,
+            SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -81,8 +81,10 @@ pub(super) enum Said {
 
 pub(super) struct Answer {
     pub(super) outcome: Outcome,
+    pub(super) extra_usage: Option<bool>,
     /// When the service gave the numbers of `outcome`.
     pub(super) read_at: Option<i64>,
+    pub(super) asked_at: Option<i64>,
     pub(super) said: Option<Said>,
     /// Numbers of which the client's own copy did not say when they were given.
     pub(super) undated: Option<Vec<AccountLimitWindow>>,
@@ -95,7 +97,9 @@ impl Answer {
     pub(super) fn none(why: UsageNoneWhy) -> Self {
         Self {
             outcome: Outcome::Unavailable(why),
+            extra_usage: None,
             read_at: None,
+            asked_at: None,
             said: None,
             undated: None,
             list: None,
@@ -169,9 +173,32 @@ pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 
+/// Whether nothing but its plan keeps Claude Code from being asked about the account, and a session
+/// has told its numbers since. Those numbers keep the reason beside them (accounts.md 4.1), which
+/// says that the service gives this question no numbers. Who is signed in can still be asked.
+pub(super) fn told_since_refused(row: &AccountRecord) -> bool {
+    let told = (row.account.limits.as_ref())
+        .is_some_and(|reading| reading.source == LimitSource::ClaudeStatusline);
+    told && matches!(
+        row.limit_failure,
+        Some((UsageNoneWhy::ClaudePlanUnsupported, _))
+    ) && {
+        let mut without = row.clone();
+        without.limit_failure = None;
+        unaskable(&without).is_none()
+    }
+}
+
+/// Whether nobody can ask the client for new numbers (accounts.md 4.4). It is only asked who is
+/// signed in, and a reading there grows old.
+pub(crate) fn gets_no_numbers(row: &AccountRecord) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && (version_refused(row) || unaskable(row).is_some() && !told_since_refused(row))
+}
+
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
-pub(super) fn not_asked(row: &AccountRecord) -> bool {
+pub(crate) fn not_asked(row: &AccountRecord) -> bool {
     unaskable(row).is_some()
         || row.limit_failure.is_some_and(|(why, _)| {
             matches!(
@@ -190,6 +217,48 @@ pub(super) fn version_refused(row: &AccountRecord) -> bool {
     row.limit_failure.is_some_and(|(why, _)| why == refused)
 }
 
+/// Whether nothing but the installed version of Claude Code keeps it from telling the limits.
+pub(crate) fn refused_version(row: &AccountRecord) -> Option<ClientVersion> {
+    if row.account.client != AccountClient::ClaudeCode || unaskable(row).is_some() {
+        return None;
+    }
+    match row.limit_failure?.0 {
+        UsageNoneWhy::ClaudeVersionUnsupported => Some(ClientVersion::TooOld),
+        UsageNoneWhy::ClaudeModelCall
+        | UsageNoneWhy::ClaudeCaptureIncomplete
+        | UsageNoneWhy::ProbeBlocked => Some(ClientVersion::Blocked),
+        _ => None,
+    }
+}
+
+/// The file of the installed Claude Code. Another version is another file.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ProgramFile {
+    path: PathBuf,
+    bytes: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl ProgramFile {
+    /// Looks at the file and starts nothing.
+    pub(crate) fn installed(platform: &Platform) -> Option<Self> {
+        let env = platform.shells.base_environment(false).ok()?.env;
+        let program = detection::program(platform, AccountClient::ClaudeCode, &env)?;
+        let path = platform.paths.canonicalize(&program).ok()?;
+        let file = std::fs::metadata(path.as_path()).ok()?;
+        Some(Self {
+            path: path.as_path().to_owned(),
+            bytes: file.len(),
+            modified: file.modified().ok(),
+        })
+    }
+
+    /// Whether the same version was there at that time.
+    pub(super) fn unchanged_since(&self, at: i64) -> bool {
+        super::sign_in_mark::before(self.modified, at)
+    }
+}
+
 /// Why the account gets no reading while no session runs on it.
 pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     unaskable(row).or_else(|| {
@@ -197,6 +266,22 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
         (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some("claude.ai"))
             .then_some(UsageNoneWhy::ProbeNotEligible)
     })
+}
+
+/// Nothing of its own beside what it was asked.
+///
+/// Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for the
+/// limits, and gives the copy it has kept as if it were new.
+pub(super) fn quiet(env: &mut Environment) {
+    for switch in [
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+    ] {
+        env.set(switch, "1");
+    }
+    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
+    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
 }
 
 pub(super) struct Question {
@@ -207,7 +292,7 @@ pub(super) struct Question {
 pub(super) fn prepare(
     platform: &Platform,
     row: &AccountRecord,
-    timeout: Duration,
+    version: impl FnOnce(&Path, &Environment) -> Option<String>,
 ) -> Result<Question, UsageNoneWhy> {
     let unavailable = UsageNoneWhy::ClaudeProbeFailed;
     let base = platform
@@ -228,22 +313,11 @@ pub(super) fn prepare(
     env.set("HOME", platform.paths.home().as_os_str());
     env.set("LANG", "C.UTF-8");
     env.set("CI", "1");
-    // Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for
-    // the limits, and gives the copy it has kept as if it were new.
-    for switch in [
-        "DISABLE_AUTOUPDATER",
-        "DISABLE_TELEMETRY",
-        "DISABLE_ERROR_REPORTING",
-    ] {
-        env.set(switch, "1");
-    }
-    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
-    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+    quiet(&mut env);
     apply_environment(&mut env, row);
 
     let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;
-    let version =
-        detection::version(platform, &env, program.as_path(), timeout).ok_or(unavailable)?;
+    let version = version(program.as_path(), &env).ok_or(unavailable)?;
     if !version_at_least(&version, CONTROL_MIN) {
         return Err(UsageNoneWhy::ClaudeVersionUnsupported);
     }
@@ -353,10 +427,21 @@ fn judged(
     let Some(report) = report else {
         return answer;
     };
+    let extra_usage = report
+        .rate_limits
+        .as_ref()
+        .and_then(|limits| limits.extra_usage.as_ref())
+        .and_then(|extra| extra.get("is_enabled"))
+        .and_then(Value::as_bool);
     let nothing = |why, said| Answer {
         said: Some(said),
         ..Answer::none(why)
     };
+    // A well-formed positive answer is a refusal even when its plan cannot prove room.
+    if extra_usage == Some(true) && report.subscription_type.is_some() {
+        answer.extra_usage = extra_usage;
+        answer.asked_at = Some(asked);
+    }
     match report.subscription_type.as_deref() {
         // Only a client with a saved sign-in asks the service at all.
         None if report.rate_limits_available => {
@@ -364,7 +449,11 @@ fn judged(
         }
         None => return nothing(UsageNoneWhy::ClaudeAuthUnverified, Said::Nobody),
         Some(plan) if !personal_plan(plan) => {
-            return nothing(UsageNoneWhy::ClaudePlanUnsupported, Said::Organisation);
+            return Answer {
+                extra_usage: answer.extra_usage,
+                asked_at: answer.asked_at,
+                ..nothing(UsageNoneWhy::ClaudePlanUnsupported, Said::Organisation)
+            };
         }
         // The service gave none, or the client did not wait for them.
         Some(_) if report.rate_limits.is_none() => {
@@ -373,7 +462,9 @@ fn judged(
         Some(_) => answer.said = Some(Said::Named),
     }
     if let Outcome::Reading(_, windows) = &answer.outcome {
+        answer.extra_usage = extra_usage;
         answer.read_at = given(windows).filter(|given| *given <= now());
+        answer.asked_at = Some(asked);
         match answer.read_at {
             Some(given) if given >= asked => {
                 answer.said = Some(Said::Fresh);
@@ -545,6 +636,7 @@ struct ControlSession {
 
 #[derive(Deserialize)]
 struct ControlLimits {
+    extra_usage: Option<Value>,
     five_hour: Option<ControlWindow>,
     seven_day: Option<ControlWindow>,
     seven_day_oauth_apps: Option<ControlWindow>,

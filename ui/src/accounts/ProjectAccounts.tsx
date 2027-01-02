@@ -2,15 +2,19 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
+  onSettled,
+  untrack,
 } from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { createPress } from "../shell/press";
 import { ErrorMessage, createAction } from "../core/parts";
-import { createKept } from "../data/kept";
+import { createKept, sameStamp } from "../data/kept";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
 import type {
@@ -23,6 +27,7 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import { settingText } from "../core/settings-registry";
+import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { accountErrorText } from "./errors";
 import { shareText } from "./gates";
 import { leftOutNote, zeroLimitNote } from "./unmeasured";
@@ -131,6 +136,10 @@ export function ProjectAccounts(props: {
   projectId: string;
 }) {
   const heading = createUniqueId();
+  onSettled(() => {
+    if (location.hash === "#project-account-plan")
+      document.getElementById("project-account-plan")?.scrollIntoView();
+  });
   const moveLabelId = createUniqueId();
   const moveNoteId = createUniqueId();
   const shareId = createUniqueId();
@@ -166,42 +175,56 @@ export function ProjectAccounts(props: {
   const [editedAmount, setEditedAmount] = createSignal<string>();
   const addId = createUniqueId();
 
-  createEffect(
+  const scope = createMemo(
+    () =>
+      [props.actions, props.projectId, props.core.terminalClient()] as const,
+    { equals: sameStamp },
+  );
+  const inputs = createMemo(
     () =>
       [
-        props.actions,
-        props.projectId,
+        scope(),
         props.actions.projectRevision(props.projectId),
         // Shares follow the accounts' readings (accounts.md 4.4).
         props.actions.list(),
         retry(),
-        // Each connection reads the settings anew.
-        props.core.terminalClient(),
       ] as const,
-    ([actions, id, revision, list]) => {
-      let current = true;
-      setLoadError(undefined);
-      setVerified(false);
-      void actions.getProject(id).then(
-        (result) => {
-          if (!current) return;
-          setSaved(result.settings);
-          setShares(result.shares ?? []);
-          setVerified(true);
-          keptProject.write(actions, id, [list, revision], {
-            settings: result.settings,
-            shares: result.shares ?? [],
-          });
-        },
-        (error: unknown) => {
-          if (current && !notConnected(error)) setLoadError(error);
-        },
-      );
-      return () => {
-        current = false;
-      };
-    },
+    { equals: sameStamp },
   );
+  let active = true;
+  const pacer = createPacer(LIMITS_MS, async () => {
+    const asked = untrack(inputs);
+    const [from, revision, list] = asked;
+    const [actions, id, client] = from;
+    if (!client) return;
+    try {
+      const result = await actions.getProject(id);
+      if (!active || untrack(scope) !== from) return;
+      const current = untrack(inputs) === asked;
+      if (current || !untrack(saved)) {
+        setSaved(result.settings);
+        setShares(result.shares ?? []);
+      }
+      if (!current) return;
+      setVerified(true);
+      keptProject.write(actions, id, [list, revision], {
+        settings: result.settings,
+        shares: result.shares ?? [],
+      });
+    } catch (error) {
+      if (active && untrack(inputs) === asked && !notConnected(error))
+        setLoadError(error);
+    }
+  });
+  createEffect(inputs, () => {
+    setLoadError(undefined);
+    setVerified(false);
+    pacer.poke();
+  });
+  onCleanup(() => {
+    active = false;
+    pacer.stop();
+  });
 
   const stale = () => {
     const base = draft()?.base;
@@ -427,8 +450,10 @@ export function ProjectAccounts(props: {
 
   return (
     <section
+      id="project-account-plan"
       class="project-accounts settings-section"
       aria-labelledby={heading}
+      tabindex={-1}
     >
       <h4 id={heading}>{text.title}</h4>
       <p class="muted">{settingText("project_accounts", "description")}</p>
@@ -468,7 +493,11 @@ export function ProjectAccounts(props: {
                       </For>
                     </ol>
                   </Show>
-                  <span class="muted">{text.order}</span>
+                  <span class="muted">
+                    {settings().allowed.length
+                      ? text.order
+                      : strings.overview.limits.defaultAccount}
+                  </span>
                 </span>
                 <button
                   class="ov-button quiet"
@@ -504,7 +533,12 @@ export function ProjectAccounts(props: {
                   accounts={listed(settings().allowed)}
                   limit={settings().limit_share_percent ?? null}
                 />
-                <Show when={shares().length > 0}>
+                <Show
+                  when={
+                    settings().limit_share_percent != null &&
+                    shares().length > 0
+                  }
+                >
                   <div class="project-accounts-shares">
                     <dl class="account-facts" aria-label={text.shares}>
                       <For each={shares()}>
@@ -530,36 +564,38 @@ export function ProjectAccounts(props: {
             </>
           )}
         </Show>
-        <div class="settings-row">
-          <span class="settings-row-text">
-            <span id={moveLabelId}>{text.autoMove}</span>
-            <span id={moveNoteId} class="muted">
-              {text.autoMoveNote}
+        <Show when={!props.actions.limitPolicy?.available()}>
+          <div class="settings-row">
+            <span class="settings-row-text">
+              <span id={moveLabelId}>{text.autoMove}</span>
+              <span id={moveNoteId} class="muted">
+                {text.autoMoveNote}
+              </span>
             </span>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={saved()?.auto_move ?? false}
-            disabled={
-              !saved() ||
-              Boolean(draft()) ||
-              !verified() ||
-              stale() ||
-              Boolean(loadError()) ||
-              action.running()
-            }
-            onChange={(event) => {
-              const settings = saved();
-              const enabled = event.currentTarget.checked;
-              // Display the persisted setting until the core replies.
-              event.currentTarget.checked = settings?.auto_move ?? false;
-              if (settings) void setAutoMove(settings, enabled);
-            }}
-            aria-labelledby={moveLabelId}
-            aria-describedby={moveNoteId}
-          />
-        </div>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={saved()?.auto_move ?? false}
+              disabled={
+                !saved() ||
+                Boolean(draft()) ||
+                !verified() ||
+                stale() ||
+                Boolean(loadError()) ||
+                action.running()
+              }
+              onChange={(event) => {
+                const settings = saved();
+                const enabled = event.currentTarget.checked;
+                // Display the persisted setting until the core replies.
+                event.currentTarget.checked = settings?.auto_move ?? false;
+                if (settings) void setAutoMove(settings, enabled);
+              }}
+              aria-labelledby={moveLabelId}
+              aria-describedby={moveNoteId}
+            />
+          </div>
+        </Show>
       </div>
       <Show when={!verified() && !loadError() && saved() && !draft()}>
         <p class="muted" role="status">

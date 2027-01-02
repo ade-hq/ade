@@ -1,6 +1,7 @@
 //! Durable core state (core IPC §6). Callers publish events after a successful
 //! commit; the event journal lives in memory (§7.3).
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,27 +20,37 @@ mod arguments;
 mod census;
 mod claude;
 mod cleanup;
+pub(crate) mod codex_task_starts;
 pub(crate) mod control;
 mod creations;
 pub mod daily;
 mod database;
 mod entities;
+pub(crate) mod gate_continuations;
 mod handovers;
+pub(crate) mod limit_policy;
 mod moves;
 mod operations;
 pub(crate) mod owner_pages;
+pub(crate) mod person_stop;
 mod pick;
 mod project_run;
+mod reader;
 mod recovery;
+pub(crate) mod refused_starts;
+pub(crate) mod reset_attempts;
 mod restoration;
 pub(crate) mod search;
+mod slow;
 mod sprints;
 mod strictness;
 pub mod tasks;
+mod undated_limits;
+pub(crate) use undated_limits::{NewestStop, UNDATED_LIMIT_HANDOFF_MS, undated_stop_ms};
 mod usage;
 pub(crate) mod window_close;
 
-pub use accounts::AccountRecord;
+pub use accounts::{AccountRecord, Answers};
 pub use arguments::hash_arguments;
 pub(crate) use claude::{PreparedLaunch, saved_session};
 pub(crate) use cleanup::{CloseRecord, FolderTasks};
@@ -47,6 +58,7 @@ pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
+pub(crate) use moves::{MoveBilling, MoveCoverage, MoveLetter, MoveSkipBilling};
 pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use pick::AccountStay;
 pub(crate) use recovery::{
@@ -88,11 +100,15 @@ pub enum StoreError {
     Io(std::io::Error),
     Json(serde_json::Error),
     InvalidData(&'static str),
+    CreationProjectChanged {
+        project_id: String,
+    },
     InvalidOperationId,
     OperationNotRunning(Uuid),
     AccountPlanConflict {
         revision: i64,
     },
+    AccountPlanEmpty,
     ManagedAccountPlan,
 }
 
@@ -123,6 +139,9 @@ impl std::fmt::Display for StoreError {
             Self::Io(error) => error.fmt(formatter),
             Self::Json(error) => error.fmt(formatter),
             Self::InvalidData(reason) => formatter.write_str(reason),
+            Self::CreationProjectChanged { .. } => {
+                formatter.write_str("the new project moved or was removed")
+            }
             Self::InvalidOperationId => formatter.write_str("operation id must be a UUIDv7"),
             Self::OperationNotRunning(id) => write!(formatter, "operation {id} is not running"),
             Self::AccountPlanConflict { revision } => {
@@ -130,6 +149,9 @@ impl std::fmt::Display for StoreError {
                     formatter,
                     "account plan changed; reload revision {revision}"
                 )
+            }
+            Self::AccountPlanEmpty => {
+                formatter.write_str("account plan has no registered accounts")
             }
             Self::ManagedAccountPlan => {
                 formatter.write_str("legacy write to a managed account plan")
@@ -148,14 +170,60 @@ impl std::error::Error for StoreError {
             Self::Io(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::InvalidData(_) | Self::InvalidOperationId | Self::OperationNotRunning(_) => None,
-            Self::AccountPlanConflict { .. } | Self::ManagedAccountPlan => None,
+            Self::AccountPlanConflict { .. }
+            | Self::CreationProjectChanged { .. }
+            | Self::AccountPlanEmpty
+            | Self::ManagedAccountPlan => None,
         }
     }
 }
 
+/// How long to retry a write after SQLite first reports another writer's lock.
+pub(crate) const WRITE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_millis(1_250);
+/// The pause between retries, with the store free for other work.
+pub(crate) const WRITE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StoreAttempt {
+    pub held: bool,
+    pub committed: bool,
+}
+
+thread_local! {
+    static STORE_ATTEMPT: Cell<StoreAttempt> =
+        const { Cell::new(StoreAttempt { held: false, committed: false }) };
+}
+
+/// Record SQLite lock refusals and receipt-free commits on this thread. Callers often translate
+/// the SQLite error, and a read needed for the reply can fail after the requested write commits.
+pub(crate) fn store_attempt<T>(work: impl FnOnce() -> T) -> (T, StoreAttempt) {
+    let outer = STORE_ATTEMPT.replace(StoreAttempt::default());
+    let result = work();
+    let attempt = STORE_ATTEMPT.get();
+    STORE_ATTEMPT.set(StoreAttempt {
+        held: outer.held || attempt.held,
+        committed: outer.committed || attempt.committed,
+    });
+    (result, attempt)
+}
+
+fn note_store_commit() {
+    STORE_ATTEMPT.set(StoreAttempt {
+        committed: true,
+        ..STORE_ATTEMPT.get()
+    });
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
+        let error = Self::Sqlite(error);
+        if error.busy() {
+            STORE_ATTEMPT.set(StoreAttempt {
+                held: true,
+                ..STORE_ATTEMPT.get()
+            });
+        }
+        error
     }
 }
 
@@ -420,6 +488,10 @@ pub enum Change<'a> {
     PutGeneration(&'a GenerationRecord),
     /// The same row as its process ends, with what recovery makes of that end.
     EndGeneration(&'a GenerationRecord, AfterExit),
+    RecordGateContinuation(&'a str, u64),
+    SettleLiveGateContinuation(&'a str, u64),
+    SetPersonStop(&'a str, &'a person_stop::PersonStop),
+    ClearPersonStop(&'a str, &'a str),
     /// Recovery gave up on the role, so its open work stays stopped (tasks.md 2.4).
     StaysStopped {
         role: &'a str,
@@ -433,6 +505,7 @@ pub enum Change<'a> {
         within: Millis,
     },
     PutRole(&'a crate::wire::agents::AdapterRole, Millis),
+    PromoteRole(&'a str),
     LinkRole {
         terminal: &'a str,
         role: &'a str,
@@ -469,6 +542,27 @@ pub enum Change<'a> {
         standing: Option<&'a crate::wire::projects::CreateStanding>,
         first_prompt: Option<&'a str>,
         at: Millis,
+    },
+    PutCodexTaskStart {
+        start: &'a codex_task_starts::HeldStart,
+        first_prompt: Option<&'a str>,
+    },
+    RemoveCodexTaskStart(&'a str),
+    SetCodexTaskSetup {
+        home: &'a str,
+        revision: &'a str,
+        terminal: &'a str,
+    },
+    /// Connect the approved files and the creation journal in one transaction.
+    PutCreatedMemory {
+        project: &'a ProjectRecord,
+        roles: &'a std::collections::BTreeMap<String, String>,
+        files: &'a [crate::wire::projects::PlanMemoryFile],
+    },
+    /// The owner's Add Role form, saved in the same transaction as PutRole.
+    PutTeamRules {
+        role: &'a str,
+        text: &'a str,
     },
     /// The introduction of a project's one agent, written with its role (projects.md 1.2).
     PutRoleIntroduction {
@@ -517,6 +611,7 @@ pub enum Change<'a> {
     /// The client that a person chose for the role of this tab, or `None` for the plan's.
     SetChosenClient(&'a str, Option<crate::wire::agents::AccountClient>),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
+    PutAdapterState(&'a str, &'a crate::claude::Generation),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
@@ -542,6 +637,11 @@ pub enum Change<'a> {
     ReassignTaskMail(&'a crate::wire::tasks::TaskReassignArgs),
     ObserveTaskHead(&'a str, &'a str, Millis),
     PutMail(&'a tasks::NewMail),
+    /// Retire the core's unsent document instruction when its generation is replaced.
+    ClearPendingDocumentMail {
+        role: &'a str,
+        keep: Option<&'a str>,
+    },
     PutPlainNotice(&'a tasks::PlainNotice),
     OwnerRound(&'a serde_json::Value),
     OwnerVerdict(
@@ -561,6 +661,13 @@ pub enum Change<'a> {
     PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
+    /// A running role generation ended during an orderly core drain (recovery.md).
+    RecoveryDrain {
+        terminal: &'a str,
+        generation: u64,
+        at: Millis,
+        at_limit: bool,
+    },
     /// A generation ended while its adapter held a verified limit (recovery.md).
     RecoveryLimit {
         terminal: &'a str,
@@ -577,10 +684,17 @@ pub struct Retention {
     pub terminals: usize,
 }
 
+#[derive(Clone, Default)]
+struct CodexPayerState {
+    revision: u64,
+    discarded_quota_asked_at: Option<Millis>,
+}
+
 /// The core's SQLite connection (§6.2). It shares the supervisor's instance
 /// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
     connection: rusqlite::Connection,
+    slow: slow::Clock,
     installation_id: Uuid,
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
@@ -591,6 +705,12 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    pub(crate) account_reading_fresh_ms: i64,
+    /// Revisions and quota probe times that only matter within this core instance.
+    codex_payers: std::collections::HashMap<String, CodexPayerState>,
+    /// For cases: the limit of the handler that waits for another connection's lock.
+    #[cfg(test)]
+    lock_wait: std::time::Duration,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
     _instance: Option<Arc<InstanceGuard>>,
 }
@@ -598,5 +718,16 @@ pub struct Store {
 impl Store {
     pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
         self._instance = Some(guard);
+    }
+
+    pub(crate) fn close_for_shutdown(self) -> Result<(), StoreError> {
+        self.connection
+            .close()
+            .map_err(|(_, error)| StoreError::Sqlite(error))
+    }
+
+    /// How long whoever has the lock now waited for it. The log names a long wait.
+    pub(crate) fn waited(&self, waited: std::time::Duration) {
+        self.slow.waited(waited);
     }
 }

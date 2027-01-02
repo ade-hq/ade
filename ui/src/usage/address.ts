@@ -35,6 +35,27 @@ export interface UsagePlace {
 
 const params = { part: "view", scope: "scope", period: "period", by: "by" };
 
+/** A legacy Spend link keeps its question when the section moves. */
+export function moveLegacySpend(url: URL): boolean {
+  const query = url.searchParams;
+  const section = query.get("section");
+  const part = query.get(params.part);
+  if (
+    (section !== "resources" && section !== "spend") ||
+    (part !== null && part !== "spend")
+  )
+    return false;
+  query.set("section", "limits");
+  query.delete(params.part);
+  return true;
+}
+
+/** The rail points to Models so it is distinct from a saved bare Spend link. */
+export function setUsageLanding(url: URL, section: string): void {
+  dropUsageParams(url);
+  if (section === "resources") url.searchParams.set(params.part, "models");
+}
+
 /** Other sections have no use for them. */
 export function dropUsageParams(url: URL): void {
   for (const name of Object.values(params)) url.searchParams.delete(name);

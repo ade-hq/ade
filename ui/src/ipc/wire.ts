@@ -153,7 +153,31 @@ export function decodeServerFrame(text: string, maxBytes: number): ServerFrame {
     throw new Error("IPC JSON frame exceeds the negotiated limit");
   const value: unknown = JSON.parse(text);
   if (!envelope(value)) throw new Error("Invalid IPC server frame");
+  const payload =
+    value.t === "res" && value.ok
+      ? value.result
+      : value.t === "evt"
+        ? value.data
+        : undefined;
+  normalizeTerminalWaits(payload);
   return value;
+}
+
+function normalizeTerminalWaits(payload: unknown) {
+  if (!record(payload)) return;
+  const normalize = (terminal: unknown) => {
+    if (
+      record(terminal) &&
+      record(terminal.waits) &&
+      terminal.waits.reason === "start_refused"
+    )
+      delete terminal.waits;
+  };
+  normalize(payload.terminal);
+  if (Array.isArray(payload.terminals)) payload.terminals.forEach(normalize);
+  if (record(payload.snapshot)) normalizeTerminalWaits(payload.snapshot);
+  if (record(payload.operation))
+    normalizeTerminalWaits(payload.operation.result);
 }
 
 export function decodeDataFrame(

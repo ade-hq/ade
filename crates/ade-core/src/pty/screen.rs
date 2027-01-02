@@ -1,10 +1,18 @@
 //! Headless terminal state, updated only from live PTY output.
 
-use std::{borrow::Cow, collections::VecDeque, fmt::Write as _, num::NonZeroU16};
+use std::{
+    borrow::Cow,
+    collections::{HashSet, VecDeque},
+    fmt::{self, Write as _},
+    num::NonZeroU16,
+};
 
 use unicode_width::UnicodeWidthChar as _;
 
-use super::links::{self, Links};
+use super::{
+    links::{self, Links},
+    tabs::{TabStops, default_tab_chunk},
+};
 use crate::wire::common::Size;
 
 /// Lines of terminal history of a terminal without a project, and the default
@@ -15,16 +23,90 @@ pub(crate) const DEFAULT_HISTORY: usize = 1_000;
 /// history stays in the core's memory (core-ipc 24.1, ADE-193).
 pub(crate) const MAX_HISTORY: usize = 10_000;
 
-#[derive(Default)]
+const MAX_UNKNOWN_COMMANDS: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum UnknownCommand {
+    Escape(Option<u8>, Option<u8>, u8),
+    Csi(Option<u8>, Option<u8>, char),
+    Mode {
+        private: bool,
+        number: u16,
+        action: char,
+    },
+    Osc(u16),
+    Control(u8),
+}
+
+impl fmt::Display for UnknownCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (family, first, second, final_byte) = match *self {
+            Self::Escape(first, second, byte) => ("ESC", first, second, char::from(byte)),
+            Self::Csi(first, second, final_byte) => ("CSI", first, second, final_byte),
+            Self::Mode {
+                private,
+                number,
+                action,
+            } => {
+                let prefix = if private { "?" } else { "" };
+                return write!(f, "CSI {prefix}{number}{action}");
+            }
+            Self::Osc(id) => return write!(f, "OSC {id}"),
+            Self::Control(byte) => return write!(f, "C1 {byte:02X}"),
+        };
+        write!(f, "{family} ")?;
+        for byte in [first, second].into_iter().flatten() {
+            f.write_char(char::from(byte))?;
+        }
+        f.write_char(final_byte)
+    }
+}
+
 struct Callbacks {
     replies: VecDeque<Vec<u8>>,
     title: Option<String>,
     /// Mode 2026, synchronized output. The views draw by it; the emulator
     /// only keeps it for the answer to the question below.
     synchronized: bool,
+    autowrap: bool,
     codex_hook_review: Option<bool>,
     /// Rows the history has dropped at its start.
     dropped: usize,
+    /// Normal and alternate buffers have separate tab stops in xterm.
+    tabs: [TabStops; 2],
+    tab_target: Option<u16>,
+    unknown: HashSet<UnknownCommand>,
+    unknown_limit_reported: bool,
+}
+
+impl Callbacks {
+    fn new(cols: u16) -> Self {
+        Self {
+            replies: VecDeque::new(),
+            title: None,
+            synchronized: false,
+            autowrap: true,
+            codex_hook_review: None,
+            dropped: 0,
+            tabs: [TabStops::new(cols), TabStops::new(cols)],
+            tab_target: None,
+            unknown: HashSet::new(),
+            unknown_limit_reported: false,
+        }
+    }
+
+    fn warn_once(&mut self, command: UnknownCommand) {
+        if self.unknown.len() == MAX_UNKNOWN_COMMANDS {
+            if !self.unknown_limit_reported && !self.unknown.contains(&command) {
+                self.unknown_limit_reported = true;
+                tracing::warn!("too many unhandled terminal commands");
+            }
+            return;
+        }
+        if self.unknown.insert(command) {
+            tracing::warn!(%command, "unhandled terminal command");
+        }
+    }
 }
 
 impl vt100::Callbacks for Callbacks {
@@ -36,17 +118,57 @@ impl vt100::Callbacks for Callbacks {
         self.title = Some(String::from_utf8_lossy(title).chars().take(200).collect());
     }
 
-    // Codex marks its startup dialogs for the terminal with OSC 7501, apart from what it draws.
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
-        let [b"7501", record] = params else { return };
-        let fields = || record.split(|byte| *byte == b':');
-        if !fields().any(|field| field == b"id=startup/hooks") {
-            return;
+        match params {
+            // Links are tracked as the screen stream is read.
+            [b"8", ..] => {}
+            // Codex marks its startup dialogs for the terminal with OSC 7501.
+            [b"7501", record] => {
+                let fields = || record.split(|byte| *byte == b':');
+                if fields().any(|field| field == b"id=startup/hooks") {
+                    if fields().any(|field| field == b"state=blocked") {
+                        self.codex_hook_review = Some(true);
+                    } else if fields().any(|field| field == b"state=clear") {
+                        self.codex_hook_review = Some(false);
+                    }
+                }
+            }
+            [selector, ..] if selector.iter().all(u8::is_ascii_digit) => {
+                if let Ok(id) = std::str::from_utf8(selector).unwrap_or_default().parse() {
+                    self.warn_once(UnknownCommand::Osc(id));
+                }
+            }
+            _ => {}
         }
-        if fields().any(|field| field == b"state=blocked") {
-            self.codex_hook_review = Some(true);
-        } else if fields().any(|field| field == b"state=clear") {
-            self.codex_hook_review = Some(false);
+    }
+
+    fn unhandled_escape(
+        &mut self,
+        screen: &mut vt100::Screen,
+        first: Option<u8>,
+        second: Option<u8>,
+        byte: u8,
+    ) {
+        if (first, second, byte) == (None, None, b'H') {
+            self.tabs[usize::from(screen.alternate_screen())].set(screen.cursor_position().1);
+        } else {
+            self.warn_once(UnknownCommand::Escape(first, second, byte));
+        }
+    }
+
+    fn unhandled_control(&mut self, screen: &mut vt100::Screen, byte: u8) {
+        match byte {
+            0x88 => {
+                self.tabs[usize::from(screen.alternate_screen())].set(screen.cursor_position().1)
+            }
+            0x80..=0x9f => self.warn_once(UnknownCommand::Control(byte)),
+            _ => {}
+        }
+    }
+
+    fn unhandled_char(&mut self, screen: &mut vt100::Screen, ch: char) {
+        if ('\u{80}'..='\u{9f}').contains(&ch) {
+            self.unhandled_control(screen, ch as u8);
         }
     }
 
@@ -58,7 +180,31 @@ impl vt100::Callbacks for Callbacks {
         params: &[&[u16]],
         command: char,
     ) {
+        if (prefix, intermediate) == (None, None) && matches!(command, 'I' | 'Z' | 'g') {
+            let value = params
+                .first()
+                .and_then(|part| part.first())
+                .copied()
+                .unwrap_or(0);
+            let col = screen.cursor_position().1;
+            let tabs = &mut self.tabs[usize::from(screen.alternate_screen())];
+            match (command, value) {
+                ('I' | 'Z', _) => {
+                    self.tab_target =
+                        tabs.destination(col, screen.size().1.get(), value, command == 'I');
+                }
+                ('g', 0) => tabs.clear(col),
+                ('g', 3) => tabs.clear_all(),
+                _ => {}
+            }
+            return;
+        }
         let response = match (prefix, intermediate, params, command) {
+            (Some(b'!'), None, _, 'p') => {
+                self.autowrap = true;
+                self.warn_once(UnknownCommand::Csi(prefix, intermediate, command));
+                return;
+            }
             (None, None, [[5]], 'n') => b"\x1b[0n".to_vec(),
             (None, None, [[6]], 'n') => {
                 let (row, col) = screen.cursor_position();
@@ -67,17 +213,39 @@ impl vt100::Callbacks for Callbacks {
             (None, None, [[]] | [[0]] | [], 'c') => b"\x1b[?1;2c".to_vec(),
             (Some(b'>'), None, [[]] | [[0]] | [], 'c') => b"\x1b[>0;0;0c".to_vec(),
             // DECRQM: 1 is set and 2 is reset, and both say the mode is known.
-            (Some(b'?'), Some(b'$'), [[2026]], 'p') => {
-                let state = if self.synchronized { 1 } else { 2 };
-                format!("\x1b[?2026;{state}$y").into_bytes()
+            (Some(b'?'), Some(b'$'), [[mode @ (7 | 2026)]], 'p') => {
+                let enabled = if *mode == 7 {
+                    self.autowrap
+                } else {
+                    self.synchronized
+                };
+                let state = if enabled { 1 } else { 2 };
+                format!("\x1b[?{mode};{state}$y").into_bytes()
             }
-            (Some(b'?'), None, modes, 'h' | 'l') => {
-                if modes.iter().any(|mode| *mode == [2026]) {
-                    self.synchronized = command == 'h';
+            (None | Some(b'?'), None, modes, 'h' | 'l') => {
+                let private = prefix.is_some();
+                for mode in modes {
+                    let [number] = **mode else { continue };
+                    match (private, number) {
+                        (true, 7) => self.autowrap = command == 'h',
+                        (true, 2026) => self.synchronized = command == 'h',
+                        (
+                            true,
+                            1 | 6 | 9 | 25 | 47 | 1000 | 1002 | 1003 | 1005 | 1006 | 1049 | 2004,
+                        ) => {}
+                        _ => self.warn_once(UnknownCommand::Mode {
+                            private,
+                            number,
+                            action: command,
+                        }),
+                    }
                 }
                 return;
             }
-            _ => return,
+            _ => {
+                self.warn_once(UnknownCommand::Csi(prefix, intermediate, command));
+                return;
+            }
         };
         self.replies.push_back(response);
     }
@@ -106,7 +274,12 @@ impl Screen {
     pub fn new(size: Size, history: usize) -> Self {
         let (rows, cols) = dimensions(size);
         Self {
-            parser: vt100::Parser::new_with_callbacks(rows, cols, history, Callbacks::default()),
+            parser: vt100::Parser::new_with_callbacks(
+                rows,
+                cols,
+                history,
+                Callbacks::new(cols.get()),
+            ),
             history,
             narrower: 0,
             scan: 0,
@@ -132,14 +305,23 @@ impl Screen {
     }
 
     pub fn new_generation(&mut self, seq: u64, size: Size) {
+        let unknown = std::mem::take(&mut self.parser.callbacks_mut().unknown);
+        let unknown_limit_reported = self.parser.callbacks().unknown_limit_reported;
         *self = Self::new(size, self.history);
+        self.parser.callbacks_mut().unknown = unknown;
+        self.parser.callbacks_mut().unknown_limit_reported = unknown_limit_reported;
         self.scan = seq;
         self.cut = seq;
     }
 
     pub fn resize(&mut self, size: Size) {
-        let (_, cols) = self.parser.screen().size();
+        let (rows, cols) = self.parser.screen().size();
         super::reflow::resize(&mut self.parser, size);
+        if (rows.get(), cols.get()) != (size.rows, size.cols) {
+            for tabs in &mut self.parser.callbacks_mut().tabs {
+                tabs.resize(size.cols);
+            }
+        }
         if size.cols > cols.get() {
             self.narrower = self.left();
         }
@@ -159,12 +341,15 @@ impl Screen {
         // `seen`: no character takes more cells than bytes. Only a wide
         // character asks for it, so that other output pays nothing.
         let (mut near, mut seen) = (0, 0);
-        for (index, &byte) in bytes.iter().enumerate() {
+        let mut autowrap = self.parser.callbacks().autowrap;
+        let mut input = bytes.iter().enumerate();
+        while let Some((index, &byte)) = input.next() {
             // Most of the output is text without a link, which changes nothing
             // here.
             if self.boundary == Boundary::Ground
                 && matches!(byte, b' '..=b'~')
                 && self.links.mark().is_empty()
+                && autowrap
             {
                 end = index + 1;
                 continue;
@@ -176,6 +361,15 @@ impl Screen {
             }
             let sign = self.read_sign(before, byte);
             match sign {
+                Some(links::VS16) => {
+                    self.pending.extend_from_slice(&bytes[done..=index]);
+                    self.pending
+                        .truncate(self.pending.len() - links::VS16.len_utf8());
+                    let mut encoded = [0; 4];
+                    self.pending
+                        .extend_from_slice(links::VS16_MARK.encode_utf8(&mut encoded).as_bytes());
+                    done = index + 1;
+                }
                 Some(sign) if links::is_mark(sign) => {
                     self.pending.extend_from_slice(&bytes[done..=index]);
                     self.pending.truncate(self.pending.len() - sign.len_utf8());
@@ -198,7 +392,16 @@ impl Screen {
                 }
                 _ => {}
             }
-            if let Some(sign) = sign
+            if !autowrap
+                && let Some(sign) = sign
+                && sign.width() > Some(0)
+            {
+                self.pending.extend_from_slice(&bytes[done..=index]);
+                done = index + 1;
+                if !self.place_without_wrap(sign) {
+                    unmarked = false;
+                }
+            } else if let Some(sign) = sign
                 && links::is_wide(sign)
             {
                 let length = sign.len_utf8();
@@ -225,6 +428,13 @@ impl Screen {
                 // A reset closes an open link too.
                 (Boundary::Escape | Boundary::String { escaped: true, .. }, b'c') => {
                     self.links.close();
+                    self.feed(&bytes[done..end]);
+                    done = end;
+                    let cols = self.parser.screen().size().1.get();
+                    let callbacks = self.parser.callbacks_mut();
+                    callbacks.tabs = [TabStops::new(cols), TabStops::new(cols)];
+                    callbacks.autowrap = true;
+                    autowrap = true;
                 }
                 (OSC, 0x07 | 0x1b) => self.links.end_sequence(),
                 (OSC, _) => self.links.push(byte),
@@ -239,12 +449,110 @@ impl Screen {
                     done = index;
                     self.end_line(0);
                 }
+                (Boundary::Ground, b'\t') => {
+                    self.feed(&bytes[done..index]);
+                    done = end;
+                    let screen = self.parser.screen();
+                    let tabs =
+                        &self.parser.callbacks().tabs[usize::from(screen.alternate_screen())];
+                    let col = screen.cursor_position().1;
+                    let cols = screen.size().1.get();
+                    if !tabs.is_custom() && col < cols {
+                        if autowrap && self.links.mark().is_empty() {
+                            let count = default_tab_chunk(&bytes[index..], col, cols);
+                            debug_assert!(count > 0);
+                            end = index + count;
+                            done = end;
+                            if count > 1 {
+                                let _ = input.nth(count - 2);
+                            }
+                        }
+                        self.parser.process(&bytes[index..end]);
+                    } else if let Some(target) = tabs.destination(col, cols, 1, true) {
+                        self.move_to_column(target);
+                    }
+                }
+                (Boundary::Csi, b'I' | b'Z') => {
+                    self.feed(&bytes[done..end]);
+                    done = end;
+                    // vt100's callback can inspect the cursor. It takes a
+                    // separate command to move it once the parser is idle.
+                    if let Some(target) = self.parser.callbacks_mut().tab_target.take() {
+                        self.move_to_column(target);
+                    }
+                }
+                (Boundary::Ground, 0x08) | (Boundary::Csi, b'D') => {
+                    self.feed(&bytes[done..index]);
+                    done = end;
+                    let screen = self.parser.screen();
+                    let cols = screen.size().1.get();
+                    let pending_wrap = screen.cursor_position().1 >= cols;
+                    self.parser.process(&bytes[index..end]);
+                    let column = self.parser.screen().cursor_position().1;
+                    if pending_wrap && column < cols && column > 0 {
+                        // xterm starts the backward motion on the last
+                        // column, so pending wrap costs one extra step.
+                        self.move_to_column(column - 1);
+                    }
+                }
+                (Boundary::Escape | Boundary::String { escaped: true, .. }, b'H')
+                | (Boundary::Csi, b'g')
+                | (Boundary::Ground, 0x88) => {
+                    if self.boundary == Boundary::Ground {
+                        self.feed(&bytes[done..end]);
+                        done = end;
+                    }
+                }
+                (Boundary::Utf8(1), 0x88) if sign == Some('\u{88}') => {
+                    self.feed(&bytes[done..end]);
+                    done = end;
+                }
+                (Boundary::Csi, b'h' | b'l' | b'p') => {
+                    self.feed(&bytes[done..end]);
+                    done = end;
+                    autowrap = self.parser.callbacks().autowrap;
+                    if byte == b'l'
+                        && self.parser.callbacks().tabs[1].is_custom()
+                        && !self.parser.screen().alternate_screen()
+                    {
+                        let cols = self.parser.screen().size().1.get();
+                        self.parser.callbacks_mut().tabs[1] = TabStops::new(cols);
+                    }
+                }
                 (Boundary::Csi, b'J' | b'K') => {
                     self.feed(&bytes[done..end]);
                     done = end;
-                    let column = self.parser.screen().cursor_position().1;
-                    if self.parameter == 0 && column == 0 || self.parameter == 2 && byte == b'K' {
-                        self.end_line(1);
+                    let screen = self.parser.screen();
+                    let (row, column) = screen.cursor_position();
+                    let cols = screen.size().1.get();
+                    let erase_line = self.parameter == 2 && byte == b'K';
+                    let erased = screen
+                        .cell(row, cols - 1)
+                        .filter(|cell| {
+                            erase_line
+                                && column >= cols
+                                && !cell.has_contents()
+                                && !cell.is_wide_continuation()
+                        })
+                        .map(Style::of);
+                    let moved =
+                        (self.parameter == 0 && column == 0 || erase_line) && self.end_line(1);
+                    if let Some(erased) = erased {
+                        let style = Style::erased(erased.background);
+                        if moved || erased != style {
+                            // EL2 leaves pending wrap and keeps only the background.
+                            // Re-enter pending wrap only if end_line moved the cursor.
+                            if moved {
+                                self.move_to_column(cols - 1);
+                                self.parser.process(b" ");
+                            }
+                            let mut command = String::new();
+                            style.erase_row(
+                                &mut command,
+                                &self.parser.screen().attributes_formatted(),
+                            );
+                            self.parser.process(command.as_bytes());
+                        }
                     }
                 }
                 _ => {}
@@ -305,6 +613,27 @@ impl Screen {
         usize::from(cols.saturating_sub(column + 2))
     }
 
+    /// vt100 has no DECAWM. At the right margin xterm overwrites the last
+    /// cell with a narrow glyph and discards a wide glyph that cannot fit.
+    fn place_without_wrap(&mut self, sign: char) -> bool {
+        let start = self.pending.len() - sign.len_utf8();
+        self.parser.process(&self.pending[..start]);
+        let screen = self.parser.screen();
+        let cols = screen.size().1.get();
+        let column = screen.cursor_position().1;
+        let width = 1 + u16::from(links::is_wide(sign));
+        let fits = column.saturating_add(width) <= cols;
+        if !fits {
+            self.move_to_column(cols - 1);
+        }
+        let placed = fits || width == 1;
+        if placed {
+            self.parser.process(&self.pending[start..]);
+        }
+        self.pending.clear();
+        placed
+    }
+
     /// Holds text back for the emulator and marks the end of it as a link.
     fn mark(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
@@ -312,9 +641,21 @@ impl Screen {
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        self.parser.process(&self.pending);
-        self.pending.clear();
+        if !self.pending.is_empty() {
+            self.parser.process(&self.pending);
+            self.pending.clear();
+        }
         self.parser.process(bytes);
+    }
+
+    fn move_to_column(&mut self, col: u16) {
+        use std::io::Write as _;
+
+        let mut command = [0_u8; 8];
+        let mut rest = &mut command[..];
+        write!(rest, "\x1b[{}G", col + 1).expect("the longest cursor command fits");
+        let length = 8 - rest.len();
+        self.parser.process(&command[..length]);
     }
 
     /// Ends a line in the row `above` the cursor, or in its own, so that the
@@ -324,7 +665,7 @@ impl Screen {
     /// when a program that draws in place moves up and writes other lines.
     /// xterm takes it off at a line feed into the lower row and when that row
     /// is erased from its start.
-    fn end_line(&mut self, above: u16) {
+    fn end_line(&mut self, above: u16) -> bool {
         let screen = self.parser.screen();
         let (at, column) = screen.cursor_position();
         let (_, cols) = screen.size();
@@ -332,7 +673,7 @@ impl Screen {
             // A full-screen program's lines never wrap again.
             screen.row_wrapped(row) && !screen.alternate_screen()
         }) else {
-            return;
+            return false;
         };
         let mut text = String::new();
         // Deleting characters behind the last column takes only the mark. The
@@ -361,6 +702,7 @@ impl Screen {
             text.push_str("\x1b[P");
         }
         self.parser.process(text.as_bytes());
+        true
     }
 
     pub fn take_replies(&mut self) -> VecDeque<Vec<u8>> {
@@ -374,6 +716,14 @@ impl Screen {
     /// Whether Codex's startup question about hooks is open, once Codex has said so.
     pub fn codex_hook_review(&self) -> Option<bool> {
         self.parser.callbacks().codex_hook_review
+    }
+
+    pub(super) fn claude_ownership_dialog(&self) -> Option<super::claude_ownership::Dialog> {
+        let screen = self.parser.screen();
+        // Claude can draw the question at row one with blank rows below it.
+        let (_, cols) = screen.size();
+        let visible = screen.rows(0, cols.get()).collect::<Vec<_>>();
+        super::claude_ownership::read(&visible)
     }
 
     pub fn plain_lines(
@@ -409,14 +759,39 @@ impl Screen {
         let mut normal = vt100::Parser::new(rows, cols, 0);
         *normal.screen_mut() = active.clone();
         normal.process(b"\x1b[?47l");
-        let drawn = if active.alternate_screen() {
-            format!(
-                "{}\x1b[?1049h{active_state}",
-                normal.screen().contents_formatted()
-            )
+        let tabs = &self.parser.callbacks().tabs;
+        let mut drawn = if active.alternate_screen() {
+            let mut drawn = String::new();
+            tabs[0].write(&mut drawn, cols.get());
+            drawn.push_str(&normal.screen().contents_formatted());
+            drawn.push_str("\x1b[?1049h");
+            tabs[1].write(&mut drawn, cols.get());
+            drawn.push_str(&active_state);
+            drawn
+        } else if tabs[0].is_custom() {
+            let mut drawn = String::new();
+            tabs[0].write(&mut drawn, cols.get());
+            drawn.push_str(&active_state);
+            drawn
         } else {
             active_state
         };
+        let (row, column) = active.cursor_position();
+        if column >= cols.get()
+            && let Some(last) = active.cell(row, cols.get() - 1)
+            && !last.has_contents()
+            && !last.is_wide_continuation()
+            && (0..cols.get()).all(|col| active.cell(row, col) == Some(last))
+        {
+            // Re-enter pending wrap on a blank row, then erase the space.
+            // The library can lose this position by backspacing during replay.
+            write!(drawn, "\x1b[{};{}H ", row + 1, cols.get())
+                .expect("writing to a String cannot fail");
+            Style::erased(last.bgcolor()).erase_row(&mut drawn, &active.attributes_formatted());
+        }
+        if !self.parser.callbacks().autowrap {
+            drawn.push_str("\x1b[?7l");
+        }
         let drawn = links::draw_gaps(drawn);
         let linked = self.links.write(&drawn, limit).map(|drawn| {
             let mut linked = drawn.into_owned();
@@ -681,6 +1056,21 @@ pub(super) struct Style {
 }
 
 impl Style {
+    fn erased(background: vt100::Color) -> Self {
+        Self {
+            background,
+            ..Self::default()
+        }
+    }
+
+    fn erase_row(self, text: &mut String, restore: &str) {
+        text.push_str("\x1b[m");
+        self.follow(&mut Self::default(), text);
+        text.push_str("\x1b[2K");
+        text.push_str("\x1b[m");
+        text.push_str(restore);
+    }
+
     pub fn of(cell: &vt100::Cell) -> Self {
         Self {
             foreground: cell.fgcolor(),
@@ -842,6 +1232,36 @@ mod tests {
 
     const SIZE: Size = Size { cols: 80, rows: 24 };
 
+    #[test]
+    fn claude_ownership_reads_both_questions_above_blank_rows() {
+        use crate::pty::claude_ownership::Dialog;
+
+        let size = Size {
+            cols: 100,
+            rows: 30,
+        };
+        let mut screen = Screen::new(size, 0);
+        let choose = "\x1b[2J\x1b[HThis session belongs to another account\r\n\
+            Started as before@example.invalid\r\nLogged in as after@example.invalid\r\n\
+            Exit Claude Code\r\nChange login\r\n❯ Copy to after@example.invalid and continue\r\n\
+            enter to confirm · esc to exit\r\n";
+        let confirm = "\x1b[2J\x1b[HCopy this session to after@example.invalid?\r\n\
+            Continuing this conversation in a new account shares its history,\r\n\
+            including the files that Claude read, with that account.\r\n\
+            ❯ Continue\r\nGo Back\r\nenter to confirm · esc to cancel\r\n";
+        screen.render(0, choose.len() as u64, choose.as_bytes(), size);
+        assert!(matches!(
+            screen.claude_ownership_dialog(),
+            Some(Dialog::Choose { login, focused: 2 }) if login == "after@example.invalid"
+        ));
+        let head = screen.scan() + confirm.len() as u64;
+        screen.render(0, head, confirm.as_bytes(), size);
+        assert!(matches!(
+            screen.claude_ownership_dialog(),
+            Some(Dialog::Confirm { login, focused: 0 }) if login == "after@example.invalid"
+        ));
+    }
+
     /// What the program reads back after each write of its output.
     fn replies(screen: &mut Screen, output: &[u8]) -> Vec<u8> {
         let base = screen.scan();
@@ -988,6 +1408,431 @@ mod tests {
         "\r\n",
     );
     const NARROW: Size = Size { cols: 24, rows: 4 };
+
+    #[test]
+    fn backward_tab_rewrites_the_same_cell_after_snapshot_replay() {
+        let screen = printed(NARROW, "0123456789abcdefghi\x1b[2ZX");
+        let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), NARROW);
+
+        // xterm moves from column 19 to 16, then to 8, before writing X.
+        assert_eq!(texts(&returned)[0], "01234567X9abcdefghi");
+        assert_eq!(returned.cursor_position(), (0, 9));
+    }
+
+    #[test]
+    fn tab_stops_match_xterm_fixture() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            size: Size,
+            steps: Vec<Step>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Step {
+            output: Option<String>,
+            size: Option<Size>,
+            snapshot: Option<String>,
+            shows: Expected,
+        }
+
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Expected {
+            screen: Vec<String>,
+            cursor: (u16, u16),
+            alternate: bool,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/terminal/tabs.json")).unwrap();
+        for case in cases {
+            let mut size = case.size;
+            let mut screen = Screen::new(size, MAX_HISTORY);
+            for (index, step) in case.steps.into_iter().enumerate() {
+                let context = format!("{} step {index}", case.name);
+                if let Some(next_size) = step.size {
+                    size = next_size;
+                    screen.resize(size);
+                }
+                if let Some(output) = step.output {
+                    replies(&mut screen, output.as_bytes());
+                }
+                if let Some(snapshot) = step.snapshot {
+                    let actual = screen.snapshot(MAX_HISTORY, LIMIT);
+                    assert_eq!(actual, snapshot.as_bytes(), "{context} snapshot");
+                    screen = Screen::new(size, MAX_HISTORY);
+                    replies(&mut screen, &actual);
+                }
+                let native = screen.parser.screen();
+                assert_eq!(
+                    Expected {
+                        screen: native.rows(0, size.cols).collect(),
+                        cursor: native.cursor_position(),
+                        alternate: native.alternate_screen(),
+                    },
+                    step.shows,
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn custom_tabs_work_for_split_sequences_and_ordinary_tab_characters() {
+        let mut screen = Screen::new(NARROW, 0);
+        let output = b"\x1b[3g\x1b[5G\x1bH\x1b[13G\x1bH\r\tA\r\x1b[2IB\x1b[ZC";
+        for byte in output {
+            replies(&mut screen, &[*byte]);
+        }
+        assert_eq!(texts(screen.parser.screen())[0], "    A       C");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 13));
+
+        // Clearing with no parameter removes only the current stop.
+        replies(&mut screen, b"\x1b[5G\x1b[g\r\tX");
+        assert_eq!(texts(screen.parser.screen())[0], "    A       X");
+    }
+
+    #[test]
+    fn tab_stops_survive_resize_and_full_reset_restores_defaults() {
+        let mut screen = printed(NARROW, "\x1b[6G\x1bH\x1b[9G\x1b[g\x1b[21G\x1bH");
+        screen.resize(Size { cols: 12, rows: 4 });
+        assert!(screen.parser.callbacks().tabs[0].is_custom());
+        replies(&mut screen, b"\r\t");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 5));
+        screen.resize(NARROW);
+        replies(&mut screen, b"\x1b[2I");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 20));
+
+        screen.resize(Size { cols: 36, rows: 4 });
+        replies(&mut screen, b"\x1b[I");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 28));
+
+        replies(&mut screen, b"\x1bc\x1b[I");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 8));
+    }
+
+    #[test]
+    fn snapshot_restores_the_separate_tab_stops_on_both_buffers() {
+        let screen = printed(
+            NARROW,
+            "\x1b[3g\x1b[5G\x1bH\r\x1b[?1049h\x1b[3g\x1b[13G\x1bH\r",
+        );
+        let snapshot = screen.snapshot(MAX_HISTORY, LIMIT);
+        let mut returned = Screen::new(NARROW, 0);
+        replies(&mut returned, &snapshot);
+        replies(&mut returned, b"\tA");
+        assert_eq!(texts(returned.parser.screen())[0], "            A");
+
+        replies(&mut returned, b"\x1b[?1049l\r\tN");
+        assert_eq!(texts(returned.parser.screen())[0], "    N");
+
+        // Leaving the alternate buffer discards its custom stops in xterm.
+        replies(&mut returned, b"\x1b[?1049h\r\tR");
+        assert_eq!(texts(returned.parser.screen())[0], "        R");
+    }
+
+    #[test]
+    fn unknown_terminal_commands_are_deduplicated_without_parameters() {
+        let mut screen = printed(
+            NARROW,
+            "\x1b[7z\x1b[19z\x1b]777;first\x07\x1b]777;second\x07",
+        );
+        assert_eq!(screen.parser.callbacks().unknown.len(), 2);
+        screen.new_generation(screen.scan(), NARROW);
+        replies(&mut screen, b"\x1b[z\x1b]777;third\x07");
+        let unknown = &screen.parser.callbacks().unknown;
+        assert_eq!(unknown.len(), 2);
+        assert!(unknown.contains(&UnknownCommand::Csi(None, None, 'z')));
+        assert!(unknown.contains(&UnknownCommand::Osc(777)));
+    }
+
+    #[test]
+    fn unknown_terminal_modes_are_logged_once_with_their_numbers() {
+        let mut screen = printed(NARROW, "\x1b[?25;1004;2031h\x1b[?1004h\x1b[4h\x1b[?1004l");
+        screen.new_generation(screen.scan(), NARROW);
+        replies(&mut screen, b"\x1b[?2031h\x1b[4h\x1b[?1004l");
+
+        let mut commands: Vec<_> = screen
+            .parser
+            .callbacks()
+            .unknown
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        commands.sort_unstable();
+        assert_eq!(
+            commands,
+            ["CSI 4h", "CSI ?1004h", "CSI ?1004l", "CSI ?2031h"]
+        );
+    }
+
+    #[test]
+    fn unknown_terminal_commands_stop_logging_at_the_limit() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = file.reopen().unwrap();
+        let subscriber =
+            crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+                writer.try_clone().unwrap()
+            });
+        tracing::subscriber::with_default(subscriber, || {
+            let mut screen = Screen::new(NARROW, 0);
+            for number in 3000..3064 {
+                replies(&mut screen, format!("\x1b[?{number}h").as_bytes());
+            }
+            replies(&mut screen, b"\x1b[?3000h");
+            assert!(!screen.parser.callbacks().unknown_limit_reported);
+            for number in 3064..3100 {
+                replies(&mut screen, format!("\x1b[?{number}h").as_bytes());
+            }
+            screen.new_generation(screen.scan(), NARROW);
+            replies(&mut screen, b"\x1b[?3100h");
+            assert_eq!(screen.parser.callbacks().unknown.len(), 64);
+        });
+
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(log.lines().count(), 65);
+        assert_eq!(
+            log.matches("too many unhandled terminal commands").count(),
+            1
+        );
+        assert!(log.contains("CSI ?3063h"));
+        assert!(!log.contains("CSI ?3064h"));
+    }
+
+    fn check_cursor_edge_case(name: &str) {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Row {
+            Ascii(String),
+            Glyphs(Vec<String>),
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Step {
+            output: String,
+            cursor: (u16, u16),
+            rows: Vec<Row>,
+            #[serde(default)]
+            erased_rows: Vec<u16>,
+            #[serde(default)]
+            alternate: bool,
+            #[serde(default = "enabled")]
+            autowrap: bool,
+            plain: Option<Vec<String>>,
+            inverse: Option<(u16, u16)>,
+            next: Option<Box<Step>>,
+        }
+
+        fn enabled() -> bool {
+            true
+        }
+
+        fn check(screen: &mut Screen, step: &Step, context: &str) {
+            let native = screen.parser.screen();
+            let (rows, cols) = native.size();
+            for row in 0..rows.get() {
+                for col in 0..cols.get() {
+                    let cell = native.cell(row, col).unwrap();
+                    let text = links::bare(cell.contents().to_owned());
+                    let col_index = usize::from(col);
+                    let expected = match step.rows.get(usize::from(row)) {
+                        Some(Row::Ascii(line)) => line.get(col_index..=col_index).unwrap_or(""),
+                        Some(Row::Glyphs(line)) => line.get(col_index).map_or("", String::as_str),
+                        None => "",
+                    };
+                    assert_eq!(text, expected, "{context} cell ({row}, {col})");
+                    if step.erased_rows.contains(&row) {
+                        assert_eq!(cell.contents(), "", "{context} erased cell ({row}, {col})");
+                        assert!(!cell.inverse(), "{context} inverse erase ({row}, {col})");
+                    }
+                }
+            }
+            assert_eq!(native.cursor_position(), step.cursor, "{context}");
+            assert_eq!(native.alternate_screen(), step.alternate, "{context}");
+            assert_eq!(
+                screen.parser.callbacks().autowrap,
+                step.autowrap,
+                "{context}"
+            );
+            if let Some((row, col)) = step.inverse {
+                assert!(native.cell(row, col).unwrap().inverse(), "{context}");
+            }
+            if let Some(expected) = &step.plain {
+                assert_eq!(
+                    &screen.plain_lines(MAX_HISTORY).1,
+                    expected,
+                    "{context} plain text"
+                );
+            }
+        }
+
+        let fixture = include_str!("../../tests/fixtures/terminal/cursor-edges.json");
+        let cases: std::collections::BTreeMap<String, Vec<Step>> =
+            serde_json::from_str(fixture).unwrap();
+        let size = Size { cols: 8, rows: 4 };
+        let mut screen = Screen::new(size, MAX_HISTORY);
+        for (index, step) in cases[name].iter().enumerate() {
+            // Include sequences split inside a CSI or a UTF-8 character.
+            for bytes in step.output.as_bytes().chunks(2) {
+                replies(&mut screen, bytes);
+            }
+            check(&mut screen, step, &format!("{name} live step {index}"));
+            let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+            assert!(!snapshot.contains(links::VS16_MARK));
+            for row in &step.rows {
+                if let Row::Glyphs(glyphs) = row {
+                    for glyph in glyphs.iter().filter(|glyph| glyph.contains(links::VS16)) {
+                        assert!(snapshot.contains(glyph), "{name} snapshot step {index}");
+                        assert!(
+                            screen
+                                .plain_lines(MAX_HISTORY)
+                                .1
+                                .iter()
+                                .any(|line| line.contains(glyph)),
+                            "{name} plain text step {index}"
+                        );
+                    }
+                }
+            }
+            if name == "linked_variation_selector_keeps_the_base_width" {
+                assert!(snapshot.contains("\x1b]8;;https://example.com/report\x1b\\"));
+            }
+            let mut returned = printed(size, &snapshot);
+            check(&mut returned, step, &format!("{name} replay step {index}"));
+            if let Some(next) = &step.next {
+                replies(&mut returned, next.output.as_bytes());
+                check(
+                    &mut returned,
+                    next,
+                    &format!("{name} after replay step {index}"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answers_the_question_for_autowrap_across_changes_and_reset() {
+        let mut screen = Screen::new(SIZE, 0);
+        let enabled = b"\x1b[?7;1$y";
+        let disabled = b"\x1b[?7;2$y";
+        assert_eq!(replies(&mut screen, b"\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1b[?7$p"), disabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7h\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1b[!p\x1b[?7$p"), enabled);
+        assert_eq!(replies(&mut screen, b"\x1b[?7l\x1bc\x1b[?7$p"), enabled);
+        replies(&mut screen, b"\x1b[?7l");
+        screen.new_generation(screen.scan(), SIZE);
+        assert_eq!(replies(&mut screen, b"\x1b[?7$p"), enabled);
+    }
+
+    #[test]
+    fn dense_backward_tabs_from_the_right_edge() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            size: Size,
+            output_lines: Vec<String>,
+            expected_lines: Vec<String>,
+        }
+
+        let Fixture {
+            size,
+            output_lines,
+            expected_lines,
+        } = serde_json::from_str(include_str!(
+            "../../tests/fixtures/terminal/cursor-dense-tabs.json"
+        ))
+        .unwrap();
+        let mut screen = Screen::new(size, MAX_HISTORY);
+        for output in output_lines {
+            replies(&mut screen, output.as_bytes());
+        }
+        assert_eq!(screen.parser.screen().cursor_position(), (53, 0));
+        assert_eq!(screen.plain_lines(MAX_HISTORY).1, expected_lines);
+        let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
+        let mut returned = printed(size, &snapshot);
+        assert_eq!(returned.parser.screen().cursor_position(), (53, 0));
+        assert_eq!(returned.plain_lines(MAX_HISTORY).1, expected_lines);
+    }
+
+    #[test]
+    fn cursor_back_at_pending_wrap() {
+        check_cursor_edge_case("cursor_back_at_pending_wrap");
+    }
+
+    #[test]
+    fn backspace_at_pending_wrap() {
+        check_cursor_edge_case("backspace_at_pending_wrap");
+    }
+
+    #[test]
+    fn erase_preserves_pending_wrap() {
+        check_cursor_edge_case("erase_preserves_pending_wrap");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_on_first_row() {
+        check_cursor_edge_case("erase_at_pending_wrap_on_first_row");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_in_alternate_screen() {
+        check_cursor_edge_case("erase_at_pending_wrap_in_alternate_screen");
+    }
+
+    #[test]
+    fn erase_at_pending_wrap_with_inverse() {
+        check_cursor_edge_case("erase_at_pending_wrap_with_inverse");
+    }
+
+    #[test]
+    fn disabled_autowrap_discards_a_wide_glyph_at_the_edge() {
+        check_cursor_edge_case("disabled_autowrap_discards_a_wide_glyph_at_the_edge");
+    }
+
+    #[test]
+    fn soft_reset_reenables_autowrap() {
+        check_cursor_edge_case("soft_reset_reenables_autowrap");
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = file.reopen().unwrap();
+        let subscriber =
+            crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+                writer.try_clone().unwrap()
+            });
+        tracing::subscriber::with_default(subscriber, || {
+            let mut screen = Screen::new(NARROW, 0);
+            for _ in 0..2 {
+                replies(&mut screen, b"\x1b[?7l");
+                assert!(!screen.parser.callbacks().autowrap);
+                replies(&mut screen, b"\x1b[!p");
+                assert!(screen.parser.callbacks().autowrap);
+            }
+        });
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(
+            log.matches("unhandled terminal command").count(),
+            1,
+            "{log}"
+        );
+        assert!(log.contains("CSI !p"), "{log}");
+    }
+
+    #[test]
+    fn variation_selector_keeps_the_base_width() {
+        check_cursor_edge_case("variation_selector_keeps_the_base_width");
+    }
+
+    #[test]
+    fn linked_variation_selector_keeps_the_base_width() {
+        check_cursor_edge_case("linked_variation_selector_keeps_the_base_width");
+    }
+
+    #[test]
+    fn disabled_autowrap_overwrites_the_edge() {
+        check_cursor_edge_case("disabled_autowrap_overwrites_the_edge");
+    }
 
     #[test]
     fn a_return_restores_the_colours_of_the_history_and_none_past_their_cells() {

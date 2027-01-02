@@ -348,7 +348,7 @@ async fn an_agents_request_leaves_the_persons_client() {
     assert_eq!(mixed.chosen(&mut owner, started).await, CLAUDE);
 
     // A start that chooses nothing.
-    let stopped = owner.mutation("agent.stop", stop(&away), Uuid::now_v7());
+    let stopped = pm.mutation("agent.stop", stop(&away), Uuid::now_v7());
     ok(&stopped.await);
     let start = || mixed.start(json!({}));
     let back = pm.mutation("agent.start", start(), Uuid::now_v7()).await;

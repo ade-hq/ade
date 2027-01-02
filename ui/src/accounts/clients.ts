@@ -19,6 +19,7 @@ export const accountClients = [
 /** The ways of a sign-in that is paid by use, as the clients name them (1.4). */
 const keyMethods: readonly string[] = [
   "apiKey",
+  "amazonBedrock",
   "api_key",
   "api_key_helper",
   "third_party",
@@ -32,6 +33,25 @@ export const reportedKind = (
   signIn: Pick<Common_AccountSignIn, "method"> | null,
 ): Common_AccountKind =>
   keyMethods.includes(signIn?.method ?? "") ? "api_key" : "subscription";
+
+/**
+ * Whether a stored subscription is signed in with a key, so every use is paid. The core's own rule
+ * (`Account::payer`): a way of signing in that adehq does not know counts as paid too.
+ */
+export function paidByKey(
+  account: Pick<Common_Account, "client" | "kind" | "sign_in">,
+): boolean {
+  const { client, kind, sign_in } = account;
+  const free =
+    client === "claude_code"
+      ? ["claude.ai", "oauth_token", "none"]
+      : client === "codex"
+        ? ["chatgpt", "none"]
+        : undefined;
+  if (!free || kind !== "subscription" || sign_in.state === "signed_out")
+    return false;
+  return sign_in.method != null && !free.includes(sign_in.method);
+}
 
 /**
  * Variables that outrank a Claude home's own sign-in; removed for a
@@ -59,6 +79,8 @@ export interface ClientFacts {
   auth: string;
   /** adehq can tell how much of a subscription is used (accounts.md 4.4). */
   useMeasured: boolean;
+  /** Something can show adehq who pays for a session. Else no plan takes the account (3.4). */
+  payerShown: boolean;
 }
 
 export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
@@ -70,6 +92,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://code.claude.com/docs/en/setup",
     auth: "https://code.claude.com/docs/en/authentication",
     useMeasured: true,
+    payerShown: true,
   },
   codex: {
     homeVariables: [{ name: "CODEX_HOME", path: "" }],
@@ -78,6 +101,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://learn.chatgpt.com/docs/codex/cli",
     auth: "https://learn.chatgpt.com/docs/auth",
     useMeasured: true,
+    payerShown: true,
   },
   qwen_code: {
     homeVariables: [{ name: "QWEN_HOME", path: "" }],
@@ -86,6 +110,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://github.com/QwenLM/qwen-code",
     auth: "https://github.com/QwenLM/qwen-code/blob/v0.29.7/docs/users/configuration/auth.md",
     useMeasured: false,
+    payerShown: true,
   },
   antigravity: {
     homeVariables: [],
@@ -94,6 +119,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://antigravity.google/docs/install",
     auth: "https://antigravity.google/docs/install",
     useMeasured: true,
+    payerShown: false,
   },
   open_code2: {
     homeVariables: [
@@ -108,6 +134,7 @@ export const clientFacts: Record<Common_AccountClient, ClientFacts> = {
     install: "https://opencode.ai/docs/",
     auth: "https://opencode.ai/docs/console/",
     useMeasured: false,
+    payerShown: false,
   },
 };
 

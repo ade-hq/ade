@@ -642,6 +642,16 @@ async function open(
 const row = (page: Page, folderId: string) =>
   page.locator(`li.core-worktree[data-worktree="${folderId}"]`);
 
+/** The folder's row, opened: its path, people, tasks and actions are there. */
+async function unfold(page: Page, ...folderIds: string[]) {
+  for (const folderId of folderIds) {
+    const line = row(page, folderId).locator(".wt-row");
+    if ((await line.getAttribute("aria-expanded")) === "false")
+      await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+  }
+}
+
 const terminalTab = (page: Page, terminalId: string) =>
   page.locator(`[role="tab"][data-terminal="${terminalId}"]`);
 
@@ -655,7 +665,9 @@ async function atTerminal(page: Page, terminalId: string) {
 const detail = (page: Page) => page.locator(".task-detail:visible");
 
 async function openTask(page: Page, worktreeId: string, key: string) {
+  await unfold(page, worktreeId);
   await row(page, worktreeId)
+    .locator(".wt-panel")
     .getByRole("button", { name: new RegExp(`^${key} `) })
     .click();
   await expect(detail(page).locator(".team-view-head .task-id")).toHaveText(
@@ -686,6 +698,36 @@ async function insideWindow(page: Page, area: Locator) {
     ),
   ).toBe(true);
 }
+
+/** Pairs of texts in `area` that are drawn over each other. */
+const overlapping = (area: Locator) =>
+  area.evaluate((node) => {
+    const texts: { words: string; boxes: DOMRect[] }[] = [];
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(walker.currentNode);
+      const boxes = [...range.getClientRects()].filter(
+        ({ width }) => width > 1,
+      );
+      const words = walker.currentNode.textContent?.trim();
+      if (words && boxes.length > 0) texts.push({ words, boxes });
+    }
+    return texts.flatMap((one, n) =>
+      texts
+        .slice(n + 1)
+        .filter((other) =>
+          one.boxes.some((a) =>
+            other.boxes.some(
+              (b) =>
+                Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 &&
+                Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2,
+            ),
+          ),
+        )
+        .map((other) => `${one.words} / ${other.words}`),
+    );
+  });
 
 for (const width of [390, 1024, 1200, 1440]) {
   test.describe(`Folders and their people at ${String(width)}px`, () => {
@@ -725,6 +767,14 @@ for (const width of [390, 1024, 1200, 1440]) {
           page.locator(".project-head-part .state-line"),
         ).toContainText(say.folders);
 
+        const linked = [
+          folder.shared,
+          folder.empty,
+          folder.stopped,
+          folder.batch,
+          folder.long,
+        ];
+        await unfold(page, ...linked);
         const shared = row(page, folder.shared);
         await expect(shared.locator("[data-terminal-row]")).toHaveCount(2);
         await expect(shared).toContainText(say.now);
@@ -763,9 +813,9 @@ for (const width of [390, 1024, 1200, 1440]) {
         await expect(batch).toContainText(say.nobody);
         await expect(batch).not.toContainText(say.last);
         await expect(batch).not.toContainText(say.lastFailed);
-        await expect(batch.getByRole("button", { name: /^WEB-/ })).toHaveCount(
-          3,
-        );
+        await expect(
+          batch.locator(".wt-panel").getByRole("button", { name: /^WEB-/ }),
+        ).toHaveCount(3);
         await expect(
           batch.getByRole("button", { name: say.more, exact: true }),
         ).toBeVisible();
@@ -790,9 +840,12 @@ for (const width of [390, 1024, 1200, 1440]) {
         await frame("task-folder", detail(page).locator(".team-view-head"));
 
         await page.goto(`/?project=${teamId}&tab=worktree`);
+        await unfold(page, ...linked);
         await expect(shared.locator("[data-terminal-row]")).toHaveCount(2);
         // What the lost connection takes away and leaves is on screen first.
-        const emptyTask = empty.getByRole("button", { name: /^WEB-2 / });
+        const emptyTask = empty
+          .locator(".wt-panel")
+          .getByRole("button", { name: /^WEB-2 / });
         await expect(empty).toContainText(say.last);
         await expect(empty).toContainText(say.gone);
         await expect(emptyTask).toBeVisible();
@@ -954,6 +1007,7 @@ for (const width of [390, 1200]) {
       page,
     }) => {
       await open(page, "ru", "worktree");
+      await unfold(page, folder.batch, folder.shared, folder.stopped);
       await press(
         row(page, folder.batch).getByRole("button", {
           name: say.more,
@@ -981,6 +1035,29 @@ for (const width of [390, 1200]) {
     });
   });
 }
+
+for (const width of [390, 800, 1200])
+  test(
+    `an opened row draws no text over another at ${String(width)}px (ADE-935)`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description: "the row has another layout at each of the three",
+      },
+    },
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, "ru", "worktree", (setup) => {
+        const long = setup.terminals.find((item) => item.id === tab.long)!;
+        long.agent = { ...long.agent!, state: "waiting_approval" };
+      });
+      await unfold(page, folder.long, folder.batch);
+      await expect(row(page, folder.long)).toContainText(words.ru.approval);
+      for (const folderId of [folder.long, folder.batch])
+        expect(await overlapping(row(page, folderId))).toEqual([]);
+    },
+  );
 
 test("a folder does not guess what the core did not say", async ({ page }) => {
   const say = words.ru;

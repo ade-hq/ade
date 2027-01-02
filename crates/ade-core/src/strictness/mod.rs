@@ -9,9 +9,10 @@ mod same_maker;
 pub(crate) mod text;
 mod told;
 
-pub(crate) use changed::{Heard, before};
+pub(crate) use changed::{Heard, before, presets_upgraded};
 pub(crate) use chosen::{
-    Proposal, accepted, asks_for_checks, get, propose, proposed, save, set, shown, usual,
+    Proposal, accepted, asks_for_checks, get, picker, propose, proposed, proposed_for_task, save,
+    set, set_task, shown, task_step, usual,
 };
 pub(crate) use commits::{Commits, Offer, folder_target, strictest};
 pub(crate) use in_force::{InForce, Link, Steps, in_force, judge, merge_checks, risk, show};

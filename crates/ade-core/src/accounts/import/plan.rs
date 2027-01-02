@@ -497,7 +497,7 @@ impl<'a> Accounts<'a> {
             };
             let mut row = new_account(client, view.label.clone(), kind, home, self.at);
             row.account.id.clone_from(&self.ids[index]);
-            row.account.overage = overage;
+            row.set_person_overage(overage);
             new.entry(client)
                 .or_default()
                 .push((plan.accounts.len(), index, choice.make_default));
@@ -733,6 +733,8 @@ impl Pins<'_, '_> {
             return Ok(());
         }
         draft.allowed = allowed;
+        // A pin names its accounts, so the project no longer works on all of them.
+        draft.accounts = None;
         let current_auto_move = draft.auto_move;
         draft.auto_move = choice.auto_move.unwrap_or(current_auto_move);
         let Some(policy) = &self.policy else {
@@ -747,7 +749,7 @@ impl Pins<'_, '_> {
             candidates: self.by_kind(project, &draft, saved.revision, policy, plan)?,
         });
         if choice.apply && pin.issue.is_none() {
-            if managed && draft == saved.plan {
+            if managed && draft == saved.plan && choice.auto_move.is_none() {
                 pin.disposition = "unchanged".into();
             } else {
                 pin.disposition = "update".into();
@@ -755,6 +757,7 @@ impl Pins<'_, '_> {
                     project_id: project.into(),
                     revision: saved.revision,
                     plan: draft,
+                    save_switch: choice.auto_move.is_some(),
                 });
             }
         }
@@ -783,6 +786,7 @@ impl Pins<'_, '_> {
             fresh_ms: self.service.accounts.limits.fresh_ms,
         };
         let mut labels = HashMap::new();
+        let marks = self.store.account_paces();
         for (id, entry) in managed::entries(draft) {
             let Some(record) = plan
                 .accounts
@@ -802,7 +806,7 @@ impl Pins<'_, '_> {
                 plan.at,
                 snapshot.fresh_ms,
             )?;
-            if account.is_metered() || limits.unavailable.is_some() {
+            if limits.unavailable.is_some() {
                 continue;
             }
             labels.insert(id, &account.label);
@@ -815,7 +819,9 @@ impl Pins<'_, '_> {
                 client: account.client,
                 pool,
                 unavailable: None,
+                vendor_off: record.vendor_off(plan.at).is_some(),
                 ceiling: account.limit_ceiling_percent,
+                full_until: marks.until(record, plan.at),
                 hold_until: None,
                 reading: account.limits.clone(),
                 gates: limits.gates,
@@ -1202,6 +1208,8 @@ impl Roles<'_, '_> {
         let project_id = view.project_id.clone().expect("matched project");
         let at = timestamp(self.at);
         let mut row = existing.cloned().unwrap_or_else(|| AdapterRole {
+            refused_starts: Vec::new(),
+            legacy_title: None,
             local: None,
             sandbox: None,
             sandbox_by: None,
@@ -1455,7 +1463,7 @@ fn copy_language(view: &mut ImportRoleRow, source: &Value, row: &mut AdapterRole
         });
         plan.languages.push(ImportedLanguage {
             role_id: row.id.clone(),
-            title: row.title.clone(),
+            title: row.shown_title().into(),
             answer_language: language,
         });
         (ImportLanguageStatus::Copied, Some(language))

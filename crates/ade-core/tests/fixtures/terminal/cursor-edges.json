@@ -1,0 +1,189 @@
+{
+  "cursor_back_at_pending_wrap": [
+    {
+      "output": "abcdefgh\u001b[DX",
+      "cursor": [0, 7],
+      "rows": [["a", "b", "c", "d", "e", "f", "X", "h"]]
+    }
+  ],
+  "backspace_at_pending_wrap": [
+    {
+      "output": "abcdefgh\bX",
+      "cursor": [0, 7],
+      "rows": [["a", "b", "c", "d", "e", "f", "X", "h"]]
+    }
+  ],
+  "erase_preserves_pending_wrap": [
+    {
+      "output": "ABCDEFGHIJKLMNOP\u001b[2K",
+      "cursor": [1, 8],
+      "rows": ["ABCDEFGH", ""],
+      "erasedRows": [1],
+      "plain": ["ABCDEFGH"],
+      "next": {
+        "output": "XY",
+        "cursor": [2, 2],
+        "rows": ["ABCDEFGH", "", "XY"],
+        "erasedRows": [1],
+        "plain": ["ABCDEFGH", "", "XY"]
+      }
+    },
+    {
+      "output": "XY",
+      "cursor": [2, 2],
+      "rows": ["ABCDEFGH", "", "XY"],
+      "erasedRows": [1],
+      "plain": ["ABCDEFGH", "", "XY"]
+    }
+  ],
+  "variation_selector_keeps_the_base_width": [
+    {
+      "output": "A⚠️BC\u001b[2DX\u001b[CY",
+      "cursor": [0, 5],
+      "rows": [["A", "⚠️", "X", "C", "Y"]],
+      "plain": ["A⚠️XCY"]
+    }
+  ],
+  "linked_variation_selector_keeps_the_base_width": [
+    {
+      "output": "\u001b]8;;https://example.com/report\u001b\\A✔️BC\u001b[2DX\u001b[CY\u001b]8;;\u001b\\",
+      "cursor": [0, 5],
+      "rows": [["A", "✔️", "X", "C", "Y"]],
+      "plain": ["A✔️XCY"]
+    }
+  ],
+  "disabled_autowrap_overwrites_the_edge": [
+    {
+      "output": "\u001b[?7labcdefghij",
+      "cursor": [0, 8],
+      "rows": [["a", "b", "c", "d", "e", "f", "g", "j"]],
+      "autowrap": false,
+      "next": {
+        "output": "L",
+        "cursor": [0, 8],
+        "rows": ["abcdefgL"],
+        "autowrap": false
+      }
+    },
+    {
+      "output": "\u001b[?7hK",
+      "cursor": [1, 1],
+      "rows": [["a", "b", "c", "d", "e", "f", "g", "j"], ["K"]]
+    },
+    {
+      "output": "\u001bc\tA12345678\tX",
+      "cursor": [2, 1],
+      "rows": [
+        ["", "", "", "", "", "", "", "A"],
+        ["1", "2", "3", "4", "5", "6", "7", "8"],
+        ["X"]
+      ]
+    },
+    {
+      "output": "\u001bc\u001b[?7l\tA12345678\tX",
+      "cursor": [0, 8],
+      "rows": [["", "", "", "", "", "", "", "X"]],
+      "autowrap": false
+    }
+  ],
+  "erase_at_pending_wrap_on_first_row": [
+    {
+      "output": "abcdefgh\u001b[2K",
+      "cursor": [0, 8],
+      "rows": [""],
+      "plain": [],
+      "erasedRows": [0],
+      "next": {
+        "output": "XY",
+        "cursor": [1, 2],
+        "rows": ["", "XY"],
+        "plain": ["", "XY"],
+        "erasedRows": [0]
+      }
+    },
+    {
+      "output": "XY",
+      "cursor": [1, 2],
+      "rows": ["", "XY"],
+      "plain": ["", "XY"],
+      "erasedRows": [0]
+    }
+  ],
+  "erase_at_pending_wrap_in_alternate_screen": [
+    {
+      "output": "\u001b[?1049habcdefgh\u001b[2K",
+      "cursor": [0, 8],
+      "rows": [""],
+      "plain": [],
+      "erasedRows": [0],
+      "alternate": true,
+      "next": {
+        "output": "XY",
+        "cursor": [1, 2],
+        "rows": ["", "XY"],
+        "plain": ["", "XY"],
+        "erasedRows": [0],
+        "alternate": true
+      }
+    },
+    {
+      "output": "XY",
+      "cursor": [1, 2],
+      "rows": ["", "XY"],
+      "plain": ["", "XY"],
+      "erasedRows": [0],
+      "alternate": true
+    }
+  ],
+  "erase_at_pending_wrap_with_inverse": [
+    {
+      "output": "\u001b[7mabcdefgh\u001b[2K",
+      "cursor": [0, 8],
+      "rows": [""],
+      "plain": [],
+      "erasedRows": [0],
+      "next": {
+        "output": "XY",
+        "cursor": [1, 2],
+        "rows": ["", "XY"],
+        "plain": ["", "XY"],
+        "erasedRows": [0],
+        "inverse": [1, 0]
+      }
+    },
+    {
+      "output": "XY",
+      "cursor": [1, 2],
+      "rows": ["", "XY"],
+      "plain": ["", "XY"],
+      "erasedRows": [0],
+      "inverse": [1, 0]
+    }
+  ],
+  "disabled_autowrap_discards_a_wide_glyph_at_the_edge": [
+    {
+      "output": "\u001b[?7labcdefg你",
+      "cursor": [0, 7],
+      "rows": ["abcdefg"],
+      "autowrap": false
+    },
+    {
+      "output": "h你",
+      "cursor": [0, 7],
+      "rows": ["abcdefgh"],
+      "autowrap": false
+    },
+    {
+      "output": "\u001b[?7hK",
+      "cursor": [0, 8],
+      "rows": ["abcdefgK"]
+    }
+  ],
+  "soft_reset_reenables_autowrap": [
+    {
+      "output": "\u001b[?7labcdefgh\u001b[!pX",
+      "cursor": [1, 1],
+      "rows": ["abcdefgh", "X"]
+    }
+  ]
+}

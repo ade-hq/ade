@@ -499,8 +499,7 @@ impl Service {
             return false;
         };
         let client = AccountClient::Codex;
-        self.preferred_codex_launcher()
-            .or_else(|| super::detection::program(&self.platform, client, &base.env))
+        self.codex_check_program(&base.env)
             .and_then(|program| {
                 if !probe {
                     let paths = self.platform.paths.as_ref();
@@ -678,6 +677,15 @@ pub(super) mod fixture {
         pub world: FakeHandle,
     }
 
+    impl Created {
+        pub(in crate::accounts) fn set_runtime_finder(
+            &self,
+            finder: impl RulesyncFinder + 'static,
+        ) {
+            *self.service.accounts.projections.finder.write().unwrap() = Some(Arc::new(finder));
+        }
+    }
+
     pub(in crate::accounts) fn created(ids: &[&str]) -> Created {
         let scratch = tempfile::tempdir().unwrap();
         let (platform, world) = platform(FakeConfig::new(scratch.path())).unwrap();
@@ -702,6 +710,8 @@ pub(super) mod fixture {
                         kind: AccountKind::Subscription,
                         limit_ceiling_percent: None,
                         overage: AccountOverage::None,
+                        extra_charges: None,
+                        antigravity_google_cloud: false,
                         home: WireHome {
                             path: canonical.as_str().into(),
                             canonical_path: Some(canonical.as_str().into()),
@@ -721,6 +731,7 @@ pub(super) mod fixture {
                         updated_at: timestamp(AT),
                     },
                     limit_failure: None,
+                    charges: Default::default(),
                     profile_retired: false,
                     file_id: paths.file_id(&home).unwrap(),
                     canonical,

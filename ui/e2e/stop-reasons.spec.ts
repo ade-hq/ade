@@ -30,6 +30,8 @@ import {
 } from "./support/control-core";
 import { nothingWaits } from "./support/waiting-core";
 
+test.describe.configure({ mode: "parallel" });
+
 type Language = "ru" | "en";
 type Text = Record<Language, string>;
 type AgentState = NonNullable<Common_Terminal["agent"]>["state"];
@@ -438,7 +440,11 @@ function world(language: Language, list: readonly Stop[] = stops) {
       title: titleOf(stop, n),
       terminal_id: tabId(n),
       state: stop.state ?? "waiting_input",
-      control: { ...worker.control!, launch: null },
+      control: {
+        ...worker.control!,
+        launch: null,
+        started_by: { kind: "owner" as const },
+      },
     })),
   ];
   return { setup, listed };
@@ -879,8 +885,8 @@ const ownStops: Stop[] = [
     record: { evidence: "adapter_state" },
     state: "ended",
     words: {
-      ru: "аккаунт убран из плана проекта",
-      en: "its account was taken out of the project's plan",
+      ru: "аккаунт убран из проекта",
+      en: "its account was removed from the project",
     },
   },
   {
@@ -915,7 +921,7 @@ for (const [language, width] of [
   test(`a stop that adehq made says why and what follows, ${at}`, async ({
     page,
   }, info) => {
-    const height = width === 390 ? 2600 : 1500;
+    const height = width === 390 ? 3200 : 1900;
     await open(page, language, width, height, "agents", ownStops);
     for (const [n, stop] of ownStops.entries()) {
       const line = rosterLine(page, n);
@@ -1000,7 +1006,8 @@ for (const [language, width] of [
     page,
   }, info) => {
     // Tall enough for the four lines in one frame.
-    await open(page, language, width, 1500, "agents", warnings);
+    const height = width === 390 ? 1800 : 1500;
+    await open(page, language, width, height, "agents", warnings);
     for (const [n, stop] of warnings.entries()) {
       const line = rosterLine(page, n);
       await expect(line).toHaveText(pattern(stop.words[language]));

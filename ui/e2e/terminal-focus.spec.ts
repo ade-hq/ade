@@ -15,6 +15,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
+import { heldEnterProof, repeatEnterOn } from "./support/held-enter";
 
 const role: Common_Terminal = terminals[0]!;
 const shell: Common_Terminal = {
@@ -57,6 +58,8 @@ type Fixture = {
   /** The question the core has open, and every answer it was sent. */
   question: Common_AgentQuestion | null;
   answers: { id: string; choice: string }[];
+  /** The agent is being stopped, and no answer reaches it. */
+  stopping?: boolean;
 };
 
 function bridge(
@@ -68,6 +71,7 @@ function bridge(
     accounts: typeof accounts;
     epoch: string;
     output: string;
+    refuseCodexStorage?: boolean;
     /** The core takes answers to an agent's question (waiting.md 6). */
     answers?: boolean;
   },
@@ -245,6 +249,26 @@ function bridge(
           case "terminal.respawn":
           case "agent.relaunch":
             if (!target) break;
+            if (frame.op === "agent.relaunch" && setup.refuseCodexStorage) {
+              return send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "spawn_failed",
+                  message: "The synthetic Codex sessions link has no target.",
+                  retryable: false,
+                  admitted: false,
+                  details: {
+                    platform_code: "sandbox_setup_failed",
+                    what: "codex_sandbox_storage",
+                    reason: "missing",
+                    storage: "sessions",
+                  },
+                },
+              });
+            }
             return hold({
               ...target,
               state: "running",
@@ -308,6 +332,22 @@ function bridge(
             if (!setup.answers) break;
             const { id, choice } = frame.args;
             fixture.answers.push({ id: id!, choice: choice! });
+            if (fixture.stopping) {
+              send({
+                t: "res",
+                id: frame.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "timeout",
+                  message: "The agent is still being stopped",
+                  retryable: true,
+                  admitted: false,
+                  details: { what: "stop", after_ms: 15_000 },
+                },
+              });
+              return null;
+            }
             if (fixture.question?.id !== id) {
               send({
                 t: "res",
@@ -544,6 +584,144 @@ test("an agent started from the menu gets the focus", async ({ page }) => {
   await typed(page, claude);
 });
 
+for (const language of ["en", "ru"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(
+      `ADE-1207 shows the last client error and output at ${width} in ${language}`,
+      {
+        tag: width === 390 ? [] : "@webkit",
+        annotation: [
+          {
+            type: "why-widths",
+            description:
+              "Capture the exit, output and refusal at each requested layout width.",
+          },
+          {
+            type: "why-languages",
+            description:
+              "Confirm the localized headings and refusal while the Codex text stays verbatim.",
+          },
+          ...(width === 390
+            ? [
+                {
+                  type: "why-engines",
+                  description:
+                    "Verify opening the output, closing it with Escape and restoring focus in both mobile engines.",
+                },
+              ]
+            : []),
+        ],
+      },
+      async ({ page, browserName }, info) => {
+        await page.addInitScript(
+          (value) => localStorage.setItem("ade.ui.language.v1", value),
+          language,
+        );
+        const failure =
+          "Failed to start a fresh session through the app server: thread-store internal error: Read-only file system (os error 30)";
+        const tail = "x".repeat(300 - failure.length) + failure;
+        const output = `Earlier error: omitted from the card\r\n\x1b[31mError: ${tail}\x1b[0m\r\nNeutral final line\r\n`;
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 1000,
+        });
+        const stopped: Common_Terminal = {
+          ...role,
+          ...ended,
+          agent: { ...role.agent!, client: "codex", state: "ended" },
+          exit: { ...ended.exit, status: { kind: "unix_code", code: 1 } },
+        };
+        await addCoreBridge(page, bridge, {
+          project: teamProject,
+          terminals: [stopped],
+          created: claude,
+          roles: roles.map((item) =>
+            item.id === stopped.agent?.role_id
+              ? { ...item, client: "codex" }
+              : item,
+          ),
+          accounts,
+          epoch,
+          output,
+          refuseCodexStorage: true,
+        });
+        await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+        if (width === 390)
+          await page
+            .getByRole("button", {
+              name: language === "en" ? "Terminal" : "Терминал",
+              exact: true,
+            })
+            .click();
+        const card = page.locator(".stopped-role");
+        await expect(card.getByRole("status")).toHaveText(
+          language === "en"
+            ? "Agent ended with an error (exit code 1)"
+            : "Агент завершился с ошибкой (код выхода 1)",
+        );
+        await expect(card.locator(".stopped-role-error")).toHaveText(
+          `${language === "en" ? "Codex said:" : "Codex сообщил:"} ${tail}`,
+        );
+        const toggle = card.getByRole("button", {
+          name: language === "en" ? "Show output" : "Показать вывод",
+        });
+        if (browserName === "webkit") {
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await shot(page, {
+            path: info.outputPath(`ade-1207-ended-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+        await toggle.click();
+        const transcript = page.locator(".terminal-transcript");
+        await expect(transcript).toContainText("Earlier error");
+        await expect(transcript).toContainText("os error 30");
+        await expect(transcript).toContainText("Neutral final line");
+        if (width === 390) {
+          const pane = page.locator(".role-view-terminal:visible");
+          const cardBox = (await card.boundingBox())!;
+          const paneBox = (await pane.boundingBox())!;
+          expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(
+            Math.min(width, paneBox.x + paneBox.width),
+          );
+        }
+        if (browserName === "webkit") {
+          await shot(page, {
+            path: info.outputPath(`ade-1207-output-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+        await transcript.locator("pre").press("Escape");
+        await expect(transcript).toHaveCount(0);
+        await expect(toggle).toBeFocused();
+        await card
+          .getByRole("button", {
+            name: language === "en" ? "Start" : "Запустить",
+            exact: true,
+          })
+          .click();
+        const refusal = page.getByRole("alert").filter({
+          hasText:
+            language === "en"
+              ? "Codex was not started: the sandbox cannot open a folder it needs"
+              : "Codex не запущен: песочница не открывает нужную ему папку",
+        });
+        await expect(refusal).toContainText(
+          language === "en"
+            ? "The folder “sessions” that this account links to is not on the disk. Start the agent without the sandbox or on another account."
+            : "Папки «sessions», на которую ссылается аккаунт, нет на диске. Запустите агента без песочницы или на другом аккаунте.",
+        );
+        if (browserName === "webkit") {
+          await shot(page, {
+            path: info.outputPath(`ade-1207-refused-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        }
+      },
+    );
+  }
+}
+
 test("a stopped role started again gets the focus", async ({ page }) => {
   await open(page, [{ ...role, ...ended }]);
   await page
@@ -571,6 +749,47 @@ test("an ended agent of its own tab started again gets the focus", async ({
   await expect(input(page)).toBeFocused();
   await typed(page, claude);
 });
+
+for (const respawn of [false, true]) {
+  test(
+    respawn
+      ? "ADE-1010 a terminal respawn requires a new Enter"
+      : "ADE-1010 the terminal agent menu requires a new Enter",
+    heldEnterProof,
+    async ({ page }) => {
+      const initial = respawn ? { ...claude, ...ended } : shell;
+      await open(page, [initial]);
+      await shown(page, initial);
+      const bar = page.locator(
+        respawn ? ".terminal-standalone-menu" : ".terminals-bar",
+      );
+      await (
+        respawn
+          ? bar.locator(".more-menu-toggle")
+          : bar.getByRole("button", { name: "Терминал с агентом" })
+      ).click();
+      const press = bar.getByRole("button", {
+        name: respawn ? "Запустить снова" : "Запустить Claude",
+        exact: true,
+      });
+      await repeatEnterOn(page, press);
+      expect(
+        await page.evaluate(() =>
+          Boolean(
+            (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+              .ADE_FOCUS_FIXTURE.release,
+          ),
+        ),
+        "a repeated Enter sent a terminal launch",
+      ).toBe(false);
+      await expect(press).toBeEnabled();
+      await press.press("Enter");
+      await held(page);
+      await release(page);
+      await shown(page, respawn ? { ...claude, generation: 2 } : claude);
+    },
+  );
+}
 
 test("a person on another tab keeps the focus there", async ({ page }) => {
   await open(page, [shell]);
@@ -611,7 +830,7 @@ test("a start that lands in the dialogue asks for nothing later", async ({
   page,
 }) => {
   await open(page, [{ ...role, ...ended }], 900);
-  const views = page.locator(".role-views");
+  const views = page.locator(".terminal-head .role-views");
   await views.getByRole("button", { name: "Диалог", exact: true }).click();
   await page
     .locator(".role-tab-header")
@@ -1028,12 +1247,24 @@ test.describe("the keys under a question on a phone", () => {
       expect(await answers()).toHaveLength(4);
       await press("Показать целиком");
       await expect(button("Показать целиком")).toHaveCount(0);
+      const views = page.locator(".terminal-head .role-views");
+      const beforeRefusal = await views.evaluateHandle((node) => node);
       await press("Отклонить");
       await expect(line).toHaveText(
         "Отказ отправлен, агент остановился. В терминале мог остаться закрытый вопрос: нажмите Enter ниже, потом пишите.",
       );
       await publish(page, stands);
       await expect(strip).toHaveCount(0);
+      expect
+        .soft(
+          await views.evaluate(
+            (node, original) => node === original,
+            beforeRefusal,
+          ),
+          "the role view switch keeps its DOM node after a refusal",
+        )
+        .toBe(true);
+      await beforeRefusal.dispose();
       await expect(keys).toBeInViewport({ ratio: 1 });
       await frame("refused-several");
       // Enter keeps to the half second after the answer as well.
@@ -1097,4 +1328,60 @@ test.describe("the keys under a question on a phone", () => {
       ]);
     },
   );
+
+  // ADE-918: the question ends with the agent's run, so the words send nobody back to the button.
+  test("an answer to an agent that is being stopped says when to answer", async ({
+    page,
+  }) => {
+    const asked: Common_AgentQuestion = {
+      id: "permission:1:stopped",
+      kind: "permission",
+      tool: "read",
+      text: ".env",
+      cut: false,
+      others: 0,
+      choices: [{ id: "once" }, { id: "reject" }],
+    };
+    const waits: Common_Terminal = {
+      ...role,
+      size: { cols: 38, rows: 33 },
+      agent: {
+        ...role.agent!,
+        client: "open_code2",
+        state: "waiting_approval",
+      },
+      waits: { id: asked.id, reason: asked.kind, since: ago(1) },
+    };
+    await addCoreBridge(page, bridge, {
+      project: teamProject,
+      terminals: [waits],
+      created: claude,
+      roles,
+      accounts,
+      epoch,
+      output: "\x1b[?25l┃ △ Permission required",
+      answers: true,
+    });
+    await page.goto(`/?project=${teamProject.id}&tab=terminals`);
+    await shown(page, waits);
+    await page.evaluate((question) => {
+      const fixture = (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+        .ADE_FOCUS_FIXTURE;
+      fixture.question = question;
+      fixture.stopping = true;
+    }, asked);
+    // The page reads the question with the next update of the tab.
+    await publish(page, {
+      ...waits,
+      waits: { ...waits.waits!, since: ago(2) },
+    });
+    const strip = page.locator(".terminal-answer");
+    await expect(strip).toBeVisible();
+    // A press right after the question came would not count.
+    await page.waitForTimeout(600);
+    await strip.getByRole("button", { name: "Разрешить один раз" }).tap();
+    await expect(strip.getByRole("alert")).toHaveText(
+      "Агент останавливается и ваш ответ не получил. Ответьте, когда он снова запустится.",
+    );
+  });
 });

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts, agents,
+    accounts, agents, attachments,
     common::Uuid7,
     control,
     envelope::{Approval, RequestTag},
@@ -12,6 +12,13 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyArgs {}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareWindowCloseArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore: Option<bool>,
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +67,8 @@ macro_rules! requests {
 }
 
 requests! {
+    ProjectMemoryPreview(Call<projects::MemoryScope>) => "project.memory_preview", "projects", "memory_preview_request";
+    ProjectMemoryConfirm(Call<projects::MemoryConfirmArgs>) => "project.memory_confirm", "projects", "memory_confirm_request";
     ProjectBranches(Call<projects::BranchesArgs>) => "project.branches", "projects", "branches_request";
     ProjectBranchPrepare(Call<projects::PrepareBranchArgs>) => "project.branch.prepare", "projects", "branch_prepare_request";
     ProposalSubmit(IdempotentCall<owner_pages::Submit>) => "proposal.submit", "owner-pages", "submit_request";
@@ -122,6 +131,7 @@ requests! {
     AccountSetDefault(Call<accounts::AccountIdArgs>) => "account.set_default", "accounts", "set_default_request";
     AccountRemove(IdempotentCall<accounts::AccountIdArgs>) => "account.remove", "accounts", "remove_request";
     AccountCheckSignIn(Call<accounts::CheckSignInArgs>) => "account.check_sign_in", "accounts", "check_sign_in_request";
+    AccountPaceSet(Call<accounts::PaceSetArgs>) => "account.pace.set", "accounts", "pace_set_request";
     AccountReadLimits(Call<accounts::AccountIdArgs>) => "account.read_limits", "accounts", "read_limits_request";
     AccountQwenConsoleReport(Call<accounts::QwenConsoleArgs>) => "account.qwen_console_report", "accounts", "qwen_console_report_request";
     AccountSignIn(IdempotentCall<accounts::AccountIdArgs>) => "account.sign_in", "accounts", "sign_in_request";
@@ -130,6 +140,8 @@ requests! {
     AccountResolve(Call<accounts::ResolveArgs>) => "account.resolve", "accounts", "resolve_request";
     AccountProjectGet(Call<accounts::AccountProjectGetArgs>) => "account.project.get", "accounts", "project_get_request";
     AccountProjectSet(Call<accounts::AccountProjectSettings>) => "account.project.set", "accounts", "project_set_request";
+    AccountLimitPolicyGet(Call<crate::accounts::limit_policy::GetArgs>) => "account.limit_policy.get", "accounts", "limit_policy_get_request";
+    AccountLimitPolicySet(Call<crate::accounts::limit_policy::SetArgs>) => "account.limit_policy.set", "accounts", "limit_policy_set_request";
     AccountPlanGet(Call<accounts::AccountPlanGetArgs>) => "account.plan.get", "accounts", "plan_get_request";
     AccountPlanSet(Call<accounts::AccountPlanSetArgs>) => "account.plan.set", "accounts", "plan_set_request";
     AccountPlanPreview(Call<accounts::AccountPlanPreviewArgs>) => "account.plan.preview", "accounts", "plan_preview_request";
@@ -143,14 +155,20 @@ requests! {
     AccountProjectionApply(Call<accounts::AccountIdArgs>) => "account.projection.apply", "accounts", "projection_apply_request";
     AccountProjectionRollback(Call<accounts::ProjectionRollbackArgs>) => "account.projection.rollback", "accounts", "projection_rollback_request";
     AccountProjectionResolve(Call<accounts::ProjectionResolveArgs>) => "account.projection.resolve", "accounts", "projection_resolve_request";
-    AgentStart(IdempotentCall<agents::StartArgs>) => "agent.start", "agents", "start_request";
+    AgentStart(Box<IdempotentCall<agents::StartArgs>>) => "agent.start", "agents", "start_request";
+    CodexTaskStarts(Call<EmptyArgs>) => "agent.codex_task_starts", "agents", "codex_task_starts_request";
+    CodexTaskSetup(IdempotentCall<agents::CodexTaskSetupArgs>) => "agent.codex_task_setup", "agents", "codex_task_setup_request";
+    CodexTaskStartAction(Call<agents::CodexTaskStartActionArgs>) => "agent.codex_task_start_action", "agents", "codex_task_start_action_request";
     AgentRelaunch(IdempotentCall<agents::RelaunchArgs>) => "agent.relaunch", "agents", "relaunch_request";
+    AgentRefusedStartGet(Call<agents::RefusalIdArgs>) => "agent.refused_start.get", "agents", "refused_start_get_request";
+    AgentRefusedStartDismiss(Call<agents::RefusalIdArgs>) => "agent.refused_start.dismiss", "agents", "refused_start_dismiss_request";
     AgentStop(IdempotentCall<agents::StopArgs>) => "agent.stop", "agents", "stop_request";
     AgentUsage(Call<agents::UsageArgs>) => "agent.usage", "agents", "usage_request";
     AgentLocalModels(Call<agents::LocalModelsArgs>) => "agent.local_models", "agents", "local_models_request";
     AgentClientPrompts(Call<agents::ClientPromptsArgs>) => "agent.client_prompts", "agents", "client_prompts_request";
     AgentQuestion(Call<agents::QuestionArgs>) => "agent.question", "agents", "question_request";
     AgentAnswer(Call<agents::AnswerArgs>) => "agent.answer", "agents", "answer_request";
+    AgentGoOn(Call<agents::GoOnArgs>) => "agent.go_on", "agents", "go_on_request";
     DialogueTurn(Call<agents::DialogueTurnArgs>) => "dialogue.turn", "agents", "dialogue_turn_request";
     DialogueRead(Call<agents::DialogueReadArgs>) => "dialogue.read", "agents", "dialogue_read_request";
     DialogueConfigureCodex(Call<agents::ConfigureCodexArgs>) => "dialogue.configure_codex", "agents", "dialogue_configure_codex_request";
@@ -200,6 +218,7 @@ requests! {
     MergeApprove(IdempotentCall<tasks::MergeApproveArgs>) => "merge.approve", "tasks", "merge_approve_request";
     MergeRecord(IdempotentCall<tasks::MergeRecordArgs>) => "merge.record", "tasks", "merge_record_request";
     UsageLimits(Call<usage::UsageLimitsArgs>) => "usage.limits", "usage", "limits_request";
+    UsageLimitsWatch(Call<usage::UsageLimitsWatchArgs>) => "usage.limits.watch", "usage", "limits_watch_request";
     UsageSpend(Call<usage::UsageSpendArgs>) => "usage.spend", "usage", "spend_request";
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";
@@ -209,7 +228,7 @@ requests! {
     CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";
     CoreSetAutostart(Call<session::SetAutostartArgs>) => "core.set_autostart", "session", "set_autostart_request";
     CoreSetCloseBehavior(Call<session::SetCloseBehaviorArgs>) => "core.set_close_behavior", "session", "set_close_behavior_request";
-    CorePrepareWindowClose(IdempotentCall<EmptyArgs>) => "core.prepare_window_close", "session", "prepare_window_close_request";
+    CorePrepareWindowClose(IdempotentCall<PrepareWindowCloseArgs>) => "core.prepare_window_close", "session", "prepare_window_close_request";
     CoreCancelWindowClose(Call<EmptyArgs>) => "core.cancel_window_close", "session", "cancel_window_close_request";
     CoreDismissRestoreSummary(Call<EmptyArgs>) => "core.dismiss_restore_summary", "session", "dismiss_restore_summary_request";
     CoreSetProjectsRoot(Call<session::SetProjectsRootArgs>) => "core.set_projects_root", "session", "set_projects_root_request";
@@ -236,6 +255,8 @@ requests! {
     ProjectRunClear(IdempotentCall<super::project_run::ProjectArgs>) => "project.run.clear", "projects", "run_clear_request";
     ProjectRunStart(IdempotentCall<super::project_run::StartArgs>) => "project.run.start", "projects", "run_start_request";
     ProjectRunStop(IdempotentCall<super::project_run::StopArgs>) => "project.run.stop", "projects", "run_stop_request";
+    ProjectAgentsStopAll(IdempotentCall<super::project_run::ProjectArgs>) => "project.agents.stop_all", "projects", "agents_stop_all_request";
+    ProjectAgentsStartAll(IdempotentCall<super::project_run::ProjectArgs>) => "project.agents.start_all", "projects", "agents_start_all_request";
     ProjectRegister(IdempotentCall<projects::RegisterArgs>) => "project.register", "projects", "register_request";
     ProjectRemove(IdempotentCall<projects::RemoveArgs>) => "project.remove", "projects", "remove_request";
     ProjectPlan(Call<projects::PlanArgs>) => "project.plan", "projects", "plan_request";
@@ -261,6 +282,7 @@ requests! {
     TerminalResize(Call<terminals::ResizeArgs>) => "terminal.resize", "terminals", "resize_request";
     TerminalSignal(Call<terminals::SignalArgs>) => "terminal.signal", "terminals", "signal_request";
     TerminalRename(Call<terminals::RenameArgs>) => "terminal.rename", "terminals", "rename_request";
+    AttachmentPut(Call<attachments::Args>) => "attachment.put", "terminals", "attachment_put_request";
     TerminalFile(Call<terminals::FileArgs>) => "terminal.file", "terminals", "file_request";
     TerminalClose(IdempotentCall<terminals::CloseArgs>) => "terminal.close", "terminals", "close_request";
     TerminalRespawn(IdempotentCall<terminals::RespawnArgs>) => "terminal.respawn", "terminals", "respawn_request";

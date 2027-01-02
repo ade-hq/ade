@@ -9,11 +9,12 @@ use std::{
 
 use super::Target;
 use crate::{
-    git::{MergeRead, fetched_ref},
+    git::{GitOutput, fetched_ref, has_workflow, resolve},
     hosts::{HostError, Place, ProjectBinding},
-    store::{ProjectRecord, Store, StoreError},
+    store::{Store, StoreError},
     strictness::Commits,
     supervisor::Service,
+    wire::common::Error,
 };
 
 /// An app outside GitHub Actions opens its suite with the push and may add its checks minutes
@@ -59,28 +60,23 @@ impl Memory {
 pub(super) fn expected(
     service: &Service,
     store: &Mutex<Store>,
-    project: &ProjectRecord,
+    read_git: &dyn Fn(&[&str]) -> Result<GitOutput, Error>,
     binding: &ProjectBinding,
     target: &Target,
     at: i64,
     background: bool,
 ) -> Result<bool, HostError> {
-    let repo = MergeRead {
-        runner: &service.git,
-        path: project.canonical_path.as_path(),
-    };
     let mut tips = Vec::new();
     for reference in references(store, target).map_err(|_| HostError::ProviderUnavailable)? {
         // A branch that was never fetched says nothing about its workflows.
-        let tip = repo
-            .resolve(&reference)
+        let tip = resolve(&reference, read_git)
             .map_err(|_| HostError::ProviderUnavailable)?
             .ok_or(HostError::Stale)?;
         tips.push((reference, tip));
     }
     // A pull request runs the workflows of its merge with the target, so both sides count.
     for commit in tips.iter().map(|(_, tip)| tip).chain([&target.head]) {
-        let workflow = repo.has_workflow(commit);
+        let workflow = has_workflow(commit, read_git);
         if workflow.map_err(|_| HostError::ProviderUnavailable)? {
             return Ok(true);
         }

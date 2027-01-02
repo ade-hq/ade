@@ -42,6 +42,8 @@ use service_helpers::Core;
 mod accept;
 #[path = "pty_socket_tests.rs"]
 mod pty_socket;
+#[path = "timer_tests.rs"]
+mod timer;
 
 const BOUND: Duration = Duration::from_secs(5);
 
@@ -687,11 +689,16 @@ fn welcome_accounts_grants_are_for_a_negotiating_phone_and_exclude_roles() {
     assert_eq!(phone_welcome.features, ["accounts"]);
     assert_eq!(phone_welcome.grants[0].scope, Scope::All);
     for op in crate::wire::accounts::OPS {
-        assert!(
+        let needs_limit_policy = matches!(
+            *op,
+            crate::accounts::limit_policy::GET | crate::accounts::limit_policy::SET
+        );
+        assert_eq!(
             phone_welcome.grants[0]
                 .ops
                 .iter()
                 .any(|granted| granted == op),
+            !needs_limit_policy,
             "{op}"
         );
         assert!(!ipc::granted(&role, op), "{op}");

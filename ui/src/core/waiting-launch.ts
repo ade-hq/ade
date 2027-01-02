@@ -1,6 +1,7 @@
 // What a press on a role that waits for its first start would start, in a project with a plan
 // (accounts.md 3.4). Its row in the project's list and in the common one say the same.
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { leftToPerson, someFull } from "../accounts/extra-charges";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -13,8 +14,12 @@ import type {
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
+import { onReturn } from "../wizard/plan-check";
+import { canCheckFullPlan } from "./FullLimitConfirmation";
+import { isFullReason } from "./holds";
 import {
   accountName,
+  chargeCheckHint,
   createLaunchPreview,
   createUnnamedPress,
   isPaused,
@@ -28,6 +33,11 @@ import {
   unnamedReason,
   type LaunchPreview,
 } from "./launch-account";
+import {
+  createLegacyResolution,
+  describeResolution,
+  type ShownResolution,
+} from "./legacy-launch";
 import { useCore } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 import { rosterModel } from "./roster-model";
@@ -143,18 +153,19 @@ export function askedModel(
   };
 }
 
-/** Start a saved, waiting role from any of its launch controls. */
-export function startWaitingRole(
+/** Send a saved role's start with the terms its launch control showed. */
+function startWaitingRole(
   controls: ProjectTerminalActions,
   role: Common_AdapterRole,
-  onFailure?: () => void,
   shown: {
     expect_account_id?: string;
     account_id?: string;
     client_chosen?: true;
     /** Chosen on the card of a role that has none. */
     model?: string;
-  } = {},
+  },
+  resolution?: ShownResolution,
+  keepFullAccountUnpinned?: boolean,
 ) {
   controls.mutateRole(
     "agent.start",
@@ -175,7 +186,12 @@ export function startWaitingRole(
       ...shown,
     },
     undefined,
-    onFailure,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    resolution,
+    keepFullAccountUnpinned,
   );
 }
 
@@ -187,13 +203,15 @@ export function createWaitingLaunch(
   keepClient: boolean | (() => boolean) = false,
   /** The row asks for an account by itself: the client is chosen only with a picked account. */
   asksAlone?: () => boolean,
+  directLegacy?: () => boolean,
+  open: () => boolean = () => true,
 ) {
   const keeps = () =>
     typeof keepClient === "function" ? keepClient() : keepClient;
   const [asked, setAsked] = createSignal(0);
   const planMode = usePlanMode({
     actions: controls.accounts,
-    projectId: controls.projectId,
+    projectId: () => (open() ? controls.projectId() : undefined),
     asked,
   });
   const launch = createLaunchPreview({
@@ -216,13 +234,38 @@ export function createWaitingLaunch(
     ],
   });
   const mode = hold(() => (role().local ? ("none" as const) : planMode()));
+  const legacy = createLegacyResolution({
+    actions: controls.accounts,
+    request: () =>
+      open() && !role().local && mode() === "none" && directLegacy?.()
+        ? {
+            project_id: controls.projectId(),
+            role_id: role().id,
+            client: role().client,
+          }
+        : undefined,
+    session: () => "new",
+    refusal: () => controls.startRefusal(role().key),
+    retry: controls.launchResolutionRetry,
+    version: () => controls.accounts()?.projectRevision(controls.projectId()),
+  });
+  const shownLegacy = hold(legacy.shown);
+  const legacyWords = () =>
+    describeResolution(shownLegacy()?.resolution, "new", role().model);
   const loading = hold(launch.loading);
   const preview = hold(launch.preview);
   /** The core has not named the account yet, so a press starts nothing. */
   const naming = () => mode() === "loading" || loading();
   const account = () => shownAccount(preview());
-  /** No account is named. The press of a paused project goes to the core, which weighs it. */
-  const unseen = () => mode() !== "none" && !account() && !isPaused(preview());
+  const canCheckPlanLimit = () =>
+    canCheckFullPlan(controls.client(), preview());
+  /** A paused plan or a checkable limit still needs the core's answer to a press. */
+  const unseen = () =>
+    mode() !== "none" &&
+    !account() &&
+    !isPaused(preview()) &&
+    !chargeCheckHint(preview()) &&
+    !canCheckPlanLimit();
   const unnamed = createUnnamedPress(unseen);
   /**
    * The client and the model that start. A model of the role's own keeps its client; without one
@@ -233,10 +276,27 @@ export function createWaitingLaunch(
     if (mode() === "none") return own;
     return newSessionPair(preview(), own) ?? (own.model ? own : undefined);
   };
+  /** The plan's answer that it starts nobody, where nobody chose an account for the role. */
+  const refusal = () => {
+    const shown = preview();
+    if (!shown || mode() === "none" || naming()) return;
+    if (account() || isPaused(shown) || shown.choice?.applies) return;
+    return shown;
+  };
   return {
     naming,
     preview,
     account,
+    refusal,
+    canCheckPlanLimit,
+    /** The same where the project's accounts are only full: nothing to set up, only to wait. */
+    full: () => {
+      const refused = refusal();
+      return refused &&
+        (isFullReason(refused.reason ?? "") || someFull(refused.skipped))
+        ? refused
+        : undefined;
+    },
     accountRefusal: () => refusedBeforePress(preview(), role().id),
     pair,
     /** The pair in the list's words. */
@@ -251,6 +311,8 @@ export function createWaitingLaunch(
     planned: () => mode() !== "none",
     /** The account cell holds a sentence, too long for its column. */
     wholeRow: () => !naming() && needsWholeRow(preview()),
+    resolved: () => Boolean(legacyWords()),
+    cost: () => legacyWords()?.cost,
     /** The account a person chose for the role, by its name, whether or not it can start now. */
     chosenAccount: () => {
       const choice = preview()?.choice;
@@ -267,6 +329,8 @@ export function createWaitingLaunch(
     line: hold(() => {
       if (role().local) return strings.terminal.single.local.source;
       if (naming()) return strings.accounts.plan.checking;
+      if (mode() === "none")
+        return legacyWords()?.line ?? strings.team.roster.live.accountAtLaunch;
       const line = launchLine(
         preview(),
         "new",
@@ -283,11 +347,18 @@ export function createWaitingLaunch(
       );
     }),
     asked,
+    /** Asks the plan again, as a press that starts nobody does. */
+    askAgain: () => setAsked((times) => times + 1),
     /** Why the last press started nothing. */
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
     /** A picked account is explicit. The plan's account is an expectation. */
-    start(picked?: string, model?: string) {
+    start(
+      picked?: string,
+      model?: string,
+      fromCard?: ShownResolution,
+      defaultFullAccount?: string,
+    ) {
       if (!picked) {
         if (naming()) return;
         // A pause that came during the press is drawn after it.
@@ -299,15 +370,62 @@ export function createWaitingLaunch(
           return;
         }
       }
-      startWaitingRole(controls, role(), undefined, {
-        ...(picked ? { account_id: picked } : shownArgs(preview())),
-        ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
-          ? { client_chosen: true }
-          : {}),
-        ...(model ? { model } : {}),
-      });
+      const resolution = fromCard ?? shownLegacy();
+      startWaitingRole(
+        controls,
+        role(),
+        {
+          ...(picked ? { account_id: picked } : shownArgs(preview())),
+          ...(defaultFullAccount
+            ? { expect_account_id: defaultFullAccount }
+            : resolution
+              ? { expect_account_id: resolution.resolution.binding.account_id }
+              : {}),
+          ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
+            ? { client_chosen: true }
+            : {}),
+          ...(model ? { model } : {}),
+        },
+        resolution,
+        Boolean(defaultFullAccount),
+      );
     },
   };
+}
+
+/** A computer that slept keeps no exact time, so a far reset is asked about each hour. */
+const LONGEST_WAIT_MS = 3_600_000;
+
+/**
+ * Stands for a start that is off until a reset. The core tells no page that the reset has passed,
+ * so the plan is asked at that time, each minute after it while there is still no room, and when
+ * the person comes back to the window.
+ */
+export function askAtReset(
+  launch: Pick<WaitingLaunch, "askAgain">,
+  until: () => string | undefined,
+) {
+  const reset = createMemo(until);
+  onReturn(() => {
+    if (reset()) launch.askAgain();
+  });
+  createEffect(reset, (time) => {
+    if (!time) return;
+    const at = Date.parse(time);
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      const left = at - Date.now();
+      timer = setTimeout(
+        () => {
+          launch.askAgain();
+          wait();
+        },
+        left > 0 ? Math.min(left + 1_000, LONGEST_WAIT_MS) : 60_000,
+      );
+    };
+    wait();
+    return () => clearTimeout(timer);
+  });
 }
 
 const NOBODY = new Set(["no_eligible_option", "no_account_in_plan"]);
@@ -328,7 +446,8 @@ const NOT_SIGNED_IN = new Set([
  * Another's does once no account can start it. Without a plan: the registry has none for its
  * client, or what there is still awaits the sign-in, and the row then stays so. Under a plan the
  * plan's answer decides: it has nobody for the role, whatever the registry holds, since an account
- * picked outside the plan still starts, or the account it gives awaits its sign-in. No room now or
+ * picked outside the plan still starts, it leaves the account to the person,
+ * or the account it gives awaits its sign-in. No room now or
  * a failed answer is not «no account»: the row goes back once the plan can start it, but not while
  * `setInUse` says a person is at work in its card. `place`: the row on the screen.
  */
@@ -337,17 +456,26 @@ export function createListLaunch(
   role: () => Common_AdapterRole,
   hold: Hold,
   place: () => HTMLElement | undefined,
+  open: () => boolean,
 ) {
   const core = useCore();
   const always = role().key === "pm" || lacksModel(role());
   const [alone, setAlone] = createSignal(false);
   const [inUse, setInUse] = createSignal(false);
-  const launch = createWaitingLaunch(controls, role, hold, always, alone);
+  const launch = createWaitingLaunch(
+    controls,
+    role,
+    hold,
+    always,
+    alone,
+    () => !always && !alone(),
+    open,
+  );
   /** Whether the row is to ask by itself; `undefined` leaves it as it is. */
   const wanted = () => {
     const accounts = controls.accounts();
     // A role on a person's own server starts without an account.
-    if (always || role().local || !accounts || launch.naming())
+    if (!open() || always || role().local || !accounts || launch.naming())
       return undefined;
     const list = accounts.list();
     const waits = (account: Common_Account) => awaitsSignIn(core, account);
@@ -363,6 +491,8 @@ export function createListLaunch(
       return account && waits(account);
     }
     if (plansNobody(preview)) return true;
+    // Only the person starts there, and the card says so with both ways out.
+    if (leftToPerson(preview.skipped, role().client, list)) return true;
     return own.length > 0 && none && NOT_SIGNED_IN.has(preview.reason ?? "");
   };
   createEffect(

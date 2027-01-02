@@ -314,3 +314,471 @@ pub fn trace_never_blocks(env: &Env) {
     assert_eq!(mark.complete, mark.written + mark.dropped == mark.target);
     let _ = child.control.close(Duration::from_secs(1));
 }
+
+#[cfg(windows)]
+pub mod windows {
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{
+        ERROR_NO_SUCH_LOGON_SESSION, ERROR_NOT_FOUND, GetLastError,
+    };
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
+        CredReadW, CredWriteW,
+    };
+    use zeroize::Zeroize;
+
+    use super::*;
+    use crate::suite::harness::native;
+
+    fn wide(name: &str) -> Vec<u16> {
+        name.encode_utf16().chain([0]).collect()
+    }
+
+    // Read without going through ADE. Keep only the type and persistence,
+    // and wipe the Windows buffer even though these entries contain test data.
+    fn native_read(target: &[u16]) -> Result<Option<(u32, u32)>, u32> {
+        let mut entry = ptr::null_mut();
+        unsafe {
+            if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut entry) == 0 {
+                return match GetLastError() {
+                    ERROR_NOT_FOUND => Ok(None),
+                    error => Err(error),
+                };
+            }
+            let credential = &*entry;
+            let metadata = (credential.Type, credential.Persist);
+            if credential.CredentialBlobSize != 0 {
+                std::slice::from_raw_parts_mut(
+                    credential.CredentialBlob,
+                    credential.CredentialBlobSize as usize,
+                )
+                .zeroize();
+            }
+            CredFree(entry.cast());
+            Ok(Some(metadata))
+        }
+    }
+
+    struct Entry(Vec<u16>);
+
+    impl Entry {
+        fn new(name: &str) -> Self {
+            let target = wide(name);
+            assert_eq!(
+                native_read(&target),
+                Ok(None),
+                "fixture target already exists"
+            );
+            Self(target)
+        }
+
+        fn ade(key: &SecretKey) -> Self {
+            Self::new(&format!("ADE/{}", key.account))
+        }
+
+        fn write_foreign(&mut self) {
+            let mut blob = [3_u8];
+            let credential = CREDENTIALW {
+                Type: CRED_TYPE_GENERIC,
+                TargetName: self.0.as_mut_ptr(),
+                CredentialBlob: blob.as_mut_ptr(),
+                CredentialBlobSize: blob.len() as u32,
+                Persist: CRED_PERSIST_LOCAL_MACHINE,
+                ..Default::default()
+            };
+            let saved = unsafe { CredWriteW(&credential, 0) } != 0;
+            blob.zeroize();
+            assert!(saved, "write foreign fixture");
+        }
+    }
+
+    impl Drop for Entry {
+        fn drop(&mut self) {
+            if unsafe { CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+                let error = unsafe { GetLastError() };
+                if error != ERROR_NOT_FOUND {
+                    assert!(std::thread::panicking(), "fixture cleanup failed: {error}");
+                    eprintln!("fixture cleanup also failed: {error}");
+                }
+            }
+        }
+    }
+
+    fn has_credential_set(env: &Env) -> bool {
+        match native_read(&wide("ADE/")) {
+            Ok(_) => true,
+            Err(ERROR_NO_SUCH_LOGON_SESSION) => {
+                assert!(matches!(
+                    env.platform
+                        .secrets
+                        .get(&key(env, "unavailable"), Interaction::NotAllowed),
+                    Err(PlatformError::SecretStore {
+                        state: SecretStoreState::Unavailable { .. }
+                    })
+                ));
+                println!(
+                    "DID NOTHING {}: Windows has no credential set (1312)",
+                    env.name
+                );
+                false
+            }
+            Err(error) => panic!("unexpected error checking the credential set: {error}"),
+        }
+    }
+
+    pub fn windows_secret_status(env: &Env) {
+        let store = &env.platform.secrets;
+        let present = has_credential_set(env);
+        if present {
+            assert_eq!(store.status(), SecretStoreState::Available);
+            secrets_status_silent(env);
+            println!("RAN {}: Windows credential set is present", env.name);
+        } else {
+            assert!(matches!(
+                store.status(),
+                SecretStoreState::Unavailable { .. }
+            ));
+            let k = key(env, "unavailable");
+            for mode in [Interaction::Allowed, Interaction::NotAllowed] {
+                let errors = [
+                    store.get(&k, mode).unwrap_err(),
+                    store.set(&k, "ADE test", &value(b"x"), mode).unwrap_err(),
+                    store.delete(&k, mode).unwrap_err(),
+                    store.list(mode).unwrap_err(),
+                ];
+                assert!(errors.iter().all(|error| matches!(
+                    error,
+                    PlatformError::SecretStore {
+                        state: SecretStoreState::Unavailable { .. }
+                    }
+                )));
+            }
+            println!("RAN Windows Unavailable: status, get, set, delete and list");
+        }
+        println!("DID NOTHING secrets_locked_not_allowed: Windows has no unlock prompt");
+        println!("DID NOTHING secrets_prompt_dismissed: Windows has no prompt to dismiss");
+    }
+
+    pub fn windows_secret_round_trip(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let key = key(env, "round");
+        let _cleanup = Entry::ade(&key);
+        assert_eq!(env.platform.secrets.status(), SecretStoreState::Available);
+        secrets_round_trip(env);
+        println!("RAN {}: put, read, replace, delete and missing", env.name);
+    }
+
+    pub fn windows_secret_size_cap(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let _cleanup = Entry::ade(&key(env, "cap"));
+        assert_eq!(env.platform.secrets.status(), SecretStoreState::Available);
+        secrets_size_cap(env);
+        println!("RAN {}: 2048 bytes stored and read, 2049 refused", env.name);
+    }
+
+    pub fn windows_secret_list(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let _cleanup = Entry::ade(&key(env, "listed"));
+        assert_eq!(env.platform.secrets.status(), SecretStoreState::Available);
+        secrets_list_partial(env);
+        println!("RAN {}: ADE entry listed, partial is false", env.name);
+    }
+
+    pub fn windows_secret_redaction_and_invalid_ids(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let _cleanup = Entry::ade(&key(env, "canary"));
+        let store = &env.platform.secrets;
+        assert_eq!(store.status(), SecretStoreState::Available);
+        secrets_canary_not_in_errors_or_traces(env);
+
+        let canary = format!("canary-{}", std::process::id());
+        let secret = value(canary.as_bytes());
+        assert!(!format!("{secret:?} {secret}").contains(&canary));
+        let truncated = key(env, "nul").account;
+        let with_nul = format!("{truncated}\0id");
+        let _empty_cleanup = Entry::new("ADE/");
+        let _nul_cleanup = Entry::new(&format!("ADE/{truncated}"));
+        for account in ["", &with_nul] {
+            let k = SecretKey {
+                account: account.into(),
+            };
+            let errors = [
+                store
+                    .set(&k, "ADE test", &secret, Interaction::Allowed)
+                    .unwrap_err(),
+                store.get(&k, Interaction::Allowed).unwrap_err(),
+                store.delete(&k, Interaction::Allowed).unwrap_err(),
+            ];
+            for error in errors {
+                assert_eq!(error.code(), "invalid_input");
+                assert!(!format!("{error:?} {error}").contains(&canary));
+            }
+        }
+        println!(
+            "RAN {}: empty and NUL ids refused, canary absent from formatting and trace",
+            env.name
+        );
+    }
+
+    pub fn windows_secret_rejects_invalid_labels_and_long_targets(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let store = &env.platform.secrets;
+        let key = key(env, "label-bounds");
+        let cleanup = Entry::ade(&key);
+        let secret = value(b"fixture");
+        let maximum_label = format!("{}x", "\u{10000}".repeat(127));
+        for label in [
+            format!("{maximum_label}x"),
+            format!("{maximum_label}xx"),
+            "label\0suffix".to_owned(),
+        ] {
+            let error = store
+                .set(&key, &label, &secret, Interaction::NotAllowed)
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    PlatformError::InvalidInput {
+                        what: "secret label",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert_eq!(native_read(&cleanup.0), Ok(None));
+        }
+        store
+            .set(&key, &maximum_label, &secret, Interaction::NotAllowed)
+            .expect("255 UTF-16 code units fit");
+        assert_eq!(
+            native_read(&cleanup.0),
+            Ok(Some((CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE)))
+        );
+
+        let oversized = SecretKey {
+            account: "a".repeat(32_764),
+        };
+        for error in [
+            store.get(&oversized, Interaction::NotAllowed).unwrap_err(),
+            store
+                .set(&oversized, "fixture", &secret, Interaction::NotAllowed)
+                .unwrap_err(),
+            store
+                .delete(&oversized, Interaction::NotAllowed)
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    PlatformError::InvalidInput {
+                        what: "secret key",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+        }
+        println!("RAN {}: Windows label and target bounds", env.name);
+    }
+
+    pub fn windows_secret_two_instances_and_foreign(env: &Env) {
+        if !has_credential_set(env) {
+            return;
+        }
+        let k = key(env, "shared-ключ");
+        let ade = Entry::ade(&k);
+        let mut foreign = Entry::new(&format!("ADE-foreign/{}", k.account));
+        foreign.write_foreign();
+        let first = &env.platform.secrets;
+        let other = native("windows_secret_other_instance");
+        let second = &other.platform.secrets;
+        first
+            .set(&k, "ADE test", &value(b"shared"), Interaction::Allowed)
+            .expect("allowed set");
+        assert_eq!(
+            native_read(&ade.0),
+            Ok(Some((CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE)))
+        );
+        for mode in [Interaction::Allowed, Interaction::NotAllowed] {
+            let got = second
+                .get(&k, mode)
+                .expect("shared get")
+                .expect("shared present");
+            assert!(got.expose() == b"shared", "shared value changed");
+            let list = second.list(mode).expect("shared list");
+            assert!(!list.partial);
+            let matching: Vec<_> = list
+                .keys
+                .iter()
+                .filter(|key| key.account.ends_with(&k.account))
+                .collect();
+            assert_eq!(matching, [&k]);
+        }
+        assert!(
+            second
+                .delete(&k, Interaction::Allowed)
+                .expect("shared delete")
+        );
+        assert!(
+            first
+                .get(&k, Interaction::Allowed)
+                .expect("shared missing")
+                .is_none()
+        );
+        assert_eq!(
+            native_read(&foreign.0),
+            Ok(Some((CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE)))
+        );
+        println!(
+            "RAN {}: generic ADE target, local persistence, both modes, two instances, foreign stays",
+            env.name
+        );
+    }
+
+    fn fixture_error_kind(error: &PlatformError) -> String {
+        match error {
+            PlatformError::Io { source, .. } => match source.raw_os_error() {
+                Some(code) => format!("io/{:?}/win32={code}", source.kind()),
+                None => format!("io/{:?}", source.kind()),
+            },
+            PlatformError::SecretStore {
+                state: SecretStoreState::Unavailable { .. },
+            } => "secret_store/unavailable".into(),
+            PlatformError::SecretStore {
+                state: SecretStoreState::Locked,
+            } => "secret_store/locked".into(),
+            _ => error.code().into(),
+        }
+    }
+
+    pub fn windows_secret_concurrent_fixture_writes(env: &Env) {
+        use std::collections::BTreeMap;
+        use std::sync::Barrier;
+        use std::thread;
+        use windows_sys::Win32::System::Com::CoCreateGuid;
+        use windows_sys::core::GUID;
+
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 32;
+        const FIXTURES: usize = THREADS * ROUNDS;
+        const MODE: Interaction = Interaction::NotAllowed;
+
+        let mut guid = GUID::default();
+        // SAFETY: guid is writable storage for the Windows-generated fixture ID.
+        assert_eq!(unsafe { CoCreateGuid(&mut guid) }, 0, "create fixture ID");
+        let run_id = format!(
+            "{:08x}{:04x}{:04x}{:016x}",
+            guid.data1,
+            guid.data2,
+            guid.data3,
+            u64::from_be_bytes(guid.data4)
+        );
+        let fixtures: Vec<_> = (0..FIXTURES)
+            .map(|index| {
+                let key = key(env, &format!("{run_id}:{index}"));
+                (key, value(&index.to_le_bytes()))
+            })
+            .collect();
+
+        let store = env.platform.secrets.as_ref();
+        for (key, _) in &fixtures {
+            match store.get(key, MODE) {
+                Ok(None) => {}
+                Err(PlatformError::SecretStore {
+                    state: SecretStoreState::Unavailable { .. },
+                }) => {
+                    println!("DID NOTHING {}: Windows has no credential set", env.name);
+                    return;
+                }
+                _ => panic!("could not confirm the synthetic fixture target is absent"),
+            }
+        }
+
+        let other = native("windows_secret_concurrent_fixture_writes_other");
+        let stores = [store, other.platform.secrets.as_ref()];
+        let start_round = Barrier::new(THREADS);
+        let label = format!("{}x", "\u{10000}".repeat(127));
+        let (writes, reads, deletes) = thread::scope(|scope| {
+            let start_round = &start_round;
+            let label = &label;
+            let mut workers = Vec::with_capacity(THREADS);
+            let (batches, _) = fixtures.as_chunks::<ROUNDS>();
+            for (index, batch) in batches.iter().enumerate() {
+                let store = stores[index % stores.len()];
+                workers.push(scope.spawn(move || {
+                    let mut writes = 0;
+                    let mut reads = 0;
+                    let mut deletes = 0;
+                    for (key, expected) in batch {
+                        start_round.wait();
+                        writes += usize::from(store.set(key, label, expected, MODE).is_ok());
+                        reads += usize::from(matches!(
+                            store.get(key, MODE),
+                            Ok(Some(stored)) if stored.expose() == expected.expose()
+                        ));
+                        deletes += usize::from(matches!(store.delete(key, MODE), Ok(true)));
+                    }
+                    (writes, reads, deletes)
+                }));
+            }
+
+            let mut counts = (0, 0, 0);
+            for worker in workers {
+                let (writes, reads, deletes) = worker.join().expect("join fixture worker");
+                counts.0 += writes;
+                counts.1 += reads;
+                counts.2 += deletes;
+            }
+            counts
+        });
+
+        let mut present = 0;
+        let mut read_errors = BTreeMap::<_, usize>::new();
+        let mut cleanup_deleted = 0;
+        let mut cleanup_already_absent = 0;
+        let mut cleanup_errors = BTreeMap::<_, usize>::new();
+        for (key, _) in &fixtures {
+            match store.get(key, MODE) {
+                Ok(None) => continue,
+                Ok(Some(_)) => present += 1,
+                Err(error) => *read_errors.entry(fixture_error_kind(&error)).or_default() += 1,
+            }
+            match store.delete(key, MODE) {
+                Ok(true) => cleanup_deleted += 1,
+                Ok(false) => cleanup_already_absent += 1,
+                Err(error) => {
+                    *cleanup_errors
+                        .entry(fixture_error_kind(&error))
+                        .or_default() += 1
+                }
+            }
+        }
+        let unconfirmed_absence = present + read_errors.values().sum::<usize>();
+        let absent = FIXTURES - unconfirmed_absence;
+        println!(
+            "Windows secret fixture audit: absent={absent}, present={present}, \
+             read_errors_by_kind={read_errors:?}, cleanup_deleted={cleanup_deleted}, \
+             cleanup_already_absent={cleanup_already_absent}, cleanup_errors_by_kind={cleanup_errors:?}"
+        );
+        assert!(
+            (writes, reads, deletes, unconfirmed_absence) == (FIXTURES, FIXTURES, FIXTURES, 0),
+            "synthetic fixtures: wrote {writes}/{FIXTURES}, matched {reads}/{FIXTURES}, \
+             deleted {deletes}/{FIXTURES}, absence unconfirmed for {unconfirmed_absence}"
+        );
+        println!(
+            "RAN {}: verified concurrent mutations of {FIXTURES} fixtures",
+            env.name
+        );
+    }
+}

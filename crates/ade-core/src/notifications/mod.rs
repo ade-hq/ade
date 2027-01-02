@@ -6,7 +6,7 @@ mod agent;
 pub(crate) use agent::claude_hooks;
 mod not_recovered;
 mod restored;
-mod stopped;
+pub(crate) mod stopped;
 mod telegram;
 #[cfg(test)]
 mod tests;
@@ -37,6 +37,9 @@ use crate::{
 };
 
 pub(crate) use agent::{Agent, client_name};
+pub(crate) use not_recovered::{
+    successor_charge_words, unreadable_conversation, words as recovery_words,
+};
 pub(crate) use stopped::Stopped;
 pub(crate) use turns::Typed;
 pub(crate) use waiting::Asks;
@@ -136,7 +139,7 @@ pub(crate) struct Notifications {
     desktop_capture: Option<Mutex<Vec<Shown>>>,
     /// The same for a core that already runs when the case gets it.
     #[cfg(test)]
-    running_capture: std::sync::OnceLock<Mutex<Vec<Shown>>>,
+    running_capture: std::sync::OnceLock<Mutex<Vec<CapturedDesktopNotice>>>,
     #[cfg(feature = "test-loopback")]
     link_capture: Option<PathBuf>,
 }
@@ -144,6 +147,14 @@ pub(crate) struct Notifications {
 /// A notice's title, text and the words of its link.
 #[cfg(test)]
 type Shown = (String, String, Option<&'static str>);
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct CapturedDesktopNotice {
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) address: Option<String>,
+}
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
@@ -261,17 +272,33 @@ impl Notifications {
         store: &crate::store::Store,
         card: &crate::wire::control::ControlApproval,
     ) {
-        use crate::wire::control::ControlRequester;
+        use crate::wire::control::{ControlApprovalReason, ControlRequester};
         let project = card
             .project_id
             .as_ref()
             .and_then(|id| store.project(id).ok().flatten());
         let project = project.map_or_else(|| "adehq".into(), |project| project.name);
         let agent = match &card.requester {
-            ControlRequester::Role { title, .. } => title.clone(),
-            ControlRequester::Cli { .. } => "CLI".into(),
+            ControlRequester::Role { title, .. } => title,
+            ControlRequester::Cli { .. } => "CLI",
         };
-        let (text, label) = Asks::Permission.words(Language::chosen(service));
+        let language = Language::chosen(service);
+        let (text, label) = Asks::Permission.words(language);
+        let text = if card
+            .reasons
+            .contains(&ControlApprovalReason::OverageAccount)
+        {
+            match language {
+                Language::English => {
+                    "Paid work after the limit. When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it."
+                }
+                Language::Russian => {
+                    "Платная работа после лимита. Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата."
+                }
+            }
+        } else {
+            text
+        };
         self.deliver_labelled(
             service,
             (format!("{project} · {agent}"), text.into()),
@@ -302,12 +329,34 @@ impl Notifications {
     /// A sandboxed Claude Code left settings that were not all merged back. They concern this
     /// machine, so only its desktop tells it. The caller may have no runtime to send on.
     pub(crate) fn settings_unmerged(&self, text: String) {
+        self.desktop_notice(text);
+    }
+
+    pub(crate) fn extra_usage_enabled(&self, service: &Service, account: &str, label: &str) {
+        let text = match Language::chosen(service) {
+            Language::English => "Extra charges are on: usage after the limit costs money",
+            Language::Russian => "Доплата включена: после лимита тратятся деньги",
+        };
+        service.platform.trace.emit(
+            account,
+            None,
+            ade_platform::Stage::Core("notifications.extra_usage_enabled"),
+        );
+        self.desktop_notice(format!("{label}: {text}"));
+    }
+
+    pub(crate) fn refused_start(&self, service: &Service) {
+        let (text, _) = Asks::StartRefused.words(Language::chosen(service));
+        self.desktop_notice(text.into());
+    }
+
+    fn desktop_notice(&self, text: String) {
         const TITLE: &str = "adehq";
         if !self.status().channels.desktop {
             return;
         }
         #[cfg(test)]
-        if self.captured(TITLE, &text, None) {
+        if self.captured(TITLE, &text, None, None) {
             return;
         }
         std::thread::spawn(move || {
@@ -321,12 +370,26 @@ impl Notifications {
     }
 
     #[cfg(test)]
-    fn captured(&self, title: &str, text: &str, label: Option<&'static str>) -> bool {
-        let running = self.running_capture.get();
-        let Some(shown) = self.desktop_capture.as_ref().or(running) else {
+    fn captured(
+        &self,
+        title: &str,
+        text: &str,
+        label: Option<&'static str>,
+        address: Option<&str>,
+    ) -> bool {
+        if let Some(shown) = &self.desktop_capture {
+            let notice = (title.to_owned(), text.to_owned(), label);
+            shown.lock().expect("shown notices poisoned").push(notice);
+            return true;
+        }
+        let Some(shown) = self.running_capture.get() else {
             return false;
         };
-        let notice = (title.to_owned(), text.to_owned(), label);
+        let notice = CapturedDesktopNotice {
+            title: title.to_owned(),
+            text: text.to_owned(),
+            address: address.map(str::to_owned),
+        };
         shown.lock().expect("shown notices poisoned").push(notice);
         true
     }
@@ -349,7 +412,17 @@ impl Notifications {
     pub(crate) fn test_shown(&self) -> Vec<String> {
         let shown = self.running_capture.get().expect("a capture");
         let shown = shown.lock().expect("shown notices poisoned");
-        shown.iter().map(|(_, text, _)| text.clone()).collect()
+        shown.iter().map(|notice| notice.text.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_desktop_notices(&self) -> Vec<CapturedDesktopNotice> {
+        self.running_capture
+            .get()
+            .expect("a capture")
+            .lock()
+            .expect("shown notices poisoned")
+            .clone()
     }
 
     /// `address` is what a press on the desktop's notice opens in ADE's window.
@@ -377,7 +450,9 @@ impl Notifications {
                 return;
             }
             #[cfg(test)]
-            if channel == Channel::Desktop && self.captured(&rendered.0, &rendered.1, Some(label)) {
+            if channel == Channel::Desktop
+                && self.captured(&rendered.0, &rendered.1, Some(label), address.as_deref())
+            {
                 return;
             }
             let deliveries = match channel {

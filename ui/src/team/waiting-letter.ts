@@ -1,0 +1,43 @@
+// A dispatch that waits for room on its agent's account (tasks.md 2.2): the
+// queue keeps the refusal of the start, and the page says what ends the wait.
+import { accountNamed } from "../core/comes-back";
+import type { Common_TaskQueuedDispatch } from "../ipc/wire.generated";
+import { strings } from "../strings";
+
+/**
+ * Nothing for a dispatch that waits for something else, or no longer waits. The
+ * core gives a wait for room no `reason` of the queue: with one, such as a
+ * person's stop of the agent, that is what the dispatch waits for, whatever
+ * refusal stands beside it.
+ */
+export function waitingLetter(
+  dispatch: Pick<Common_TaskQueuedDispatch, "state" | "reason" | "error">,
+): string | undefined {
+  if (dispatch.state !== "queued" || dispatch.reason || !dispatch.error)
+    return undefined;
+  const { reason, account_id, resets_at, unaskable } = dispatch.error.details;
+  // Work that no person gave waits below the vendor's stop as well: at the
+  // start bound of the account, and at the project's own threshold.
+  const near = reason === "start_bound_reached";
+  const below = near || reason === "project_threshold_reached";
+  if (
+    !below &&
+    reason !== "vendor_limit_reached" &&
+    reason !== "vendor_limit_unknown"
+  )
+    return undefined;
+  const words = strings.waiting.letter;
+  const account = accountNamed(account_id);
+  if (typeof resets_at === "string" && Number.isFinite(Date.parse(resets_at))) {
+    if (!below) return words.until(account, resets_at);
+    return near
+      ? words.nearUntil(account, resets_at)
+      : words.thresholdUntil(account, resets_at);
+  }
+  if (unaskable === true) return words.unaskable(account);
+  if (below)
+    return near ? words.nearUndated(account) : words.thresholdUndated(account);
+  return reason === "vendor_limit_reached"
+    ? words.undated(account)
+    : words.unknown(account);
+}

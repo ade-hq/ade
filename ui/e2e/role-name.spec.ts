@@ -9,6 +9,7 @@ import type {
 import { shot } from "./support/core-build";
 import {
   addControlCore,
+  controlRequests,
   roles,
   teamId,
   terminals,
@@ -24,7 +25,7 @@ const worker = roles.find(({ id }) => id === workerRole)!;
 const tab = terminals.find(({ id }) => id === workerTerminal)!;
 
 /** Two PMs by their set: one with the name of the set, one with its own. */
-function pms(stored: string) {
+function pms(stored: string, shown: string) {
   const role = (
     id: string,
     terminalId: string,
@@ -32,6 +33,7 @@ function pms(stored: string) {
     title: string,
   ): Common_AdapterRole => ({
     ...worker,
+    ...(key === "pm" && stored !== shown ? { legacy_title: shown } : {}),
     id,
     key,
     title,
@@ -46,7 +48,7 @@ function pms(stored: string) {
   ): Common_Terminal => ({
     ...tab,
     id,
-    title,
+    title: roleId === workerRole ? shown : title,
     title_user: title,
     position,
     agent: { ...tab.agent!, role_id: roleId, state: "waiting_input" },
@@ -64,13 +66,14 @@ function pms(stored: string) {
 }
 
 for (const [language, width, stored, shown] of [
-  ["ru", 390, "PM", "ПМ"],
-  ["ru", 1440, "PM", "ПМ"],
+  ["ru", 390, "PM", "PM"],
+  ["ru", 1440, "PM", "PM"],
   ["en", 390, "ПМ", "PM"],
 ] as const)
   test(`the PM has one name in every list and in its tab, ${language}-${String(width)}`, async ({
     page,
   }, info) => {
+    const hidden = stored === shown ? "ПМ" : stored;
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     await page.addInitScript(
       (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -81,7 +84,7 @@ for (const [language, width, stored, shown] of [
       approvals: [],
       sessions: [],
       consents: [],
-      ...pms(stored),
+      ...pms(stored, shown),
     });
     const frame = async (name: string) => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -105,7 +108,7 @@ for (const [language, width, stored, shown] of [
         page.locator(row).locator(".agent-row-name").filter({ visible: true }),
       ).toHaveText([shown, own]);
       // The name that is stored stands nowhere beside the one that is shown.
-      await expect(page.locator(row).first()).not.toContainText(stored);
+      await expect(page.locator(row).first()).not.toContainText(hidden);
       await frame(name);
     }
 
@@ -119,11 +122,57 @@ for (const [language, width, stored, shown] of [
       const label = panel.locator(`.terminal-tab[data-terminal="${id}"]`);
       await expect(label).toContainText(name);
       if (id === workerTerminal) {
-        await expect(label).not.toContainText(stored);
+        await expect(label).not.toContainText(hidden);
         await expect(panel.locator(".role-tab-title")).not.toContainText(
-          stored,
+          hidden,
         );
         await frame("tab");
       }
     }
   });
+
+test(
+  "add-role reserves the shown name and accepts the former saved name",
+  {
+    tag: "@chromium",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      roles: [{ ...worker, title: "Разработка", legacy_title: "Development" }],
+      terminals: [{ ...tab, title: "Development", title_user: "Разработка" }],
+      launches: ["started"],
+      // As the core does: the client's default account answers `account.resolve`.
+      resolveNoAccount: true,
+    });
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    const panel = page.getByRole("tabpanel", { name: "Agents" });
+    await panel.getByRole("button", { name: "Add role", exact: true }).click();
+    const form = panel.getByRole("form", { name: "Add role" });
+    await form.getByRole("radio", { name: "Development", exact: true }).check();
+    const name = form.getByRole("textbox", { name: "Role name" });
+    await expect(name).toHaveValue("Development 2");
+    const start = form.getByRole("button", { name: "Start", exact: true });
+    await name.fill("Development");
+    await start.click();
+    await expect(
+      form.getByText("The team already has a role named Development."),
+    ).toBeVisible();
+    await name.fill("Разработка");
+    await start.click();
+    await expect
+      .poll(
+        async () =>
+          (await controlRequests(page)).find(({ op }) => op === "agent.start")
+            ?.args,
+      )
+      .toMatchObject({ role: { title: "Разработка" } });
+  },
+);

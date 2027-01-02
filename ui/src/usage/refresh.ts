@@ -31,43 +31,142 @@ export function delayUntil(asOf: string, at: string | null): number | null {
 
 /**
  * Runs `ask` on demand, its starts at least `minMs` apart and never two at
- * once. Demands that come meanwhile are one more run.
+ * once. Demands that come meanwhile are one more run. An immediate demand
+ * bypasses the spacing, but still waits for the current run to settle.
  */
 export function createPacer(minMs: number, ask: () => Promise<void>) {
+  type Reading = {
+    done: Promise<void>;
+    finish: () => void;
+    immediate: boolean;
+  };
   let last = -Infinity;
-  let running = false;
-  let again = false;
+  let current: Reading | undefined;
+  let next: Reading | undefined;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function start() {
     timer = undefined;
-    running = true;
-    again = false;
+    const reading = next;
+    if (!reading) return;
+    current = reading;
+    next = undefined;
     last = performance.now();
-    void ask().finally(() => {
-      running = false;
-      if (again) poke();
-    });
+    const finish = () => {
+      current = undefined;
+      reading.finish();
+      schedule();
+    };
+    void ask().then(finish, finish);
   }
 
-  function poke() {
-    if (stopped || timer !== undefined) return;
-    if (running) {
-      again = true;
-      return;
-    }
-    const wait = last + minMs - performance.now();
+  function schedule() {
+    if (stopped || current || !next || timer !== undefined) return;
+    const wait = next.immediate ? 0 : last + minMs - performance.now();
     if (wait <= 0) start();
     else timer = setTimeout(start, wait);
   }
 
+  function demand(immediate: boolean) {
+    if (stopped) return Promise.resolve();
+    if (!next) {
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => (finish = resolve));
+      next = { done, finish, immediate };
+    } else if (immediate && !next.immediate) {
+      next.immediate = true;
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    const { done } = next;
+    schedule();
+    return done;
+  }
+
   return {
-    poke,
+    /** Resolves when the read requested by this demand settles or is stopped. */
+    poke() {
+      return demand(false);
+    },
+    expedite() {
+      return demand(true);
+    },
     stop() {
       stopped = true;
       clearTimeout(timer);
+      current?.finish();
+      next?.finish();
+      next = undefined;
     },
+  };
+}
+
+/**
+ * A person waiting for the coalesced read gets foreground admission.
+ * A press can cancel a background read and bypass spacing.
+ */
+export function createReadPacer(
+  minMs: number,
+  ask: (background: boolean, signal: AbortSignal) => Promise<void>,
+) {
+  let foreground = false;
+  let active: { background: boolean; controller: AbortController } | undefined;
+  const reads = createPacer(minMs, async () => {
+    const background = !foreground;
+    foreground = false;
+    const controller = new AbortController();
+    active = { background, controller };
+    try {
+      await ask(background, controller.signal);
+    } finally {
+      active = undefined;
+    }
+  });
+  function demand(background: boolean, immediate: boolean) {
+    foreground ||= !background;
+    if (immediate && active?.background) active.controller.abort();
+    return immediate ? reads.expedite() : reads.poke();
+  }
+  return {
+    poke(background: boolean) {
+      return demand(background, false);
+    },
+    press() {
+      return demand(false, true);
+    },
+    stop() {
+      reads.stop();
+      active?.controller.abort();
+    },
+  };
+}
+
+/** A clock tick only reads when the previous tick has settled. */
+export function pollRead(
+  ms: number,
+  read: (signal: AbortSignal, first: boolean) => Promise<unknown> | undefined,
+  immediately = false,
+) {
+  const visit = new AbortController();
+  let reading = false;
+  function tick(first = false) {
+    if (reading) return;
+    reading = true;
+    void Promise.resolve()
+      .then(() => {
+        if (!visit.signal.aborted) return read(visit.signal, first);
+      })
+      .then(
+        () => (reading = false),
+        () => (reading = false),
+      );
+  }
+  if (immediately) tick(true);
+  const timer = setInterval(tick, ms);
+  return () => {
+    clearInterval(timer);
+    visit.abort();
   };
 }
 
@@ -142,6 +241,13 @@ export function createLimitsRule(): EventRule<LimitsResult> {
           seen.set(terminal.id, next);
           return changed || event.name === "terminal.added";
         }
+        case "usage.limits.updated":
+          return (
+            result === undefined ||
+            result.accounts.some(
+              ({ account_id }) => account_id === event.data.account_id,
+            )
+          );
         case "usage.changed": {
           const touched = new Set(event.data.account_ids);
           return (
@@ -249,6 +355,16 @@ export function readsOnOpen(account: LimitsAccount): boolean {
     case "fresh":
       return false;
   }
+}
+
+export function needsSignIn(account: LimitsAccount): boolean {
+  return (
+    account.home === undefined &&
+    (account.sign_in === "signed_out" ||
+      account.sign_in === "expired" ||
+      (account.reading.state === "none" &&
+        account.reading.why === "signed_out"))
+  );
 }
 
 type ReadBar =

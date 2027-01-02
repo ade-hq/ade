@@ -3,90 +3,161 @@
   min-inline-size: 0;
 }
 
-.account-plan :is(p, h5, ol) {
+.account-plan :is(p, h5, ul) {
   margin: 0;
 }
 
-.account-plan-form,
-.account-plan-list,
-.account-plan-list ol,
-.account-plan-row,
-.account-plan-preview {
+.account-plan-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
   min-inline-size: 0;
+}
+
+.account-plan .muted {
+  font-size: var(--text-sm);
+}
+
+.account-choice-now,
+.account-choice-modes,
+.account-choice-limit,
+.account-choice-warning {
+  display: grid;
+  justify-items: start;
   gap: var(--space-2);
 }
 
-.account-plan-form {
-  gap: var(--space-3);
+.account-choice-mode {
+  display: flex;
+  align-items: start;
+  gap: var(--space-2);
+  min-block-size: var(--touch-target);
+  cursor: pointer;
 }
 
-.account-plan-list ol {
-  list-style: none;
-  padding: 0;
+.account-choice-mode > span {
+  display: grid;
 }
 
-.account-plan-row {
+.account-choice-mode > input {
+  flex-shrink: 0;
+  margin-block-start: 0.25rem;
+}
+
+.account-choice-buttons,
+.account-choice-few {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.account-choice-few {
+  gap: var(--space-2) var(--space-4);
+}
+
+.account-choice-check {
   padding: var(--space-3);
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
 }
 
-.account-plan-row-head,
-.account-plan-add,
-.account-plan-footer,
-.account-plan-actions,
-.account-plan-switch,
+.account-choice-check-title {
+  flex-basis: 100%;
+}
+
+.account-choice-few > p {
+  flex: 1 1 18rem;
+}
+
+.account-choice-before,
+.account-choice-after {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.account-choice-after {
+  margin-inline-start: auto;
+  font-weight: normal;
+}
+
+/* A row that is held at the height of its older answer keeps its lines at the top. */
+.account-choice-list > li {
+  align-content: start;
+}
+
+.account-choice-tick {
+  display: grid;
+  place-items: center;
+  min-inline-size: var(--touch-target);
+  min-block-size: var(--touch-target);
+  margin-inline-start: calc(-1 * var(--space-3));
+  cursor: pointer;
+}
+
+.account-plan-grip {
+  inline-size: 1rem;
+  color: var(--muted);
+  cursor: grab;
+  user-select: none;
+}
+
+.account-plan-grip[data-off] {
+  visibility: hidden;
+}
+
+.account-choice-limit {
+  max-inline-size: 34rem;
+  padding: var(--space-3);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+}
+
+.account-choice-percent {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.account-choice-warning {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+}
+
+/* What the choice brings and «Сохранить» stay in sight over a long list. */
+.account-choice-bar {
+  position: sticky;
+  z-index: 1;
+  inset-block-end: 0;
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-3);
+  border-block-start: 1px solid var(--glass-edge);
+  background: var(--surface);
+}
+
+/* The scrolling box keeps its own space below a bar that stands at its end. */
+.account-choice-bar::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline: 0;
+  block-size: var(--space-6);
+  background: var(--surface);
+}
+
+.account-plan-threshold {
+  display: grid;
+  gap: var(--space-1);
+}
+
 .account-plan-percent,
 .account-plan-unlimited,
 .account-plan-usage {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-.account-plan-row-head,
-.account-plan-add,
-.account-plan-footer,
-.account-plan-usage {
-  flex-wrap: wrap;
-}
-
-.account-plan-row-head strong {
-  min-inline-size: 0;
-}
-
-.account-plan-actions,
-.account-plan-menu {
-  margin-inline-start: auto;
-}
-
-.account-plan-actions {
-  gap: var(--space-1);
-}
-
-.account-plan-actions .icon-button:disabled {
-  opacity: 0.45;
-}
-
-.account-plan-actions [data-move="-1"] .icon {
-  rotate: 180deg;
-}
-
-.account-plan .account-plan-menu {
-  display: none;
-}
-
-.account-plan-grip {
-  cursor: grab;
-  user-select: none;
-  color: var(--muted);
-  padding: var(--space-1);
-}
-
-.account-plan-threshold {
-  display: grid;
-  gap: var(--space-1);
 }
 
 .account-plan-value {
@@ -108,34 +179,24 @@
   white-space: nowrap;
 }
 
-.account-plan-add .dropdown {
-  min-inline-size: min(11rem, 100%);
-}
-
-.account-plan-preview > :not(summary) {
-  margin-block-start: var(--space-2);
-}
-
 .account-plan-status p {
   margin-block: var(--space-1);
 }
 
 .account-plan-usage {
+  flex-wrap: wrap;
   color: var(--muted);
   font-size: var(--text-sm);
 }
 
 @container (max-width: 35rem) {
-  .account-plan .account-plan-actions {
+  .account-plan-grip {
     display: none;
   }
 
-  .account-plan .account-plan-menu {
-    display: inline-flex;
-  }
-
-  .account-plan-row {
-    padding: var(--space-2);
+  .account-choice-after {
+    flex: 1 1 100%;
+    justify-content: space-between;
   }
 }
 

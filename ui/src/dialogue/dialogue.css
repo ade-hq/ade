@@ -1,6 +1,4 @@
-/* The role tab's panel: the terminal and the dialogue side by side where the
-   window is wide enough (70rem, dialogue/wide.ts), else one at a time.
-   ADE-266: below that, the two as one segmented control. */
+/* The view switch is shared by role headers and recognized standalone tabs. */
 .role-views {
   display: inline-flex;
   align-self: flex-start;
@@ -10,6 +8,10 @@
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
+}
+
+.role-views[hidden] {
+  display: none;
 }
 
 .role-views > button {
@@ -37,6 +39,7 @@
 
 .stopped-role {
   display: flex;
+  inline-size: min(100%, 36rem);
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
@@ -47,6 +50,29 @@
   border-radius: var(--radius);
   background: var(--surface);
   overflow-wrap: normal;
+}
+
+/* Keep the controls at the top of the card when the account and charge arrive. */
+.stopped-role-notes {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+  overflow-anchor: none;
+  font-size: var(--text-sm);
+}
+
+.stopped-account-status:not(:empty) {
+  display: grid;
+  align-self: stretch;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+
+.stopped-role .stopped-role-notes p {
+  font-weight: 400;
+}
+
+.stopped-role-notes .role-launch-cost + button {
+  margin-block-start: var(--space-2);
 }
 
 .stopped-role time {
@@ -64,14 +90,25 @@
   font-weight: 600;
 }
 
-/* ADE-585: the line has a row of its own between the state and the buttons. */
-.stopped-role:has(> .ended-unreported) {
+/* Explanations have a row of their own between the state and the buttons. */
+.stopped-role:has(> :is(.ended-unreported, .stopped-role-note)) {
   max-inline-size: 36rem;
 }
 
-.stopped-role > .ended-unreported {
+.stopped-role > :is(.ended-unreported, .stopped-role-note) {
   flex: 1 0 100%;
   font-weight: 400;
+}
+
+/* ADE-1208: the round and the time have the row under a hand-in's title. */
+.stopped-role > .stopped-role-round {
+  flex: 1 0 100%;
+}
+
+.stopped-role > .stopped-role-error {
+  min-inline-size: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* In the head: the pane is taller than a phone's screen, and its end is out of sight. */
@@ -83,47 +120,78 @@
 }
 
 .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
-  align-content: center;
+  align-content: start;
   min-block-size: 18rem;
 }
 
 .role-view-terminal:not(:has(> .transcript-drawer)) > .stopped-role {
-  align-self: center;
+  align-self: start;
   justify-self: center;
-  margin-block: auto;
+  margin-block: 0;
+}
+
+/* A column uses align-self across the pane. Keep both blocks on the same axis. */
+@media (min-width: 64rem), (min-width: 44rem) and (max-height: 42rem) {
+  .terminal-panel
+    > .role-view
+    > .role-view-terminal:not(:has(> .transcript-drawer))
+    > .stopped-role {
+    align-self: center;
+  }
 }
 
 .stopped-answer {
   min-inline-size: 0;
 }
 
-/* ADE-835: under the «Терминал / Диалог» switch a stopped agent's panel stands at the top of the
-   pane, so that its start is in sight on a short screen. The switch is hidden from 70rem. */
+/* ADE-835: on narrow windows the stopped agent's Start stays at the top. */
 @media (width < 70rem) {
-  .role-views
-    ~ .role-view
-    > .role-view-terminal:has(> .stopped-role):not(:has(> .transcript-drawer)) {
-    align-content: start;
+  .stopped-role-notes {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
   }
 
-  .role-views
-    ~ .role-view
-    > .role-view-terminal:not(:has(> .transcript-drawer))
-    > .stopped-role {
-    align-self: start;
-    margin-block: 0;
+  .stopped-role-notes .role-launch-cost {
+    order: -1;
   }
 
-  .role-views
-    ~ .role-view
-    > .role-view-terminal:has(> .stopped-answer):not(
-      :has(> .transcript-drawer)
-    )::before {
-    content: none;
+  .stopped-role-notes .role-launch-cost ~ button {
+    margin-block-start: var(--space-2);
   }
 
-  .role-views
-    ~ .role-view
+  /* The opening scroll includes the lines that have yet to arrive. Existing
+     lines take their actual height, including a long account name. */
+  .stopped-role {
+    --account-room: 4lh;
+    --cost-room: 2lh;
+    --button-room: 0px;
+    scroll-margin-block-end: calc(
+      var(--account-room) + var(--cost-room) + var(--button-room)
+    );
+  }
+
+  .stopped-role[data-pending-wrap] {
+    --button-room: calc(var(--touch-target) + var(--space-1));
+  }
+
+  .stopped-role:has([data-launch-account="provisional"]) {
+    --account-room: 3lh;
+  }
+
+  .stopped-role:has([data-launch-account=""]) {
+    --account-room: 0px;
+  }
+
+  .stopped-role:has(.role-launch-cost) {
+    --cost-room: 0px;
+  }
+
+  .stopped-role .role-tab-action > button {
+    scroll-margin-block-end: calc(6lh + var(--space-1));
+  }
+
+  .role-view[data-role]
     > .role-view-terminal:not(:has(> .transcript-drawer))
     > .stopped-answer {
     flex: none;
@@ -131,21 +199,15 @@
   }
 }
 
-/* ADE-515: the card keeps the middle of the pane, and the refusal takes the room below it. */
+/* The refusal takes the room below the stopped card. */
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer)) {
   display: flex;
   flex-direction: column;
 }
 
-.role-view-terminal:has(> .stopped-answer):not(
-    :has(> .transcript-drawer)
-  )::before {
-  content: "";
-  flex: 1 1 0;
-}
-
 .role-view-terminal:has(> .stopped-answer):not(:has(> .transcript-drawer))
   > .stopped-role {
+  align-self: center;
   margin-block: 0;
 }
 
@@ -177,6 +239,11 @@
   font-size: var(--text-xs);
 }
 
+/* A long line in the transcript must not widen the stopped card's grid track. */
+.role-view-terminal:has(> .transcript-drawer) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .role-view-terminal > .transcript-drawer {
   display: flex;
   flex-direction: column;
@@ -203,13 +270,9 @@
 }
 
 @media (min-width: 70rem) {
-  .role-views {
-    display: none;
-  }
-
   /* ADE-266: the dialogue is a side panel of one width that nothing
      opening in the terminal changes; the terminal keeps the rest. */
-  .role-view[data-role] {
+  .role-view[data-split] {
     grid-template-columns: minmax(0, 1fr) clamp(18rem, 34%, 26rem);
   }
 
@@ -259,6 +322,24 @@
 .dialogue-head h5 {
   margin: 0;
   font-size: var(--text-title);
+}
+
+.dialogue-mode {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+
+.dialogue-mode-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+
+.dialogue-mode-buttons button {
+  min-block-size: var(--touch-target);
+  max-inline-size: 100%;
+  white-space: normal;
 }
 
 .dialogue-note {
@@ -517,10 +598,6 @@
   overflow-wrap: anywhere;
 }
 
-.role-view[data-managed] {
-  grid-template-columns: minmax(0, 1fr);
-}
-
 .role-view-terminal[hidden] {
   display: none;
 }
@@ -567,8 +644,7 @@
   resize: vertical;
 }
 
-.managed-composer button,
-.managed-enable {
+.managed-composer button {
   justify-self: start;
   min-block-size: 2.75rem;
 }

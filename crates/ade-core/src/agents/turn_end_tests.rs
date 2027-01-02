@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{OwnWork, TaskKind, Turn, TurnOutcome, holds_until, only_event_wait};
+use super::{Named, OwnWork, TaskKind, Turn, TurnOutcome, holds_until, only_event_wait};
 use crate::{
     agents::{
         claude::{Generation, LaunchedGeneration},
@@ -430,6 +430,125 @@ fn qwen_names_subagents_and_jobs_and_empty_lists_prove_nothing() {
         agent.report("UserPromptSubmit", json!({"prompt": "Go on"}), AT + 2);
         agent.report("StopFailure", json!({"error": code}), AT + 3);
         assert_eq!(agent.outcome(), Some((outcome, Some(code))));
+    }
+}
+
+#[test]
+fn qwen_and_opencode_only_count_a_proved_completion() {
+    let root = tempfile::tempdir().unwrap();
+    for client in [AccountClient::QwenCode, AccountClient::OpenCode2] {
+        let mut state = generation(client, root.path());
+        state.last_stop = Some(AT);
+        assert_eq!(state.ended_well_at(), None, "{client:?}");
+
+        state.turn.remember_done(AT + 1);
+        state.last_stop = Some(AT + 2);
+        assert_eq!(state.ended_well_at(), Some(AT + 1), "{client:?}");
+    }
+}
+
+#[test]
+fn claude_does_not_count_a_stop_from_a_turn_cut_by_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report(
+        "UserPromptSubmit",
+        json!({"prompt": "Go on", "prompt_id": "first-prompt"}),
+        AT + 1,
+    );
+    agent.report(
+        "StopFailure",
+        json!({"error": "rate_limit", "prompt_id": "first-prompt"}),
+        AT + 2,
+    );
+    assert_eq!(agent.state.binding.state, AdapterState::AtLimit);
+    agent.report("Stop", json!({"prompt_id": "first-prompt"}), AT + 3);
+    assert_eq!(agent.state.ended_well_at(), None);
+
+    agent.report(
+        "UserPromptSubmit",
+        json!({"prompt": "Try again", "prompt_id": "next-prompt"}),
+        AT + 4,
+    );
+    agent.report("Stop", json!({"prompt_id": "first-prompt"}), AT + 5);
+    assert_eq!(agent.state.ended_well_at(), None);
+    agent.report("Stop", json!({"prompt_id": "next-prompt"}), AT + 6);
+    assert_eq!(agent.state.ended_well_at(), Some(AT + 6));
+}
+
+#[test]
+fn claude_records_the_end_of_a_turn_without_a_prompt_id_while_its_limit_is_held() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report("StopFailure", json!({"error": "rate_limit"}), AT + 1);
+    agent.report("UserPromptSubmit", json!({"prompt": "Try again"}), AT + 2);
+    assert!(agent.state.turn.end.is_none());
+    agent.report("Stop", json!({}), AT + 3);
+    assert_eq!(agent.state.turn.reported_end(), Some(AT + 3));
+    assert_eq!(agent.state.ended_well_at(), None);
+    assert!(agent.state.binding.limit.is_some());
+}
+
+#[test]
+fn claude_records_background_work_named_by_a_stop_after_a_cut() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    agent.report(
+        "UserPromptSubmit",
+        json!({"prompt": "Keep an eye on it"}),
+        AT + 1,
+    );
+    agent.report("StopFailure", json!({"error": "rate_limit"}), AT + 2);
+    agent.report(
+        "Stop",
+        json!({"background_tasks": [shell("watch", "npm test")], "session_crons": []}),
+        AT + 3,
+    );
+    assert_eq!(agent.state.turn.reported_end(), Some(AT + 3));
+    assert_eq!(agent.state.turn.own_work(), OwnWork::GoesOn);
+    assert_eq!(agent.state.ended_well_at(), None);
+}
+
+#[test]
+fn antigravity_does_not_count_a_stop_from_a_turn_cut_by_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut agent = Agent::start(AccountClient::Antigravity, root.path());
+    let exhausted = json!({
+        "terminationReason": "ERROR",
+        "error": "Error 429, Status: RESOURCE_EXHAUSTED",
+    });
+    let completed = json!({"terminationReason": "NO_TOOL_CALL"});
+    agent.report("PreInvocation", json!({}), AT + 1);
+    agent.report("Stop", exhausted.clone(), AT + 2);
+    assert_eq!(agent.state.binding.state, AdapterState::AtLimit);
+    agent.report("Stop", completed.clone(), AT + 3);
+    assert_eq!(agent.state.ended_well_at(), None);
+
+    agent.report("PreInvocation", json!({}), AT + 4);
+    agent.report("Stop", completed.clone(), AT + 5);
+    assert_eq!(agent.state.ended_well_at(), Some(AT + 5));
+    agent.report("PreInvocation", json!({}), AT + 6);
+    agent.report("Stop", exhausted, AT + 7);
+    agent.report("Stop", completed, AT + 8);
+    assert_eq!(agent.state.ended_well_at(), Some(AT + 5));
+}
+
+#[test]
+fn payment_sign_in_and_personal_interruptions_cannot_prove_completion() {
+    for (outcome, code) in [
+        (TurnOutcome::Failed, Some("billing_error")),
+        (TurnOutcome::SignedOut, Some("authentication_failed")),
+        (TurnOutcome::Interrupted, None),
+    ] {
+        let mut turn = Turn::default();
+        turn.ended_by_client(AT, outcome, code, Named::default(), false);
+        turn.ended_by_client(AT + 1, TurnOutcome::Done, None, Named::default(), false);
+        turn.ended_by_client(AT + 2, TurnOutcome::Done, None, Named::default(), false);
+        assert_eq!(turn.done_at, None, "{outcome:?}");
+        assert_eq!(turn.reported_end(), Some(AT + 2));
+        turn.began();
+        turn.ended_by_client(AT + 3, TurnOutcome::Done, None, Named::default(), false);
+        assert_eq!(turn.done_at, Some(AT + 3), "{outcome:?}");
     }
 }
 
@@ -1035,4 +1154,298 @@ fn a_qwen_529_of_the_subscription_is_an_overload_when_no_answer_followed_it() {
         agent.state.find_refusal(AT + 250);
         assert_eq!(overloads(&agent.state), expected, "{what}");
     }
+}
+
+/// However a client goes on from its limit, the stop and its reset are kept until a good turn.
+#[test]
+fn every_way_on_from_a_limit_keeps_the_stop_and_its_reset() {
+    use crate::wire::agents::{AdapterLimit, AdapterLimitKind, AdapterLimitSource};
+
+    let kept = |state: &Generation| state.left_limit().map(|left| (left.since, left.resets_at));
+    let stands = |state: &mut Generation, at: i64| {
+        state.binding.state = AdapterState::AtLimit;
+        state.binding.state_since = timestamp(at);
+        state.binding.limit = Some(AdapterLimit {
+            kind: AdapterLimitKind::UsageLimit,
+            resets_at: Some(timestamp(AT + 90_000)),
+            source: AdapterLimitSource::Forwarder,
+        });
+    };
+    let stop = Some((AT + 5, Some(AT + 90_000)));
+    let root = tempfile::tempdir().unwrap();
+    let resumed = json!({"notification_type": "quota_auto_resume_fired"});
+    let working = json!({"conversation_id": SESSION, "agent_state": "working"});
+    for (client, event, payload) in [
+        (AccountClient::ClaudeCode, "UserPromptSubmit", json!({})),
+        (AccountClient::ClaudeCode, "PermissionRequest", json!({})),
+        (AccountClient::ClaudeCode, "Notification", resumed),
+        (
+            AccountClient::ClaudeCode,
+            "SessionStart",
+            json!({"source": "resume"}),
+        ),
+        (AccountClient::QwenCode, "UserPromptSubmit", json!({})),
+        (AccountClient::QwenCode, "PermissionRequest", json!({})),
+        (AccountClient::Antigravity, "PreInvocation", json!({})),
+        (AccountClient::Antigravity, "statusline", working),
+    ] {
+        let mut agent = Agent::start(client, root.path());
+        agent.state.turn.remember_done(AT + 1);
+        stands(&mut agent.state, AT + 5);
+        agent.report(event, payload.clone(), AT + 9);
+        assert_eq!(
+            kept(&agent.state),
+            stop,
+            "{client:?}: {event} lost the stop"
+        );
+
+        // The good end of a turn takes it away, also once adehq has lost the session.
+        agent.state.turn.remember_done(AT + 20);
+        assert_eq!(kept(&agent.state), None, "{client:?}: {event}");
+        if client == AccountClient::ClaudeCode && event != "SessionStart" {
+            agent.report("SessionStart", json!({"source": "resume"}), AT + 30);
+            assert_eq!(kept(&agent.state), None, "{client:?}: {event}");
+        }
+    }
+
+    // `/clear` begins another session in the same tab. It is still the same agent, so a good turn of
+    // the new session ends the stop.
+    let mut agent = Agent::start(AccountClient::ClaudeCode, root.path());
+    stands(&mut agent.state, AT + 5);
+    agent.report("SessionEnd", json!({"reason": "clear"}), AT + 6);
+    let mut cleared = |event: &str, mut payload: Value, at: i64| {
+        payload["session_id"] = json!("7d1908e8-0f34-4ec7-9435-f6c3e4ccb37b");
+        let report = ReportArgs {
+            terminal_id: "01a254bc-f780-7006-8006-5eed00000006".into(),
+            generation: 1,
+            source: AdapterReportSource::ClaudeHook,
+            event: Some(event.into()),
+            payload_bytes: payload.to_string().len() as u64,
+            payload: object(payload),
+            truncated: false,
+            host: None,
+        };
+        assert!(agent.state.report(&report, at), "{event}");
+        kept(&agent.state)
+    };
+    let start = cleared("SessionStart", json!({"source": "clear"}), AT + 7);
+    assert_eq!(start, stop, "/clear lost the stop");
+    let works = cleared("UserPromptSubmit", json!({}), AT + 8);
+    assert_eq!(works, stop, "the turn after /clear lost the stop");
+    let done = cleared("Stop", json!({}), AT + 9);
+    assert_eq!(done, None, "a good turn after /clear left the stop");
+
+    let (mut state, path) = codex(root.path());
+    stands(&mut state, AT + 5);
+    write_rollout(&path, &[(AT + 8, json!({"type": "task_started"}))]);
+    codex_binding::follow_rollout(&mut state, AT + 9);
+    assert_eq!(state.binding.state, AdapterState::Running);
+    assert_eq!(kept(&state), stop, "Codex lost the stop");
+}
+
+/// A generation that only stood at the stop of the one before it has left none of its own.
+#[test]
+fn a_codex_that_goes_on_from_an_earlier_generations_stop_keeps_none_of_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    state.carried_limit = Some(crate::agents::claude::CarriedLimit {
+        generation: 1,
+        since: AT + 5,
+        resets_at: None,
+        by_person: false,
+    });
+    state.binding.state = AdapterState::AtLimit;
+    state.binding.state_since = timestamp(AT + 5);
+    write_rollout(&path, &[(AT + 8, json!({"type": "task_started"}))]);
+    codex_binding::follow_rollout(&mut state, AT + 9);
+    assert_eq!(state.binding.state, AdapterState::Running);
+    assert_eq!(
+        state.left_limit(),
+        None,
+        "it took an earlier stop for its own"
+    );
+}
+
+#[test]
+fn codex_exit_keeps_a_limit_written_after_the_last_poll() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    let started = (AT + 10, json!({"type": "task_started", "turn_id": "cut"}));
+    write_rollout(&path, std::slice::from_ref(&started));
+    codex_binding::follow_rollout(&mut state, AT + 20);
+    assert_eq!(state.binding.state, AdapterState::Running);
+
+    let stopped = AT + 30;
+    let limit = json!({
+        "type": "task_complete", "turn_id": "cut",
+        "error": {"codex_error_info": "usage_limit_exceeded"},
+    });
+    write_rollout(&path, &[started, (stopped, limit)]);
+    // No poll between the record and exit. Use the reader called by the PTY finalizer.
+    state.read_turn_end();
+    state.end(AT + 40);
+
+    assert_eq!(
+        state.turn.end.as_ref().and_then(|end| end.code.as_deref()),
+        Some("usage_limit_exceeded")
+    );
+    assert_eq!(state.ended_well_at(), None);
+    assert_eq!(
+        state.ended_at_limit_since,
+        Some(stopped),
+        "the final rollout read lost the stop"
+    );
+    assert_eq!(state.ended_in, Some(AdapterState::AtLimit));
+}
+
+fn qwen_prompt_after_late_billing_record(
+    home: &Path,
+    prompt: &str,
+    status: u16,
+    auth: &str,
+) -> Agent {
+    let record = home
+        .join("projects/shop/chats")
+        .join(format!("{SESSION}.jsonl"));
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "").unwrap();
+    let mut agent = Agent {
+        state: generation(AccountClient::QwenCode, home),
+        source: AdapterReportSource::QwenHook,
+    };
+    let start = json!({"source": "startup", "transcript_path": record});
+    assert!(agent.report("SessionStart", start, AT));
+    assert!(agent.report("UserPromptSubmit", json!({"prompt_id": "cut"}), AT + 10));
+
+    let failure = json!({"prompt_id": "cut", "error": "billing_error"});
+    assert!(agent.report("StopFailure", failure, AT + 20));
+    assert_eq!(agent.state.binding.state, AdapterState::WaitingInput);
+    assert!(agent.state.take_effects().is_empty());
+
+    let late = json!({
+        "type": "system", "subtype": "ui_telemetry", "systemPayload": {"uiEvent": {
+            "event.name": "qwen-code.api_error", "prompt_id": prompt,
+            "status_code": status, "auth_type": auth,
+            "error_message": "You've used up your weekly credits.",
+        }},
+    });
+    std::fs::write(&record, format!("{late}\n")).unwrap();
+    let next = json!({"prompt_id": "next"});
+    assert!(agent.report("UserPromptSubmit", next, AT + 30));
+    assert_eq!(agent.state.binding.state, AdapterState::Running);
+    assert!(agent.state.binding.limit.is_none());
+    assert!(!agent.state.quiet_since_limit(None));
+    agent
+}
+
+#[test]
+fn qwen_next_prompt_reads_the_previous_prompts_late_subscription_402() {
+    use crate::agents::qwen::Effect;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut agent =
+        qwen_prompt_after_late_billing_record(root.path(), "cut", 402, "qwen-subscription");
+    assert_eq!(
+        agent.state.take_effects(),
+        [Effect::QuotaExhausted],
+        "the next prompt lost the preceding subscription quota stop"
+    );
+    assert!(agent.state.left_limit().is_some());
+    assert_eq!(agent.state.ended_well_at(), None);
+}
+
+#[test]
+fn qwen_next_prompt_does_not_book_other_billing_evidence_as_subscription_quota() {
+    for (prompt, status, auth) in [
+        ("next", 402, "qwen-subscription"),
+        ("cut", 403, "qwen-subscription"),
+        ("cut", 402, "openai"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut agent = qwen_prompt_after_late_billing_record(root.path(), prompt, status, auth);
+        assert!(
+            agent.state.take_effects().is_empty(),
+            "{prompt} {status} {auth}"
+        );
+    }
+}
+
+#[test]
+fn undated_or_older_codex_rollout_evidence_leaves_a_known_stop() {
+    use std::io::Write as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut state, path) = codex(root.path());
+    let stopped = AT + 20;
+    let limit = (
+        stopped,
+        json!({"type": "task_complete", "turn_id": "cut",
+        "error": {"codex_error_info": "usage_limit_exceeded"}}),
+    );
+    write_rollout(&path, std::slice::from_ref(&limit));
+    codex_binding::follow_rollout(&mut state, AT + 30);
+    assert_eq!(state.binding.state, AdapterState::AtLimit);
+    let observed = state.binding.state_since.clone();
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let without_time = json!({"type": "event_msg", "payload": {"type": "task_started"}});
+    writeln!(file, "{without_time}").unwrap();
+    drop(file);
+    let mut exiting = state.clone();
+    codex_binding::follow_rollout(&mut state, AT + 40);
+    assert_eq!(
+        state.binding.state,
+        AdapterState::AtLimit,
+        "an undated start cleared a known stop"
+    );
+    assert_eq!(state.binding.state_since, observed);
+
+    for old in [AT - 1, AT + 10] {
+        write_rollout(&path, &[(old, json!({"type": "task_started"}))]);
+        codex_binding::follow_rollout(&mut state, AT + 50);
+        assert_eq!(
+            state.binding.state,
+            AdapterState::AtLimit,
+            "an older tail cleared a known stop"
+        );
+        assert_eq!(state.binding.state_since, observed);
+    }
+
+    // A final read of the predecessor has a valid stop followed by an undated row and a dated successor.
+    exiting.binding.state = AdapterState::Running;
+    let successor = (
+        AT + 50,
+        json!({"type": "task_started", "turn_id": "successor"}),
+    );
+    write_rollout(&path, &[limit.clone(), successor]);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(file, "{without_time}").unwrap();
+    drop(file);
+    exiting.read_turn_end_through(AT + 40);
+    assert_eq!(
+        exiting.binding.state,
+        AdapterState::AtLimit,
+        "an undated tail hid the dated stop"
+    );
+    assert_eq!(exiting.binding.state_since, observed);
+
+    // Appending an old event after an actual good end does not hide that end.
+    write_rollout(
+        &path,
+        &[
+            limit,
+            (AT + 60, json!({"type": "task_complete", "turn_id": "good"})),
+            (AT + 10, json!({"type": "task_started", "turn_id": "older"})),
+        ],
+    );
+    state.read_turn_end_through(AT + 70);
+    assert_eq!(state.binding.state, AdapterState::WaitingInput);
+    assert_eq!(state.ended_well_at(), Some(AT + 60));
+    assert!(state.left_limit().is_none());
 }

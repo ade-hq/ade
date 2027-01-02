@@ -169,13 +169,167 @@
 }
 
 .global-roster-relaunch {
-  grid-column: 1 / -1;
   justify-self: end;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
-/* The roster's table, with no «⋯» column: a row takes the whole line, and
-   a long name is cut to its line (whole in its title). */
+.global-roster-relaunch > .role-tab-action {
+  row-gap: var(--space-1);
+}
+
+.global-roster-relaunch > .role-tab-action > button {
+  max-inline-size: 100%;
+  padding-inline: var(--space-2);
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--glass-edge);
+  border-radius: var(--radius);
+  box-shadow: none;
+  font-size: var(--text-xs);
+}
+
+.global-roster-relaunch
+  > .role-tab-action
+  > button:is(:disabled, [aria-disabled="true"]) {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.global-roster-relaunch
+  > .role-tab-action
+  > button:is(.primary, [data-settled])
+  .role-action-label {
+  white-space: normal;
+}
+
+.global-roster-relaunch > .role-tab-action > button > .icon {
+  display: none;
+}
+
+/* An enabled launch can use a pointer and keyboard hint. Disabled reasons
+   and charge disclosures stay in the row. */
+.global-roster-relaunch
+  > .role-tab-action:has(> button:enabled:not([aria-disabled="true"])):not(
+    :has(> .role-launch-cost)
+  ) {
+  position: relative;
+}
+
+.global-roster-relaunch
+  > .role-tab-action:not(:has(> .role-launch-cost))
+  > button:enabled:not([aria-disabled="true"])
+  + .role-action-reason {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + var(--space-1));
+  inset-inline-end: 0;
+  inline-size: max-content;
+  max-inline-size: min(22rem, 70cqi);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.global-roster-relaunch
+  > .role-tab-action
+  > button:enabled:not([aria-disabled="true"]):focus-visible
+  + .role-action-reason {
+  visibility: visible;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .global-roster-relaunch
+    > .role-tab-action
+    > button:enabled:not([aria-disabled="true"]):hover
+    + .role-action-reason {
+    visibility: visible;
+  }
+
+  .global-roster-relaunch
+    > .role-tab-action
+    > button:hover:not(:disabled, [aria-disabled="true"]) {
+    background: color-mix(in srgb, var(--text) 7%, var(--surface));
+  }
+}
+
+/* Give the state and the progress text the same line box on the card. */
+.global-roster .agent-row-state > .agent-state {
+  display: flex;
+}
+
+.global-roster .agent-row-state > .core-progress {
+  font-size: inherit;
+  line-height: inherit;
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.global-roster .agent-row-state .core-progress-late {
+  display: inline;
+}
+
+.global-roster-next-account {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-xs);
+}
+
+.global-roster-refusal[data-progress-in-state] > .core-progress {
+  display: none;
+}
+
+/* On the phone the link and Start share a frame, but keep separate hit areas. */
+@container (width < 36rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .global-roster .roster-item:has(> .global-roster-relaunch) > .agent-row {
+    border: 0;
+    padding-block-end: var(--space-1);
+  }
+
+  .global-roster-relaunch {
+    padding-inline: var(--space-4);
+    box-sizing: border-box;
+  }
+}
+
+@container (width < 52rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) .agent-row-state {
+    flex-basis: 100%;
+  }
+
+  .global-roster-relaunch > .role-tab-action > button {
+    justify-self: end;
+  }
+
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    row-gap: var(--space-1);
+    padding-block-end: var(--space-2);
+  }
+}
+
+/* The link reserves a track for its sibling button, before the arrow. */
 @container (min-width: 52rem) {
+  .global-roster :is(.roster-columns, .roster-item) {
+    --roster-action-width: 7.75rem;
+    --roster-arrow-width: 1.25rem;
+    --roster-action-end: calc(
+      var(--space-3) + 1px + var(--space-2) + var(--roster-arrow-width)
+    );
+  }
+
   .global-roster :is(.global-roster-group h3, .global-roster-teamless-name) {
     white-space: nowrap;
   }
@@ -184,26 +338,157 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Give names and account labels 9rem each before distributing free space.
-     All four long text fields keep their full values in their titles. */
-  .global-roster :is(.roster-columns, .agent-row) {
-    grid-template-columns:
-      2.5rem minmax(9rem, 1.1fr) minmax(9rem, 1.3fr) minmax(9rem, 0.85fr)
-      minmax(7.5rem, 0.8fr) minmax(6.5rem, 1fr) 1.25rem;
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    position: relative;
   }
 
-  /* A role's state is whole, on two lines if need be, as in the project's
-     live roster; its column holds the longest word. */
+  .global-roster:has(.global-roster-next-account) .roster-table {
+    --roster-account-width: 11rem;
+  }
+
+  .global-roster :is(.roster-columns, .agent-row) {
+    column-gap: var(--space-2);
+    grid-template-columns:
+      2.5rem minmax(9.25rem, 1.15fr) minmax(0, 1.3fr) minmax(
+        var(--roster-account-width, 0px),
+        1fr
+      )
+      minmax(11rem, 1fr) minmax(0, 0.9fr)
+      var(--roster-action-width) var(--roster-arrow-width);
+  }
+
+  /* Two lines for an unknown model fit the same 2rem as the role mark.
+     Keep the client icon beside both lines, outside the first line box. */
+  .global-roster .agent-row-model:not([title]) {
+    white-space: normal;
+    line-height: 1rem;
+  }
+
+  .global-roster .agent-row-model:not([title]) > .client-name {
+    display: flex;
+    align-items: center;
+  }
+
+  .global-roster .agent-row-model:not([title]) .client-mark {
+    margin-inline-end: 0;
+  }
+
   .global-roster .agent-row[data-live] .agent-row-state {
     white-space: normal;
   }
 
+  .global-roster .agent-row-open {
+    grid-column: 8;
+  }
+
+  .global-roster .agent-row-account:has(> .global-roster-next-account) {
+    line-height: 1rem;
+  }
+
   .global-roster .roster-columns {
     margin-inline-end: 0;
+    padding-inline: calc(var(--space-3) + 1px);
+  }
+
+  .global-roster-relaunch:not([data-checking-charges]) {
+    justify-self: stretch;
+  }
+
+  /* ADE-1238: the button says by an attribute that it is disabled. While this
+     rule and the one below asked `:disabled` here, beside `~`, every change
+     of `disabled` on any button of the page took WebKit a time that grew
+     with the number of rows around that button: a thousand rows of
+     «Worktree» cost seconds at each return of the core. */
+  .global-roster-relaunch:not(
+    [data-checking-charges],
+    :has(
+      .role-launch-cost,
+      > button,
+      button[data-disabled] ~ .role-action-reason
+    )
+  ) {
+    position: absolute;
+    inset-block-start: calc(0.125rem + var(--space-1) + 1px);
+    inset-inline-end: var(--roster-action-end);
+    inline-size: var(--roster-action-width);
+  }
+
+  .global-roster-relaunch:not([data-checking-charges])
+    > .role-tab-action
+    > button {
+    box-sizing: border-box;
+    justify-self: end;
+    inline-size: fit-content;
+    max-inline-size: var(--roster-action-width);
+    block-size: 2rem;
+    min-block-size: 2rem;
+    padding-block: 0;
+  }
+
+  .global-roster-relaunch:not([data-checking-charges]):has(
+      .role-launch-cost,
+      > button,
+      button[data-disabled] ~ .role-action-reason
+    )
+    > .role-tab-action
+    > button {
+    position: absolute;
+    inset-block-start: calc(0.125rem + var(--space-1) + 1px);
+    inset-inline-end: var(--roster-action-end);
+  }
+
+  .global-roster-relaunch:not([data-checking-charges])
+    > .role-tab-action
+    > button
+    .role-action-label {
+    max-inline-size: 100%;
+    white-space: normal;
+    line-height: 1.1;
   }
 
   .global-roster a.agent-row {
     border-color: transparent;
     background: transparent;
+  }
+}
+
+/* In the card layout the link and the action share the first grid row.
+   The cost and any lasting refusal keep their own space below it. */
+@container (36rem <= width < 52rem) {
+  .global-roster .roster-item:has(> .global-roster-relaunch) {
+    position: relative;
+    padding-block-end: 0;
+  }
+
+  .global-roster .roster-item:has(> .global-roster-relaunch) > .agent-row {
+    grid-area: 1 / 1;
+    grid-template-columns: auto minmax(0, 1fr) 7.75rem auto;
+    grid-template-areas:
+      "mark name . open"
+      "mark details . open";
+  }
+
+  .global-roster-relaunch,
+  .global-roster-relaunch > .role-tab-action {
+    display: contents;
+  }
+
+  .global-roster-relaunch > .role-tab-action > button {
+    grid-area: 1 / 1;
+    align-self: center;
+    justify-self: end;
+    margin-inline-end: calc(var(--space-4) + 1.25rem + var(--space-3) + 1px);
+    max-inline-size: 7.75rem;
+    z-index: 1;
+  }
+}
+
+@container (52rem <= width < 65rem) {
+  .global-roster :is(.roster-columns, .agent-row) {
+    grid-template-columns:
+      2.5rem minmax(0, 1.1fr) minmax(8.75rem, 1fr)
+      minmax(var(--roster-account-width, 0px), 1.2fr)
+      minmax(8.25rem, 1fr) minmax(5rem, 0.7fr)
+      var(--roster-action-width) var(--roster-arrow-width);
   }
 }

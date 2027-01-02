@@ -22,7 +22,14 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
+import { ExtraChargesDialog } from "../accounts/ExtraCharges";
+import { leftAccounts } from "../accounts/extra-charges";
 import { SettingsSwitch } from "../components/SettingsSwitch";
+import { RoleFieldRow } from "../core/RoleFieldRow";
+import {
+  antigravityCloudWarning,
+  usesAccountLaunchOrder,
+} from "../core/launch-account";
 import { LocalServerField } from "../core/LocalServerField";
 import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
@@ -34,6 +41,7 @@ import type {
   CreationActions,
   Project,
 } from "../data/projects-source";
+import { PathSegments } from "../core/parts";
 import { CoreError, newOpId } from "../ipc/client";
 import type { Args } from "../ipc/wire";
 import type {
@@ -43,7 +51,7 @@ import type {
   Common_ProjectCreation,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { requireFreshEnter, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import {
   FirstTaskField,
@@ -52,25 +60,36 @@ import {
 } from "../team/FirstMessage";
 import type { AddedKind, Introduced } from "../team/first-message";
 import { maxRoleName } from "../team/roles";
-import { roleAreas, standingReasons } from "../team/team-source";
+import {
+  availableRoleName,
+  roleAreaNames,
+  roleAreas,
+  standingReasons,
+} from "../team/team-source";
 import { ClientSetup } from "./ClientSetup";
 import {
+  accountsToName,
   addedTitle,
   agentIntroduction,
   canDeferStarts,
   clientsToSetUp,
   creationLine,
+  deferHint,
   draftArgs,
   failedLine,
   failureActions,
   failureText,
   failedStart,
+  fullList,
   isGitConfigProblem,
   planChanges,
   isSetUp,
+  leftProblem,
+  uncheckedChargeProblem,
   repositoryChanges,
   plannedSteps,
   problemActions,
+  problemRole,
   problemText,
   repositoryLine,
   roleTitle,
@@ -118,7 +137,7 @@ interface Member {
 function members(mode: AgentMode): Member[] {
   const agents = strings.wizard.agents;
   return mode === "single"
-    ? [{ key: "agent", name: text.agent, hint: text.agentHint, now: true }]
+    ? [{ key: "agent", name: "Agent", hint: text.agentHint, now: true }]
     : [
         { key: "pm", name: agents.pm, hint: agents.pmHint, now: true },
         {
@@ -135,7 +154,7 @@ function accountHint(account: Common_Account): string | undefined {
     return strings.core.unusable.signed_out;
   return account.limit_ceiling_percent == null
     ? undefined
-    : ceilingText(account);
+    : ceilingText(account, true);
 }
 
 /** The longest introduction of a single agent the core takes (projects.md 1.2). */
@@ -197,6 +216,7 @@ function AgentRow(props: {
     fields: createUniqueId(),
     client: createUniqueId(),
     account: createUniqueId(),
+    accountHint: createUniqueId(),
     setup: createUniqueId(),
     add: createUniqueId(),
   };
@@ -224,8 +244,9 @@ function AgentRow(props: {
     null,
   );
   const setup = () => settingUp() === props.pick.client;
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   createEffect(
-    () => setup() && own().some(signedIn),
+    () => setup() && !defaultOffer() && own().some(signedIn),
     (done) => {
       if (!done) return;
       const within = focusWithin(ids.setup);
@@ -289,13 +310,19 @@ function AgentRow(props: {
       <Show when={!local()}>
         <HooksQuestion live={options} />
       </Show>
-      <div id={ids.fields} class="wizard-agent-fields" hidden={!open()}>
+      <div
+        id={ids.fields}
+        class="wizard-agent-fields role-fields"
+        hidden={!open()}
+      >
         <Show
           when={local() || props.choice.local() || props.choice.localPending()}
         >
           <SettingsSwitch
             class={
-              local() || props.choice.local() ? undefined : "local-pending"
+              local() || props.choice.local()
+                ? "role-model-server"
+                : "role-model-server local-pending"
             }
             label={source}
             checked={local()}
@@ -347,58 +374,70 @@ function AgentRow(props: {
           </Show>
         </Show>
         <Show when={!local()}>
-          <div class="single-agent-field">
-            <label for={ids.client}>{text.client}</label>
-            <Dropdown
-              id={ids.client}
-              label={text.client}
-              value={props.pick.client}
-              options={props.choice.options(props.pick.client, true)}
-              onChange={(client) =>
-                props.onPick({ client, account: "", model: "", effort: "" })
-              }
-            />
-          </div>
-          <div class="single-agent-field">
-            <label for={ids.account}>{text.account}</label>
-            <Dropdown
-              id={ids.account}
-              label={text.account}
-              value={props.pick.account}
-              options={[
-                { value: "", label: text.launchOrder },
-                ...own().map((account) => ({
-                  value: account.id,
-                  label: account.label,
-                  hint: accountHint(account),
-                })),
-              ]}
-              onChange={(account) => props.onPick({ account })}
-            />
-            <Show when={own().length === 0}>
-              <p class="role-hint">
-                {text.problem.noAccount(
-                  strings.accounts.clients[props.pick.client],
+          <RoleFieldRow class="wizard-role-fields">
+            <div class="single-agent-field">
+              <label for={ids.client}>{text.client}</label>
+              <Dropdown
+                id={ids.client}
+                label={text.client}
+                value={props.pick.client}
+                options={props.choice.options(props.pick.client, true)}
+                onChange={(client) =>
+                  props.onPick({ client, account: "", model: "", effort: "" })
+                }
+              />
+            </div>
+            <div class="single-agent-field">
+              <label for={ids.account}>{text.account}</label>
+              <Dropdown
+                id={ids.account}
+                fullValueTitle
+                label={text.account}
+                describedBy={own().length === 0 ? ids.accountHint : undefined}
+                value={props.pick.account}
+                options={[
+                  { value: "", label: strings.terminal.single.launchOrder },
+                  ...own().map((account) => ({
+                    value: account.id,
+                    label: account.label,
+                    hint: accountHint(account),
+                  })),
+                ]}
+                onChange={(account) => props.onPick({ account })}
+              />
+              <Show
+                when={antigravityCloudWarning(
+                  own().find((account) => account.id === props.pick.account),
                 )}
-              </p>
-              <button
-                id={ids.add}
-                type="button"
-                class="ov-button wizard-add"
-                onClick={() => {
-                  setSettingUp(props.pick.client);
-                  focusOn(ids.setup);
-                }}
               >
-                {text.setup.add}
-              </button>
-            </Show>
-          </div>
+                {(line) => <p class="role-launch-cost">{line()}</p>}
+              </Show>
+              <Show when={own().length === 0}>
+                <p id={ids.accountHint} class="role-hint">
+                  {text.problem.noAccount(
+                    strings.accounts.clients[props.pick.client],
+                  )}
+                </p>
+                <button
+                  id={ids.add}
+                  type="button"
+                  class="ov-button wizard-add"
+                  onClick={() => {
+                    setSettingUp(props.pick.client);
+                    focusOn(ids.setup);
+                  }}
+                >
+                  {text.setup.add}
+                </button>
+              </Show>
+            </div>
+          </RoleFieldRow>
           <Show when={setup()}>
             <ClientSetup
               id={ids.setup}
               client={props.pick.client}
               actions={props.actions}
+              onDefaultOffer={setDefaultOffer}
               onClose={() => {
                 setSettingUp(null);
                 focusOn(own().length === 0 ? ids.add : ids.account);
@@ -407,13 +446,19 @@ function AgentRow(props: {
           </Show>
           <Show when={props.pick.client} keyed>
             {(_client) => (
-              <ModelPicker
-                live={options}
-                model={props.pick.model}
-                effort={props.pick.effort}
-                onModel={(model) => props.onPick({ model, effort: "" })}
-                onEffort={(effort) => props.onPick({ effort })}
-              />
+              <RoleFieldRow class="wizard-role-fields">
+                <ModelPicker
+                  roleLayout
+                  launchOrder={usesAccountLaunchOrder(own(), {
+                    account: props.pick.account,
+                  })}
+                  live={options}
+                  model={props.pick.model}
+                  effort={props.pick.effort}
+                  onModel={(model) => props.onPick({ model, effort: "" })}
+                  onEffort={(effort) => props.onPick({ effort })}
+                />
+              </RoleFieldRow>
             )}
           </Show>
         </Show>
@@ -456,7 +501,7 @@ const newRole: RoleDraft = {
 
 /**
  * A standing role for a team on the real core (projects.md 1): its area,
- * its name for «Другая», why it stands and its first message. Its
+ * its editable name, why it stands and its first message. Its
  * client, account and model are set on its row, as the fixed roles' are.
  */
 function AddRoleForm(props: {
@@ -480,37 +525,34 @@ function AddRoleForm(props: {
   const change = (patch: Partial<RoleDraft>) =>
     changeDraft({ adding: { ...role(), ...patch } });
   const area = () => role().area;
-  const name = () => role().name;
+  const name = () =>
+    role().nameEdited || role().name
+      ? role().name
+      : availableRoleName(roleAreaNames[area()], props.taken);
   const reason = () => role().reason;
   const kind = () => role().introduction;
   const prompt = () => role().prompt;
   const [checked, setChecked] = createSignal(false);
-  const title = () => addedTitle({ area: area(), name: name() });
+  const title = () => name().trim();
   const nameError = () => {
-    if (area() !== "other") return null;
-    const typed = name().trim();
-    if (!typed) return form.errors.empty;
-    if (typed.length > maxRoleName) return form.errors.long;
+    if (!title()) return form.errors.empty;
+    if (title().length > maxRoleName) return form.errors.long;
+    if (props.taken.includes(title())) return form.errors.taken(title());
     return null;
   };
-  const error = () =>
-    nameError() ??
-    (props.taken.includes(title()) ? form.errors.taken(title()) : null) ??
-    (reason() ? null : form.errors.reason);
+  const error = () => nameError() ?? (reason() ? null : form.errors.reason);
   const submit = () => {
     setChecked(true);
     const chosen = reason();
     if (error() || !chosen) {
       onSettled(() =>
-        document
-          .getElementById(nameError() || !chosen ? ids.name : ids.reason)
-          ?.focus(),
+        document.getElementById(nameError() ? ids.name : ids.reason)?.focus(),
       );
       return;
     }
     props.onAdd({
       area: area(),
-      name: area() === "other" ? name().trim() : "",
+      name: title(),
       reason: chosen,
       introduction: kind(),
       pick: { ...newPick(), prompt: prompt() },
@@ -536,24 +578,24 @@ function AddRoleForm(props: {
             onChange={(area) => change({ area })}
           />
         </div>
-        <Show when={area() === "other"}>
-          <div class="single-agent-field">
-            <label for={ids.name}>{form.name}</label>
-            <input
-              id={ids.name}
-              class="role-input"
-              maxlength={maxRoleName}
-              autocomplete="off"
-              aria-describedby={ids.nameHint}
-              aria-invalid={checked() && nameError() ? "true" : undefined}
-              value={name()}
-              onInput={(event) => change({ name: event.currentTarget.value })}
-            />
-            <p id={ids.nameHint} class="role-hint">
-              {form.nameHint}
-            </p>
-          </div>
-        </Show>
+        <div class="single-agent-field">
+          <label for={ids.name}>{form.name}</label>
+          <input
+            id={ids.name}
+            class="role-input"
+            maxlength={maxRoleName}
+            autocomplete="off"
+            aria-describedby={ids.nameHint}
+            aria-invalid={checked() && nameError() ? "true" : undefined}
+            value={name()}
+            onInput={(event) =>
+              change({ name: event.currentTarget.value, nameEdited: true })
+            }
+          />
+          <p id={ids.nameHint} class="role-hint">
+            {form.nameHint}
+          </p>
+        </div>
         <div class="single-agent-field">
           <label for={ids.reason}>{form.reason}</label>
           <Dropdown
@@ -929,6 +971,23 @@ function PlanCard(props: {
           )}
         </For>
       </ol>
+      <Show when={props.planned.plan.memory_files?.length}>
+        <p>{strings.control.memoryDiscovery.setupConsent}</p>
+        <ul class="role-steps">
+          <For each={props.planned.plan.memory_files}>
+            {(file) => (
+              <li>
+                <details>
+                  <summary class="memory-path" translate="no">
+                    <PathSegments path={file.path} />
+                  </summary>
+                  <p class="wizard-memory-contents">{file.contents}</p>
+                </details>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
     </section>
   );
 }
@@ -948,14 +1007,44 @@ function Problems(props: {
   defer?: () => void;
   planning: boolean;
   onAction: (action: ProblemAction) => void;
+  /** An account the person names for the role that the project's accounts do not start. */
+  onAccount: (role: string, account: string) => void;
+  /** Opens the one window about extra charges. */
+  onCheck: () => void;
 }) {
   const title = createUniqueId();
-  const deferHint = createUniqueId();
-  const actions = (problem: Common_ProjectCreatePlan["problems"][number]) =>
-    problemActions(problem, props.plan.roles).filter(
-      (action) =>
-        props.editable || (action.kind !== "step" && action.kind !== "agent"),
-    );
+  const deferId = createUniqueId();
+  const accountId = createUniqueId();
+  type Problem = Common_ProjectCreatePlan["problems"][number];
+  const naming = (problem: Problem) => {
+    const role = problemRole(problem, props.plan.roles);
+    if (!props.editable || !role) return null;
+    const options = accountsToName(problem, role.client, props.accounts);
+    // The button names the only one.
+    const named = options.length === 1 && charged(problem)?.only;
+    return options.length > 0 && !named ? { role, options } : null;
+  };
+  const charged = (problem: Problem) => {
+    const role = problemRole(problem, props.plan.roles);
+    if (!role) return null;
+    const left = leftProblem(problem, role.client, props.accounts);
+    if (!left)
+      return uncheckedChargeProblem(problem, role.client, props.accounts)
+        ? { role, only: undefined, check: true }
+        : null;
+    const found = leftAccounts(left);
+    const only = props.editable && found.length === 1 ? found[0] : undefined;
+    /** An answer about extra charges changes nothing for a token. */
+    return { role, only, check: left.charged.length > 0 };
+  };
+  const actions = (problem: Problem) =>
+    props.editable && charged(problem)
+      ? []
+      : problemActions(problem, props.plan.roles).filter(
+          (action) =>
+            props.editable ||
+            (action.kind !== "step" && action.kind !== "agent"),
+        );
   const label = (action: ProblemAction) => {
     if (action.kind === "setup") return setupLabel(action.need);
     if (action.kind === "agent") return text.setup.other;
@@ -974,11 +1063,39 @@ function Problems(props: {
               tabindex={isGitConfigProblem(problem) ? -1 : undefined}
             >
               <p id={index() === 0 ? props.firstId : undefined}>
-                {problemText(problem, props.accounts)}
+                {problemText(
+                  problem,
+                  props.accounts,
+                  problemRole(problem, props.plan.roles),
+                )}
               </p>
+              <Show when={naming(problem)}>
+                {(named) => (
+                  <div class="single-agent-field wizard-name-account">
+                    <label for={`${accountId}-${index()}`}>
+                      {text.chooseFor(named().role.title)}
+                    </label>
+                    <Dropdown
+                      id={`${accountId}-${index()}`}
+                      label={text.chooseFor(named().role.title)}
+                      value=""
+                      options={[
+                        { value: "", label: text.pickAccount, disabled: true },
+                        ...named().options,
+                      ]}
+                      disabled={props.planning}
+                      onChange={(account) => {
+                        if (account) props.onAccount(named().role.key, account);
+                      }}
+                    />
+                  </div>
+                )}
+              </Show>
               <Show
                 when={
-                  isGitConfigProblem(problem) || actions(problem).length > 0
+                  isGitConfigProblem(problem) ||
+                  actions(problem).length > 0 ||
+                  charged(problem)
                 }
               >
                 <div class="wizard-problem-actions">
@@ -994,6 +1111,38 @@ function Problems(props: {
                         ? text.problem.gitConfigChecking
                         : text.problem.gitConfigRetry}
                     </button>
+                  </Show>
+                  <Show when={charged(problem)}>
+                    {(found) => (
+                      <>
+                        <Show when={found().only}>
+                          {(account) => (
+                            <button
+                              type="button"
+                              class="ov-button"
+                              disabled={props.planning}
+                              onClick={() =>
+                                props.onAccount(found().role.key, account().id)
+                              }
+                            >
+                              {strings.accounts.extraCharges.startOn(
+                                account().label,
+                              )}
+                            </button>
+                          )}
+                        </Show>
+                        <Show when={found().check}>
+                          <button
+                            type="button"
+                            class="ov-button"
+                            aria-haspopup="dialog"
+                            onClick={() => props.onCheck()}
+                          >
+                            {strings.accounts.extraCharges.check}
+                          </button>
+                        </Show>
+                      </>
+                    )}
                   </Show>
                   <For each={actions(problem)}>
                     {(action) => (
@@ -1014,14 +1163,14 @@ function Problems(props: {
                       <button
                         type="button"
                         class="ov-button"
-                        aria-describedby={`${deferHint}-${index()}`}
+                        aria-describedby={`${deferId}-${index()}`}
                         disabled={props.planning}
                         onClick={() => props.defer?.()}
                       >
                         {text.deferStart.button}
                       </button>
-                      <p id={`${deferHint}-${index()}`} class="muted">
-                        {text.deferStart.hint}
+                      <p id={`${deferId}-${index()}`} class="muted">
+                        {deferHint(fullList(props.plan, props.accounts))}
                       </p>
                     </div>
                   </Show>
@@ -1089,6 +1238,7 @@ function Progress(props: {
 /** The plan step on the real core, and the creation it starts. */
 export function CorePlanStep(props: {
   creation: CreationActions;
+  memorySetup?: boolean;
   accounts: AccountActions | null;
   /** The wizard's press: what the core answers stands over its buttons. */
   hold: Hold;
@@ -1111,6 +1261,7 @@ export function CorePlanStep(props: {
     approve: createUniqueId(),
     blocked: createUniqueId(),
     account: createUniqueId(),
+    cloudWarning: createUniqueId(),
     setup: createUniqueId(),
     solved: createUniqueId(),
   };
@@ -1162,6 +1313,8 @@ export function CorePlanStep(props: {
   const setup = createMemo(() => draft().setup);
   const setSetup = (client: Common_AccountClient | null) =>
     changeDraft({ setup: client });
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
+  const [checkingCharges, setCheckingCharges] = createSignal(false);
   /** The plan asked again by itself found nothing left to set up. */
   const [solved, setSolved] = createSignal(false);
 
@@ -1256,6 +1409,7 @@ export function CorePlanStep(props: {
       return (
         client !== null &&
         !!shown &&
+        !defaultOffer() &&
         !planning() &&
         isSetUp(shown.plan, client, accounts())
       );
@@ -1294,8 +1448,21 @@ export function CorePlanStep(props: {
     focusAfterPlan = null;
   });
 
-  const answers = () =>
+  const setUpMemory = () => draft().setUpMemory !== false;
+  const draftAnswers = () =>
     draftArgs(draft(), props.creation.roleControl(), props.accounts?.list());
+  const canSetUpMemory = () =>
+    props.memorySetup &&
+    draftAnswers().code.kind === "new" &&
+    draftAnswers().roles.some(
+      (role) =>
+        role.client === "claude_code" &&
+        (role.standing || ["agent", "pm", "lead"].includes(role.key)),
+    );
+  const answers = () => ({
+    ...draftAnswers(),
+    ...(canSetUpMemory() && setUpMemory() && { set_up_memory: true }),
+  });
   // A memo, since an effect runs again for an equal value too: an account's
   // update or an opened panel changes no answer, and asks for no plan.
   const planRequest = createMemo(() => {
@@ -1612,7 +1779,17 @@ export function CorePlanStep(props: {
     setPlanned(null);
     setChanges(null);
     focusAfterPlan = ids.plan;
-    changeDraft({ deferStart: true, setup: null });
+    changeDraft({
+      deferStart: true,
+      deferFull: fullList(shown.plan, accounts()),
+      setup: null,
+    });
+  }
+
+  function nameAccount(role: string, account: string) {
+    if (planning() || bound() || (role !== "pm" && role !== "agent")) return;
+    focusAfterPlan = ids.plan;
+    changeAgent(role, { account });
   }
 
   function onNext(next: string, creation: Common_ProjectCreation) {
@@ -1669,6 +1846,22 @@ export function CorePlanStep(props: {
     if (shown.kind !== "choose") return null;
     return planned()?.plan.roles.find((role) => role.key === shown.key) ?? null;
   };
+  const cloudWarning = props.hold(() => {
+    const shown = review();
+    const ids =
+      shown.kind === "choose"
+        ? [shown.accountId]
+        : planned()
+            ?.plan.roles.filter((role) => role.start === "now")
+            .map((role) => role.account_id);
+    return accounts()
+      .map((account) =>
+        ids?.includes(account.id)
+          ? antigravityCloudWarning(account)
+          : undefined,
+      )
+      .find(Boolean);
+  });
   const approveLabel = () => {
     const shown = review();
     if (shown.kind === "continue") return text.continue;
@@ -1781,6 +1974,29 @@ export function CorePlanStep(props: {
                   </div>
                 )}
               </Show>
+              <Show
+                when={
+                  !bound() &&
+                  !reviewing() &&
+                  canSetUpMemory() &&
+                  shown().plan.found === "none"
+                }
+              >
+                <label class="role-reread-toggle">
+                  <input
+                    type="checkbox"
+                    checked={setUpMemory()}
+                    onChange={(event) =>
+                      changeDraft({
+                        setUpMemory: event.currentTarget.checked
+                          ? undefined
+                          : false,
+                      })
+                    }
+                  />
+                  <span>{strings.control.memoryDiscovery.setup}</span>
+                </label>
+              </Show>
               <PlanCard
                 planned={shown()}
                 accounts={accounts()}
@@ -1789,7 +2005,7 @@ export function CorePlanStep(props: {
                 blockedStart={!bound() && canDeferStarts(shown().plan)}
               />
               <Show when={!reviewing() && draft().deferStart}>
-                <p class="muted">{text.deferStart.hint}</p>
+                <p class="muted">{deferHint(draft().deferFull)}</p>
               </Show>
               <Show when={shown().plan.problems.length > 0}>
                 <Problems
@@ -1807,9 +2023,22 @@ export function CorePlanStep(props: {
                   }
                   planning={planning()}
                   onAction={onProblem}
+                  onAccount={nameAccount}
+                  onCheck={() => setCheckingCharges(true)}
                 />
               </Show>
             </>
+          )}
+        </Show>
+        <Show when={checkingCharges() && props.accounts}>
+          {(actions) => (
+            <ExtraChargesDialog
+              actions={actions()}
+              onClose={() => {
+                setCheckingCharges(false);
+                focusOn(ids.plan);
+              }}
+            />
           )}
         </Show>
         <Show when={setup()} keyed>
@@ -1819,6 +2048,7 @@ export function CorePlanStep(props: {
               client={client}
               actions={props.accounts}
               onClose={closeSetup}
+              onDefaultOffer={setDefaultOffer}
             />
           )}
         </Show>
@@ -1902,6 +2132,13 @@ export function CorePlanStep(props: {
         </Show>
       </Show>
 
+      <Show when={showPlan() && cloudWarning()}>
+        {(line) => (
+          <p class="role-launch-cost" id={ids.cloudWarning}>
+            {line()}
+          </p>
+        )}
+      </Show>
       <div class="wizard-actions">
         <Show when={showPlan() && blocked()}>
           {(why) => (
@@ -1954,12 +2191,15 @@ export function CorePlanStep(props: {
             class="team-confirm"
             disabled={!approvable()}
             aria-describedby={
-              planned()?.plan.problems.length
-                ? `${ids.problem} ${ids.blocked}`
-                : blocked()
-                  ? ids.blocked
-                  : undefined
+              [
+                planned()?.plan.problems.length ? ids.problem : undefined,
+                blocked() ? ids.blocked : undefined,
+                cloudWarning() ? ids.cloudWarning : undefined,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
             }
+            ref={requireFreshEnter}
             onClick={() => void approve()}
           >
             {sending() ? text.sending : approveLabel()}

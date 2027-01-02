@@ -715,8 +715,10 @@ async function checkResources(page: Page, info: TestInfo, english: boolean) {
         exact: true,
       }),
   ).toBeVisible();
+  await capture(page, info, english ? "en-resources" : "ru-resources", name);
+  await page.goto("/?section=limits&by=project");
   await expect(
-    resources
+    page
       .getByRole("group", {
         name: english ? "Breakdown" : "Разбивка",
       })
@@ -725,7 +727,12 @@ async function checkResources(page: Page, info: TestInfo, english: boolean) {
         exact: true,
       }),
   ).toBeVisible();
-  await capture(page, info, english ? "en-resources" : "ru-resources", name);
+  await capture(
+    page,
+    info,
+    english ? "en-spend-details" : "ru-spend-details",
+    english ? "Limits" : "Лимиты",
+  );
 }
 
 async function captureManaged(
@@ -992,14 +999,14 @@ for (const viewport of sizes) {
     page,
   }, info) => {
     await page.setViewportSize(viewport);
-    await page.goto("/?section=resources");
+    await page.goto("/?section=resources&view=models");
     await checkResources(page, info, false);
     await addCoreBridge(page, bridge, {
       catalogue,
       reviewedCatalogue,
       licenceExclusions,
     });
-    await page.goto("/?section=resources");
+    await page.goto("/?section=resources&view=models");
     const resources = page.locator('[data-section="resources"]');
     await expect(
       resources.getByRole("heading", { name: "Ресурсы" }),
@@ -1122,7 +1129,7 @@ for (const viewport of sizes) {
     await page.addInitScript(() => {
       localStorage.setItem("ade.ui.language.v1", "en");
     });
-    await page.goto("/?section=resources");
+    await page.goto("/?section=resources&view=models");
     await checkResources(page, info, true);
     await addCoreBridge(page, bridge, {
       catalogue,

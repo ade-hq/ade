@@ -473,7 +473,7 @@ test("creates an account in a folder adehq makes for it", async ({
   await openDetails(created);
   await expect(created.getByText("папка, созданная adehq")).toBeVisible();
   await expect(
-    created.getByText("Подписка, сверх плана не тратит", { exact: true }),
+    created.getByText("Подписка, сверх подписки не тратит", { exact: true }),
   ).toBeVisible();
   await expect(created.locator(".path")).toContainText("/accounts/codex/");
   await expect(defaultBadge(created)).toBeVisible();
@@ -623,7 +623,7 @@ test("removes an account from the list and keeps its folder", async ({
   await expect(
     codex.getByRole("status").filter({
       hasText:
-        "Аккаунт «Codex временный» снова в списке. Оплата: Подписка, траты сверх плана не проверены. Навыки и правила: ведёте вы сами, adehq туда не пишет.",
+        "Аккаунт «Codex временный» снова в списке. Оплата: Подписка, траты сверх подписки не проверены. Навыки и правила: ведёте вы сами, adehq туда не пишет.",
     }),
   ).toBeVisible();
   const back = account(codex, "Codex временный");
@@ -846,7 +846,7 @@ test("starts Codex in the home of the account shown beside the start", async ({
   // Review B1: a plain Codex CLI tab; the project's role starts only from
   // «Обзор» or «Агенты».
   await expect(
-    terminals.getByRole("region", { name: "Агент", exact: true }),
+    terminals.getByRole("region", { name: "Agent", exact: true }),
   ).toHaveCount(0);
 });
 
@@ -924,7 +924,7 @@ for (const state of ["running", "exited"] as const) {
     // ADE-73: the terminals are tabs; the selected one names its terminal.
     const tabs = terminals.getByRole("tablist", { name: "Активный терминал" });
     const current = tabs.getByRole("tab", { selected: true });
-    const role = terminals.getByRole("region", { name: "Агент", exact: true });
+    const role = terminals.getByRole("region", { name: "Agent", exact: true });
     const roleState = role.locator(".role-tab-state");
     const output = terminals.locator(".xterm-accessibility-tree");
     await expect(output).toContainText("ADE65 ready");
@@ -1617,4 +1617,64 @@ test("links to the accounts where the scan found nothing for a start", async ({
     .getByRole("button", { name: "Добавить папку", exact: true })
     .click();
   await expect(claude.locator("form.accounts-form")).toBeVisible();
+});
+
+test("ADE-914 a typed phone folder can replace a paid default and a new key does not replace the subscription", async ({
+  page,
+  request,
+}) => {
+  const screen = await openAccounts(page, request);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const codex = client(screen, "Codex");
+  const form = codex.locator("form.accounts-form");
+  const create = async () => {
+    await addMenu(codex).click();
+    await codex
+      .getByRole("button", { name: "Новый аккаунт", exact: true })
+      .click();
+  };
+  const paidLabel =
+    "Рабочий аккаунт с оплатой по использованию для общей команды";
+  await create();
+  await form
+    .getByRole("textbox", { name: "Название", exact: true })
+    .fill(paidLabel);
+  await form
+    .getByRole("radio", { name: "Ключ API, оплата по использованию" })
+    .check();
+  await form.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(defaultBadge(account(codex, paidLabel))).toBeVisible();
+
+  await addMenu(codex).click();
+  await codex
+    .getByRole("button", { name: "Добавить папку", exact: true })
+    .click();
+  await form
+    .getByRole("textbox", { name: "Абсолютный путь к папке Codex" })
+    .fill(codexHome);
+  const included = "Подписка команды";
+  await form
+    .getByRole("textbox", { name: "Название", exact: true })
+    .fill(included);
+  const makeDefault = form.getByRole("checkbox", {
+    name: "Сделать аккаунтом по умолчанию",
+  });
+  await expect(makeDefault).toBeChecked();
+  await expect(makeDefault).toHaveAccessibleDescription(
+    `Сейчас по умолчанию «${paidLabel}», этот аккаунт платный.`,
+  );
+  await form.getByRole("button", { name: "Добавить", exact: true }).click();
+  await expect(defaultBadge(account(codex, included))).toBeVisible();
+  await expect(defaultBadge(account(codex, paidLabel))).toHaveCount(0);
+
+  await create();
+  await expect(makeDefault).not.toBeChecked();
+  await form
+    .getByRole("radio", { name: "Ключ API, оплата по использованию" })
+    .check();
+  await expect(makeDefault).not.toBeChecked();
+  await expect(form.getByText(/этот аккаунт платный/)).toHaveCount(0);
+  await form.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(defaultBadge(account(codex, included))).toBeVisible();
 });

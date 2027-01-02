@@ -174,9 +174,14 @@ const separator = (shown: Locator) =>
   });
 
 /** The project with the stopped agent as its PM, so its overview has the PM card. */
-async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
+async function openCore(
+  page: Page,
+  own: Common_RoleRecovery,
+  url: string,
+  tab = stopped,
+) {
   const setup = nothingWaits();
-  setup.waiting.terminals = [stopped];
+  setup.waiting.terminals = [tab];
   await addControlCore(page, {
     available: true,
     sessions: [],
@@ -197,6 +202,43 @@ async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
+
+test(
+  "an Antigravity agent waiting for subscription proof says it will retry",
+  {
+    tag: "@nightly-webkit",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    const tab: Common_Terminal = {
+      ...stopped,
+      agent: {
+        ...stopped.agent!,
+        client: "antigravity",
+        session: { ...stopped.agent!.session, client: "antigravity" },
+      },
+    };
+    await openCore(
+      page,
+      recovery({
+        waiting: "antigravity_subscription_unverified",
+        next_check_at: ahead(5),
+      }),
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      tab,
+    );
+    const note = page.locator(
+      ".project-panel-terminals [data-comes-back-note]",
+    );
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(
+      "Не удалось подтвердить подписку Antigravity. adehq попробует снова сам.",
+    );
+  },
+);
 
 for (const width of [390, 1440] as const)
   for (const language of ["ru", "en"] as const)
@@ -304,6 +346,41 @@ for (const width of [390, 1440] as const)
           await frame(page, "projects");
         },
       );
+
+test(
+  "ADE-1072 a stopped tab names the program it is waiting for",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await openCore(
+      page,
+      recovery({
+        cause: "reboot",
+        waiting: "extra_charges_unanswered",
+        next_check_at: ahead(1),
+        deadline_at: null,
+      }),
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".project-panel-terminals .role-tab-header");
+    const state = header.locator(".role-tab-state");
+    await expect(state).toHaveAttribute("data-comes-back", "waiting");
+    const note = header.locator("[data-comes-back-note]");
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(
+      "Агент вернётся, когда Claude Code ответит, есть ли доплата.",
+    );
+    expect(await cutWords(note)).toEqual([]);
+    await expectColumns(page);
+    await shot(page, {
+      path: info.outputPath("ade-1072-waiting-for-extra-charges-ru-390.png"),
+      animations: "disabled",
+    });
+  },
+);
 
 test(
   "the account has its separator only beside the state",

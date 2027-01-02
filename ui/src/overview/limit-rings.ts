@@ -5,6 +5,7 @@
 // on one line. The card draws them (LimitsCard.tsx, LimitRing.tsx); these are
 // the rules it draws by.
 import { runsByHand } from "../data/projects-source";
+import { quotaRemaining, quotaTone } from "../i18n/quota";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
@@ -93,7 +94,7 @@ export function shownAccounts(
  * limit or waiting for the owner too (usage.md 2.4). A session started by hand
  * has no role, and its tab names the account.
  */
-function runningAccounts(
+export function runningAccounts(
   accounts: readonly LimitsAccount[],
   { projectId, terminals = [] }: AgentsOf,
 ): ReadonlySet<string> {
@@ -131,12 +132,9 @@ export function worstFirst(
 
 export type RingLevel = "calm" | "warn" | "danger" | "none";
 
-/** Green below 70 %, amber from 70 %, red from 90 % or once spent. */
 export function ringLevel(reached: boolean, percent: number | null): RingLevel {
-  if (reached) return "danger";
-  if (percent === null) return "none";
-  if (percent >= 90) return "danger";
-  return percent >= 70 ? "warn" : "calm";
+  if (percent === null && !reached) return "none";
+  return quotaTone(quotaRemaining(percent ?? 100, reached)) ?? "calm";
 }
 
 /**
@@ -204,7 +202,7 @@ export function windowRing(
   return {
     name: windowName(window, among),
     percent: view.percent,
-    reached: window.reached,
+    reached: window.state === "current" && window.reached,
     resetsAt:
       window.ends_by === "reset" && window.state === "current"
         ? window.ends_at

@@ -135,6 +135,38 @@ fn the_default_row_goes_by_the_order_of_claude_code() {
 }
 
 #[test]
+fn the_default_source_follows_the_winning_setting() {
+    use super::super::DefaultModelSource::{LaunchEnvironment, ProjectSettings};
+
+    let root = TempDir::new().unwrap();
+    let home = root.path().join("home");
+    let project = root.path().join("project");
+    let layer = project.join(".claude");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&layer).unwrap();
+    fs::write(home.join("settings.json"), r#"{"model":"haiku"}"#).unwrap();
+    fs::write(layer.join("settings.json"), r#"{"model":"sonnet"}"#).unwrap();
+
+    assert_eq!(
+        super::named_with_source(&home, Some(&project), None),
+        (Named::Model("sonnet".into()), Some(ProjectSettings)),
+    );
+    assert_eq!(
+        super::named_with_source(&home, Some(&project), Some("opus")),
+        (Named::Model("opus".into()), Some(LaunchEnvironment)),
+    );
+    fs::write(
+        layer.join("settings.local.json"),
+        r#"{"env":{"ANTHROPIC_MODEL":"fable"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        super::named_with_source(&home, Some(&project), Some("opus")),
+        (Named::Model("fable".into()), Some(ProjectSettings)),
+    );
+}
+
+#[test]
 fn nothing_is_named_where_adehq_cannot_tell() {
     let haiku = r#"{"model":"haiku"}"#;
     for text in [

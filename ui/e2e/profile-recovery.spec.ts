@@ -226,6 +226,7 @@ type FixtureOptions = {
   bothQwenProfilesChanged?: boolean;
   holdReview?: boolean;
   holdConfirm?: boolean;
+  catalogueGate?: Promise<void>;
   confirmError?: "conflict" | "timeout";
 };
 
@@ -460,6 +461,7 @@ function fixtureCore(options: FixtureOptions) {
         });
         break;
       case "account.model_options": {
+        if (options.catalogueGate) await options.catalogueGate;
         let error: string | undefined;
         if (selected?.id === freshId) error = "auth_required";
         if (selected?.id === accountId) {
@@ -1120,6 +1122,69 @@ for (const language of ["en", "ru"] as const) {
     await expect(noteField).toHaveValue("Keep");
   });
 
+  test(
+    `${language} phone replacement keeps the focused note in view after a late catalogue`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Chromium reproduced the clipping and WebKit drives the iPhone and desktop sheet.",
+        },
+        {
+          type: "why-languages",
+          description:
+            "The translated account and note hints wrap to different heights.",
+        },
+      ],
+    },
+    async ({ context, page }) => {
+      for (const scrollAway of [false, true]) {
+        const phone = scrollAway ? await context.newPage() : page;
+        let releaseCatalogue: (() => void) | undefined;
+        const catalogueGate = new Promise<void>((resolve) => {
+          releaseCatalogue = resolve;
+        });
+        const backend = await fixture(phone, { catalogueGate });
+        const { form } = await open(phone, language, 390);
+        await form.getByRole("radio", { name: text.fresh }).check();
+        const noteField = form.getByRole("textbox", { name: text.note });
+        await noteField.click();
+        await expect.poll(backend.catalogueReads).toBeGreaterThan(0);
+        await phone.evaluate(() => {
+          const viewport = window.visualViewport!;
+          Object.defineProperty(viewport, "height", {
+            configurable: true,
+            get: () => 508,
+          });
+          viewport.dispatchEvent(new Event("resize"));
+        });
+        await expectClearOfFooter(noteField);
+        if (scrollAway) {
+          const box = (await noteField.boundingBox())!;
+          await phone.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await phone.mouse.wheel(0, -2400);
+          await expect(noteField).not.toBeInViewport();
+        }
+
+        releaseCatalogue!();
+        await expect(form.locator(".model-catalog-footer")).toBeVisible();
+        await expect(form.locator(".legacy-account-hint")).toBeVisible();
+        await expect(
+          form.getByRole("button", { name: text.replace, exact: true }),
+        ).toBeEnabled();
+        await expect(noteField).toBeFocused();
+        if (scrollAway) {
+          await expect(noteField).not.toBeInViewport();
+        } else {
+          await expectClearOfFooter(noteField);
+          await noteField.pressSequentially("Keep");
+          await expect(noteField).toHaveValue("Keep");
+        }
+      }
+    },
+  );
+
   test(`${language} desktop replacement keeps its scroll when the window changes`, async ({
     page,
   }) => {
@@ -1268,8 +1333,37 @@ for (const language of ["en", "ru"] as const) {
         name: text.effort,
         exact: true,
       });
-      if (literalDraft) await expect(effortField).toHaveCount(0);
-      else await choose(form, text.effort, text.savedEffort);
+      if (literalDraft) {
+        await effortField.click();
+        const levels = form
+          .getByRole("listbox", { name: text.effort })
+          .getByRole("option");
+        await expect(levels).toHaveText(
+          language === "en"
+            ? [
+                "Default",
+                "Low",
+                "Medium",
+                "High",
+                "Extra high",
+                "Maximum",
+                "Ultra",
+              ]
+            : [
+                "По умолчанию",
+                "Низкое",
+                "Среднее",
+                "Высокое",
+                "Очень высокое",
+                "Максимальное",
+                "Ultra",
+              ],
+        );
+        await expect(levels.first()).toHaveAttribute("aria-selected", "true");
+        for (const level of await levels.all())
+          await expect(level).toBeEnabled();
+        await effortField.press("Escape");
+      } else await choose(form, text.effort, text.savedEffort);
       const freshSession = form.getByRole("radio", { name: text.fresh });
       await freshSession.check();
       const noteField = form.getByRole("textbox", { name: text.note });
@@ -1409,6 +1503,7 @@ for (const language of ["en", "ru"] as const) {
       await expect(accountField).toContainText(freshLabel);
       await expect(modelField).toHaveValue(model);
       if (literalDraft) {
+        // The new profile needs sign-in. No effort was saved for this draft.
         await expect(effortField).toHaveCount(0);
       } else {
         await expect(effortField).toContainText(text.savedEffort);
@@ -1500,7 +1595,9 @@ test("an implicit default change discards a late review for the previous account
   });
   await expect(savedModel).toHaveAttribute("aria-selected", "true");
   await expect(savedModel).toHaveAttribute("aria-disabled", "true");
-  await expect(savedModel).toHaveAccessibleName(/not in this account's list$/);
+  await expect(savedModel).toHaveAccessibleName(
+    `${originalModel} Missing from this account’s model list. Choose another model or account.`,
+  );
   await expect(
     menu.getByRole("option", {
       name: `Default · ${alternateModel}`,
@@ -1650,6 +1747,36 @@ const qwenGuidance = {
   },
 };
 
+test("model Details opens the source while the model list stays open", async ({
+  page,
+}) => {
+  await fixture(page, { client: "qwen_code" });
+  const { form } = await open(page, "ru", 1200);
+  const name = labels.ru.model;
+  const model = form.getByRole("combobox", { name, exact: true });
+  const list = form.getByRole("listbox", { name, exact: true });
+  const search = form.getByRole("combobox", {
+    name: "Название или версия",
+    exact: true,
+  });
+  const details = form.locator(".model-catalog-details");
+  const summary = details.locator("summary").filter({ hasText: /^Подробнее$/ });
+  const source = details.getByText(qwenGuidance.ru.configured, { exact: true });
+
+  await expect(summary).toBeVisible();
+  await model.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(list).toBeVisible();
+  await expect(
+    list.getByRole("option", { name: originalModel, exact: true }),
+  ).toBeEnabled();
+  await expect(source).toBeHidden();
+
+  await summary.click();
+  await expect(list).toBeVisible();
+  await expect(source).toBeVisible();
+});
+
 async function expectQwenGuidance(
   page: Page,
   backend: ReturnType<typeof fixtureCore>,
@@ -1677,8 +1804,18 @@ async function expectQwenGuidance(
     name: text.effort,
     exact: true,
   });
-  const configured = form.getByText(localized.configured, { exact: true });
-  await expect(configured).toBeVisible();
+  const details = form.locator(".model-catalog-details");
+  const summary = details.locator("summary");
+  const expectConfiguredSource = async () => {
+    await expect(details).toHaveJSProperty("open", false);
+    await summary.click();
+    await expect(
+      details.getByText(localized.configured, { exact: true }),
+    ).toBeVisible();
+    await summary.click();
+    await expect(details).toHaveJSProperty("open", false);
+  };
+  await expectConfiguredSource();
   await expect(modelField).toContainText(originalModel);
   await expect(effortField).toHaveText(localized.savedEffort);
   const session = form.getByRole("radio", { name: text.fresh });
@@ -1759,10 +1896,35 @@ async function expectQwenGuidance(
     await choose(form, text.account, "Other Qwen");
     await expect(accountField).toContainText("Other Qwen");
     await expect(fault).toHaveCount(0);
-    await expect(configured).toBeVisible();
+    await expectConfiguredSource();
     expect(backend.catalogueReads()).toBe(reads + 3);
     await expect(model).toHaveValue(unlistedModel);
-    await expect(effortField).toHaveCount(0);
+    await effortField.click();
+    const levels = form
+      .getByRole("listbox", { name: text.effort })
+      .getByRole("option");
+    await expect(levels).toHaveText(
+      language === "en"
+        ? [
+            localized.defaultEffort,
+            "Low",
+            "Medium",
+            "High",
+            "Extra high",
+            "Maximum",
+          ]
+        : [
+            localized.defaultEffort,
+            "Низкое",
+            "Среднее",
+            "Высокое",
+            "Очень высокое",
+            "Максимальное",
+          ],
+    );
+    await expect(levels.first()).toHaveAttribute("aria-selected", "true");
+    for (const level of await levels.all()) await expect(level).toBeEnabled();
+    await effortField.press("Escape");
     await expect(session).toBeChecked();
     await expect(noteField).toHaveValue(note);
   }

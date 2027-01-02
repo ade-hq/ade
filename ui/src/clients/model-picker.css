@@ -70,20 +70,16 @@
     position: relative;
     z-index: 40;
     inset: auto;
-    /* As wide as the list and no lower than its own lines. */
-    padding-inline: var(--space-2);
+    inline-size: var(--dropdown-width);
+    max-inline-size: 100%;
     border-radius: var(--radius);
     background: var(--surface-raised);
   }
-
-  /* As under the closed field, so that opening moves nothing on the page: one
-     line until there is a sentence to say. */
-  .dropdown[data-has-footer][data-up] .model-catalog-status > :first-child {
-    flex-basis: auto;
-  }
 }
 
-.dropdown[data-has-footer][data-open][data-up] .dropdown-list {
+.dropdown[data-has-footer][data-open][data-up]:not([data-searchable])
+  .dropdown-list,
+.dropdown[data-has-footer][data-open][data-up][data-searchable] .dropdown-menu {
   position: fixed;
   z-index: 40;
   inset-block-end: var(--dropdown-bottom);
@@ -100,40 +96,21 @@
   border: 0;
 }
 
-.model-catalog-tail {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-}
-
 .dropdown[data-open] .model-catalog-documented {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+  display: none;
 }
 
-/* With nothing to refresh, the sentence was all the footer showed. */
 .dropdown[data-open]
   .model-catalog-footer:has(.model-catalog-documented):not(:has(button)) {
   padding: 0;
   border: 0;
 }
 
-/* The « · » sits in the gap before the button, so where the button starts a line
-   it falls outside and is clipped, as on the project card. The padding leaves
-   the button's focus ring whole. */
 .model-catalog-status {
   display: flex;
-  align-items: baseline;
+  align-items: start;
   flex-wrap: wrap;
-  gap: 0 1em;
-  overflow-x: clip;
-  margin-inline: calc(-1 * var(--space-1));
-  padding-inline: var(--space-1);
+  gap: 0 var(--space-2);
 }
 
 .model-catalog-status > [role="status"] {
@@ -143,21 +120,32 @@
 
 .model-catalog-status > .model-catalog-unrefreshed {
   flex: 1 1 8em;
-  align-self: center;
 }
 
 .model-catalog-status > .model-catalog-unrefreshed:not([data-said]) {
   position: absolute;
 }
 
-/* In the open menu the button has its own line under the time, so the sentence
-   beside it moves nothing and takes no row from the list. */
-.dropdown[data-open] .model-catalog-status > :first-child {
+.model-catalog-actions {
+  display: grid;
+  justify-items: start;
+  min-inline-size: 0;
+}
+
+.model-catalog-actions:has(details[open]) {
   flex-basis: 100%;
 }
 
+.model-catalog-source {
+  flex-basis: 100%;
+}
+
+/* Reserve room for the refusal on the side that keeps the footer in the form. */
+.dropdown[data-up] .model-catalog-status:has(.model-catalog-refresh) {
+  min-block-size: 2lh;
+}
+
 .model-catalog-refresh {
-  position: relative;
   border: none;
   padding: 0;
   background: none;
@@ -166,37 +154,157 @@
   text-decoration: underline;
 }
 
-/* The documented names have a sentence, and no dot stands after one. */
-.model-catalog-status
-  > [role="status"]:not(.model-catalog-documented)
-  + .model-catalog-refresh::before {
-  content: "·" / "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 100%;
-  display: grid;
-  place-items: center;
-  inline-size: 1em;
-  color: var(--text-muted);
-}
-
 .model-catalog-refresh[aria-disabled="true"] {
   color: inherit;
   text-decoration: none;
 }
 
-.dropdown[data-has-footer] .dropdown-option-label,
-.dropdown[data-has-footer] .dropdown-option-hint,
-.model-effort-picker .dropdown-option-label {
-  overflow: hidden;
-  overflow-wrap: normal;
-  text-overflow: ellipsis;
+/* Preserve the separator's trailing space when the name moves to the next
+   line, including when the rendered label is read as text. */
+.model-label-prefix {
+  white-space: break-spaces;
 }
 
-/* A named default is read whole, however narrow its field is, as the account is (ADE-853). */
-.model-default-named .dropdown-value {
-  overflow: visible;
+/* Let the name move to the next line as a unit. A name wider than the
+   field itself can then wrap within its own box. */
+.model-label-name {
+  display: inline-block;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.dropdown:is(.model-choice, .model-effort-picker)
+  :is(.dropdown-value, .dropdown-option-label, .dropdown-option-hint) {
+  overflow-x: auto;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: none;
   text-overflow: clip;
   white-space: normal;
+}
+
+.model-choice .dropdown-menu {
+  border-radius: inherit;
+}
+
+.model-choice .dropdown-search-bar {
+  container-type: inline-size;
+  border-radius: inherit;
+}
+
+.model-choice .dropdown-search-bar .dropdown-search {
+  font-family: var(--font-ui);
+}
+
+.model-choice .dropdown-group-label,
+.model-choice .dropdown-group-hint {
+  display: inline-block;
+  padding-block: 0;
+  padding-inline: var(--space-2);
+}
+
+/* Leave more of a short desktop window to the grouped catalogue rows. */
+@media (min-width: 44rem) and (max-height: 42rem) and (pointer: fine) {
+  .model-choice[data-has-footer]:has(.dropdown-group) .dropdown-search-bar {
+    padding-block: calc(var(--space-1) / 2);
+  }
+
+  .model-choice[data-has-footer]:has(.dropdown-group) .dropdown-search {
+    min-block-size: 2rem;
+    padding-block: var(--space-1);
+  }
+
+  .model-choice[data-has-footer] .dropdown-list:has(.dropdown-group) {
+    padding-block: calc(var(--space-1) / 2);
+  }
+
+  .model-choice[data-has-footer]
+    .dropdown-list:has(.dropdown-group)
+    .dropdown-option {
+    min-block-size: 1.75rem;
+    padding: calc(var(--space-1) / 2) var(--space-2);
+    gap: var(--space-1);
+    line-height: 1.25;
+  }
+
+  .model-choice[data-has-footer] .dropdown-group {
+    margin-block-start: 0;
+    padding-block-start: 0;
+    line-height: 1.25;
+  }
+
+  .model-choice[data-has-footer] .dropdown-group-label[data-repeated] {
+    display: none;
+  }
+
+  .model-choice[data-has-footer]
+    .dropdown-list:has(.dropdown-group)
+    .dropdown-option:not([aria-selected="true"])
+    > .dropdown-check {
+    display: none;
+  }
+}
+
+.model-earlier {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 2.25rem;
+  block-size: 2.25rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--accent-text);
+}
+
+.model-earlier[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 24%, var(--surface));
+}
+
+.model-earlier .icon {
+  inline-size: 1rem;
+  block-size: 1rem;
+}
+
+.model-earlier-label {
+  display: none;
+}
+
+@container (min-width: 20rem) {
+  .model-earlier {
+    display: flex;
+    gap: var(--space-1);
+    inline-size: auto;
+    padding-inline: var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  .model-earlier-label {
+    display: inline;
+  }
+}
+
+.model-catalog-details p {
+  margin: 0;
+}
+
+.model-catalog-details summary {
+  cursor: pointer;
+  color: var(--accent-text);
+}
+
+.model-effort-hint {
+  grid-column: 1 / -1;
+}
+
+.model-catalog-tail {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.model-catalog-details bdi {
   overflow-wrap: anywhere;
 }

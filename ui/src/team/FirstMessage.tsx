@@ -2,6 +2,7 @@
 import { Show, createUniqueId } from "solid-js";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { en } from "../i18n/en";
 import {
   addedKinds,
   maxFirstMessage,
@@ -86,7 +87,7 @@ export function TeamRoleField(props: {
         disabled={props.disabled}
         options={props.kinds.map((value) => ({
           value,
-          label: strings.control.sets[value],
+          label: en.control.sets[value],
         }))}
         onChange={(kind) => {
           if (kind) props.onKind(kind);
@@ -128,7 +129,7 @@ export function IntroductionField(props: {
         disabled={props.disabled}
         options={addedKinds.map((value) => ({
           value,
-          label: strings.control.sets[value],
+          label: en.control.sets[value],
         }))}
         onChange={props.onKind}
       />

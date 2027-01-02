@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
 import type {
   Common_AdapterRole,
   Common_Terminal,
@@ -137,6 +138,7 @@ test("Agents keep full names and accounts and align names with role controls @we
   await page.goto("./");
   await page.getByRole("link", { name: teamProject.name }).click();
   await page.getByRole("tab", { name: "Агенты", exact: true }).click();
+  await page.locator(".row-fold-toggle").click();
   const rows = page.locator(".roster-table[data-live] .agent-row");
   await expect(rows).toHaveCount(2);
   await page.evaluate(() => document.fonts.ready);
@@ -154,19 +156,38 @@ test("Agents keep full names and accounts and align names with role controls @we
       );
     }
     await expect(nameText).toHaveCSS("overflow-wrap", "normal");
-    await expect(account).toHaveCSS("white-space", "normal");
+    if ((await row.getAttribute("data-under")) === null)
+      await expect(account).toHaveCSS("white-space", "normal");
     await expect(name).toBeVisible();
     await expect(role).toBeVisible();
     const nameBox = (await name.boundingBox())!;
     const roleBox = (await role.boundingBox())!;
     expect(
-      nameBox.y + nameBox.height,
-      "the name is above the role control",
-    ).toBeLessThanOrEqual(roleBox.y + 1);
-    expect(
-      Math.abs(nameBox.x - roleBox.x),
-      "the name and role control have the same left edge",
-    ).toBeLessThanOrEqual(1);
+      nameBox.x + nameBox.width <= roleBox.x + 1 ||
+        nameBox.y + nameBox.height <= roleBox.y + 1,
+      "the name and the role control do not overlap",
+    ).toBe(true);
+    const rowBox = (await row.boundingBox())!;
+    const inside = [nameBox];
+    // Only the sentence of an unconfirmed start may take the badge's place, and
+    // then no part of the badge is seen.
+    const launch = '[data-launch="unverified"]';
+    const unconfirmed = row.locator(launch);
+    // `has` looks inside the note, so its locator does not begin at the row.
+    const note = row.locator(".agent-row-note", { has: page.locator(launch) });
+    if ((await note.count()) > 0) {
+      await expect(unconfirmed).toHaveText(ru.control.role.unverified);
+      await expect(unconfirmed).toBeInViewport({ ratio: 0.9 });
+      await expect(note).toHaveCSS("overflow", "hidden");
+      const noteBox = (await note.boundingBox())!;
+      expect(roleBox.y).toBeGreaterThanOrEqual(noteBox.y + noteBox.height - 1);
+    } else inside.push(roleBox);
+    for (const box of inside) {
+      expect(box.x).toBeGreaterThanOrEqual(rowBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+      expect(box.y).toBeGreaterThanOrEqual(rowBox.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+    }
   }
 });
 
@@ -225,6 +246,9 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
 }, info) => {
   await page.goto("./?data=worst&section=resources&by=matrix");
   await expect(page.locator(".usage-matrix tbody tr").first()).toBeVisible();
+  await page
+    .getByRole("link", { name: "Расход по моделям, ролям и видам задач" })
+    .click();
   await page.evaluate(() => document.fonts.ready);
   const filters = page.locator('.usage[data-usage="spend"] > .usage-choice');
   const buttons = filters.getByRole("button");
@@ -245,6 +269,10 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
   for (const left of rows)
     expect(Math.abs(left - rows[0]!)).toBeLessThanOrEqual(1);
   const active = filters.locator('[aria-pressed="true"]');
+  const activeColor = await active.evaluate(
+    (node) => getComputedStyle(node).backgroundColor,
+  );
+  await filters.getByRole("button", { name: "Матрица" }).click();
   const order = page.locator(
     '.usage-matrix-controls button[aria-pressed="true"]',
   );
@@ -252,9 +280,7 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
   expect(
     await order.evaluate((node) => getComputedStyle(node).backgroundColor),
     "selected order has a quieter background than the active filter",
-  ).not.toBe(
-    await active.evaluate((node) => getComputedStyle(node).backgroundColor),
-  );
+  ).not.toBe(activeColor);
   await frame(page, info, "spend-filters");
 });
 

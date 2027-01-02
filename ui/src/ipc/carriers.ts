@@ -177,12 +177,19 @@ export function bridgeCarrier<Conn>(bridge: TauriBridge<Conn>): Carrier {
 }
 
 /** The desktop bridge's Tauri commands: `core_open`, `core_send`, `core_close`. */
-export function tauriBridge(): TauriBridge<number> {
+export function tauriBridge(
+  onPreviousCore?: (waiting: boolean) => void,
+): TauriBridge<number> {
   return {
     async open(deliver) {
       const channel = new Channel<BridgeMessage>(deliver);
       try {
-        return await invoke<{ conn: number }>("core_open", { channel });
+        return await invoke<{ conn: number }>("core_open", {
+          channel,
+          ...(onPreviousCore && {
+            waiting: new Channel<boolean>(onPreviousCore),
+          }),
+        });
       } catch (error) {
         throw bridgeError(error);
       }
@@ -203,9 +210,14 @@ export function tauriBridge(): TauriBridge<number> {
 }
 
 /** The bridge's `core_restart` (ADE-10r): stops the core and starts it again. */
-export async function restartDesktopCore(): Promise<void> {
+export type ShutdownReady = { held_client?: string };
+
+export async function restartDesktopCore(
+  update: (status: ShutdownReady | null) => void,
+): Promise<void> {
   try {
-    await invoke("core_restart");
+    const progress = new Channel<ShutdownReady | null>(update);
+    await invoke("core_restart", { progress });
   } catch (error) {
     throw bridgeError(error);
   }
@@ -214,13 +226,18 @@ export async function restartDesktopCore(): Promise<void> {
 /**
  * `core_open` starts the core and connects to it, and each of its steps has a
  * limit: at most 10 s each to look for the core's task and to register it,
- * 10 s for the start and 10 s for the endpoint (platform.md 3.2, core-ipc.md
- * 2.2). A slow computer may need most of that, and its own error says more
- * than ours, so this is past their sum: the command itself hangs.
+ * 10 s for the start, 10 s for the endpoint and up to 45 s for a previous
+ * core to end (platform.md 3.2, core-ipc.md 2.2). This watchdog outlasts
+ * those native bounds so the native cause can reach the window.
  */
-const OPEN_BOUND_MS = 60_000;
+const OPEN_BOUND_MS = 90_000;
 
 /** The desktop window's carrier to the core. */
-export function desktopCarrier(): Carrier {
-  return { ...bridgeCarrier(tauriBridge()), openBoundMs: OPEN_BOUND_MS };
+export function desktopCarrier(
+  onPreviousCore?: (waiting: boolean) => void,
+): Carrier {
+  return {
+    ...bridgeCarrier(tauriBridge(onPreviousCore)),
+    openBoundMs: OPEN_BOUND_MS,
+  };
 }

@@ -25,7 +25,7 @@ use crate::{
 pub const POLICY_FILE: &str = "pick-policy.json";
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Raise it when the same policy and snapshot can give another pick.
-pub const ENGINE_VERSION: u32 = 4;
+pub const ENGINE_VERSION: u32 = 6;
 
 /// The version of the owner's file, which holds only what they changed. A whole policy is
 /// version 1.
@@ -291,6 +291,20 @@ impl std::ops::Deref for ActivePolicy {
 }
 
 impl ActivePolicy {
+    pub(super) fn uses_release_table(&self, project: &str, kind: Kind) -> bool {
+        let project_has_table = self
+            .projects
+            .get(project)
+            .is_some_and(|rule| rule.kinds.contains_key(&kind));
+        let kind = serde_json::to_value(kind).expect("kind serializes");
+        !project_has_table
+            && self
+                .own
+                .get("kinds")
+                .and_then(Value::as_object)
+                .is_none_or(|kinds| !kinds.contains_key(kind.as_str().expect("kind is a string")))
+    }
+
     /// The release's embedded policy, used while the owner has no file.
     pub fn release() -> Self {
         Self::new(RELEASE.clone(), JsonObject::new()).expect("the embedded pick policy is valid")

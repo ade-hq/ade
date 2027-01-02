@@ -141,6 +141,7 @@ describe("projects source mapping", () => {
       task: "task-1",
       branch: "main",
       state: "ready",
+      created_at: at,
     });
   });
 
@@ -185,6 +186,103 @@ async function sent(core: CoreHarness, op: string): Promise<Request> {
 }
 
 describe("core-backed projects source", () => {
+  it("shares one fresh account read after events in the same turn", async () => {
+    const core = new CoreHarness();
+    serve(core);
+    const source = createCoreSource({
+      connect: () =>
+        core.connect({ ...fixtureWelcome, features: ["accounts", "usage"] }),
+      listRepositories: async () => [],
+      wait: immediate,
+    });
+    source.start();
+    try {
+      await source.listProjects();
+      const accounts = source.core.accounts();
+      if (!accounts) throw new Error("No account actions");
+      const requests = () =>
+        core.requests.filter(({ op }) => op === "account.project.get");
+      const settings = (autoMove: boolean) => ({
+        project_id: alpha.id,
+        auto_move: autoMove,
+        allowed: [],
+      });
+      const original = accounts.getProject(alpha.id);
+      const same = accounts.getProject(alpha.id);
+      const first = await sent(core, "account.project.get");
+
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev: 6,
+        name: "account.project.updated",
+        data: { settings: settings(true) },
+      });
+      const afterSettings = accounts.getProject(alpha.id);
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev: 7,
+        name: "usage.changed",
+        data: {
+          project_id: beta.id,
+          first_hour: at,
+          last_hour: at,
+          account_ids: [],
+        },
+      });
+      const afterUsage = accounts.getProject(alpha.id);
+      await Promise.resolve();
+      expect(requests()).toEqual([first]);
+      core.reply(first, { settings: settings(false) }, 7);
+      for (const answer of [original, same])
+        expect(await answer).toEqual({ settings: settings(false) });
+      await vi.waitFor(() => expect(requests()).toHaveLength(2));
+      const refreshed = await sent(core, "account.project.get");
+      const whileFreshIsPending = accounts.getProject(alpha.id);
+      core.reply(refreshed, { settings: settings(true) }, 7);
+      for (const answer of [afterSettings, afterUsage, whileFreshIsPending])
+        expect(await answer).toEqual({ settings: settings(true) });
+      expect(requests()).toEqual([first, refreshed]);
+
+      const refused = accounts.getProject(alpha.id);
+      const rejection = expect(refused).rejects.toMatchObject({
+        code: "store_unavailable",
+      });
+      await vi.waitFor(() => expect(requests()).toHaveLength(3));
+      const third = await sent(core, "account.project.get");
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev: 8,
+        name: "account.project.updated",
+        data: { settings: settings(false) },
+      });
+      const next = accounts.getProject(alpha.id);
+      core.refuse(
+        third,
+        {
+          code: "store_unavailable",
+          message: "Store is unavailable",
+          retryable: true,
+          admitted: false,
+          details: {},
+        },
+        8,
+      );
+      await rejection;
+      await vi.waitFor(() => expect(requests()).toHaveLength(4));
+      core.reply(
+        await sent(core, "account.project.get"),
+        { settings: settings(false) },
+        8,
+      );
+      expect(await next).toEqual({ settings: settings(false) });
+    } finally {
+      source.stop();
+    }
+  });
+
   it("lists the core's projects and worktrees and follows its events", async () => {
     const core = new CoreHarness();
     serve(core);
@@ -435,6 +533,114 @@ describe("core-backed projects source", () => {
     ]);
     expect(source.core.worktrees("no-such-project")).toEqual([]);
     source.stop();
+  });
+
+  it("keeps a worktree's object and a project's list while nothing in them changed (ADE-1238)", async () => {
+    const core = new CoreHarness();
+    // Three cores, one after the other: each return brings a whole snapshot.
+    const instances = [
+      epoch,
+      "01a254bc-f780-7001-8001-0000000000ee",
+      "01a254bc-f780-7001-8001-0000000000ef",
+    ];
+    let attempts = 0;
+    let known = [alphaTask, alphaMain, betaMain];
+    const instance = () => instances[attempts - 1] ?? epoch;
+    core.onRequest = (request: Request) => {
+      if (request.op === "core.status")
+        core.reply(request, {
+          ...status("ready"),
+          core: { ...status("ready").core, instance_id: instance() },
+        });
+      else if (request.op === "events.subscribe")
+        core.reply(
+          request,
+          {
+            sub: 1,
+            cursor: { epoch: instance(), ev: 5 },
+            snapshot: {
+              projects: [beta, alpha],
+              // As from the wire: every answer carries objects of its own.
+              worktrees: known.map((item) => ({ ...item })),
+              operations: [],
+            },
+          },
+          5,
+        );
+    };
+    let release = () => {};
+    const source = createCoreSource({
+      connect: () => {
+        attempts += 1;
+        return core.connect({
+          ...fixtureWelcome,
+          core: { ...fixtureWelcome.core, instance_id: instance() },
+        });
+      },
+      listRepositories: async () => [],
+      wait: () => new Promise<void>((resolve) => (release = resolve)),
+    });
+    const settled = (state: string) =>
+      vi.waitFor(() => expect(source.core.connection().state).toBe(state));
+    const event = (ev: number, worktree: Common_Worktree) =>
+      core.frame({
+        t: "evt",
+        sub: 1,
+        ev,
+        name: "worktree.updated",
+        data: { worktree },
+      });
+    source.start();
+    try {
+      await source.listProjects();
+      await settled("live");
+      const first = source.core.worktrees(alpha.id);
+      expect(first?.map(({ id }) => id)).toEqual(["w1", "w2"]);
+      // The same question twice is one list, not two equal ones.
+      expect(source.core.worktrees(alpha.id)).toBe(first);
+
+      // Another core answers with the same folders.
+      core.disconnect();
+      await settled("failed");
+      release();
+      await settled("live");
+      expect(attempts).toBe(2);
+      const back = source.core.worktrees(alpha.id);
+      expect(back).toBe(first);
+      expect(back?.[0]).toBe(first?.[0]);
+      expect(back?.[1]).toBe(first?.[1]);
+
+      // An event that says of a folder what is already known touches nothing.
+      event(6, { ...alphaTask, updated_at: "2026-12-10T00:00:00.000Z" });
+      flush();
+      expect(source.core.worktrees(alpha.id)).toBe(first);
+
+      // One folder changed: its row is new, the other one is the same object.
+      event(7, { ...alphaTask, branch: "task-1" });
+      flush();
+      const changed = source.core.worktrees(alpha.id);
+      expect(changed).not.toBe(first);
+      expect(changed?.[0]).toBe(first?.[0]);
+      expect(changed?.[1]).not.toBe(first?.[1]);
+      expect(changed?.[1]?.branch).toBe("task-1");
+
+      // A folder of another project leaves this project's list as it was.
+      event(8, { ...betaMain, branch: "other" });
+      flush();
+      expect(source.core.worktrees(alpha.id)).toBe(changed);
+      expect(source.core.worktrees(beta.id)?.[0]?.branch).toBe("other");
+
+      // The same holds after the next snapshot.
+      known = [{ ...alphaTask, branch: "task-1" }, alphaMain, betaMain];
+      core.disconnect();
+      await settled("failed");
+      release();
+      await settled("live");
+      expect(attempts).toBe(3);
+      expect(source.core.worktrees(alpha.id)).toBe(changed);
+    } finally {
+      source.stop();
+    }
   });
 
   it("reads roles again after a lag expires the subscription cursor", async () => {

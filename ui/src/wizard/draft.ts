@@ -14,6 +14,7 @@ import type {
 import type { AddedKind } from "../team/first-message";
 import type { RoleChoice } from "../team/roles";
 import type { RoleArea, StandingReason } from "../team/team-source";
+import type { FullList } from "./creation";
 import type { WizardStep } from "./wizard-nav";
 
 const draftKey = "ade.newProject";
@@ -46,7 +47,7 @@ export interface AgentPick {
 /** A standing role the owner adds to a team on the real core (projects.md 1). */
 export interface AddedRole {
   area: RoleArea;
-  /** The owner's name for «Другая»; the other areas use their own. */
+  /** The name accepted or entered by the owner. */
   name: string;
   reason: StandingReason;
   /** Whose introduction its first message starts from. */
@@ -58,6 +59,8 @@ export interface AddedRole {
 export interface RoleDraft {
   area: RoleArea;
   name: string;
+  /** An intentionally edited value, including a field the owner cleared. */
+  nameEdited?: true;
   reason: StandingReason | "";
   introduction: AddedKind;
   prompt: string | null;
@@ -102,12 +105,15 @@ export interface Draft {
   source: string;
   /** Unapproved remote text is kept only in memory. */
   cloneUrl: string;
+  setUpMemory?: boolean;
   /** Added roles, on demo data. */
   roles: RoleChoice[];
   mode: AgentMode;
   /** «Пока никого не запускать», offered for a folder that exists (ADE-549). */
   nobody: boolean;
   deferStart: boolean;
+  /** The start was put off because the accounts were only full. */
+  deferFull: FullList | null;
   agents: Record<AgentKey, AgentPick>;
   /** Standing roles added to a team on the real core. */
   added: AddedRole[];
@@ -145,6 +151,7 @@ export const emptyDraft: Draft = {
   mode: "team",
   nobody: false,
   deferStart: false,
+  deferFull: null,
   agents: { pm: pick(), lead: pick(), agent: pick() },
   added: [],
   adding: null,
@@ -193,6 +200,7 @@ function draftOf(saved: Record<string, unknown>): Draft {
   return {
     ...emptyDraft,
     ...(answers as Partial<Draft>),
+    setUpMemory: saved.setUpMemory === false ? false : undefined,
     added: Array.isArray(saved.added) ? (saved.added as AddedRole[]) : [],
     adding: record(saved.adding)
       ? (saved.adding as unknown as RoleDraft)

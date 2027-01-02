@@ -8,6 +8,7 @@ use crate::{
 
 mod briefs;
 mod changed;
+mod task_step;
 
 struct Shop<'a> {
     core: &'a Core,
@@ -199,7 +200,11 @@ fn a_step_that_would_stop_every_merge_is_refused() {
         shop.account("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
         shop.account("0198c000-0000-7000-8000-0000000000c2", "claude_code", 1);
         let own = |review: &str| json!({"own":{"tests":"write","review":review,"rounds":3,"care":"ask","ci":"project"}});
-        for (step, more) in [("careful", json!({})), ("own", own("vendor"))] {
+        for (step, more) in [
+            ("careful", json!({})),
+            ("maximum", json!({})),
+            ("own", own("vendor")),
+        ] {
             let refused = shop.set(&owner, json!(step), more).unwrap_err();
             assert_eq!(refused.code, ErrorCode::Conflict, "{step}");
             assert_eq!(refused.details["reason"], "one_maker", "{step}");
@@ -209,20 +214,25 @@ fn a_step_that_would_stop_every_merge_is_refused() {
 
         let second = "0198c000-0000-7000-8000-0000000000c3";
         shop.account(second, "codex", 2);
-        shop.set(&owner, json!("careful"), json!({})).unwrap();
-        for (step, more) in [("maximum", json!({})), ("own", own("several"))] {
-            let refused = shop.set(&owner, json!(step), more).unwrap_err();
-            assert_eq!(refused.code, ErrorCode::Unsupported, "{step}");
-            assert_eq!(refused.details["what"], "two_reviews", "{step}");
-        }
-        let careful = |one_maker| [(Value::Null, "careful".to_owned(), one_maker)];
-        assert_eq!(shop.places(&owner), careful(false));
-
-        // The step stays when the second maker goes, and the person is told.
+        let refused = shop.set(&owner, json!("own"), own("several")).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(refused.details["what"], "two_reviews");
         let db = Connection::open(core.database()).unwrap();
-        db.execute("UPDATE accounts SET removed_at = 1 WHERE id = ?1", [second])
+        for step in ["careful", "maximum"] {
+            shop.set(&owner, json!(step), json!({})).unwrap();
+            let held = |one_maker| [(Value::Null, step.to_owned(), one_maker)];
+            assert_eq!(shop.places(&owner), held(false));
+
+            // The step stays when the second maker goes, and the person is told.
+            db.execute("UPDATE accounts SET removed_at = 1 WHERE id = ?1", [second])
+                .unwrap();
+            assert_eq!(shop.places(&owner), held(true));
+            db.execute(
+                "UPDATE accounts SET removed_at = NULL WHERE id = ?1",
+                [second],
+            )
             .unwrap();
-        assert_eq!(shop.places(&owner), careful(true));
+        }
         shop.set(&owner, json!("usual"), json!({})).unwrap();
         assert_eq!(
             shop.places(&owner),
@@ -711,5 +721,127 @@ fn the_person_is_asked_before_a_role_gets_a_review_by_the_same_maker() {
             "same_maker":{"why":"It is urgent"}});
         write(&Caller::Owner, "task.dispatch", &args, None).unwrap();
         assert_eq!(exceptions(), 3);
+    });
+}
+
+#[test]
+fn named_steps_apply_the_review_budget_and_test_rule_to_the_task_kind() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        let owner = Caller::Owner;
+        shop.account("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
+        shop.account("0198c000-0000-7000-8000-0000000000c2", "codex", 1);
+
+        for (step, kind, rounds, tests, review) in [
+            ("usual", "implementation", 2, "own_change", "session"),
+            ("usual", "critical", 4, "own_change", "vendor"),
+            ("careful", "implementation", 2, "own_change", "vendor"),
+            ("careful", "critical", 4, "first", "vendor"),
+            ("maximum", "implementation", 4, "first", "vendor"),
+            ("maximum", "critical", 4, "first", "vendor"),
+        ] {
+            shop.set(&owner, json!(step), json!({})).unwrap();
+            let args =
+                json!({"project_id":shop.project,"title":"Check effective step","kind":kind});
+            let task = shop
+                .send(
+                    &owner,
+                    json!({
+                        "t":"req","id":1,"op":"task.create","op_id":Uuid::now_v7(),"args":args
+                    }),
+                )
+                .unwrap()["task"]["id"]
+                .clone();
+            let get = |task: &Value| {
+                shop.send(
+                    &owner,
+                    json!({
+                        "t":"req","id":1,"op":"task.get","args":{"task":{"task_id":task}}
+                    }),
+                )
+                .unwrap()["task"]
+                    .clone()
+            };
+            let shown = get(&task);
+            assert_eq!(shown["max_review_rounds"], rounds, "{step}/{kind}");
+            assert_eq!(
+                shown["strictness"]["values"]["tests"], tests,
+                "{step}/{kind}"
+            );
+            assert_eq!(
+                shown["strictness"]["values"]["review"], review,
+                "{step}/{kind}"
+            );
+
+            shop.send(
+                &owner,
+                json!({
+                    "t":"req","id":1,"op":"task.update","op_id":Uuid::now_v7(),
+                    "args":{"task_id":task,"max_review_rounds":3}
+                }),
+            )
+            .unwrap();
+            assert_eq!(get(&task)["max_review_rounds"], 3, "{step}/{kind}");
+        }
+    });
+}
+
+#[test]
+fn a_preset_upgrade_notifies_a_working_role_once_for_its_tasks() {
+    run(async {
+        let core = Core::start();
+        let shop = Shop::new(&core).await;
+        shop.account("0198c000-0000-7000-8000-0000000000c1", "claude_code", 0);
+        shop.account("0198c000-0000-7000-8000-0000000000c2", "codex", 1);
+        shop.set(&Caller::Owner, json!("careful"), json!({}))
+            .unwrap();
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &shop.project, "planner", "pm");
+        let Caller::Role { role_id, .. } = &pm else {
+            unreachable!()
+        };
+        let mut keys = Vec::new();
+        for title in ["Ordinary change", "Second change"] {
+            let message = json!({
+                "t":"req","id":1,"op":"task.create","op_id":Uuid::now_v7(),
+                "args":{"project_id":shop.project,"title":title,"kind":"implementation"}
+            });
+            let task = shop.send(&pm, message).unwrap()["task"].clone();
+            keys.push(task["key"].as_str().unwrap().to_owned());
+        }
+
+        let paths = core.service.platform.paths.as_ref();
+        let marker = paths.dirs().state.join("strictness-presets-v2.json");
+        std::fs::remove_file(marker).unwrap();
+        let store = core.service.store_handle().unwrap();
+        let after = |at| {
+            crate::strictness::presets_upgraded(&store.lock().unwrap(), paths, at).unwrap();
+            let mut rows = db
+                .prepare(
+                    "SELECT text, sent_at FROM messages WHERE to_role_id = ?1
+                      AND json_extract(notice, '$.event') = 'strictness_changed'",
+                )
+                .unwrap();
+            rows.query_map([role_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+        let at = crate::supervisor::now();
+        let notices = after(at);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].1, at);
+        for key in keys {
+            assert!(notices[0].0.contains(&key), "{}", notices[0].0);
+        }
+        assert!(
+            notices[0]
+                .0
+                .contains("Write tests for what you change and run those.")
+        );
+        assert_eq!(after(at + 1), notices);
     });
 }

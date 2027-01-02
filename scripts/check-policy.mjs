@@ -16,6 +16,7 @@ import {
   passedGate,
 } from "./ci/lane.mjs";
 import { nativeJobs } from "./ci/native-jobs.mjs";
+import { windowsLoopbackFilters } from "./ci/rust-tests.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
 import { rustTestSkips } from "./check-rust-test-skips.mjs";
 
@@ -541,21 +542,36 @@ function checkE2e() {
   }
 }
 
-// Workflows run in ade-hq/ade on GitHub-hosted runners only. No job names a
-// runner of ours, a runner group or a secret; tokens are read-only; actions are
-// GitHub's own, pinned by commit, and container images by digest. Each job's
-// `if` is evaluated for events in other repositories (a fork's pushes, a
-// private copy of this tree) and must come out false there, so a copy runs
-// nothing and spends nothing.
+// Workflows run in ade-hq/ade. Only the dedicated page side-run workflow may
+// name the owned runner group. No job reads a secret; tokens are read-only.
+// Actions are GitHub's own, pinned by commit, and container images by digest.
+// Each job's `if` must come out false in a fork or private copy.
 //
 // A fork's pull request can edit these files, so these rules alone do not keep
-// it away from a machine or a secret: the repository's settings do. No
-// self-hosted runner is available to the repository, an outside contributor's
+// it away from an owned machine. The runner group restricts the workflow and
+// the runner checks the push before loading any steps. An outside contributor's
 // run waits for a maintainer's approval, and GitHub gives a fork's pull request
 // a read-only token and no secrets. `pull_request_target`, `workflow_run` and
 // comment triggers, which would run with this repository's rights, are refused.
 const ownRepository = "ade-hq/ade";
 const hostedLabels = new Set(["ubuntu-24.04", "windows-2025", "macos-15"]);
+const pageCompanionWorkflow = ".github/workflows/page-side-companion.yml";
+const pageControllerWorkflow = ".github/workflows/page-side.yml";
+const ownedPageWorkflow = ".github/workflows/page-side-owned.yml";
+const ownedPageCall = `${ownRepository}/${ownedPageWorkflow}@`;
+const pageOwnedSwitch = "vars.PAGE_SIDE_OWNED_ENABLED=='true'";
+const fullPagePin = /^(?!0{40}$)[0-9a-f]{40}$/;
+const pageSideBranches = "real/page-side/**";
+const ownedPageTarget = { group: "ci-linux", labels: "ci-linux-probe-a" };
+const ownedPagePushGuard = [
+  `github.repository=='${ownRepository}'`,
+  "github.event_name=='push'",
+  `github.event.repository.full_name=='${ownRepository}'`,
+  "github.event.repository.fork==false",
+  "github.ref_type=='branch'",
+  "github.event.deleted==false",
+  "github.run_attempt==1",
+];
 const allowedTriggers = new Set([
   "push",
   "pull_request",
@@ -572,6 +588,7 @@ function eventIn(repository, eventName, pullRequest = {}) {
       event: eventName === "pull_request" ? { pull_request: pullRequest } : {},
     },
     needs: {},
+    vars: {},
   };
 }
 const forkPullRequest = {
@@ -772,7 +789,10 @@ function checkTriggers(file, on) {
           : [];
   if (!triggers.length) fail(file, "workflow must declare its triggers");
   for (const trigger of triggers)
-    if (!allowedTriggers.has(trigger))
+    if (
+      !allowedTriggers.has(trigger) &&
+      !(file === ownedPageWorkflow && trigger === "workflow_call")
+    )
       fail(
         file,
         `trigger ${trigger} is not a push to a branch, a pull request, a schedule or a manual run`,
@@ -791,17 +811,21 @@ function checkTriggers(file, on) {
     fail(file, "push must name its branches and no tags");
 }
 
+function readOnlyPermissions(permissions) {
+  return (
+    permissions &&
+    typeof permissions === "object" &&
+    !Array.isArray(permissions) &&
+    Object.values(permissions).every(
+      (value) => value === "read" || value === "none",
+    )
+  );
+}
+
 // Read or none for every scope; the workflow must say so itself.
 function checkPermissions(file, where, permissions, required) {
   if (permissions === undefined && !required) return;
-  if (
-    !permissions ||
-    typeof permissions !== "object" ||
-    Array.isArray(permissions) ||
-    !Object.values(permissions).every(
-      (value) => value === "read" || value === "none",
-    )
-  )
+  if (!readOnlyPermissions(permissions))
     fail(file, `${where} permissions must be read or none for each scope`);
 }
 
@@ -854,9 +878,264 @@ function checkGuard(file, name, condition) {
   }
 }
 
+function ownedPageIssue(file, name, job, on) {
+  if (
+    name !== "page" ||
+    ![ownedPageWorkflow, pageCompanionWorkflow].includes(file)
+  )
+    return "only the dedicated page side-run workflow may use the owned runner";
+  if (!ownedPagePushGuard.every((part) => conjuncts(job.if).includes(part)))
+    return "the owned runner requires a branch push in this repository";
+  if (job.environment !== undefined || job.secrets !== undefined)
+    return "the owned page job cannot use an environment or secrets";
+
+  if (file === ownedPageWorkflow) {
+    const target = job["runs-on"];
+    if (
+      !target ||
+      Object.keys(target).length !== 2 ||
+      target.group !== ownedPageTarget.group ||
+      target.labels !== ownedPageTarget.labels
+    )
+      return "the owned page job must use its dedicated runner group and label";
+    if (on !== "workflow_call")
+      return "the owned page workflow is callable only, with no inputs or secrets";
+    if (!startsWithPageGrant(job.steps))
+      return "the owned page job must verify its grant before checkout and every workload step";
+    return null;
+  }
+
+  if (
+    !on?.push ||
+    Object.keys(on).length !== 1 ||
+    Object.keys(on.push).length !== 1 ||
+    !Array.isArray(on.push.branches) ||
+    on.push.branches.length !== 1 ||
+    on.push.branches[0] !== pageSideBranches
+  )
+    return "the page companion requires a push to a page side-run branch";
+  if (!pageCompanionPin(job) || job.with !== undefined)
+    return "the page companion must call the pinned owned page workflow without inputs";
+  if (!conjuncts(job.if).includes(pageOwnedSwitch))
+    return "the page companion must require the repository's owned runner switch";
+  return null;
+}
+
+function pageCompanionPin(job) {
+  const call = job?.uses;
+  if (typeof call !== "string" || !call.startsWith(ownedPageCall)) return null;
+  const pin = call.slice(ownedPageCall.length);
+  return fullPagePin.test(pin) ? pin : null;
+}
+
+function pageWorkflowPairIssue(companion, controller) {
+  if (companion === undefined && controller === undefined) return null;
+  const pin = pageCompanionPin(companion?.jobs?.page);
+  if (!pin)
+    return "the page companion must pin a nonzero reusable workflow SHA";
+  const steps = controller?.jobs?.route?.steps;
+  const route =
+    Array.isArray(steps) && steps.filter((step) => step?.id === "route");
+  const env = route?.length === 1 ? route[0].env : undefined;
+  if (
+    typeof env?.PAGE_OWNED_WORKFLOW_SHA !== "string" ||
+    !fullPagePin.test(env.PAGE_OWNED_WORKFLOW_SHA)
+  )
+    return "the page controller must pin a nonzero reusable workflow SHA";
+  if (env.PAGE_OWNED_WORKFLOW_SHA !== pin)
+    return "the page companion and controller pins must match";
+  const enabled = env.PAGE_SIDE_OWNED_ENABLED;
+  if (
+    typeof enabled !== "string" ||
+    enabled.replace(/\s+/g, "") !== "${{" + pageOwnedSwitch + "}}"
+  )
+    return "the page controller must use the repository's owned runner switch";
+  return null;
+}
+
+function startsWithPageGrant(steps) {
+  if (!Array.isArray(steps) || steps.length < 2) return false;
+  const [grant, ...work] = steps;
+  return (
+    grant?.id === "grant" &&
+    typeof grant.run === "string" &&
+    grant.uses === undefined &&
+    grant.if === undefined &&
+    grant["continue-on-error"] === undefined &&
+    work.every((step) =>
+      conjuncts(step?.if).includes("steps.grant.outputs.granted=='true'"),
+    )
+  );
+}
+
+function checkOwnedPageFixtures() {
+  const callable = "workflow_call";
+  const push = { push: { branches: [pageSideBranches] } };
+  const guard = ownedPagePushGuard.join(" && ");
+  const job = {
+    "runs-on": ownedPageTarget,
+    if: guard,
+    steps: [
+      { id: "grant", run: "verify-grant" },
+      { uses: "actions/checkout", if: "steps.grant.outputs.granted == 'true'" },
+    ],
+  };
+  const caller = {
+    uses: ownedPageCall + "a".repeat(40),
+    if: `${guard} && ${pageOwnedSwitch}`,
+  };
+  assert.equal(ownedPageIssue(ownedPageWorkflow, "page", job, callable), null);
+  assert.equal(
+    ownedPageIssue(pageCompanionWorkflow, "page", caller, push),
+    null,
+  );
+  assert.ok(readOnlyPermissions({ actions: "read", contents: "read" }));
+  assert.ok(!readOnlyPermissions({ actions: "write" }));
+
+  const refuses = (file, candidate, triggers, reason) =>
+    assert.match(ownedPageIssue(file, "page", candidate, triggers), reason);
+  for (const file of [
+    ".github/workflows/quick.yml",
+    ".github/workflows/gate.yml",
+  ])
+    for (const candidate of [job, caller])
+      refuses(file, candidate, callable, /dedicated/);
+  for (const trigger of ["pull_request", "workflow_dispatch"]) {
+    refuses(
+      ownedPageWorkflow,
+      job,
+      { workflow_call: null, [trigger]: {} },
+      /callable only/,
+    );
+    refuses(
+      pageCompanionWorkflow,
+      caller,
+      { ...push, [trigger]: {} },
+      /requires a push/,
+    );
+  }
+  for (const missing of ownedPagePushGuard) {
+    const ifWithoutCheck = ownedPagePushGuard
+      .filter((part) => part !== missing)
+      .join(" && ");
+    refuses(
+      ownedPageWorkflow,
+      { ...job, if: ifWithoutCheck },
+      callable,
+      /requires a branch push/,
+    );
+  }
+  const ownPush = eventIn(ownRepository, "push");
+  ownPush.github.ref_type = "branch";
+  ownPush.github.run_attempt = 1;
+  ownPush.github.event = {
+    repository: { full_name: ownRepository, fork: false },
+    deleted: false,
+  };
+  assert.equal(runsFor(guard, ownPush), true);
+  assert.equal(runsFor(caller.if, ownPush), false);
+  ownPush.vars.PAGE_SIDE_OWNED_ENABLED = "true";
+  assert.equal(runsFor(caller.if, ownPush), true);
+  for (const context of [
+    eventIn(ownRepository, "pull_request", forkPullRequest),
+    eventIn(ownRepository, "pull_request"),
+    eventIn(ownRepository, "workflow_dispatch"),
+    eventIn("someone/ade", "push"),
+    {
+      github: {
+        ...ownPush.github,
+        event: {
+          ...ownPush.github.event,
+          repository: { full_name: "someone/ade", fork: true },
+        },
+      },
+    },
+  ])
+    assert.equal(runsFor(guard, context), false);
+  refuses(
+    ownedPageWorkflow,
+    { ...job, environment: "ci" },
+    callable,
+    /environment or secrets/,
+  );
+  refuses(
+    ownedPageWorkflow,
+    { ...job, steps: job.steps.toReversed() },
+    callable,
+    /before checkout/,
+  );
+  refuses(
+    ownedPageWorkflow,
+    { ...job, steps: [job.steps[0], { uses: "actions/checkout" }] },
+    callable,
+    /before checkout/,
+  );
+  refuses(
+    pageCompanionWorkflow,
+    { ...caller, secrets: "inherit" },
+    push,
+    /environment or secrets/,
+  );
+  const unpinned = { ...caller, uses: caller.uses.replace(/@.*$/, "@main") };
+  refuses(pageCompanionWorkflow, unpinned, push, /must call the pinned/);
+  refuses(pageCompanionWorkflow, { ...caller, if: guard }, push, /switch/);
+
+  const companion = (pin) => ({
+    jobs: { page: { ...caller, uses: ownedPageCall + pin } },
+  });
+  const controller = (pin, enabled = "${{" + pageOwnedSwitch + "}}") => ({
+    jobs: {
+      route: {
+        steps: [
+          {
+            id: "route",
+            env: {
+              PAGE_OWNED_WORKFLOW_SHA: pin,
+              PAGE_SIDE_OWNED_ENABLED: enabled,
+            },
+          },
+        ],
+      },
+    },
+  });
+  const reviewed = "a".repeat(40);
+  const zeros = "0".repeat(40);
+  assert.equal(pageWorkflowPairIssue(undefined, undefined), null);
+  assert.equal(
+    pageWorkflowPairIssue(companion(reviewed), controller(reviewed)),
+    null,
+  );
+  assert.match(
+    pageWorkflowPairIssue(companion(zeros), controller(reviewed)),
+    /companion.*nonzero/,
+  );
+  assert.match(
+    pageWorkflowPairIssue(companion(reviewed), controller(zeros)),
+    /controller.*nonzero/,
+  );
+  assert.match(
+    pageWorkflowPairIssue(companion(reviewed), controller("b".repeat(40))),
+    /pins must match/,
+  );
+  assert.match(
+    pageWorkflowPairIssue(companion(reviewed), controller(reviewed, "true")),
+    /switch/,
+  );
+}
+
 // A literal GitHub-hosted label, or `${{ matrix.os }}` over such labels.
-function checkRunner(file, name, job) {
+function checkRunner(file, name, job, on) {
   const runsOn = job?.["runs-on"];
+  if (
+    file === ownedPageWorkflow ||
+    file === pageCompanionWorkflow ||
+    "uses" in job ||
+    (runsOn && typeof runsOn === "object" && !Array.isArray(runsOn))
+  ) {
+    const issue = ownedPageIssue(file, name, job, on);
+    if (issue) fail(file, `job ${name}: ${issue}`);
+    return;
+  }
   if (
     typeof runsOn === "string" &&
     /^\$\{\{\s*matrix\.os\s*\}\}$/.test(runsOn)
@@ -883,15 +1162,14 @@ function checkRunner(file, name, job) {
 const pinnedImage = /^[a-z0-9][\w./-]*(?::[\w.-]+)?@sha256:[0-9a-f]{64}$/;
 const pinnedAction = /^actions\/[\w.-]+(?:\/[\w./-]+)?@[0-9a-f]{40}$/;
 
-function checkJob(file, name, job) {
+function checkJob(file, name, job, on) {
   if (!job || typeof job !== "object") {
     fail(file, `job ${name} is not a mapping`);
     return;
   }
   checkGuard(file, name, job.if);
-  checkRunner(file, name, job);
+  checkRunner(file, name, job, on);
   checkPermissions(file, `job ${name}`, job.permissions, false);
-  if ("uses" in job) fail(file, `job ${name} calls another workflow`);
   for (const [kind, value] of [
     ["container", job.container],
     ...Object.entries(job.services ?? {}).map(([service, value]) => [
@@ -1264,9 +1542,24 @@ function checkBrowserShardGate(file, jobs) {
 const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
-  "core-control": ["bun run test:rust:library:control"],
+  "core-control-rest": ["node scripts/ci/rust-tests.mjs library-control-rest"],
+  "core-control-open-wait": [
+    "node scripts/ci/rust-tests.mjs library-control-open-wait",
+  ],
+  "core-control-account-plan": [
+    "node scripts/ci/rust-tests.mjs library-control-account-plan",
+  ],
+  "core-standing": ["node scripts/ci/rust-tests.mjs library-standing"],
+  "core-standing-stopped-work": [
+    "node scripts/ci/rust-tests.mjs library-standing-stopped-work",
+  ],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
+  "loopback-open-wait": ["node scripts/ci/rust-tests.mjs loopback-open-wait"],
+  "loopback-account-plan": [
+    "node scripts/ci/rust-tests.mjs loopback-account-plan",
+  ],
+  "loopback-standing": ["node scripts/ci/rust-tests.mjs loopback-standing"],
   features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
 };
 
@@ -1287,7 +1580,9 @@ function requireUnitSuites(jobs, aggregate) {
     !unit["continue-on-error"],
     "the unit job must not continue on error",
   );
-  const tests = unit.steps.filter((step) => /\btest:/.test(step.run ?? ""));
+  const tests = unit.steps.filter((step) =>
+    /\btest:|\brust-tests\.mjs\b/.test(step.run ?? ""),
+  );
   for (const [suite, expected] of Object.entries(unitSuites))
     assert.deepEqual(
       tests
@@ -1299,6 +1594,24 @@ function requireUnitSuites(jobs, aggregate) {
         .map((step) => step.run.trim()),
       expected,
       `the unit suite ${suite} must run exactly its own tests`,
+    );
+  for (const [suite, limit] of Object.entries({
+    "core-control-rest": 20,
+    "core-control-open-wait": 20,
+    "core-control-account-plan": 20,
+    "core-standing": 20,
+    "core-standing-stopped-work": 20,
+    "loopback-tasks": 20,
+    "loopback-open-wait": 20,
+    "loopback-account-plan": 20,
+    "loopback-standing": 20,
+  }))
+    assert.equal(
+      tests.find((step) => step.if === `matrix.suite == '${suite}'`)?.[
+        "timeout-minutes"
+      ],
+      limit,
+      `the unit suite ${suite} must have a ${limit}-minute test limit`,
     );
   assert.equal(
     tests.length,
@@ -1334,9 +1647,16 @@ function checkUnitSuites(file, jobs, aggregate) {
   ];
   for (const suite of [
     "core-library",
-    "core-control",
+    "core-control-rest",
+    "core-control-open-wait",
+    "core-control-account-plan",
+    "core-standing",
+    "core-standing-stopped-work",
     "loopback-library",
     "loopback-tasks",
+    "loopback-open-wait",
+    "loopback-account-plan",
+    "loopback-standing",
   ]) {
     const own = (step) => step.run === unitSuites[suite][0];
     const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
@@ -1380,11 +1700,24 @@ time node scripts/ci/rust-tests.mjs macos-workspace "$RUNNER_TEMP/macos-tests.js
 time bun run test:rust:desktop-e2e --no-fail-fast || result=1
 exit "$result"`,
   ],
+  "native-macos-control": [
+    "env.MACOS_PART == 'control'",
+    'time node scripts/ci/rust-tests.mjs macos-control "$RUNNER_TEMP/macos-tests.json"',
+  ],
   "native-macos-loopback": [
     "env.MACOS_PART == 'loopback'",
     'time node scripts/ci/rust-tests.mjs macos-loopback "$RUNNER_TEMP/macos-tests.json"',
   ],
+  "native-macos-loopback-rest": [
+    "env.MACOS_PART == 'loopback-rest'",
+    'time node scripts/ci/rust-tests.mjs macos-loopback-rest "$RUNNER_TEMP/macos-tests.json"',
+  ],
 };
+const macOSLoopbackTargetsJob = "native-macos-loopback-targets";
+const macOSLoopbackTargetsRun =
+  "time node scripts/ci/rust-tests.mjs macos-loopback-targets";
+const loopbackListCheck =
+  "node scripts/ci/rust-tests.mjs verify-loopback-lists || exit 1";
 const windowsTests = {
   native: {
     condition:
@@ -1398,8 +1731,24 @@ const windowsTests = {
         "1-ui",
         "--bail=0 --reporter=default --reporter=json --outputFile.json=../out/1-ui.json",
       ],
-      ["test:rust", "2-rust", "--no-fail-fast"],
+      ["windows-workspace-targets", "2-rust", ""],
+      ["windows-workspace-libraries", "7-rust-libraries", ""],
+      ["windows-workspace-docs", "8-rust-docs", ""],
     ],
+  },
+  "native-windows-core-library": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-core-library",
+    suites: [["windows-core-library", "6-core-library", ""]],
+  },
+  "native-windows-core-accounts": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-core-accounts",
+    suites: [["windows-core-accounts", "9-core-accounts", ""]],
   },
   "native-windows-loopback": {
     condition:
@@ -1407,37 +1756,63 @@ const windowsTests = {
     uploadWhen: "always()",
     artifact: "ade-windows-unit-tests-loopback",
     suites: [
-      ["test:rust:loopback", "3-loopback", "--no-fail-fast"],
+      [
+        "test:rust:loopback",
+        "3-loopback",
+        `--no-fail-fast --lib -- ${windowsLoopbackFilters.rest.join(" ")}`,
+      ],
       ["test:rust:desktop-e2e", "4-desktop", "--no-fail-fast"],
+    ],
+  },
+  "native-windows-loopback-standing": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-loopback-standing",
+    suites: [
+      [
+        "test:rust:loopback",
+        "5-loopback-standing",
+        `--no-fail-fast --lib -- ${windowsLoopbackFilters.standing.join(" ")}`,
+      ],
+    ],
+  },
+  "native-windows-loopback-other": {
+    condition:
+      "${{ !cancelled() && steps.windows-log-folder.outcome == 'success' }}",
+    uploadWhen: "always()",
+    artifact: "ade-windows-unit-tests-loopback-other",
+    suites: [
+      ["windows-loopback-other", "10-loopback-other", ""],
+      ["windows-loopback-docs", "11-loopback-docs", ""],
     ],
   },
 };
 const windowsComparison = "windows-unit-tests";
-const windowsComparisonMode =
-  "${{ env.WINDOWS_UNIT_TESTS_REPORT_ONLY == 'true' }}";
 const windowsComparisonCondition = `${"$"}{{ always() && github.repository == '${ownRepository}' && needs.plan.result == 'success' && (needs.plan.outputs.lane == 'full' || needs.plan.outputs.job == 'windows-unit-tests') }}`;
-const windowsComparisonRun = `if [[ "$WINDOWS_UNIT_TESTS_REPORT_ONLY" == true ]]; then
-  echo "Windows unit test judgement is report-only until the blocking switch is enabled." >> "$GITHUB_STEP_SUMMARY"
-fi
-mkdir -p "$RUNNER_TEMP/windows-unit-tests"
+const windowsComparisonRun = `mkdir -p "$RUNNER_TEMP/windows-unit-tests"
 result=0
-node scripts/ci/windows-tests.mjs "$RUNNER_TEMP/windows-unit-tests" || result=$?
+node scripts/ci/windows-tests.mjs --split "$RUNNER_TEMP/windows-unit-tests" || result=$?
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop,5-loopback-standing,6-core-library,7-rust-libraries,8-rust-docs,9-core-accounts,10-loopback-other,11-loopback-docs} || true
 else
   echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
 fi
 exit "$result"`;
 // The suites of `bun run test` that rust-tests.mjs runs in the macOS jobs. They share the libraries'
-// tests: `gate` compares the two lists.
+// tests: `gate` compares all four lists.
 const macOSSuites = {
   "macos-workspace": "test:rust",
+  "macos-control": "test:rust",
   "macos-loopback": "test:rust:loopback",
+  "macos-loopback-rest": "test:rust:loopback",
+  "macos-loopback-targets": "test:rust:loopback",
 };
 const suitesIn = (command) =>
   [
     ...command.matchAll(
-      /\bbun run (test[\w:-]*)|\brust-tests\.mjs (macos-[\w-]+)/g,
+      /\bbun run (test[\w:-]*)|\brust-tests\.mjs ((?:macos|windows)-[\w-]+)/g,
     ),
   ].map(([, suite, part]) => suite ?? macOSSuites[part] ?? part);
 const macOSList = {
@@ -1503,7 +1878,7 @@ function requireMacOSLists(jobs) {
   );
   assert.ok(
     download >= 0 && compare > download,
-    "gate must download the lists of both macOS jobs and compare them",
+    "gate must download the lists of all macOS library jobs and compare them",
   );
 }
 
@@ -1527,9 +1902,15 @@ function requireWindowsUnitTests(jobs, wholeTest) {
       ]),
       own.map(([suite, file, flags]) => [
         condition,
-        `set +e
+        suite === "test:ui"
+          ? `set +e
 bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
-echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
+echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
+          : `node scripts/ci/windows-disk-clock.mjs run out/${file} bash -c '
+  set +e
+  ${suite === "test:rust:loopback" ? loopbackListCheck + "\n  " : ""}${flags ? `bun run ${suite} ${flags}` : `node scripts/ci/rust-tests.mjs ${suite}`} 2>&1 | tee -i out/${file}.log
+  echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit
+'`,
         true,
       ]),
       `${id} must run each of its Windows suites once and keep its log and exit code`,
@@ -1562,8 +1943,22 @@ echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
   }
   assert.deepEqual(
     suites.sort(),
-    suitesIn(wholeTest).sort(),
-    "the two Windows jobs must run every suite of `bun run test` once",
+    suitesIn(wholeTest)
+      .flatMap((suite) =>
+        suite === "test:rust"
+          ? [
+              "windows-workspace-targets",
+              "windows-workspace-libraries",
+              "windows-workspace-docs",
+              "windows-core-library",
+              "windows-core-accounts",
+            ]
+          : suite === "test:rust:loopback"
+            ? [suite, suite, "windows-loopback-other", "windows-loopback-docs"]
+            : [suite],
+      )
+      .sort(),
+    "the Windows jobs must cover every suite of `bun run test` and split the workspace and loopback builds",
   );
   assert.ok(
     jobs.native.steps.some(
@@ -1581,7 +1976,7 @@ function requireWindowsComparison(jobs) {
   assert.deepEqual(
     comparison?.needs,
     ["plan", ...producers],
-    "the Windows comparison must need both Windows jobs",
+    "the Windows comparison must need all Windows test jobs",
   );
   assert.ok(
     jobs.gate?.needs?.includes(windowsComparison),
@@ -1622,15 +2017,12 @@ function requireWindowsComparison(jobs) {
   );
   assert.deepEqual(
     comparison.steps.filter((step) => step["continue-on-error"] !== undefined),
-    [download, collector],
-    "the Windows comparison job must continue only at download and judgement",
+    [download],
+    "the Windows comparison job must continue only at download",
   );
   assert.ok(
-    !comparison["continue-on-error"] &&
-      download["continue-on-error"] === true &&
-      collector["continue-on-error"] === windowsComparisonMode &&
-      comparison.env?.WINDOWS_UNIT_TESTS_REPORT_ONLY === "true",
-    "the Windows comparison must report its verdict in report-only mode",
+    !comparison["continue-on-error"] && download["continue-on-error"] === true,
+    "the Windows comparison must fail the job on a red verdict and tolerate log download errors",
   );
 }
 
@@ -1664,13 +2056,39 @@ function requireNativeJobs(jobs, wholeTest) {
       );
     }
   }
-  // Each job builds the web assets in a step of its own.
+  const targets = jobs[macOSLoopbackTargetsJob];
+  assert.equal(
+    Object.keys(jobs).at(-1),
+    macOSLoopbackTargetsJob,
+    "the macOS loopback targets job must be declared last",
+  );
+  assert.equal(targets["timeout-minutes"], 55);
+  const targetTests = targets.steps.filter(
+    ({ run }) => suitesIn(run ?? "").length,
+  );
   assert.deepEqual(
-    Object.values(macOSTests)
-      .flatMap(([, command]) => suitesIn(command))
-      .sort(),
-    suitesIn(wholeTest).sort(),
-    "the two macOS jobs must run every suite of `bun run test` once",
+    targetTests.map((step) => [
+      step.if,
+      step.run.trim(),
+      step["continue-on-error"],
+      step["timeout-minutes"],
+    ]),
+    [[undefined, macOSLoopbackTargetsRun, undefined, 45]],
+    `${macOSLoopbackTargetsJob} must run exactly its own tests within 45 minutes`,
+  );
+  // The workspace suite has two parts and loopback has three. The UI and desktop suites run once.
+  assert.deepEqual(
+    [
+      ...Object.values(macOSTests).flatMap(([, command]) => suitesIn(command)),
+      ...suitesIn(targetTests[0].run),
+    ].sort(),
+    [
+      ...suitesIn(wholeTest),
+      "test:rust",
+      "test:rust:loopback",
+      "test:rust:loopback",
+    ].sort(),
+    "the macOS jobs must run every suite of `bun run test` once",
   );
   requireWindowsUnitTests(jobs, wholeTest);
   requireWindowsComparison(jobs);
@@ -1695,7 +2113,7 @@ function checkNativeJobs(file, jobs) {
   );
   assert.throws(
     () => requireWindowsUnitTests(jobs, `${wholeTest} && bun run test:new`),
-    /the two Windows jobs must run every suite/,
+    /the Windows jobs must cover every suite/,
   );
   const altered = (change) => {
     const changed = JSON.parse(JSON.stringify(jobs));
@@ -1741,8 +2159,9 @@ function checkNativeJobs(file, jobs) {
         message,
       );
   for (const id of Object.keys(nativeJobs)) {
-    const own = (step) =>
-      macOSTests[id] && step.run?.trim() === macOSTests[id][1];
+    const targetJob = id === macOSLoopbackTargetsJob;
+    const command = targetJob ? macOSLoopbackTargetsRun : macOSTests[id]?.[1];
+    const own = (step) => command && step.run?.trim() === command;
     const lost = new RegExp(`${id} must run exactly its own tests`);
     const changes = [
       [(changed) => delete changed[id], new RegExp(`${id} must be one job`)],
@@ -1759,7 +2178,7 @@ function checkNativeJobs(file, jobs) {
         new RegExp(`gate must need ${id}`),
       ],
     ];
-    if (nativeJobs[id].part)
+    if (command)
       changes.push(
         [
           (changed) =>
@@ -1772,6 +2191,15 @@ function checkNativeJobs(file, jobs) {
           lost,
         ],
       );
+    if (targetJob)
+      for (const [key, value] of [
+        ["if", "${{ false }}"],
+        ["timeout-minutes", 46],
+      ])
+        changes.push([
+          (changed) => (changed[id].steps.find(own)[key] = value),
+          lost,
+        ]);
     for (const [change, message] of changes) {
       // Not structuredClone alone: it keeps the steps that the three jobs share by an alias.
       const changed = JSON.parse(JSON.stringify(jobs));
@@ -1802,7 +2230,7 @@ function checkNativeJobs(file, jobs) {
     ],
     [
       (changed) => (changed[windowsComparison].needs = ["plan", "native"]),
-      /the Windows comparison must need both Windows jobs/,
+      /the Windows comparison must need all Windows test jobs/,
     ],
     [
       (changed) =>
@@ -1956,6 +2384,270 @@ function checkCaches(file, jobs) {
   );
 }
 
+function requireDesktopCoreGate(jobs) {
+  const job = jobs["desktop-core"];
+  assert.ok(job, "gate must define desktop-core");
+  assert.ok(
+    jobs.gate?.needs?.includes("desktop-core"),
+    "gate must need desktop-core",
+  );
+  assert.equal(
+    job["timeout-minutes"],
+    25,
+    "desktop-core must keep its 25-minute job limit",
+  );
+  assert.deepEqual(
+    job.strategy?.matrix,
+    {
+      include: [
+        { suite: "scenarios", artifact: "ade-desktop-core" },
+        { suite: "display", artifact: "ade-desktop-core-display" },
+      ],
+    },
+    "desktop-core must run both scenarios and display",
+  );
+  const env = { DESKTOP_E2E_SUITE: "${{ matrix.suite }}" };
+  const phases = [
+    {
+      name: "Check release build refuses desktop e2e",
+      if: "matrix.suite == 'display'",
+      "timeout-minutes": 3,
+      run: "bun run e2e:core display release-guard",
+    },
+    {
+      name: "Prepare desktop real-core e2e",
+      "timeout-minutes": 8,
+      env,
+      run: 'bun run e2e:core "$DESKTOP_E2E_SUITE" prepare',
+    },
+    {
+      name: "Run desktop real-core e2e",
+      "timeout-minutes": 8,
+      env,
+      run: 'bun run e2e:core "$DESKTOP_E2E_SUITE" run-prepared',
+    },
+  ];
+  const names = new Set(phases.map(({ name }) => name));
+  assert.deepEqual(
+    job.steps?.filter(({ name }) => names.has(name)),
+    phases,
+    "desktop-core must keep its display-only release guard and bounded build and run steps in order",
+  );
+}
+
+function requireDesktopSmokeGate(jobs) {
+  const job = jobs["desktop-smoke"];
+  assert.equal(
+    job?.["timeout-minutes"],
+    24,
+    "desktop-smoke must keep its job limit",
+  );
+  assert.deepEqual(
+    job.steps.filter(({ run }) => run?.includes("bun run e2e:desktop")),
+    [
+      {
+        name: "Prepare desktop smoke test",
+        "timeout-minutes": 15,
+        run: "bun run e2e:desktop prepare",
+      },
+      {
+        name: "Run desktop smoke test",
+        "timeout-minutes": 3,
+        run: "bun run e2e:desktop run-prepared",
+      },
+    ],
+    "desktop-smoke must build first and run the prepared binaries under the smoke limit",
+  );
+}
+
+function checkDesktopCoreGate(file, jobs) {
+  try {
+    requireDesktopSmokeGate(jobs);
+    requireDesktopCoreGate(jobs);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  for (const { suite } of jobs["desktop-core"].strategy.matrix.include) {
+    const edited = structuredClone(jobs);
+    const matrix = edited["desktop-core"].strategy.matrix;
+    matrix.include = matrix.include.filter((row) => row.suite !== suite);
+    assert.throws(
+      () => requireDesktopCoreGate(edited),
+      /must run both scenarios and display/,
+    );
+  }
+  const unguarded = structuredClone(jobs);
+  unguarded["desktop-core"].steps = unguarded["desktop-core"].steps.filter(
+    (step) => step.run !== "bun run e2e:core display release-guard",
+  );
+  assert.throws(
+    () => requireDesktopCoreGate(unguarded),
+    /display-only release guard/,
+  );
+}
+
+// ADE-1161: `gate` sees the four phone jobs as one result, so a row, a part or a group that is
+// gone or runs twice leaves it green. Both parts of each engine are fixed here, and so are the
+// groups that scripts/phone-e2e.sh gives to each part.
+const phoneRows = [
+  ["chromium", "Chromium", 14, 16],
+  ["webkit", "WebKit", 18, 20],
+].flatMap(([engine, name, step, job]) =>
+  [1, 2].map((part) => ({
+    engine,
+    name: `${name} ${part}/2`,
+    part,
+    "step-minutes": step,
+    "job-minutes": job,
+  })),
+);
+// The script from the part argument to its end, comments left out. The ten groups stand in the
+// order a whole run takes them; the first word after `phone_group` is the part.
+const phoneScript = `part=all
+if [[ $# -gt 1 ]]; then
+if [[ $# -ne 2 || ($2 != 1 && $2 != 2) ]]; then
+echo "Usage: bash scripts/phone-e2e.sh [chromium|webkit [1|2]]" >&2
+exit 2
+fi
+part=$2
+fi
+projects=(chromium webkit)
+if [[ $# -gt 0 ]]; then
+projects=("$1")
+fi
+phone_group() {
+if [[ $part == all || $part == "$1" ]]; then
+node ui/e2e-phone/run.mjs "$fixture" "$project" "$build" "\${@:2}"
+fi
+}
+for project in "\${projects[@]}"; do
+phone_group 1
+phone_group 2 "$core"
+phone_group 1 "$core" accounts
+phone_group 1 "$core" size-owner
+phone_group 2 "$core" single-agent
+phone_group 1 "$core" control
+phone_group 2 "$core" owner-pages
+phone_group 2 "$core" return
+phone_group 2 "$core" windows
+phone_group 1 "$core" attachments
+done`;
+
+function requirePhoneParts(jobs, script) {
+  const { phone, gate } = jobs;
+  assert.ok(gate?.needs?.includes("phone"), "gate must need the phone jobs");
+  assert.deepEqual(
+    gate.steps.find(({ run }) => run === "node scripts/ci/gate-results.mjs")
+      ?.env?.GATE_JOB_RESULTS,
+    "${{ toJSON(needs) }}",
+    "gate must judge the result of the phone jobs",
+  );
+  assert.deepEqual(
+    phone?.strategy,
+    { "fail-fast": false, matrix: { include: phoneRows } },
+    "the phone jobs must be exactly two parts of each engine, with their limits",
+  );
+  assert.equal(
+    phone.name,
+    "Build phone wasm and run phone e2e (${{ matrix.name }})",
+    "the phone jobs must be named by their engine and part",
+  );
+  assert.equal(phone["timeout-minutes"], "${{ matrix.job-minutes }}");
+  assert.ok(
+    !phone["continue-on-error"] &&
+      phone.steps.every((step) => !step["continue-on-error"]),
+    "a failed phone part must fail its job",
+  );
+  assert.deepEqual(
+    phone.steps.filter((step) =>
+      /\be2e:phone\b|phone-e2e/.test(step.run ?? ""),
+    ),
+    [
+      {
+        name: "Build phone wasm and run phone e2e through a local relay",
+        "timeout-minutes": "${{ matrix.step-minutes }}",
+        shell: "bash",
+        env: {
+          PHONE_ENGINE: "${{ matrix.engine }}",
+          PHONE_PART: "${{ matrix.part }}",
+        },
+        run: 'export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"\nbun run e2e:phone "$PHONE_ENGINE" "$PHONE_PART"\n',
+      },
+    ],
+    "every phone job must run its own engine and part",
+  );
+  assert.deepEqual(
+    phone.steps
+      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+      .map((step) => step.with.name),
+    ["screenshots", "traces"].map(
+      (kind) =>
+        `ade-phone-\${{ matrix.engine }}-part-\${{ matrix.part }}-${kind}-attempt-\${{ github.run_attempt }}`,
+    ),
+    "phone artifacts must be distinct by engine, part and attempt",
+  );
+  const lines = script
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const start = lines.indexOf("part=all");
+  assert.equal(
+    lines.slice(start).join("\n"),
+    phoneScript,
+    "scripts/phone-e2e.sh must run each phone group once, in its own part and in order",
+  );
+  const before = lines.slice(0, start);
+  assert.ok(
+    start > 0 &&
+      before.includes("set -euo pipefail") &&
+      !before.some((line) => /^(?:set \+|exit\b)|run\.mjs/.test(line)),
+    "scripts/phone-e2e.sh must stop at a failed group and run none before its parts",
+  );
+}
+
+function checkPhoneParts(file, jobs) {
+  const script = read("scripts/phone-e2e.sh");
+  try {
+    assert.equal(
+      JSON.parse(read("package.json")).scripts["e2e:phone"],
+      "bash scripts/phone-e2e.sh",
+      "e2e:phone must pass the engine and part to scripts/phone-e2e.sh",
+    );
+    requirePhoneParts(jobs, script);
+  } catch (error) {
+    fail(file, error.message);
+    return;
+  }
+  const rows = ({ phone }) => phone.strategy.matrix.include;
+  const exactRows = /exactly two parts of each engine/;
+  for (const [change, message] of [
+    [(changed) => rows(changed).pop(), exactRows],
+    [(changed) => rows(changed).push(rows(changed)[0]), exactRows],
+    [(changed) => (rows(changed)[1].part = 1), exactRows],
+    [({ phone }) => (phone["continue-on-error"] = true), /must fail its job/],
+    [
+      ({ gate }) => (gate.needs = gate.needs.filter((id) => id !== "phone")),
+      /gate must need the phone jobs/,
+    ],
+  ]) {
+    const changed = structuredClone(jobs);
+    change(changed);
+    assert.throws(() => requirePhoneParts(changed, script), message);
+  }
+  const accounts = 'phone_group 1 "$core" accounts';
+  for (const edited of [
+    script.replace(accounts, ""),
+    script.replace(accounts, `${accounts}\n  ${accounts}`),
+    script.replace(accounts, 'phone_group 2 "$core" accounts'),
+    script.replace(accounts, `${accounts} || true`),
+  ])
+    assert.throws(
+      () => requirePhoneParts(jobs, edited),
+      /must run each phone group once/,
+    );
+}
+
 function checkLanePolicy(file, workflow, jobs) {
   const quick = file === ".github/workflows/quick.yml";
   checkUnitSuites(file, jobs, quick ? "quick" : "gate");
@@ -1966,6 +2658,8 @@ function checkLanePolicy(file, workflow, jobs) {
   }
   if (!quick) {
     checkBrowserShardGate(file, jobs);
+    checkDesktopCoreGate(file, jobs);
+    checkPhoneParts(file, jobs);
     checkNativeJobs(file, jobs);
     const choices = workflow.on?.workflow_dispatch?.inputs?.job?.options;
     if (JSON.stringify(choices) !== JSON.stringify(diagnosticJobs))
@@ -2149,7 +2843,7 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
   );
   assert.ok(
     choice?.id &&
-      ["browser", "browser-jobs"].every(
+      ["browser", "browser-jobs", "browser-omissions"].every(
         (output) =>
           plan.outputs[output] ===
           `\${{ steps.${choice.id}.outputs.${output} }}`,
@@ -2180,8 +2874,17 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
   assert.ok(
     run?.if === undefined &&
       run.env?.FILES === "${{ matrix.files }}" &&
+      run.env?.BROWSER_SLICES === "${{ toJSON(matrix.slices) }}" &&
       run.run?.trim() ===
-        'read -ra files <<< "$FILES"\nbun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${files[@]}"',
+        [
+          'read -ra files <<< "$FILES"',
+          "selection=()",
+          'if [[ -n "$BROWSER_SLICES" && "$BROWSER_SLICES" != null ]]; then',
+          "  node scripts/ci/quick-browser.mjs selection artifacts/quick-browser-selection.txt",
+          "  selection+=(--test-list=artifacts/quick-browser-selection.txt)",
+          "fi",
+          'bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${selection[@]}" "${files[@]}"',
+        ].join("\n"),
     "the browser job must run its files through bun run e2e:browser",
   );
   const upload = step(browser, browserUpload);
@@ -2215,7 +2918,13 @@ function requireChangedBrowserFiles(jobs, gateJobs) {
   const { env: names } = result;
   assert.ok(
     names.BROWSER === "${{ needs.browser.result }}" &&
-      names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}",
+      names.BROWSER_FILES === "${{ needs.plan.outputs.browser }}" &&
+      names.BROWSER_OMISSIONS ===
+        "${{ needs.plan.outputs.browser-omissions }}" &&
+      result.run.includes(
+        'JSON.parse(process.env.BROWSER_OMISSIONS).join("\\n")',
+      ) &&
+      result.run.includes('>> "$GITHUB_STEP_SUMMARY"'),
     "quick must read the browser result",
   );
   for (const [change, green] of [
@@ -2294,6 +3003,14 @@ function checkChangedBrowserFiles(file, jobs) {
       ({ browser }) =>
         (own(browser, browserRun).run = "npx playwright test $FILES"),
       /through bun run e2e:browser/,
+    ],
+    [
+      ({ browser }) => delete own(browser, browserRun).env.BROWSER_SLICES,
+      /through bun run e2e:browser/,
+    ],
+    [
+      ({ quick }) => delete quick.steps[0].env.BROWSER_OMISSIONS,
+      /quick must read the browser result/,
     ],
     [
       ({ browser }) => (own(browser, browserUpload).with["retention-days"] = 1),
@@ -2390,9 +3107,30 @@ function checkFullReuseFixtures() {
 }
 
 function checkWorkflows() {
+  const claude = parse(read(".github/workflows/claude-real.yml"));
+  assert.deepEqual(claude.on.push, { branches: ["real/**", "full/**"] });
+  const { plan, "real-claude": builds } = claude.jobs;
+  assert.equal(plan.name, "Claude Code paths");
+  assert.equal(plan.steps[0].with["fetch-depth"], 0);
+  assert.equal(plan.outputs.needed, "${{ steps.paths.outputs.needed }}");
+  assert.equal(
+    plan.steps.find((step) => step.name === "Claude Code not needed")?.if,
+    "steps.paths.outputs.needed == 'false'",
+  );
+  assert.equal(builds.needs, "plan");
+  assert.equal(
+    builds.if,
+    "github.repository == 'ade-hq/ade' && needs.plan.outputs.needed == 'true'",
+  );
+  assert.deepEqual(
+    builds.strategy.matrix.include.map((entry) => entry.version).sort(),
+    ["2.1.345", "2.1.357", "2.1.358"],
+  );
   checkGuardFixtures();
+  checkOwnedPageFixtures();
   checkPrivateCheckFixtures();
   checkFullReuseFixtures();
+  const pageWorkflows = new Map();
   for (const file of files.filter((path) =>
     /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path),
   )) {
@@ -2403,6 +3141,8 @@ function checkWorkflows() {
     if (/\bsecrets[ \t]*[.:[]/.test(contents))
       fail(file, "a workflow here reads no secrets");
     const workflow = parse(contents);
+    if (file === pageCompanionWorkflow || file === pageControllerWorkflow)
+      pageWorkflows.set(file, workflow);
     checkTriggers(file, workflow?.on);
     checkPermissions(file, "workflow", workflow?.permissions, true);
     const jobs = workflow?.jobs;
@@ -2410,7 +3150,8 @@ function checkWorkflows() {
       fail(file, "workflow must declare its jobs");
       continue;
     }
-    for (const [name, job] of Object.entries(jobs)) checkJob(file, name, job);
+    for (const [name, job] of Object.entries(jobs))
+      checkJob(file, name, job, workflow.on);
     checkGateName(file, workflow, jobs);
     checkCaches(file, jobs);
     if (
@@ -2424,6 +3165,11 @@ function checkWorkflows() {
         `job ${name} runs a check that quotes source before node scripts/check-public.mjs has passed`,
       );
   }
+  const pageIssue = pageWorkflowPairIssue(
+    pageWorkflows.get(pageCompanionWorkflow),
+    pageWorkflows.get(pageControllerWorkflow),
+  );
+  if (pageIssue) fail(pageCompanionWorkflow, pageIssue);
 }
 
 if (!policy || policy === "product") {

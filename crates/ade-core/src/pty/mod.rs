@@ -1,5 +1,13 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod attachments;
+pub(crate) use attachments::{
+    Checkout as AttachmentCheckout, Draft as AttachmentDraft, Paste as AttachmentPaste,
+    Target as AttachmentTarget,
+};
+mod brought_back;
+mod claude_ownership;
+pub(crate) use brought_back::{ASKING_MS, LetterWay};
 mod file;
 pub(crate) use file::find_file;
 mod hand_session;
@@ -15,7 +23,10 @@ mod mail_wake;
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
-pub(crate) use lifecycle::{RecoveryAttempt, SESSION_OPEN};
+pub(crate) use lifecycle::{
+    ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, NO_RESUME_ACCOUNT, RecoveryAttempt, SESSION_OPEN,
+    SIGN_IN_CHECK,
+};
 mod managed;
 mod open_wait;
 pub(crate) use lifecycle::window_close;
@@ -30,20 +41,23 @@ mod rest;
 mod return_stop;
 mod screen;
 mod standing;
+mod tabs;
 mod turn_processes;
 mod unread;
 pub(crate) use screen::{DEFAULT_HISTORY, MAX_HISTORY};
+pub(crate) use unread::DispatchReadiness;
 mod wait;
 pub(crate) use wait::TerminalWait;
 pub(crate) use wait::WaitSlot;
 
 pub(crate) use lifecycle::GateScope;
 pub(crate) use lifecycle::watch_dispatch_queue;
+pub(crate) use lifecycle::{list_codex_task_starts, watch_codex_task_starts};
 
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -56,21 +70,23 @@ use serde_json::json;
 use crate::{
     agents::ReportOutcome,
     events::ConnectionId,
+    homes::codex_process::{self, Admission, ProcessStamp, Recorded, Shape},
     ipc::{Fault, error, internal, not_found},
     lan::{Fence, Pass},
     store::{Change, GenerationRecord, Store, StoreError, TerminalRecord, UnitKind},
     supervisor::{Service, check_trees, now, survivor_evidence, terminal_view},
     wire::{
         agents::{
-            AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
-            AdapterState, AdapterVerification, ReportArgs,
+            AccountClient, AdapterNote, AdapterReportSource, AdapterRole, AdapterSession,
+            AdapterSessionMode, AdapterState, AdapterVerification, ReportArgs,
         },
-        common::{Error, ErrorCode, Principal, Size},
+        common::{EndReason, Error, ErrorCode, Exit, ExitStatus, Principal, PrincipalKind, Size},
+        control::ControlSet,
         envelope::Success,
         events::SubscriptionData,
         terminals::{
-            AckArgs, AttachArgs, AttachResult, Background, DetachResult, InputArgs, ListArgs,
-            ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
+            AckArgs, AttachArgs, AttachResult, Background, DetachResult, HandedIn, InputArgs,
+            ListArgs, ListResult, Mode, RenameArgs, ResizeArgs, ResizeResult, Signal, SignalArgs,
             SignalResult, State, Survivors, Terminal, TerminalResult, WaitReason,
         },
     },
@@ -88,10 +104,69 @@ type Result<T> = std::result::Result<T, Failure>;
 type Kept = HashMap<(String, u64), Vec<Arc<dyn ProcessTree>>>;
 pub(crate) type InputCompletion = tokio::sync::oneshot::Receiver<Result<u32>>;
 
+/// A role whose hand-in ends its work: a worker or reviewer that does not stand by.
+fn hands_in(role: &AdapterRole) -> bool {
+    role.standing.is_none()
+        && role
+            .control
+            .as_ref()
+            .is_some_and(|control| matches!(control.set, ControlSet::Worker | ControlSet::Reviewer))
+}
+
+/// What the stopped tab of such a role says instead of looking like a failed one (tasks.md 2.8).
+/// This judges the role and the exit, the store the rest.
+fn handed_in(
+    store: &Store,
+    terminal: &Terminal,
+    role: &str,
+    ended_at: Option<i64>,
+) -> std::result::Result<Option<HandedIn>, StoreError> {
+    let Some(ended_at) = ended_at else {
+        return Ok(None);
+    };
+    let failed = |exit: &Exit| match exit.reason {
+        EndReason::SpawnFailed | EndReason::CoreCrash => true,
+        EndReason::Exited => !matches!(
+            exit.status,
+            ExitStatus::Unknown
+                | ExitStatus::UnixCode { code: 0 }
+                | ExitStatus::WindowsCode { code: 0 }
+        ),
+        EndReason::Closed | EndReason::CoreStop | EndReason::Reboot => false,
+    };
+    if terminal.state != State::Exited
+        || terminal.exit.as_ref().is_none_or(failed)
+        || !store.role(role)?.as_ref().is_some_and(hands_in)
+    {
+        return Ok(None);
+    }
+    store.handed_in(role, &terminal.id, terminal.generation, ended_at)
+}
+
 enum ClaudeReport {
     Admitted,
     DisplayOnly,
     Rejected,
+}
+
+// Releases the in-flight check also on a missing status answer, a changed
+// generation, or an early return before the store accepts the new binding.
+struct CopyCheck(Arc<Running>);
+impl Drop for CopyCheck {
+    fn drop(&mut self) {
+        self.0
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned")
+            .end_copy_check();
+    }
+}
+
+struct OwnershipCopy {
+    previous: String,
+    login: String,
+    path: std::path::PathBuf,
+    delivery_unconfirmed: bool,
 }
 
 pub(crate) struct Manager {
@@ -102,6 +177,8 @@ pub(crate) struct Manager {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     survivors: Mutex<Kept>,
     role_operations: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    /// The agents that a person's press starts just now, with the operation of that press.
+    presses: Arc<Mutex<HashMap<String, uuid::Uuid>>>,
     /// The threads of account moves that run (accounts.md 5.4).
     move_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     gate_clock: Arc<lifecycle::GateClock>,
@@ -112,6 +189,12 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
+    /// The agents of the queued tasks, as the first pass read each.
+    seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
+    codex_task_orders: Mutex<HashMap<String, lifecycle::roles::codex_task_start::Runtime>>,
+    codex_hook_proof: crate::homes::codex_hooks::task_start::Cache,
+    kept_off: Mutex<lifecycle::KeptOff>,
+    questions: brought_back::Questions,
 }
 
 struct Session {
@@ -121,16 +204,24 @@ struct Session {
     lifecycle: Mutex<()>,
     #[cfg(test)]
     exit_monitor_paused: AtomicBool,
+    #[cfg(test)]
+    before_adapter_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Arc<Running>>>,
+    threshold_permission: Mutex<Option<(u64, crate::accounts::gate::threshold::Permission)>>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
     /// A close asked the move to end at its next step.
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// How often somebody stopped or removed the role. A start that asks a client meanwhile compares.
+    stops: std::sync::atomic::AtomicU64,
+    /// Restarts that wait for the download of the dialogue's Claude Code.
+    downloads: std::sync::atomic::AtomicUsize,
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
+    late_mail: Mutex<lifecycle::roles::late_mail::Attempt>,
     wait_changed: Arc<tokio::sync::Notify>,
 }
 
@@ -152,9 +243,9 @@ struct Running {
     /// The private server of an OpenCode tab. It ends with the generation, whatever ends that.
     server: Mutex<Option<crate::agents::opencode::server::Lease>>,
     managed: Mutex<Option<crate::agents::managed::Runtime>>,
-    /// A Codex role's tab: its N, recorded by the launch-time poll of homes.md 3.3.
+    /// A Codex role's tab: its N, recorded at launch or confirmed by a late hook (homes.md 3.3).
     codex_role: bool,
-    codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
+    codex_native: CodexNative,
     sign_in_account: Option<String>,
     generation: u64,
     tag: String,
@@ -165,6 +256,8 @@ struct Running {
     /// A resize timed out and the platform may still accept it.
     resize_unsettled: AtomicBool,
     agent: Option<crate::notifications::Agent>,
+    claude_resume: bool,
+    ownership_dialog: Mutex<claude_ownership::Ownership>,
     adapter_dirty: AtomicBool,
     /// The length of the dialogue file as the adapter tick last saw it.
     dialogue: Mutex<crate::dialogue::Watch>,
@@ -176,9 +269,137 @@ struct Running {
     turn_processes: turn_processes::TurnProcesses,
     open_wait: Mutex<open_wait::OpenWait>,
     mail_wake: mail_wake::MailWake,
+    payer: brought_back::Payer,
     /// A limit or a project's share stops this generation once its turn ends (accounts.md 4.4).
     gate_pending: AtomicBool,
+    /// The queue has found another account for automatic work that waits at the start bound for
+    /// this agent. The next check of its gates takes the flag and may stop the agent at rest.
+    start_bound_move: AtomicBool,
     returns: Mutex<lifecycle::Returns>,
+    /// Stays set while the writer has taken the end out of the retry slot.
+    end_started: AtomicBool,
+    /// The end that the store has not taken yet.
+    ending: Mutex<Option<lifecycle::Ending>>,
+    told: Mutex<lifecycle::Told>,
+    owed_reports: Mutex<OwedReports>,
+}
+
+/// Reports of the tab's agent that a held store refused, oldest first, each with the time it came.
+/// The client sends none of them again.
+struct OwedReports {
+    reports: std::collections::VecDeque<ObservedReport>,
+
+    again: std::time::Instant,
+}
+
+struct ObservedReport {
+    report: ReportArgs,
+    peer: Option<ProcessStamp>,
+    at: i64,
+    copy: Option<OwnershipCopy>,
+    late_codex: Option<LateCodexObservation>,
+}
+
+#[derive(Default)]
+struct CodexNative {
+    poll: OnceLock<Recorded>,
+    late_launch: OnceLock<LateCodexLaunch>,
+    late: OnceLock<Recorded>,
+}
+
+struct LateCodexLaunch {
+    root: ProcessStamp,
+    shape: Shape,
+    account_id: Option<String>,
+    scoped_hooks: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LateCodexObservation {
+    host: ProcessStamp,
+    hooks_pending: bool,
+}
+
+impl CodexNative {
+    fn get(&self) -> Option<&Recorded> {
+        self.late.get().or_else(|| self.poll.get())
+    }
+
+    #[cfg(test)]
+    fn set(&self, recorded: Recorded) -> std::result::Result<(), Recorded> {
+        self.poll.set(recorded)
+    }
+
+    /// Collect process facts at receipt, before taking the lifecycle or store lock.
+    fn observe_late(
+        &self,
+        service: &Service,
+        peer: Option<ProcessStamp>,
+        reported: Option<ProcessStamp>,
+    ) -> Option<LateCodexObservation> {
+        let host = peer?;
+        if reported != Some(host) || self.get() != Some(&Recorded::LaunchShape) {
+            return None;
+        }
+        let launch = self.late_launch.get()?;
+        let processes = service.codex_processes();
+        if !codex_process::matches_late_host(processes.as_ref(), launch.root, &launch.shape, host) {
+            return None;
+        }
+        let hooks_pending = launch
+            .account_id
+            .as_deref()
+            .is_some_and(|account| service.codex_trust_pending(account, launch.scoped_hooks));
+        Some(LateCodexObservation {
+            host,
+            hooks_pending,
+        })
+    }
+}
+
+fn reported_codex_host(report: &ReportArgs) -> Option<ProcessStamp> {
+    report.host.map(|host| ProcessStamp {
+        pid: host.pid,
+        start: host.start,
+    })
+}
+
+impl Default for OwedReports {
+    fn default() -> Self {
+        Self {
+            reports: Default::default(),
+            again: std::time::Instant::now(),
+        }
+    }
+}
+
+/// An agent at work reports a few times a second, so this is a minute or more. Then the oldest goes.
+const OWED_REPORTS: usize = 256;
+
+impl Running {
+    fn blocks_dialogue_switch(&self) -> bool {
+        self.managed_busy() || (self.in_dialogue() && self.has_owed_observations())
+    }
+
+    fn has_owed_observations(&self) -> bool {
+        !self
+            .owed_reports
+            .lock()
+            .expect("PTY reports poisoned")
+            .reports
+            .is_empty()
+            || self.told.lock().expect("PTY signals poisoned").pending()
+    }
+
+    fn owe_report(&self, service: &Service, report: ObservedReport) {
+        let mut owed = self.owed_reports.lock().expect("PTY reports poisoned");
+        if owed.reports.len() == OWED_REPORTS {
+            owed.reports.pop_front();
+            service.trace("adapter.report.owed_dropped");
+        }
+        owed.reports.push_back(report);
+        owed.again = std::time::Instant::now() + lifecycle::REFUSED_PAUSE;
+    }
 }
 
 struct CodexTurn {
@@ -221,6 +442,15 @@ fn codex_completion<'a>(
 }
 
 impl Running {
+    fn ownership_waits(&self) -> bool {
+        self.claude_resume
+            && self
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .waiting()
+    }
+
     /// Whether the tab runs a dialogue of adehq's own.
     fn in_dialogue(&self) -> bool {
         let runtime = self.managed.lock().expect("managed transport poisoned");
@@ -233,6 +463,32 @@ impl Running {
             .expect("managed transport poisoned")
             .as_ref()
             .is_some_and(crate::agents::managed::Runtime::busy)
+    }
+
+    /// Commit the writer stop and seal managed dispatch under the same transport lock.
+    fn stop_for_mode_switch(&self, last_write: Option<i64>, model: Option<&str>) -> Result<bool> {
+        if self.ownership_waits() || !self.writer.resting_since(last_write) {
+            return Ok(false);
+        }
+        let mut managed = self.managed.lock().expect("managed transport poisoned");
+        if let Some(runtime) = managed.as_mut() {
+            runtime.tick(None, true).map_err(|_| rest::refused(false))?;
+            if runtime.busy() {
+                return Err(rest::refused(false));
+            }
+            if runtime
+                .observed_model()
+                .is_some_and(|seen| Some(seen) != model)
+            {
+                return Err(rest::refused(false));
+            }
+            if self.writer.stop_if_unchanged(last_write) {
+                runtime.stop_for_mode_switch();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Ok(self.writer.stop_if_unchanged(last_write))
     }
 
     /// Whether a message of the person waits in the dialogue or is with the client.
@@ -289,6 +545,10 @@ impl Running {
 }
 
 impl Session {
+    fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
     /// The id of the move that owns the tab now.
     fn moving(&self) -> Option<String> {
         self.moving.lock().expect("PTY move poisoned").clone()
@@ -359,11 +619,12 @@ impl Manager {
         &self,
         service: &Arc<Service>,
         report: &ReportArgs,
-        peer: Option<crate::homes::codex_process::ProcessStamp>,
+        peer: Option<ProcessStamp>,
     ) -> ReportOutcome {
         if report.source == crate::wire::agents::AdapterReportSource::OpenCode2Server {
             return ReportOutcome::HookNotInstalled;
         }
+        let at = now();
         let id = &report.terminal_id;
         let Some(store) = service.store_handle() else {
             return ReportOutcome::StoreUnavailable;
@@ -374,7 +635,7 @@ impl Manager {
         }
         // A report that comes before the launch-time poll of 3.3 has ended waits for it, outside
         // the tab's locks; the poll is bounded at 5 s.
-        if report.source == crate::wire::agents::AdapterReportSource::CodexHook
+        let late_codex = if report.source == AdapterReportSource::CodexHook
             && let Some(process) = session.as_ref().and_then(|session| session.running())
             && process.codex_role
         {
@@ -382,99 +643,268 @@ impl Manager {
             while process.codex_native.get().is_none() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
-        }
+            if process.generation == report.generation
+                && !process.end_started.load(Ordering::Acquire)
+            {
+                process
+                    .codex_native
+                    .observe_late(service, peer, reported_codex_host(report))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (copy, _copy_check) = session
+            .as_ref()
+            .and_then(|session| self.claude_copy_evidence(service, &store, session, report))
+            .map_or((None, None), |(copy, check)| (Some(copy), Some(check)));
+        let report = ObservedReport {
+            report: report.clone(),
+            peer,
+            at,
+            copy,
+            late_codex,
+        };
         let _lifecycle = session
             .as_ref()
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
         let running = session.as_ref().and_then(|session| session.running());
-        let agent = running.as_ref().and_then(|running| running.agent.as_ref());
+        if running.as_ref().is_some_and(|process| {
+            process.generation == report.report.generation
+                && process.ending.lock().expect("PTY end poisoned").is_some()
+        }) {
+            return ReportOutcome::Ended;
+        }
+        // A report before this one is still owed, and this one comes after it.
+        if let (Some(session), Some(process)) = (&session, &running)
+            && report.report.generation == process.generation
+            && !self.write_owed_reports(service, &store, session, process, true)
+        {
+            process.owe_report(service, report);
+            return ReportOutcome::StoreUnavailable;
+        }
+        match self.take_report(
+            service,
+            &store,
+            (session.as_deref(), running.as_deref()),
+            &report,
+            false,
+        ) {
+            Ok(outcome) => outcome,
+            Err(cause) => {
+                if cause.busy()
+                    && let Some(process) = &running
+                {
+                    process.owe_report(service, report);
+                }
+                ReportOutcome::StoreUnavailable
+            }
+        }
+    }
+
+    /// Writes the reports that a held store has refused, in their order. False while it still
+    /// refuses one. The watch of the tab does not ask again at once; the next report does. The
+    /// caller holds the tab's lifecycle.
+    fn write_owed_reports(
+        &self,
+        service: &Arc<Service>,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+        at_once: bool,
+    ) -> bool {
+        let mut owed = process.owed_reports.lock().expect("PTY reports poisoned");
+        if !at_once && std::time::Instant::now() < owed.again {
+            return owed.reports.is_empty();
+        }
+        while let Some(report) = owed.reports.front() {
+            let taken =
+                self.take_report(service, store, (Some(session), Some(process)), report, true);
+            let outcome = match taken {
+                Err(cause) if cause.busy() => {
+                    owed.again = std::time::Instant::now() + lifecycle::REFUSED_PAUSE;
+                    return false;
+                }
+                Err(_) => ReportOutcome::StoreUnavailable,
+                Ok(outcome) => outcome,
+            };
+            service.record_adapter_report(Some(&report.report.terminal_id), outcome);
+            owed.reports.pop_front();
+        }
+        true
+    }
+
+    /// Writes what the agent has reported before the core ends its tab: a report that comes after the
+    /// end counts for nothing. False while a held store refuses one. The caller holds the tab's
+    /// lifecycle.
+    fn hear_out(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+    ) -> bool {
+        let service = service.self_weak.get().and_then(std::sync::Weak::upgrade);
+        service
+            .is_none_or(|service| self.write_owed_reports(&service, store, session, process, true))
+    }
+
+    /// One report of the tab's agent. One that is written late came at `owed`. The caller holds the
+    /// tab's lifecycle.
+    fn take_report(
+        &self,
+        service: &Arc<Service>,
+        store: &Mutex<Store>,
+        (session, running): (Option<&Session>, Option<&Running>),
+        observed: &ObservedReport,
+        replay: bool,
+    ) -> std::result::Result<ReportOutcome, StoreError> {
+        let ObservedReport {
+            report,
+            peer,
+            at,
+            copy,
+            late_codex,
+        } = observed;
+        let at = *at;
+        let fresh = running.is_none_or(|process| {
+            !replay
+                || process
+                    .writer
+                    .last_write()
+                    .is_none_or(|written| written <= at)
+        });
+        let id = &report.terminal_id;
+        let agent = running.and_then(|running| running.agent.as_ref());
         let mut gates = None;
         let mut notify_owner = true;
         let role_report = {
             let mut store = store.lock().expect("store poisoned");
-            let terminal = match store.terminal(id) {
-                Ok(Some(terminal)) => terminal,
-                Ok(None) => return ReportOutcome::UnknownTerminal,
-                Err(_) => return ReportOutcome::StoreUnavailable,
+            let Some(terminal) = store.terminal(id)? else {
+                return Ok(ReportOutcome::UnknownTerminal);
             };
             if terminal.generation != report.generation {
-                return ReportOutcome::ForeignGeneration;
+                return Ok(ReportOutcome::ForeignGeneration);
             }
             if terminal.state != State::Running
-                || running
-                    .as_ref()
-                    .is_none_or(|running| running.generation != report.generation)
+                || running.is_none_or(|running| running.generation != report.generation)
             {
-                return ReportOutcome::Ended;
+                return Ok(ReportOutcome::Ended);
             }
-            let role_client = match store.role_generation_client(id, report.generation) {
-                Ok(client) => client,
-                Err(_) => return ReportOutcome::StoreUnavailable,
-            };
+            let role_client = store.role_generation_client(id, report.generation)?;
             let client = role_client
                 .unwrap_or_else(|| agent.and_then(crate::notifications::Agent::installed_client));
             match client {
-                None => return ReportOutcome::HookNotInstalled,
+                None => return Ok(ReportOutcome::HookNotInstalled),
                 Some(client) if client != report.source.client() => {
-                    return ReportOutcome::WrongClient;
+                    return Ok(ReportOutcome::WrongClient);
                 }
                 Some(_) => {}
             }
             // homes.md 3.3: a `codex_hook` report counts only from the exact native Codex
             // process of the tab; a nested `codex` in its tool shell, or a wrapper shape, is
             // dropped and changes nothing.
-            if report.source == AdapterReportSource::CodexHook
-                && running.as_ref().is_none_or(|process| {
-                    crate::homes::codex_process::admit_report(
-                        process.codex_native.get().copied(),
-                        peer,
-                        report
-                            .host
-                            .map(|host| crate::homes::codex_process::ProcessStamp {
-                                pid: host.pid,
-                                start: host.start,
-                            }),
-                    ) != crate::homes::codex_process::Admission::Admitted
-                })
-            {
-                return ReportOutcome::Accepted;
+            let mut promote = None;
+            if report.source == AdapterReportSource::CodexHook {
+                let recorded = running.and_then(|process| process.codex_native.get().copied());
+                // A refused store write can replay the same observation. Promotion is valid
+                // only while this generation is still running and the poll's miss still stands.
+                if recorded == Some(Recorded::LaunchShape)
+                    && running.is_some_and(|process| !process.end_started.load(Ordering::Acquire))
+                {
+                    promote = *late_codex;
+                }
+                let native = promote.map(|seen| Recorded::Native(seen.host)).or(recorded);
+                if codex_process::admit_report(native, *peer, reported_codex_host(report))
+                    != Admission::Admitted
+                {
+                    return Ok(ReportOutcome::Accepted);
+                }
             }
             let mut codex =
                 if role_client.is_some() && report.source.client() == AccountClient::Codex {
-                    match store.claude_generation(id, report.generation) {
-                        Ok(state) => state,
-                        Err(_) => return ReportOutcome::StoreUnavailable,
-                    }
+                    store.claude_generation(id, report.generation)?
                 } else {
                     None
                 };
             // The admitted native hook binds the session and shows approvals (homes.md 3.3).
             if report.source == AdapterReportSource::CodexHook
-                && let Some(process) = &running
+                && let Some(process) = running
                 && let Some(state) = codex.as_mut()
             {
                 if !state.profile.current() {
-                    return ReportOutcome::Accepted;
+                    return Ok(ReportOutcome::Accepted);
                 }
                 let before = state.binding.session.clone();
-                if crate::agents::codex_binding::observe(state, report, now()) {
+                let observed = crate::agents::codex_binding::observe(state, report, at);
+                if let Some(seen) = promote {
+                    // The session observer can clear HooksPending while binding. Decide the
+                    // note from account trust after it has handled the report.
+                    state.binding.notes.retain(|note| {
+                        !matches!(note, AdapterNote::LaunchShape | AdapterNote::HooksPending)
+                    });
+                    if seen.hooks_pending {
+                        state.binding.notes.push(AdapterNote::HooksPending);
+                    }
+                }
+                if observed || promote.is_some() {
                     if !state.profile.current() {
-                        return ReportOutcome::Accepted;
+                        return Ok(ReportOutcome::Accepted);
                     }
-                    if store.save_claude(id, state).is_err() {
-                        return ReportOutcome::StoreUnavailable;
-                    }
+                    store.save_claude(id, state)?;
                     if !same_codex_binding(&before, &state.binding.session) {
                         *process.turn_end.lock().expect("PTY turn poisoned") = None;
                         process.invalidate_codex_return_stop();
                     }
                     process.adapter_dirty.store(true, Ordering::Release);
                 }
+                if let Some(seen) = promote {
+                    // The poll serializes timeout notes with this same store lock.
+                    process
+                        .codex_native
+                        .late
+                        .set(Recorded::Native(seen.host))
+                        .expect("the lifecycle lock serializes late Codex qualification");
+                }
             }
-            // Reuse the completion report already used by the account gates.
-            if let Some(process) = &running {
-                let at = now();
-                process.last_task_report.store(at, Ordering::Release);
+            let claude = if role_client.is_some()
+                && matches!(
+                    report.source.client(),
+                    AccountClient::ClaudeCode
+                        | AccountClient::QwenCode
+                        | AccountClient::Antigravity
+                )
+                && let Some(process) = running
+            {
+                let came = (report, at, fresh);
+                let seen = Self::observe_claude_report(
+                    service,
+                    &mut store,
+                    process,
+                    came,
+                    &mut gates,
+                    copy.as_ref(),
+                );
+                // The account's limits may be in the store although the agent's state is not. The
+                // next try finds nothing new in them.
+                match seen {
+                    Ok(seen) => Some(seen),
+                    Err(cause) => {
+                        drop(store);
+                        if let Some(scope) = gates {
+                            self.check_gates(service, scope);
+                        }
+                        return Err(cause);
+                    }
+                }
+            } else {
+                None
+            };
+            // Reuse the completion report already used by the account gates. The store has it by now, so
+            // what follows counts it once.
+            if fresh && let Some(process) = running {
+                process.last_task_report.fetch_max(at, Ordering::Release);
                 if role_client.is_some() {
                     service.warnings.report(report, at);
                 }
@@ -487,13 +917,13 @@ impl Manager {
                     .get("type")
                     .and_then(serde_json::Value::as_str)
                     == Some("agent-turn-complete")
-                && let Some(process) = &running
+                && let Some(process) = running
             {
                 notify_owner = false;
-                if let Some(adapter) = &codex
+                if fresh
+                    && let Some(adapter) = &codex
                     && let Some(binding) = codex_completion(report, adapter)
                 {
-                    let at = now();
                     process.end_turn(at, binding);
                     if adapter.profile.current() {
                         process.launch_evidence(report, at);
@@ -509,22 +939,10 @@ impl Manager {
                     ));
                 }
             }
-            if role_client.is_some()
-                && matches!(
-                    report.source.client(),
-                    AccountClient::ClaudeCode
-                        | AccountClient::QwenCode
-                        | AccountClient::Antigravity
-                )
-                && let Some(process) = &running
-            {
-                match Self::observe_claude_report(service, &mut store, process, report, &mut gates)
-                {
-                    Ok(ClaudeReport::Admitted) => {}
-                    Ok(ClaudeReport::DisplayOnly) => return ReportOutcome::Accepted,
-                    Ok(ClaudeReport::Rejected) => return ReportOutcome::UnverifiedSession,
-                    Err(_) => return ReportOutcome::StoreUnavailable,
-                }
+            match claude {
+                Some(ClaudeReport::DisplayOnly) => return Ok(ReportOutcome::Accepted),
+                Some(ClaudeReport::Rejected) => return Ok(ReportOutcome::UnverifiedSession),
+                Some(ClaudeReport::Admitted) | None => {}
             }
             role_client.is_some()
         };
@@ -534,14 +952,15 @@ impl Manager {
         if let Some(scope) = gates {
             self.check_gates(service, scope);
         }
-        if notify_owner
+        if fresh
+            && notify_owner
             && let Some(agent) = agent
             && (role_report || agent.installed_client() == Some(report.source.client()))
-            && let Some(session) = &session
+            && let Some(session) = session
         {
             agent.report(service, report, session.ring.head());
         }
-        ReportOutcome::Accepted
+        Ok(ReportOutcome::Accepted)
     }
 
     pub(crate) fn compaction_context(
@@ -588,13 +1007,13 @@ impl Manager {
             .filter(|process| process.generation == args.generation)
             .ok_or_else(refused)?;
         let store = service.store_handle().ok_or_else(internal)?;
-        let mut store = store.lock().expect("store poisoned");
-        let row = store
+        let guard = store.lock().expect("store poisoned");
+        let row = guard
             .terminal(&args.terminal_id)
             .map_err(|_| internal())?
             .filter(|row| row.state == State::Running && row.generation == args.generation)
             .ok_or_else(refused)?;
-        let mut state = store
+        let state = guard
             .claude_generation(&row.id, row.generation)
             .map_err(|_| internal())?
             .filter(|state| {
@@ -604,7 +1023,7 @@ impl Manager {
                     && state.binding.session.id.as_deref() == Some(args.session_id.as_str())
             })
             .ok_or_else(refused)?;
-        let role = store
+        let role = guard
             .role(&state.binding.role_id)
             .map_err(|_| internal())?
             .filter(|role| role.terminal_id.as_ref() == Some(&row.id))
@@ -627,40 +1046,129 @@ impl Manager {
             host: None,
         };
         let at = now();
-        if !state.report(&report, at) || !state.profile.current() {
-            return Err(refused());
-        }
-        if args.event == CompactionEvent::PreCompact {
-            store.save_claude(&row.id, &state).map_err(|_| internal())?;
-            service.trace("compaction.keep.prepared");
-            return Ok(CompactionContextResult {
-                status: CompactionStatus::Prepared,
-                text: Some(compaction::KEEP.into()),
-            });
-        }
-        let project = store
-            .project(&role.project_id)
-            .map_err(|_| internal())?
-            .filter(|project| project.removed_at.is_none())
-            .ok_or_else(refused)?;
-        let settings = store
-            .compaction_settings(&role.project_id)
-            .map_err(|_| internal())?;
-        state.compaction_observed_at = Some(at);
-        state.compaction_reread = None;
-        store.save_claude(&row.id, &state).map_err(|_| internal())?;
-        let result = compaction::reread(
-            service.platform.paths.as_ref(),
-            &project.canonical_path,
-            &settings,
-            control,
-        );
+        let inputs = if args.event == CompactionEvent::SessionStart {
+            let project = guard
+                .project(&role.project_id)
+                .map_err(|_| internal())?
+                .filter(|project| project.removed_at.is_none())
+                .ok_or_else(refused)?;
+            let settings = guard
+                .compaction_settings(&role.project_id)
+                .map_err(|_| internal())?;
+            let project_sources = guard
+                .memory_sources(&role.project_id, None)
+                .map_err(|_| internal())?;
+            let role_sources = guard
+                .memory_sources(&role.project_id, Some(&role.id))
+                .map_err(|_| internal())?;
+            Some((project, settings, project_sources, role_sources))
+        } else {
+            None
+        };
+        drop(guard);
         if !state.profile.current() {
             return Err(refused());
         }
-        state.compaction_reread = Some(result.status.into());
-        compaction::hook_answered(&mut state.compaction_half);
-        store.save_claude(&row.id, &state).map_err(|_| internal())?;
+        let result = if let Some((project, settings, shared, own)) = &inputs {
+            let paths = service.platform.paths.as_ref();
+            if paths
+                .file_id(project.canonical_path.as_path())
+                .ok()
+                .as_ref()
+                != Some(&project.file_id)
+            {
+                return Err(refused());
+            }
+            let result = compaction::reread(
+                paths,
+                &project.canonical_path,
+                settings,
+                control,
+                (shared, own),
+            );
+            if !state.profile.current() {
+                return Err(refused());
+            }
+            result
+        } else {
+            CompactionContextResult {
+                status: CompactionStatus::Prepared,
+                text: Some(compaction::KEEP.into()),
+            }
+        };
+
+        let mut guard = store.lock().expect("store poisoned");
+        if guard
+            .terminal(&row.id)
+            .map_err(|_| internal())?
+            .is_none_or(|fresh| fresh.generation != row.generation || fresh.state != State::Running)
+        {
+            return Err(refused());
+        }
+        // Other reports can advance while the files are read. Apply the hook to
+        // the latest adapter state only if it still has the admitted binding.
+        let mut fresh = guard
+            .claude_generation(&row.id, row.generation)
+            .map_err(|_| internal())?
+            .filter(|fresh| {
+                fresh.compaction_hooks
+                    && fresh.binding.client == AccountClient::ClaudeCode
+                    && fresh.binding.role_id == role.id
+                    && fresh.binding.session.id == state.binding.session.id
+                    && fresh.binding.session.verification == AdapterVerification::Verified
+                    && fresh.profile == state.profile
+            })
+            .ok_or_else(refused)?;
+        let current_role = guard
+            .role(&role.id)
+            .map_err(|_| internal())?
+            .ok_or_else(refused)?;
+        let current_control = current_role.control.as_ref().ok_or_else(refused)?;
+        if current_role.terminal_id.as_ref() != Some(&row.id)
+            || !current_control.idle_compaction
+            || !compaction::standing(current_control, current_role.standing.is_some())
+            || current_control.set != control.set
+            || current_control.restart_path != control.restart_path
+            || current_control.corrections_path != control.corrections_path
+        {
+            return Err(refused());
+        }
+        if let Some((project, settings, shared, own)) = inputs
+            && (guard
+                .project(&role.project_id)
+                .map_err(|_| internal())?
+                .is_none_or(|current| {
+                    current.removed_at.is_some()
+                        || current.canonical_path != project.canonical_path
+                        || current.file_id != project.file_id
+                })
+                || guard
+                    .compaction_settings(&role.project_id)
+                    .map_err(|_| internal())?
+                    != settings
+                || guard
+                    .memory_sources(&role.project_id, None)
+                    .map_err(|_| internal())?
+                    != shared
+                || guard
+                    .memory_sources(&role.project_id, Some(&role.id))
+                    .map_err(|_| internal())?
+                    != own)
+        {
+            return Err(refused());
+        }
+        if !fresh.report_after_profile_check(&report, at, None) {
+            return Err(refused());
+        }
+        if args.event == CompactionEvent::PreCompact {
+            guard.save_claude(&row.id, &fresh).map_err(|_| internal())?;
+            service.trace("compaction.keep.prepared");
+            return Ok(result);
+        }
+        fresh.compaction_observed_at = Some(at);
+        fresh.compaction_reread = Some(result.status.into());
+        compaction::hook_answered(&mut fresh.compaction_half);
+        guard.save_claude(&row.id, &fresh).map_err(|_| internal())?;
         process.adapter_dirty.store(true, Ordering::Release);
         service.trace(match result.status {
             CompactionStatus::Prepared => "compaction.reread.prepared",
@@ -670,12 +1178,81 @@ impl Manager {
         Ok(result)
     }
 
+    fn claude_copy_evidence(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        report: &ReportArgs,
+    ) -> Option<(OwnershipCopy, CopyCheck)> {
+        if report.truncated || report.source.client() != AccountClient::ClaudeCode {
+            return None;
+        }
+        let reported = report.payload.get("session_id")?.as_str()?;
+        let running = session
+            .running()
+            .filter(|running| running.generation == report.generation)?;
+        let (login, delivery) = {
+            let ownership = running
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            (ownership.copy_login.clone()?, ownership.delivery.clone())
+        };
+        let (state, account, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let state = store
+                .claude_generation(&session.id, report.generation)
+                .ok()??;
+            if state.binding.session.id.as_deref() == Some(reported) {
+                return None;
+            }
+            let binding = store
+                .claude_account(&session.id, report.generation)
+                .ok()??;
+            let account = store.account(&binding.account_id).ok()??;
+            let row = store.terminal(&session.id).ok()??;
+            (state, account, row.cwd_canonical)
+        };
+        let (path, organization) = state.ownership_copy(report)?;
+        if !running
+            .ownership_dialog
+            .lock()
+            .expect("ownership dialog poisoned")
+            .begin_copy_check(&login)
+        {
+            return None;
+        }
+        let check = CopyCheck(running);
+        let owner = service.claude_resume_owner(&account, cwd.as_path())?;
+        if owner.login != login || owner.organization != organization {
+            return None;
+        }
+        let delivery_unconfirmed = match delivery {
+            claude_ownership::Delivery::None => false,
+            claude_ownership::Delivery::Unknown => true,
+            claude_ownership::Delivery::Exact(prompt) => {
+                crate::claude::Generation::ownership_message_delivered(&path, &prompt) != Some(true)
+            }
+        };
+        Some((
+            OwnershipCopy {
+                previous: state.binding.session.id?,
+                login,
+                path,
+                delivery_unconfirmed,
+            },
+            check,
+        ))
+    }
+
     fn observe_claude_report(
         service: &Service,
         store: &mut Store,
         process: &Running,
-        report: &ReportArgs,
+        (report, at, fresh): (&ReportArgs, i64, bool),
         gates: &mut Option<GateScope>,
+        copy: Option<&OwnershipCopy>,
     ) -> std::result::Result<ClaudeReport, StoreError> {
         let Some(mut state) = store.claude_generation(&report.terminal_id, report.generation)?
         else {
@@ -691,22 +1268,84 @@ impl Manager {
         if let Some(at) = process.writer.last_write() {
             state.input(at);
         }
-        let at = now();
-        let accepted = state.report(report, at);
+        let copied = copy.is_some_and(|copy| {
+            let ownership = process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            let copied = ownership.copy_login.as_ref() == Some(&copy.login)
+                && state.adopt_ownership_copy(&copy.previous, report, copy.path.clone(), at);
+            if copied {
+                if copy.delivery_unconfirmed {
+                    state.mark_ownership_delivery_unconfirmed();
+                } else {
+                    state
+                        .binding
+                        .notes
+                        .retain(|note| *note != AdapterNote::OwnershipDeliveryUnconfirmed);
+                }
+            }
+            copied
+        });
+        if !copied
+            && report
+                .payload
+                .get("session_id")
+                .and_then(serde_json::Value::as_str)
+                != state.binding.session.id.as_deref()
+            && process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned")
+                .copy_login
+                .is_some()
+        {
+            return Ok(ClaudeReport::DisplayOnly);
+        }
+        let next_qwen_prompt = state.binding.client == AccountClient::QwenCode
+            && report.event.as_deref() == Some("UserPromptSubmit");
+        let accepted = if copied && report.event.as_deref() == Some("SessionStart") {
+            true
+        } else if next_qwen_prompt {
+            let good = service.qwen_success_before_report(
+                store,
+                &report.terminal_id,
+                report.generation,
+            )?;
+            state.report_with_qwen_success(report, at, good)
+        } else {
+            state.report(report, at)
+        };
+        if accepted && !copied {
+            state.observe_copy_turn(report);
+        }
+        // A replayed idle report cannot certify the input written after it arrived.
+        if !fresh && state.binding.state == AdapterState::WaitingInput {
+            state.binding.idle_confirmed_at = None;
+            state.binding.state = AdapterState::Running;
+        }
         if !state.profile.current() {
             return Ok(ClaudeReport::DisplayOnly);
         }
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
-        let effects = state.take_effects();
-        // A long prompt cuts its report down to the name, and the line went out all the same.
-        if accepted || report.truncated {
-            let stood = process.writer.line_stands();
-            process.writer.line_report(report);
-            if process.writer.line_stands() != stood {
-                process.adapter_dirty.store(true, Ordering::Release);
+        let vendor_sample =
+            (accepted && verified && state.binding.client == AccountClient::ClaudeCode)
+                .then(|| state.observe_vendor_turn(report, &before, at))
+                .flatten();
+        let effects = state.take_timed_effects();
+        // A long prompt cuts its report down to the name, and the line went out all the same. It is
+        // said once the store has the report, or a refused one would say it twice. What was typed
+        // after a late one is a line of its own.
+        let line = || {
+            if fresh && (accepted || report.truncated) {
+                let stood = process.writer.line_stands();
+                process.writer.line_report(report);
+                if process.writer.line_stands() != stood {
+                    process.adapter_dirty.store(true, Ordering::Release);
+                }
             }
-        }
+        };
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
         {
@@ -726,59 +1365,53 @@ impl Manager {
                 state.binding.notes.push(AdapterNote::UsageUnreadable);
             }
         }
-        if state != before {
-            if !state.profile.current() {
-                return Ok(ClaudeReport::DisplayOnly);
-            }
-            store.save_claude(&report.terminal_id, &state)?;
-            if state.binding != before.binding
-                || state.context_used_percent != before.context_used_percent
-                || state.turn.background() != before.turn.background()
-            {
-                process.adapter_dirty.store(true, Ordering::Release);
-            }
+        if state != before && !state.profile.current() {
+            line();
+            return Ok(ClaudeReport::DisplayOnly);
         }
-        // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
-        let ended = state.binding.client == AccountClient::Antigravity
-            && before.turn.reported_end().is_none()
-            && state.turn.reported_end().is_some();
-        // Only a status line after it says that nothing but the open wait is left (tasks.md 3.3).
-        let only_waits = state.binding.client == AccountClient::Antigravity
-            && !before.turn.listens()
-            && state.turn.listens();
-        if ended
-            || only_waits
-            || before.binding.idle_confirmed_at.is_none()
-                && state.binding.idle_confirmed_at.is_some()
-        {
-            *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
-        }
+        // What the report says of the account is written before the agent's state. Each of these
+        // writes can be repeated, and each is made for what the report changes in that state: a
+        // report that a held store has refused halfway is taken again whole, and has to find the
+        // state from before it.
         // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.
         if accepted && verified && state.profile.current() {
-            for effect in effects {
-                service.record_qwen_effect(
+            for (effect, evidence_at) in effects {
+                service.record_timed_qwen_effect(
                     store,
                     &report.terminal_id,
                     report.generation,
                     effect,
-                    at,
+                    (evidence_at, at),
                 )?;
             }
         }
-        if accepted
-            && verified
-            && state.profile.current()
-            && report.source == AdapterReportSource::ClaudeStatusline
-            && state.saw_new_api_response(&before)
-            && let Some(account) = service.record_claude_limits(
-                store,
-                &report.terminal_id,
-                report.generation,
-                &report.payload,
-                at,
-            )?
-        {
-            *gates = Some(GateScope::Account(account));
+        if accepted && verified && state.profile.current() {
+            let sample = vendor_sample
+                .as_ref()
+                .map(|(sample, began_at)| (&sample.rates, (sample.at, Some(*began_at))))
+                .or_else(|| {
+                    if report.source != AdapterReportSource::ClaudeStatusline
+                        || !state.saw_new_api_response(&before)
+                    {
+                        return None;
+                    }
+                    report
+                        .payload
+                        .get("rate_limits")?
+                        .as_object()
+                        .map(|rates| (rates, (at, None)))
+                });
+            if let Some((rates, time)) = sample
+                && let Some(account) = service.record_claude_reported_limits(
+                    store,
+                    (&report.terminal_id, report.generation),
+                    rates,
+                    time,
+                    &mut state.vendor_quota_confirmed_at,
+                )?
+            {
+                *gates = Some(GateScope::Account(account));
+            }
         }
         // A dialogue draws no status line, and its proof of a limit may be completed by a hook.
         // A terminal's limits come by its status line, above.
@@ -791,14 +1424,79 @@ impl Manager {
                 store,
                 &report.terminal_id,
                 report.generation,
-                state.limit_reset(now()),
+                state.stands_until(now()),
             )?
         {
             *gates = Some(GateScope::Account(account));
         }
+        #[cfg(test)]
+        tests_hook::passes("between the writes of a report", &report.terminal_id);
+        if state != before {
+            store.save_claude(&report.terminal_id, &state)?;
+            if copied {
+                let mut ownership = process
+                    .ownership_dialog
+                    .lock()
+                    .expect("ownership dialog poisoned");
+                if matches!(ownership.delivery, claude_ownership::Delivery::Exact(_))
+                    && !state.ownership_delivery_unconfirmed()
+                    && let Some(launch) =
+                        process.launch.lock().expect("PTY launch poisoned").as_mut()
+                {
+                    launch.confirm_from(report.generation, "copied_transcript", at);
+                }
+                ownership.copy_login = None;
+                ownership.delivery = claude_ownership::Delivery::None;
+            }
+            if state.binding != before.binding
+                || state.context_used_percent != before.context_used_percent
+                || state.observed_model != before.observed_model
+                || state.turn.background() != before.turn.background()
+            {
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
+        }
+        if accepted && fresh && process.claude_resume {
+            let mut ownership = process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            match report.event.as_deref() {
+                Some("UserPromptSubmit") => ownership.reported_prompt(
+                    report
+                        .payload
+                        .get("prompt")
+                        .and_then(serde_json::Value::as_str),
+                ),
+                Some("Stop") => ownership.finished_turn(),
+                _ => {}
+            }
+        }
+        line();
+        // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
+        let ended = state.binding.client == AccountClient::Antigravity
+            && before.turn.reported_end().is_none()
+            && state.turn.reported_end().is_some();
+        // Only a status line after it says that nothing but the open wait is left (tasks.md 3.3).
+        let only_waits = state.binding.client == AccountClient::Antigravity
+            && !before.turn.listens()
+            && state.turn.listens();
+        if fresh
+            && gates.is_none()
+            && (ended
+                || only_waits
+                || before.binding.idle_confirmed_at.is_none()
+                    && state.binding.idle_confirmed_at.is_some())
+        {
+            *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
+        }
         Ok(if accepted && verified && state.profile.current() {
-            process.launch_evidence(report, at);
-            process.return_stop_report(report, &state);
+            if fresh {
+                if !state.ownership_delivery_unconfirmed() && !process.ownership_waits() {
+                    process.launch_evidence(report, at);
+                }
+                process.return_stop_report(report, &state);
+            }
             ClaudeReport::Admitted
         } else if accepted || report.truncated {
             ClaudeReport::DisplayOnly
@@ -833,6 +1531,7 @@ impl Manager {
             sessions: Mutex::default(),
             survivors: Mutex::default(),
             role_operations: Mutex::default(),
+            presses: Arc::default(),
             move_threads: Mutex::default(),
             gate_clock: Arc::default(),
             wait_changed: Arc::default(),
@@ -840,6 +1539,11 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
+            seen_dispatches: Mutex::default(),
+            codex_task_orders: Mutex::default(),
+            codex_hook_proof: Default::default(),
+            kept_off: Mutex::default(),
+            questions: Default::default(),
         }
     }
 
@@ -977,6 +1681,16 @@ impl Manager {
         session.exit_monitor_paused.store(true, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_before_adapter_store(
+        &self,
+        id: &str,
+        pause: impl FnOnce() + Send + 'static,
+    ) {
+        let session = self.get(id).expect("terminal to monitor");
+        *session.before_adapter_store.lock().unwrap() = Some(Box::new(pause));
+    }
+
     fn session(&self, row: &TerminalRecord) -> Result<Arc<Session>> {
         let mut sessions = self.sessions.lock().expect("PTY manager poisoned");
         self.check_stopping()?;
@@ -984,6 +1698,23 @@ impl Manager {
             .entry(row.id.clone())
             .or_insert_with(|| self.new_session(row))
             .clone())
+    }
+
+    /// Whether a move has the tab now.
+    pub(crate) fn moves(&self, terminal: &str) -> bool {
+        let sessions = self.sessions.lock().expect("PTY manager poisoned");
+        (sessions.get(terminal)).is_some_and(|session| session.moving().is_some())
+    }
+
+    pub(crate) fn waits_for_ownership(&self, terminal: &str, generation: u64) -> bool {
+        self.get(terminal)
+            .and_then(|session| session.running())
+            .is_some_and(|process| process.generation == generation && process.ownership_waits())
+    }
+
+    /// The same, or the core looks for an account for its stopped agent.
+    pub(crate) fn on_its_way(&self, terminal: &str) -> bool {
+        self.gate_moves(terminal) || self.moves(terminal)
     }
 
     fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
@@ -996,11 +1727,17 @@ impl Manager {
             lifecycle: Mutex::new(()),
             #[cfg(test)]
             exit_monitor_paused: AtomicBool::new(false),
+            #[cfg(test)]
+            before_adapter_store: Mutex::default(),
             running: Mutex::new(None),
+            threshold_permission: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            stops: Default::default(),
+            downloads: Default::default(),
             replaced: Mutex::default(),
+            late_mail: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })
     }
@@ -1091,13 +1828,28 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            terminal.dialogue_downloading = session.downloads.load(Ordering::Acquire) > 0;
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)
             {
+                if terminal.state == State::Running {
+                    terminal.account_return_delay = running
+                        .returns
+                        .lock()
+                        .expect("returns poisoned")
+                        .delay
+                        .as_ref()
+                        .map(|(_, delay)| delay.clone());
+                }
                 if let Some(adapter) = &mut adapter {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);
+                    }
+                    if terminal.state == State::Running && running.ownership_waits() {
+                        adapter.binding.state = AdapterState::WaitingApproval;
+                        adapter.binding.idle_confirmed_at = None;
+                        adapter.binding.notes.push(AdapterNote::OwnershipQuestion);
                     }
                     terminal.unsent_line = terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
@@ -1132,15 +1884,19 @@ impl Manager {
                 terminal.title = title.clone();
             }
         }
+        if crate::role_titles::alias(&terminal.title).is_some()
+            && let Some(title) = store.legacy_tab_title(&terminal.id, &terminal.title)?
+        {
+            terminal.title = title;
+        }
         if let Some(mut adapter) = adapter {
             terminal.return_stop_pending =
                 matches!(terminal.state, State::Running | State::Starting)
                     && store
                         .return_stop(&terminal.id, terminal.generation)?
                         .is_some();
-            let unread = crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
-            terminal.unread_mail = unread > 0;
-            terminal.unread_mail_count = (unread > 0).then_some(unread);
+            let mut unread =
+                crate::tasks::mail::role_unread(service, store, &adapter.binding.role_id)?;
             terminal.account_move_blocked = store
                 .active_move_block(&terminal.id)?
                 .map(|block| store.shown_move_block(block))
@@ -1154,7 +1910,10 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
-            terminal.waits = crate::agents::waits::read(
+            (terminal.letters_held, terminal.payer_unanswered) =
+                self.letters_held(service, store, &terminal, unread.0 > 0)?;
+            let at = now();
+            let reading = crate::agents::waits::read_with_mail(
                 store,
                 &crate::agents::waits::Tab {
                     id: &terminal.id,
@@ -1165,10 +1924,134 @@ impl Manager {
                     prompted: adapter.prompt_passed(),
                     asked: self.asked(&terminal.id, terminal.generation),
                 },
-                now(),
+                at,
+                Some(&adapter),
             )?;
-            // Whatever waits for the person goes first. A letter does not: the tab's header keeps
-            // the agent's state beside it (waiting.md 2).
+            terminal.waits = reading
+                .filter(|reading| {
+                    reading.wait.reason != WaitReason::Unread
+                        // Only a person ends it where the payer keeps the letters from the agent.
+                        || reading.wait.paid_elsewhere.is_some()
+                        || matches!(
+                            crate::tasks::mail::unread_recipient(
+                                store,
+                                &adapter,
+                                &reading.queued,
+                                at,
+                            ),
+                            Ok(crate::tasks::mail::UnreadRecipient::Owner)
+                        )
+                })
+                .map(|reading| {
+                    if crate::agents::waits::carries_mail(&adapter, &reading.queued) {
+                        unread = crate::tasks::mail::unread_summary(&reading.queued);
+                    }
+                    reading.wait
+                });
+            let (unread, from_owner) = unread;
+            terminal.unread_mail = unread > 0;
+            terminal.unread_mail_count = (unread > 0).then_some(unread);
+            terminal.unread_mail_from_owner = (unread > 0).then_some(from_owner);
+            if matches!(terminal.state, State::Exited | State::Lost) && unread > 0 {
+                terminal.mail_work_after = store
+                    .mail_work_after(&adapter.binding.role_id)?
+                    .map(crate::supervisor::timestamp);
+                if terminal.mail_work_after.is_none()
+                    && let Some((at, refusal)) =
+                        self.stopped_for_mail(store, &terminal, generations, &adapter)?
+                {
+                    terminal.mail_work_after = Some(crate::supervisor::timestamp(at));
+                    terminal.mail_resume_refusal = Some(refusal);
+                }
+            }
+            // Mail held at an undated stop is visible on the tab before a handoff is due.
+            let undated_dispatch = if unread > 0
+                && terminal
+                    .waits
+                    .as_ref()
+                    .is_none_or(|wait| wait.reason == WaitReason::Limit)
+                && store.has_unread_dispatch(&adapter.binding.role_id)?
+            {
+                if let Some((account, limit)) =
+                    store.undated_limit(&terminal.id, terminal.generation)?
+                {
+                    let manual = !store
+                        .account(&account)?
+                        .is_some_and(|row| row.reads_undated_limits());
+                    Some((limit, manual))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let dated_dispatch = || {
+                adapter
+                    .carried()
+                    .filter(|limit| {
+                        adapter.pressed_with_held_dispatch
+                            && limit.resets_at.is_some_and(|reset| reset > at)
+                    })
+                    .cloned()
+                    .map(|limit| (limit, false))
+            };
+            if terminal.waits.as_ref().is_none_or(|wait| {
+                wait.reason == WaitReason::Limit
+                    && !wait
+                        .id
+                        .starts_with(crate::agents::waits::UNDATED_LIMIT_WAIT)
+            }) && unread > 0
+                && let Some((limit, manual)) = undated_dispatch.or_else(dated_dispatch)
+            {
+                let kind = if manual { "manual:" } else { "" };
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: format!("limit_dispatch:{kind}{}:{}", limit.generation, limit.since),
+                    reason: WaitReason::Limit,
+                    since: crate::supervisor::timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
+            // A letter for this agent waits for room that nobody can ask about.
+            if (terminal.waits.as_ref()).is_none_or(|wait| wait.reason == WaitReason::Unread)
+                && let Some((letter, since)) =
+                    store.letter_left_to_a_person(&adapter.binding.role_id, terminal.generation)?
+            {
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: format!("limit_letter:{letter}"),
+                    reason: WaitReason::Limit,
+                    since: crate::supervisor::timestamp(since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
+            if terminal.mail_resume_refusal.is_some() {
+                terminal.waits = None;
+            }
+            // A role's account comes from this launch, even before its first move.
+            terminal.accounts = store
+                .claude_account(&terminal.id, terminal.generation)?
+                .map(|binding| vec![binding]);
+            terminal.read_waiting_mail = terminal.deaf
+                && terminal.state == State::Running
+                && terminal.waits.as_ref().is_some_and(|wait| {
+                    wait.reason == WaitReason::Unread && wait.paid_elsewhere.is_none()
+                })
+                && !terminal.return_stop_pending
+                && adapter.binding.state == AdapterState::WaitingInput
+                && adapter.binding.session.id.is_some()
+                && adapter.binding.session.verification == AdapterVerification::Verified
+                && !open_wait::managed(&adapter)
+                && terminal
+                    .accounts
+                    .iter()
+                    .flatten()
+                    .any(|held| held.client == adapter.binding.client)
+                && lifecycle::roles::read_mail::terminal_client(adapter.binding.client);
+            // Whatever waits for the person goes first. A letter does not, and another payer has a
+            // line of its own: the tab's header keeps the agent's state beside them (waiting.md 2).
             let waits = &terminal.waits;
             terminal.background = adapter
                 .turn
@@ -1177,9 +2060,9 @@ impl Manager {
                     terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && adapter.binding.state == AdapterState::WaitingInput
-                        && waits
-                            .as_ref()
-                            .is_none_or(|wait| wait.reason == WaitReason::Unread)
+                        && waits.as_ref().is_none_or(|wait| {
+                            matches!(wait.reason, WaitReason::Unread | WaitReason::PayerChanged)
+                        })
                 })
                 .map(|(kind, since)| Background {
                     kind,
@@ -1192,9 +2075,13 @@ impl Manager {
                 && (!lease.active
                     || lease.terminal != terminal.id
                     || lease.generation != terminal.generation
-                    || generations.last().is_some_and(|generation| {
-                        generation.ended_at.is_some() && generation.survivors == Survivors::Possible
-                    }))
+                    // A list brings the generations of every tab.
+                    || (generations.iter())
+                        .rfind(|generation| generation.terminal_id == terminal.id)
+                        .is_some_and(|generation| {
+                            generation.ended_at.is_some()
+                                && generation.survivors == Survivors::Possible
+                        }))
             {
                 binding.session.resumable = false;
                 binding.notes.push(AdapterNote::LeaseHeld);
@@ -1203,12 +2090,57 @@ impl Manager {
                 binding.notes.push(AdapterNote::EndedUnreported);
             }
             binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
+            // A stop receipt uses the just-ended generation before its end is saved.
+            // A list brings the generations of every tab.
+            let ended = generations
+                .iter()
+                .find(|generation| {
+                    generation.terminal_id == terminal.id && generation.n == terminal.generation
+                })
+                .and_then(|generation| generation.ended_at);
+            terminal.handed_in = handed_in(store, &terminal, &binding.role_id, ended)?;
+            terminal.next_check_at =
+                store.restore_next_check_at(&binding.role_id, &terminal.id, terminal.generation)?;
             terminal.restore_limit = store
                 .restore_limit(&terminal.id, terminal.generation)?
                 .map(|resets_at| crate::wire::terminals::RestoreLimit { resets_at });
-            terminal.accounts = store
-                .claude_account(&terminal.id, terminal.generation)?
-                .map(|binding| vec![binding]);
+            if terminal.stopped_at_limit_with(binding) {
+                let account = terminal
+                    .accounts
+                    .as_deref()
+                    .and_then(|accounts| accounts.first());
+                terminal.limit_goes_on = crate::tasks::ended::limit_goes_on(
+                    service,
+                    store,
+                    &binding.role_id,
+                    &terminal.id,
+                    terminal.account_move_blocked.as_ref(),
+                    account.map(|account| account.account_id.as_str()),
+                )?;
+                // Only a person who has to start the agent needs to know it.
+                if terminal.limit_goes_on == Some(false)
+                    && let (Some(stop), Some(project), Some(account)) =
+                        (&binding.gate_stop, &terminal.project_id, account)
+                {
+                    terminal.limit_room =
+                        if stop.gate == crate::wire::accounts::LimitGateKind::StartBound {
+                            lifecycle::managed_plan::room_at_start_bound(
+                                service,
+                                store,
+                                ended,
+                                &account.account_id,
+                            )?
+                        } else {
+                            lifecycle::managed_plan::room_since_stop(
+                                store,
+                                project,
+                                ((&terminal.id, terminal.generation), ended),
+                                stop,
+                                &account.account_id,
+                            )?
+                        };
+                }
+            }
             let model_change = adapter
                 .session_model
                 .as_ref()
@@ -1221,8 +2153,20 @@ impl Manager {
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,
                 sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+                observed_model: adapter.observed_model,
                 model_change,
+                document_language_delivery: store
+                    .document_language_at_launch(&terminal.id, terminal.generation)?
+                    .map(|language| language.delivery),
             });
+        }
+        if terminal.state != State::Closed
+            && let Some(agent) = &terminal.agent
+        {
+            let automatic = terminal.limit_goes_on == Some(true);
+            terminal.refused_starts =
+                store.visible_refusals(&agent.binding.role_id, automatic, now())?;
+            terminal.sync_refused_start_wait();
         }
         Ok(terminal)
     }
@@ -1545,12 +2489,24 @@ impl Manager {
             .filter(|data| (1..=65_536).contains(&data.len()))
             .ok_or_else(|| invalid("/data"))?;
         let key = (connection, args.stream);
-        // A move keeps the tab's input out: text typed while a generation is
-        // stopped for a rollback would be lost (accounts.md 5.4). It is
-        // asked first, so every phase answers the same: with the source
-        // stopped and the target not yet started `control` would answer that
-        // the terminal has ended.
-        self.find_stream(key)?.0.refuse_moving()?;
+        // A move keeps ordinary input out. Only a person can answer the
+        // ownership question in the current target generation.
+        let (attached, _) = self.find_stream(key)?;
+        let person = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+        let menu_key = person && claude_ownership::menu_key(&data);
+        if attached.moving().is_some()
+            && !(menu_key
+                && attached.running().is_some_and(|running| {
+                    running.generation == args.expect_generation
+                        && running
+                            .ownership_dialog
+                            .lock()
+                            .expect("ownership dialog poisoned")
+                            .has_menu()
+                }))
+        {
+            attached.refuse_moving()?;
+        }
         let (session, process) = self.control(key, args.expect_generation)?;
         if process
             .managed
@@ -1578,15 +2534,80 @@ impl Manager {
                 service.trace("size_owner_resize_failed");
             }
         }
-        let _pass = enter(fence, principal)?;
+        let quota = (matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            && input::presses_enter(&data))
+        .then(|| {
+            let shared = service.store_handle()?;
+            let store = shared.lock().expect("store poisoned");
+            message_limit_question(service, &store, &session.id, process.generation)
+        })
+        .flatten();
+        // A known question or idle boundary can exempt an Enter from the wake count. Order that
+        // observation with admitting the bytes so a binding or question report cannot overtake it.
+        let wake_store = (person
+            && process.codex_role
+            && data.iter().any(|byte| matches!(byte, b'\r' | b'0'..=b'9')))
+        .then(|| service.store_handle())
+        .flatten();
+        let wake_store = wake_store
+            .as_ref()
+            .map(|store| store.lock().expect("store poisoned"));
+        let wake = wake_store
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .claude_generation(&session.id, process.generation)
+                    .ok()
+                    .flatten()
+            })
+            .map_or(input::WakeContext::Uncertain, |adapter| {
+                process.codex_wake_context(&adapter)
+            });
+        let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
-        let completion = reserved.submit(data)?;
+        let (completion, activity) = if process.claude_resume {
+            let mut streams = session.lock_streams();
+            self.render(service, &session, &mut streams);
+            if streams.generation != process.generation {
+                return Err(input::ended(0));
+            }
+            let mut ownership = process
+                .ownership_dialog
+                .lock()
+                .expect("ownership dialog poisoned");
+            let answering = menu_key && ownership.has_menu();
+            if !answering {
+                session.refuse_moving()?;
+                if !person && ownership.waiting() {
+                    return Err(error(
+                        ErrorCode::Conflict,
+                        "Claude is waiting for the person to choose an account",
+                        true,
+                        json!({"reason": "permission"}),
+                    ));
+                }
+            }
+            let key = answering.then(|| data.clone());
+            if !answering {
+                ownership.input(&data);
+            }
+            let submitted = reserved.submit_with_activity(data)?;
+            if let Some(key) = key {
+                ownership.answered(&key);
+            }
+            submitted
+        } else {
+            reserved.submit_with_wake(data, None, wake)?
+        };
+        drop(wake_store);
         if process.writer.line_stands() != stood {
             process.adapter_dirty.store(true, Ordering::Release);
         }
-        if let Some(agent) = &process.agent {
+        if activity && let Some(agent) = &process.agent {
             agent.input();
         }
+        drop(pass);
+        service.read_limits_after_message(quota);
         Ok(completion)
     }
 
@@ -1663,15 +2684,12 @@ impl Manager {
         let (_, process) = self.control((connection, args.stream), args.expect_generation)?;
         let _pass = enter(fence, principal)?;
         match args.signal {
-            Signal::Int => {
-                if let ade_platform::Delivery::AsInput(byte) = process
+            Signal::Int => process.writer.interrupt(|| {
+                process
                     .control
                     .interrupt_foreground()
-                    .map_err(|error| platform_io(error, "signal"))?
-                {
-                    process.writer.priority(vec![byte])?;
-                }
-            }
+                    .map_err(|error| platform_io(error, "signal"))
+            })?,
             signal => process
                 .tree
                 .signal(match signal {
@@ -1732,30 +2750,169 @@ impl Manager {
         Ok((session, process))
     }
 
-    fn load_view(&self, service: &Service, store: &Store, row: TerminalRecord) -> Result<Terminal> {
+    pub(crate) fn load_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+    ) -> Result<Terminal> {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
         self.view(service, store, row, &generations)
             .map_err(store_failure)
     }
 
+    fn stopped_limit_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<Option<Terminal>> {
+        if row.closed_at.is_some() || !matches!(row.state, State::Exited | State::Lost) {
+            return Ok(None);
+        }
+        let view = self.load_view(service, store, row.clone())?;
+        Ok(view.stopped_at_limit().then_some(view))
+    }
+
+    pub(crate) fn publish_limit_answer_change(
+        &self,
+        service: &Service,
+        store: &Store,
+        terminal: &str,
+    ) {
+        let send = || -> Result<()> {
+            if let Some(row) = store.terminal(terminal).map_err(store_failure)? {
+                self.refresh_stopped_limit(service, store, &row)?;
+            }
+            Ok(())
+        };
+        if send().is_err() {
+            service.trace("terminal.limit_answer_follow_failed");
+        }
+    }
+
+    /// A limit read can publish the new answer before the recovery writer catches up.
+    /// The recovery time travels in role.updated. Recheck task status even if the tab stayed the same.
+    pub(crate) fn publish_recovery_wait(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: TerminalRecord,
+    ) -> Result<()> {
+        let Some(view) = self.stopped_limit_view(service, store, &row)? else {
+            return self.publish_updated(service, store, row);
+        };
+        service.hub.publish_if_limit_changed(view);
+        crate::tasks::status::terminal_changed(service, store, &row);
+        self.wait_changed.notify_waiters();
+        Ok(())
+    }
+
+    fn refresh_stopped_limit(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<bool> {
+        let Some(view) = self.stopped_limit_view(service, store, row)? else {
+            return Ok(false);
+        };
+        if service.hub.publish_if_limit_changed(view) {
+            crate::tasks::status::terminal_changed(service, store, row);
+            self.wait_changed.notify_waiters();
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn limit_tabs_for_account(
+        &self,
+        store: &Store,
+        account: &str,
+    ) -> std::result::Result<Vec<TerminalRecord>, StoreError> {
+        let mut projects = HashMap::new();
+        let mut tabs = Vec::new();
+        for row in store.stopped_terminals(None)? {
+            let in_plan = row.project_id.as_deref().is_some_and(|project| {
+                *projects.entry(project.to_owned()).or_insert_with(|| {
+                    crate::supervisor::duty::plan_accounts(store, project)
+                        .iter()
+                        .any(|id| id == account)
+                })
+            });
+            if in_plan
+                || store
+                    .claude_account(&row.id, row.generation)?
+                    .is_some_and(|binding| binding.account_id == account)
+            {
+                tabs.push(row);
+            }
+        }
+        Ok(tabs)
+    }
+
+    pub(crate) fn follow_limit_account(&self, service: &Service, store: &Store, account: &str) {
+        let publish_resolved = || -> std::result::Result<(), StoreError> {
+            if store.undated_limit_handed_off(account)? {
+                for (id, generation, _, _) in store.undated_limit_candidates(Some(account))? {
+                    if store.undated_limit(&id, generation)?.is_none()
+                        && let Some(row) = store.terminal(&id)?
+                    {
+                        let _ = self.publish_updated(service, store, row);
+                    }
+                }
+            }
+            Ok(())
+        };
+        if publish_resolved().is_err() {
+            service.trace("recovery.undated_limit_publish_failed");
+        }
+        match self.limit_tabs_for_account(store, account) {
+            Ok(tabs) => self.refresh_limit_tabs(service, store, &tabs),
+            Err(_) => service.trace("account.limit_notice_follow_failed"),
+        }
+    }
+
+    pub(crate) fn refresh_limit_tabs(
+        &self,
+        service: &Service,
+        store: &Store,
+        tabs: &[TerminalRecord],
+    ) {
+        for row in tabs {
+            if self.refresh_stopped_limit(service, store, row).is_err() {
+                service.trace("terminal.limit_answer_follow_failed");
+            }
+        }
+    }
+
     pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_role_change(service, store, role, false);
+    }
+
+    pub(crate) fn publish_refusal(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_role_change(service, store, role, true);
+    }
+
+    fn publish_role_change(&self, service: &Service, store: &Store, role: &str, refusal: bool) {
         let Ok(Some(mut role)) = store.role(role) else {
             return;
         };
-        if let Some(terminal) = &role.terminal_id {
-            if let Ok(Some(row)) = store.terminal(terminal)
-                && row.closed_at.is_none()
-            {
-                let _ = self.publish_updated(service, store, row);
-            }
-        } else {
-            // A role that never started has no tab to carry the mark.
-            self.live_role_view(store, &mut role);
-            let project = Some(role.project_id.clone());
-            service
-                .hub
-                .publish(SubscriptionData::RoleUpdated { role }, project);
+        if let Some(terminal) = &role.terminal_id
+            && let Ok(Some(row)) = store.terminal(terminal)
+            && row.closed_at.is_none()
+        {
+            let _ = self.publish_updated(service, store, row);
+            return;
         }
+        // Preserve the old behavior for mail on a role with a closed tab.
+        if role.terminal_id.is_some() && !refusal {
+            return;
+        }
+        self.live_role_view(store, &mut role);
+        let project = Some(role.project_id.clone());
+        service
+            .hub
+            .publish(SubscriptionData::RoleUpdated { role }, project);
     }
 
     pub(crate) fn publish_updated(
@@ -1765,21 +2922,109 @@ impl Manager {
         row: TerminalRecord,
     ) -> Result<()> {
         let terminal = self.load_view(service, store, row.clone())?;
+        self.publish_terminal_view(service, store, &row, terminal);
+        Ok(())
+    }
+
+    fn publish_terminal_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        terminal: Terminal,
+    ) {
         let project = terminal.project_id.clone();
         service
             .hub
             .publish(SubscriptionData::TerminalUpdated { terminal }, project);
-        crate::tasks::status::terminal_changed(service, store, &row);
+        crate::tasks::status::terminal_changed(service, store, row);
         self.wait_changed.notify_waiters();
-        Ok(())
+    }
+
+    /// `handed_in` can come or go while a stopped tab stays as it is (tasks.md 2.8).
+    pub(crate) fn publish_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_hand_in_change(service, store, role, false);
+    }
+
+    /// A later stop changes only an existing hand-in. A recovery still waiting
+    /// at a limit publishes the complete tab when its answer changes.
+    pub(crate) fn publish_stopped_hand_in(&self, service: &Service, store: &Store, role: &str) {
+        self.publish_hand_in_change(service, store, role, true);
+    }
+
+    fn publish_hand_in_change(&self, service: &Service, store: &Store, role: &str, stopped: bool) {
+        let Ok(Some(role)) = store.role(role) else {
+            return;
+        };
+        if !hands_in(&role) {
+            return;
+        }
+        let row = (role.terminal_id)
+            .and_then(|id| store.terminal(&id).ok().flatten())
+            .filter(|row| row.state == State::Exited && row.closed_at.is_none());
+        if let Some(row) = row
+            && let Ok(terminal) = self.load_view(service, store, row.clone())
+            && (!stopped || (terminal.handed_in.is_some() && terminal.limit_goes_on != Some(true)))
+        {
+            self.publish_terminal_view(service, store, &row, terminal);
+        }
+    }
+
+    /// A letter in the queue of an agent began to wait, waits for something else, or is settled.
+    pub(crate) fn letter_changed(
+        &self,
+        service: &Service,
+        store: &Store,
+        letter: &crate::wire::tasks::TaskQueuedDispatch,
+    ) {
+        use crate::wire::tasks::TaskDispatchQueueState::{Admitted, Queued};
+        // The owner reads held work with role.list, including queued letters without errors.
+        if store
+            .person_stop(&letter.target_role_id)
+            .ok()
+            .flatten()
+            .is_some()
+            && let Ok(Some(mut role)) = store.role(&letter.target_role_id)
+            && role.removed_at.is_none()
+        {
+            self.live_role_view(store, &mut role);
+            let project = Some(role.project_id.clone());
+            service
+                .hub
+                .publish(SubscriptionData::RoleUpdated { role }, project);
+        }
+        // Only one with a refusal shows in the tab, and an admitted one brings the tab itself.
+        if letter.error.is_none() && matches!(letter.state, Queued | Admitted) {
+            return;
+        }
+        let row = (store.role(&letter.target_role_id).ok().flatten())
+            .and_then(|role| role.terminal_id)
+            .and_then(|id| store.terminal(&id).ok().flatten());
+        if let Some(row) = row {
+            let _ = self.publish_updated(service, store, row);
+        }
     }
 
     fn render(&self, service: &Service, session: &Session, streams: &mut Streams) {
+        let before = streams.screen.scan();
         if streams.render(&session.ring) {
             service.trace("emulator_overrun");
         }
         let replies = streams.screen.take_replies();
         if let Some(process) = session.running() {
+            if process.claude_resume
+                && streams.generation == process.generation
+                && before != streams.screen.scan()
+            {
+                let dialog = streams.screen.claude_ownership_dialog();
+                let mut current = process
+                    .ownership_dialog
+                    .lock()
+                    .expect("ownership dialog poisoned");
+                if current.observe(dialog) {
+                    process.adapter_dirty.store(true, Ordering::Release);
+                }
+            }
             for reply in replies {
                 service.platform.trace.emit(
                     &process.tag,
@@ -1877,6 +3122,27 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn message_limit_question(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+) -> Option<(String, i64)> {
+    let question = || -> std::result::Result<_, StoreError> {
+        let Some((id, limit)) = store.undated_limit(terminal, generation)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .account(&id)?
+            .filter(|row| row.reads_undated_limits())
+            .map(|_| (id, limit.since)))
+    };
+    question().unwrap_or_else(|_| {
+        service.trace("recovery.message_limit_read_failed");
+        None
+    })
 }
 
 fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {
@@ -2012,9 +3278,15 @@ pub(crate) mod tests_hook {
     pub(crate) struct Gate {
         state: Mutex<(bool, bool)>,
         changed: Condvar,
+        arrival: tokio::sync::Notify,
     }
 
     impl Gate {
+        /// Lets a test race the request's arrival against its reply.
+        pub(crate) async fn arrived(&self) {
+            self.arrival.notified().await;
+        }
+
         /// Waits until a request parked at the gate.
         pub(crate) fn wait_parked(&self) {
             let mut state = self.state.lock().expect("gate poisoned");
@@ -2041,6 +3313,7 @@ pub(crate) mod tests_hook {
             let mut state = self.state.lock().expect("gate poisoned");
             state.0 = true;
             self.changed.notify_all();
+            self.arrival.notify_one();
             while !state.1 {
                 state = self.changed.wait(state).expect("gate poisoned");
             }
@@ -2051,6 +3324,7 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    static STEPS: Mutex<Vec<(&str, String, Arc<Gate>)>> = Mutex::new(Vec::new());
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
     static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
 
@@ -2112,9 +3386,29 @@ pub(crate) mod tests_hook {
         running(manager, terminal).tree.clone()
     }
 
+    pub(crate) fn gate_pending(manager: &super::Manager, terminal: &str, generation: u64) -> bool {
+        let process = running(manager, terminal);
+        assert_eq!(process.generation, generation);
+        process
+            .gate_pending
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn running(manager: &super::Manager, terminal: &str) -> Arc<super::Running> {
         let session = manager.get(terminal).expect("the tab is there");
         session.running().expect("the tab runs")
+    }
+
+    /// Move the watcher's next try without changing which reports the real store refused.
+    pub(crate) fn owed_report_retry_in(
+        manager: &super::Manager,
+        terminal: &str,
+        delay: std::time::Duration,
+    ) -> usize {
+        let process = running(manager, terminal);
+        let mut owed = process.owed_reports.lock().expect("PTY reports poisoned");
+        owed.again = std::time::Instant::now() + delay;
+        owed.reports.len()
     }
 
     /// The next role launch in this project fails after its private server started.
@@ -2136,6 +3430,30 @@ pub(crate) mod tests_hook {
         let gate = Arc::new(Gate::default());
         *RESIZE.lock().expect("gate poisoned") = Some((cols, gate.clone()));
         gate
+    }
+
+    /// Parks the next report of this terminal's agent between its two writes, under the store's lock.
+    pub(crate) fn park_report_of(terminal: &str) -> Arc<Gate> {
+        park_at("between the writes of a report", terminal)
+    }
+
+    /// Parks whoever comes to this step next with this one, until `Gate::open`.
+    pub(crate) fn park_at(step: &'static str, of: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        let mut steps = STEPS.lock().expect("gate poisoned");
+        steps.push((step, of.to_owned(), gate.clone()));
+        gate
+    }
+
+    pub(crate) fn passes(step: &str, of: &str) {
+        let gate = {
+            let mut steps = STEPS.lock().expect("gate poisoned");
+            let at = steps.iter().position(|(at, id, _)| *at == step && id == of);
+            at.map(|at| steps.swap_remove(at).2)
+        };
+        if let Some(gate) = gate {
+            gate.park();
+        }
     }
 
     pub(crate) fn wait_for_resize_redraw(cols: u16, seq: u64) {

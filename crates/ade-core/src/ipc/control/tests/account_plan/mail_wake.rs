@@ -16,6 +16,7 @@ use crate::{
     },
 };
 
+mod brought_back;
 mod commands;
 mod hand_in;
 mod start;
@@ -768,4 +769,40 @@ async fn a_letter_starts_no_turn_in_a_worker_that_has_handed_in() {
     assert_eq!(stops.unwrap(), 1);
     worker.letter();
     worker.hears_no_more_than(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_wakes_for_a_dispatch_without_an_unread_warning() {
+    if !starts() {
+        return;
+    }
+    let mut worker = Lead::of("worker").await;
+    let account = worker.core.account(&mut worker.owner).await;
+    let (_, launch) = worker
+        .core
+        .launch(&mut worker.owner, &worker.project, &account, "lead", "lead")
+        .await;
+    let (mut lead, _) = worker.core.capability(&launch).await;
+    worker.turn("succeeded").await;
+    worker.later(QUIET);
+    let created = worker
+        .owner
+        .mutation(
+            "task.create",
+            json!({"project_id":worker.project,"title":"A task that wakes OpenCode","kind":"research"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let assigned = lead
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":ok(&created)["task"]["id"],
+                "to":{"kind":"role","role_id":worker.role},"purpose":"work"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let result = ok(&assigned);
+    assert!(result["assignment_id"].is_string());
+    assert!(result["unread_dispatch"].is_null(), "{assigned}");
+    worker.hears(1).await;
 }

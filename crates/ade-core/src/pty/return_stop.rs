@@ -1,15 +1,21 @@
 //! Return stops use generation-scoped turn evidence and the PTY writer fence.
 use super::{
-    Manager, Result, Running, Session, input::OwnerInput, lifecycle::SharedStore,
+    Manager, Result, Running, Session,
+    input::{OwnerInput, WakeContext, WakeInput},
+    lifecycle::SharedStore,
     same_codex_binding, store_failure,
 };
 use crate::{
+    agents::turn_end::TurnOutcome,
     clients::still_runs,
     ipc::Caller,
     notifications::Typed,
     store::{
         Change, EndReason, Store,
-        tasks::{Notice, PlainNotice, TaskMutation, TaskRecord, TaskWrite, millis},
+        tasks::{
+            Notice, PlainNotice, TaskMutation, TaskRecord, TaskWrite,
+            dispatch_queue::QueuedDispatch, millis,
+        },
     },
     supervisor::{Service, now},
     wire::{
@@ -18,11 +24,16 @@ use crate::{
             AdapterReportSource, AdapterSession, AdapterState, AdapterVerification, ReportArgs,
         },
         control::ControlSet,
-        tasks::TaskNoticeEvent,
+        tasks::{TaskDispatchQueueReason, TaskNotice, TaskNoticeEvent, TaskRef},
     },
 };
 use sha2::{Digest, Sha256};
-use std::sync::{MutexGuard, mpsc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, MutexGuard, mpsc},
+};
+
+const RETURN_STOP_NOTICE_MS: i64 = 120_000;
 
 #[derive(Default)]
 pub(super) struct Evidence {
@@ -30,12 +41,17 @@ pub(super) struct Evidence {
     observation: u64,
     complete: Option<u64>,
     idle: Option<u64>,
+    interrupted: Option<u64>,
+    warned: BTreeSet<String>,
     settled_input: u64,
     submissions: u64,
     prompt: Option<(u64, Option<String>)>,
     active: bool,
     codex_end: Option<String>,
     codex_session: Option<AdapterSession>,
+    codex_mail_settled: Option<u64>,
+    codex_mail_submissions: u64,
+    codex_mail_closed: bool,
     kept: Option<Kept>,
     #[cfg(test)]
     before_fence: Option<Box<dyn FnOnce() + Send>>,
@@ -98,6 +114,60 @@ impl Running {
         self.return_stop.lock().expect("PTY return stop poisoned")
     }
 
+    pub(super) fn codex_mail_input(
+        &self,
+        adapter: &crate::claude::Generation,
+    ) -> Option<WakeInput> {
+        let evidence = self.stop_evidence();
+        let (_, wake) = self.writer.mail_input();
+        if wake.person == 0 {
+            return Some(wake);
+        }
+        (!evidence.codex_mail_closed
+            && !wake.possible_recall
+            && wake
+                .submitted
+                .is_some_and(|sent| sent.person == wake.person)
+            && evidence.codex_mail_settled == evidence.complete
+            && evidence.codex_mail_settled.is_some()
+            && evidence.codex_binding_current(&adapter.binding.session)
+            && evidence.codex_mail_submissions == wake.submissions
+            && evidence.codex_end.as_deref().is_some_and(|turn| {
+                crate::agents::codex_binding::completed_turn_started(adapter, turn).is_some()
+            }))
+        .then_some(wake)
+    }
+
+    pub(super) fn codex_wake_context(&self, adapter: &crate::claude::Generation) -> WakeContext {
+        if adapter.binding.session.verification != AdapterVerification::Verified
+            || !adapter.profile.current()
+        {
+            return WakeContext::Uncertain;
+        }
+        match adapter.binding.state {
+            AdapterState::WaitingApproval => {
+                crate::wire::accounts::parse_limit_timestamp(&adapter.binding.state_since)
+                    .map_or(WakeContext::Uncertain, |since| WakeContext::Question {
+                        since,
+                    })
+            }
+            AdapterState::WaitingInput if codex_between_turns(adapter) => WakeContext::Rest {
+                settled: self.stop_evidence().codex_mail_submissions,
+            },
+            _ => WakeContext::Uncertain,
+        }
+    }
+
+    /// Only a later strictly settled submission can account for a paste inside the client.
+    pub(super) fn unresolved_paste_press(&self, adapter: &crate::claude::Generation) -> bool {
+        let evidence = self.stop_evidence();
+        self.writer.last_paste_press().is_some_and(|press| {
+            press >= evidence.settled_input
+                || (adapter.binding.client == AccountClient::Codex
+                    && !evidence.codex_binding_current(&adapter.binding.session))
+        })
+    }
+
     /// Whether the core keeps a stop of this generation that it still means to carry out.
     pub(super) fn keeps_stop(&self) -> bool {
         let evidence = self.stop_evidence();
@@ -116,14 +186,29 @@ impl Running {
         adapter: &crate::claude::Generation,
     ) {
         let mut evidence = self.return_stop.lock().expect("PTY return stop poisoned");
-        let input = self.writer.owner_input();
+        let (input, wake) = self.writer.mail_input();
+        // Keep even an unconfirmed idle report for the queued warning. The stop itself
+        // still needs confirmed_idle against the latest write.
         evidence.observe(
             report,
             input,
+            wake,
             self.writer.resting_since(self.writer.last_write()),
             adapter.binding.state,
             |turn| crate::agents::codex_binding::completed_turn_started(adapter, turn),
         );
+        if report.source == AdapterReportSource::ClaudeHook
+            && report.event.as_deref() == Some("Interrupt")
+            && adapter
+                .turn
+                .end
+                .as_ref()
+                .is_some_and(|end| end.outcome == TurnOutcome::Interrupted)
+        {
+            evidence.interrupted = Some(evidence.observation);
+            evidence.complete = None;
+            evidence.idle = None;
+        }
         if report.source == AdapterReportSource::CodexNotify
             && evidence.complete == Some(evidence.observation)
         {
@@ -139,11 +224,27 @@ impl Running {
     }
 }
 
+pub(super) fn codex_between_turns(adapter: &crate::claude::Generation) -> bool {
+    use crate::agents::codex_binding;
+    match &adapter.turn.end {
+        Some(end) => {
+            end.outcome == TurnOutcome::Done && codex_binding::last_turn_done(adapter) == Some(true)
+        }
+        None => {
+            !adapter.prompt_passed()
+                && adapter.ended_well_at().is_none()
+                && !codex_binding::running_now(adapter)
+        }
+    }
+}
+
 impl Evidence {
     fn invalidate_codex(&mut self) {
         *self = Self {
             armed: self.armed,
             observation: self.observation,
+            codex_mail_closed: self.codex_mail_closed,
+            warned: std::mem::take(&mut self.warned),
             ..Self::default()
         };
     }
@@ -160,6 +261,7 @@ impl Evidence {
         &mut self,
         report: &ReportArgs,
         input: OwnerInput,
+        wake: WakeInput,
         writer_idle: bool,
         state: AdapterState,
         completed_turn_started: impl FnOnce(&str) -> Option<i64>,
@@ -183,11 +285,12 @@ impl Evidence {
             ) => {
                 self.complete = None;
                 self.idle = None;
+                self.interrupted = None;
                 let text = crate::agents::prompt_text(report);
                 self.prompt = (!self.active
                     && text.is_some_and(matches_prompt)
                     && input.submissions == self.submissions + 1)
-                    .then(|| (input.position, prompt_id.map(str::to_owned)));
+                    .then(|| (input.person_position, prompt_id.map(str::to_owned)));
                 self.active = true;
             }
             (
@@ -199,7 +302,7 @@ impl Evidence {
                 self.active = false;
                 if let Some((position, start_id)) = self.prompt.take()
                     && start_id.as_deref() == prompt_id
-                    && input.position == position
+                    && input.person_position == position
                     && writer_idle
                 {
                     self.settled_input = position;
@@ -207,6 +310,7 @@ impl Evidence {
                 }
                 self.complete = Some(self.observation);
                 self.idle = None;
+                self.interrupted = None;
             }
             (AdapterReportSource::ClaudeHook, Some("Notification"))
                 if report
@@ -230,24 +334,41 @@ impl Evidence {
                 }
                 self.codex_end = Some(turn.to_owned());
                 self.complete = Some(self.observation);
-                if input.submissions == self.submissions + 1
-                    && report
-                        .payload
-                        .get("input-messages")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|messages| {
-                            messages
-                                .iter()
-                                .filter_map(serde_json::Value::as_str)
-                                .any(matches_prompt)
-                        })
-                    && input.submitted.is_some_and(|(_, submitted)| {
-                        completed_turn_started(turn).is_some_and(|started| started > submitted)
+                let messages = report
+                    .payload
+                    .get("input-messages")
+                    .and_then(serde_json::Value::as_array);
+                let matches = |digest| {
+                    messages.is_some_and(|messages| {
+                        messages
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .any(|text| <[u8; 32]>::from(Sha256::digest(text)) == digest)
                     })
-                    && writer_idle
-                {
+                };
+                let strict_submission = input.submitted.filter(|(digest, _)| {
+                    input.submissions == self.submissions + 1 && matches(*digest)
+                });
+                let mail_submission = wake.submitted.filter(|sent| {
+                    !self.codex_mail_closed
+                        && !wake.possible_recall
+                        && wake.submissions == self.codex_mail_submissions + 1
+                        && matches(sent.digest)
+                });
+                let started = (writer_idle
+                    && (strict_submission.is_some() || mail_submission.is_some()))
+                .then(|| completed_turn_started(turn))
+                .flatten();
+                if strict_submission.is_some_and(|(_, sent)| started.is_some_and(|at| at > sent)) {
                     self.submissions = input.submissions;
-                    self.settled_input = input.position;
+                    self.settled_input = input.person_position;
+                }
+                if mail_submission.is_some_and(|sent| started.is_some_and(|at| at > sent.at)) {
+                    self.codex_mail_submissions = wake.submissions;
+                    self.codex_mail_settled = self.complete;
+                } else if wake.unmatched_turn_can_close {
+                    // The unmatched turn can come from an Enter excluded from the count.
+                    self.codex_mail_closed = true;
                 }
             }
             (
@@ -264,12 +385,173 @@ impl Evidence {
 
     fn clear_input(&self, input: OwnerInput, at_return: u64, observation: u64) -> Option<u64> {
         self.complete.filter(|ended| *ended > observation)?;
-        (input.position >= at_return && input.position == self.settled_input)
+        (input.person_position >= at_return && input.person_position == self.settled_input)
             .then_some(input.position)
     }
 }
 
 impl Manager {
+    /// Tells the dispatcher and the owner when an admitted writer action holds a returned worker.
+    /// The dispatch remains queued and the regular idle check can still stop the worker later.
+    pub(super) fn warn_return_stop(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        entry: &QueuedDispatch,
+    ) -> Result<()> {
+        self.warn_return_stop_with(service, shared, entry, |session| {
+            session.lifecycle.try_lock().ok()
+        })
+    }
+
+    fn warn_return_stop_with(
+        &self,
+        service: &Arc<Service>,
+        shared: &SharedStore,
+        entry: &QueuedDispatch,
+        take_lifecycle: impl for<'a> FnOnce(&'a Session) -> Option<MutexGuard<'a, ()>>,
+    ) -> Result<()> {
+        let at = now();
+        if entry.idle_input.is_some()
+            || entry.view.reason != Some(TaskDispatchQueueReason::AuthorRunning)
+            || !millis(&entry.view.created_at)
+                .is_ok_and(|created| at.saturating_sub(created) > RETURN_STOP_NOTICE_MS)
+        {
+            return Ok(());
+        }
+        let role = shared
+            .lock()
+            .expect("store poisoned")
+            .role(&entry.view.target_role_id)
+            .map_err(store_failure)?;
+        let Some(role) = role else { return Ok(()) };
+        let Some(session) = role.terminal_id.as_deref().and_then(|id| self.get(id)) else {
+            return Ok(());
+        };
+        let Some(_fence) = take_lifecycle(&session) else {
+            return Ok(());
+        };
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == entry.target_generation)
+        else {
+            return Ok(());
+        };
+        let mut store = shared.lock().expect("store poisoned");
+        let Some((at_return, observation)) = store
+            .return_stop(&session.id, process.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(());
+        };
+        let Some(adapter) = store
+            .claude_generation(&session.id, process.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(());
+        };
+        let mut evidence = process.stop_evidence();
+        let id = &entry.view.op_id;
+        if !evidence.armed
+            || evidence.warned.contains(id)
+            || adapter.binding.state != AdapterState::WaitingInput
+        {
+            return Ok(());
+        }
+        let input = process.writer.owner_input();
+        let ended = evidence.complete.filter(|ended| *ended > observation);
+        let draft = ended.is_some()
+            && evidence
+                .clear_input(input, at_return, observation)
+                .is_none();
+        let stale_idle = adapter.binding.client == AccountClient::ClaudeCode
+            && ended.is_some_and(|ended| evidence.idle.is_some_and(|idle| idle > ended))
+            && !adapter.confirmed_idle(process.writer.last_write());
+        let interrupted = evidence
+            .interrupted
+            .is_some_and(|interrupted| interrupted > observation);
+        if !(draft || stale_idle || interrupted) {
+            return Ok(());
+        }
+        // A person stop can hold this dispatch while it is still queued.
+        let Some(entry) = store
+            .queued_dispatch(id)
+            .map_err(store_failure)?
+            .filter(|current| {
+                current.target_generation == process.generation
+                    && current.idle_input.is_none()
+                    && current.view.reason == Some(TaskDispatchQueueReason::AuthorRunning)
+            })
+        else {
+            return Ok(());
+        };
+        let Some(task) = store
+            .task(&TaskRef::Id {
+                task_id: entry.view.task_id.clone(),
+            })
+            .map_err(store_failure)?
+        else {
+            return Ok(());
+        };
+        let notice = PlainNotice {
+            project_id: role.project_id.clone(),
+            task_id: Some(task.summary.id),
+            at,
+            notice: Notice {
+                to: crate::tasks::dispatch_queue::dispatcher_holder(&entry.view.dispatcher),
+                text: crate::notifications::stopped::return_stop_words(
+                    &task.summary.key,
+                    &role.key,
+                    crate::notifications::Language::English,
+                ),
+                data: TaskNotice {
+                    queued_dispatch_id: Some(id.clone()),
+                    error: None,
+                    subject: None,
+                    message_id: None,
+                    event: TaskNoticeEvent::WorkerWarning,
+                    n: None,
+                    assignment_id: None,
+                    receipt_id: None,
+                    result: Some("return_stop_wait".into()),
+                    run: None,
+                },
+                event_index: 0,
+            },
+        };
+        store
+            .apply(&[Change::PutPlainNotice(&notice)])
+            .map_err(store_failure)?;
+        evidence.warned.insert(id.clone());
+        drop(evidence);
+        crate::tasks::mail::flush(service, &store);
+        drop(store);
+        service.notifications.return_stop_wait(
+            service,
+            &task.summary.key,
+            &role.key,
+            (&session.id, &role.project_id),
+        );
+        Ok(())
+    }
+
+    /// Checks a captured queue entry without letting a busy lifecycle lock skip the warning check.
+    #[cfg(test)]
+    pub(crate) fn test_warn_return_stop(&self, service: &Arc<Service>, entry: &QueuedDispatch) {
+        let shared = service.store_handle().unwrap();
+        self.warn_return_stop_with(service, &shared, entry, |session| {
+            Some(session.lifecycle.lock().unwrap())
+        })
+        .unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_repeat_return_stop_warning(&self, service: &Arc<Service>, id: &str) {
+        let shared = service.store_handle().unwrap();
+        let entry = shared.lock().unwrap().queued_dispatch(id).unwrap().unwrap();
+        self.warn_return_stop(service, &shared, &entry).unwrap();
+    }
+
     #[cfg(test)]
     pub(crate) fn test_type(&self, terminal: &str, data: &[u8]) {
         let process = self.get(terminal).unwrap().running().unwrap();
@@ -304,6 +586,20 @@ impl Manager {
             &session,
             &process,
         )
+    }
+
+    /// Holds the real writer fence while the fixture places an input after a confirmed idle.
+    #[cfg(test)]
+    pub(crate) async fn test_hold_return_input(
+        &self,
+        id: &str,
+        held: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let process = self.get(id).unwrap().running().unwrap();
+        let _input = process.writer.reserve_input(1).unwrap();
+        held.send(()).unwrap();
+        release.await.unwrap();
     }
 
     /// What the person has typed or sent to this generation, to tell who started a turn. ADE
@@ -372,7 +668,7 @@ impl Manager {
                 })
                 .map(|notice| PlainNotice {
                     project_id: task.summary.project_id.clone(),
-                    task_id: task.summary.id.clone(),
+                    task_id: Some(task.summary.id.clone()),
                     at: 0,
                     notice: Notice {
                         to: notice.to.clone(),
@@ -404,7 +700,7 @@ impl Manager {
         mutation.writes.push(TaskWrite::ReturnStop(
             terminal_id.clone(),
             *generation,
-            process.writer.owner_input().position,
+            process.writer.owner_input().person_position,
             observation,
         ));
         Ok(true)
@@ -558,7 +854,7 @@ impl Manager {
                 now: time,
                 person: super::mail_wake::person_did(process).max(asked),
                 quiet: super::mail_wake::person_is_quiet(process, time),
-                unsent: process.writer.line_begun(),
+                unsent: process.writer.line_begun() || process.unresolved_paste_press(&adapter),
                 over,
                 bound,
             },
@@ -649,11 +945,28 @@ fn server_agrees(
 }
 
 #[cfg(test)]
+pub(super) fn test_codex_clear_input(input: OwnerInput, message: &str) -> Option<u64> {
+    let mut evidence = Evidence::default();
+    let (_, submitted) = input
+        .submitted
+        .expect("a separate Enter recorded the typed line");
+    tests::observe(
+        &mut evidence,
+        AdapterReportSource::CodexNotify,
+        "agent-turn-complete",
+        serde_json::json!({"turn-id":"after-press","input-messages":[message]}),
+        input,
+        Some(submitted + 1),
+    );
+    evidence.clear_input(input, 0, 0)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn observe(
+    pub(super) fn observe(
         evidence: &mut Evidence,
         source: AdapterReportSource,
         event: &str,
@@ -671,9 +984,14 @@ mod tests {
             payload_bytes: 0,
             host: None,
         };
-        evidence.observe(&report, input, true, AdapterState::WaitingInput, |_| {
-            turn_started
-        });
+        evidence.observe(
+            &report,
+            input,
+            WakeInput::default(),
+            true,
+            AdapterState::WaitingInput,
+            |_| turn_started,
+        );
     }
 
     #[test]
@@ -687,11 +1005,13 @@ mod tests {
             let before = OwnerInput::default();
             let queued = OwnerInput {
                 position: 1,
+                person_position: 1,
                 submissions: 1,
                 submitted: Some((Sha256::digest(b"follow up").into(), 2)),
             };
             let draft = OwnerInput {
                 position: 2,
+                person_position: 2,
                 submitted: None,
                 ..queued
             };
@@ -799,11 +1119,13 @@ mod tests {
         let mut evidence = Evidence::default();
         let queued = OwnerInput {
             position: 1,
+            person_position: 1,
             submissions: 1,
             submitted: Some((Sha256::digest(b"repeated text").into(), 2)),
         };
         let draft = OwnerInput {
             position: 2,
+            person_position: 2,
             submitted: None,
             ..queued
         };

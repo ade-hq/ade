@@ -104,7 +104,7 @@ pub const PROJECTS: &str = "z-projects";
 /// The core of a scratch home. It stops with this value.
 pub struct Core {
     child: Child,
-    platform: Platform,
+    pub platform: Platform,
     link: Option<Link>,
     pub root: PathBuf,
     _scratch: TempDir,
@@ -113,6 +113,10 @@ pub struct Core {
 impl Core {
     /// `client`: the name under which the core finds the vendor's program.
     pub fn start(client: &str, vendor: &Path) -> Self {
+        Self::start_with_stop_pause(client, vendor, false)
+    }
+
+    pub fn start_with_stop_pause(client: &str, vendor: &Path, pause: bool) -> Self {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let suffix = Uuid::now_v7().simple().to_string()[16..].to_owned();
@@ -136,7 +140,16 @@ impl Core {
         let profile = format!("export PATH=\"{}:$PATH\"\n", bin.display());
         fs::write(home.join(".profile"), profile).unwrap();
         let path = std::env::var("PATH").unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ade-core"));
+        if pause {
+            let markers = root.join("stop-markers");
+            fs::create_dir(&markers).unwrap();
+            command.env(
+                "ADE_TEST_CREATE_FAULT",
+                format!("handover_stopping=pause:{}", markers.display()),
+            );
+        }
+        let child = command
             .args(["--service", "--test-loopback"])
             .arg(root.join("port.json"))
             .args(["--test-origin", "http://127.0.0.1", "--test-root"])

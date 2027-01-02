@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // Compares a whole run of the Windows unit tests with the failures we know of.
-//   node scripts/ci/windows-tests.mjs <folder of the run> [<list>]
-// windows-tests.yml leaves in the folder, for each part of `bun run test`, its log and its exit
-// code, and for Vitest its JSON report. A new name makes the run red, a name that is gone does
-// not. A part that did not compile, was cut off or did not run is red with that reason, and then
-// the names that are gone are not judged. The script adds failures.txt to the folder: every
-// failed test of the run, in the form of the list.
+//   node scripts/ci/windows-tests.mjs [--split] <folder of the run> [<list>]
+// gate.yml collects each part's log and exit code, plus the Vitest JSON report. A new failure
+// makes the run red. A gone name is informational. A part that failed to compile, was cut off
+// or never ran makes the run red with that reason and leaves gone names unjudged. The script
+// writes every failed test to failures.txt in the same format as the known list.
 import {
   appendFileSync,
   existsSync,
@@ -22,6 +21,8 @@ import {
   programsOf,
 } from "./windows-report.mjs";
 
+export { countsOf, linesOf, programsOf } from "./windows-report.mjs";
+
 export const LIST = fileURLToPath(
   new URL("windows/known-failures.txt", import.meta.url),
 );
@@ -32,6 +33,41 @@ export const parts = [
   { id: "3-loopback", script: "test:rust:loopback", read: readCargo },
   { id: "4-desktop", script: "test:rust:desktop-e2e", read: readCargo },
 ];
+// The nightly run splits loopback. The full gate also splits the workspace.
+export const loopbackParts = [
+  ...parts,
+  {
+    id: "5-loopback-standing",
+    script: "test:rust:loopback (standing)",
+    read: readCargo,
+  },
+];
+export const splitParts = [
+  ...loopbackParts,
+  { id: "6-core-library", script: "test:rust (core library)", read: readCargo },
+  {
+    id: "7-rust-libraries",
+    script: "test:rust (other libraries)",
+    read: readCargo,
+  },
+  { id: "8-rust-docs", script: "test:rust (doctests)", read: readCargo },
+  {
+    id: "9-core-accounts",
+    script: "test:rust (standing and paid sign-in)",
+    read: readCargo,
+  },
+  {
+    id: "10-loopback-other",
+    script: "test:rust:loopback (binaries and integration tests)",
+    read: readCargo,
+  },
+  {
+    id: "11-loopback-docs",
+    script: "test:rust:loopback (doctests)",
+    read: readCargo,
+  },
+];
+export const NEW_FAILURES = 3;
 const FLAKY = "[comes and goes]";
 
 function describesProgram(name, header) {
@@ -63,7 +99,7 @@ export function readList(text) {
   return { known, flaky };
 }
 
-function readProgram(lines) {
+export function readProgram(lines) {
   const rerun = lines
     .map((line) =>
       line.match(/^error: (?:doc)?test failed, to rerun pass `(?:-p )?(.+)`$/),
@@ -190,7 +226,7 @@ function readVitest({ report, exit }) {
   };
 }
 
-function readPart(folder, { id, script, read }) {
+export function readPart(folder, { id, script, read }) {
   const file = (suffix) => {
     const path = join(folder, `${id}.${suffix}`);
     return existsSync(path) ? readFileSync(path, "utf8") : undefined;
@@ -209,9 +245,10 @@ function readPart(folder, { id, script, read }) {
 const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
 const block = (names) => ["```text", ...names, "```"];
 
-export function windowsTests(folder, listText) {
+export function windowsTests(folder, listText, { split = false } = {}) {
   const { known, flaky } = readList(listText);
-  const results = parts.map((part) => readPart(folder, part));
+  const required = split ? splitParts : parts;
+  const results = required.map((part) => readPart(folder, part));
   const problems = results.flatMap(({ script, problems }) =>
     problems.map((problem) => `${script}: ${problem}`),
   );
@@ -318,7 +355,7 @@ export function windowsTests(folder, listText) {
       : [];
   const red = problems.length > 0 || fresh.length > 0;
   return {
-    code: red ? 1 : 0,
+    code: problems.length ? 1 : fresh.length ? NEW_FAILURES : 0,
     text,
     failures,
     annotation: {
@@ -338,12 +375,17 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  const [folder, list = LIST] = process.argv.slice(2);
-  if (!folder || !existsSync(folder))
-    throw new Error("usage: windows-tests.mjs <folder of the run> [<list>]");
+  const args = process.argv.slice(2);
+  const split = args[0] === "--split";
+  const [folder, list = LIST, ...rest] = split ? args.slice(1) : args;
+  if (!folder || rest.length || !existsSync(folder))
+    throw new Error(
+      "usage: windows-tests.mjs [--split] <folder of the run> [<list>]",
+    );
   const { code, text, failures, annotation } = windowsTests(
     folder,
     readFileSync(list, "utf8"),
+    { split },
   );
   writeFileSync(
     join(folder, "failures.txt"),

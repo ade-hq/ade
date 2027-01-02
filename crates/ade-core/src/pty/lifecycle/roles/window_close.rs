@@ -2,9 +2,12 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+use serde_json::Value;
+
 use crate::{
+    accounts::billing_route::WindowAntigravityProof,
     store::{
-        StoreError,
+        Episode, StoreError,
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
@@ -93,12 +96,28 @@ pub(crate) fn capture(
         tabs: Vec::new(),
         roles: Vec::new(),
         committed: false,
+        person_stop_operation: None,
     };
     for row in store.terminals(None, false)? {
         list.tabs.push(row.id.clone());
         let Some(role) = roles.get(&row.id) else {
             continue;
         };
+        // The session can still look live until its end is committed. Its gate
+        // continuation, if any, must not compete with a window restore.
+        if manager
+            .get(&row.id)
+            .and_then(|session| session.running())
+            .is_some_and(|process| {
+                process.generation == row.generation
+                    && process
+                        .end_started
+                        .load(std::sync::atomic::Ordering::Acquire)
+            })
+            && manager.replaced(&row.id, row.generation).is_none()
+        {
+            continue;
+        }
         // The window close stops local agents too. Only explicit resume may start them again.
         let stopped = if matches!(row.state, State::Running | State::Starting) {
             None
@@ -124,7 +143,7 @@ pub(crate) fn capture(
         list.roles.push(RestoreRole {
             role_id: role.id.clone(),
             project_id: role.project_id.clone(),
-            title: role.title.clone(),
+            title: role.shown_title().into(),
             terminal_id: row.id,
             generation: row.generation,
             client: binding.client,
@@ -174,16 +193,17 @@ impl crate::pty::Running {
         adapter: &crate::agents::claude::Generation,
         last_write: Option<i64>,
     ) -> bool {
-        self.ordinary_idle(adapter, last_write)
-            || adapter.binding.client == AccountClient::ClaudeCode
-                && waiting_since(adapter, last_write)
+        !self.ownership_waits()
+            && (self.ordinary_idle(adapter, last_write)
+                || adapter.binding.client == AccountClient::ClaudeCode
+                    && waiting_since(adapter, last_write))
     }
 }
 
 impl Manager {
     /// Whether the agent of `generation` was at rest when it was stopped for a successor that is
     /// not stored yet. `None` when it was not stopped for one.
-    fn replaced(&self, terminal: &str, generation: u64) -> Option<bool> {
+    pub(crate) fn replaced(&self, terminal: &str, generation: u64) -> Option<bool> {
         let session = self.get(terminal)?;
         let replaced = *session.replaced.lock().expect("PTY successor poisoned");
         replaced
@@ -379,13 +399,56 @@ impl Manager {
         }
     }
 
-    /// `None` when the successor for which the agent was stopped has come after all.
+    /// `None` when the successor for which the agent was stopped has come after all. The flag says
+    /// that the agent waits for a reset which another agent's stop on the account has named.
     pub(crate) fn restore_role_from_close(
         &self,
         service: &Arc<Service>,
         store: &SharedStore,
         entry: &RestoreRole,
+    ) -> Result<Option<(RestoreOutcome, bool)>> {
+        let mut by_another = false;
+        let outcome = self.restore_role(service, store, entry, &mut by_another, None, None)?;
+        Ok(outcome.map(|outcome| (outcome, by_another)))
+    }
+
+    pub(crate) fn restore_window_retry(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        entry: &RestoreRole,
+        episode: &Episode,
+        antigravity: Option<&WindowAntigravityProof>,
     ) -> Result<Option<RestoreOutcome>> {
+        let mut by_another = false;
+        self.restore_role(
+            service,
+            store,
+            entry,
+            &mut by_another,
+            Some(episode),
+            antigravity,
+        )
+    }
+
+    fn restore_role(
+        &self,
+        service: &Arc<Service>,
+        store: &SharedStore,
+        entry: &RestoreRole,
+        by_another: &mut bool,
+        retry: Option<&Episode>,
+        antigravity: Option<&WindowAntigravityProof>,
+    ) -> Result<Option<RestoreOutcome>> {
+        if store
+            .lock()
+            .expect("store poisoned")
+            .person_stop(&entry.role_id)
+            .map_err(store_failure)?
+            .is_some()
+        {
+            return Ok(None);
+        }
         if entry.client == AccountClient::ClaudeCode {
             crate::pty::managed::prepare_inherited(
                 service,
@@ -429,6 +492,13 @@ impl Manager {
             {
                 return Ok(Some(RestoreOutcome::Unavailable));
             }
+            if let Some(retry) = retry
+                && !service
+                    .window_retry_valid(&store, retry)
+                    .map_err(store_failure)?
+            {
+                return Ok(None);
+            }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
                 return Ok(Some(RestoreOutcome::Unavailable));
@@ -460,7 +530,38 @@ impl Manager {
         let turn = repository_turn(service, store, &entry.project_id)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let mut launch = plan_role(
+        let mut waits = |cause: Failure| {
+            if !super::super::queued_dispatch::held_by_vendor_limit(&cause) {
+                return Err(cause);
+            }
+            let own = waiting_limit(service, &store.lock().expect("store poisoned"), entry)?;
+            if let Some(resets_at) = own {
+                return Ok(Some(RestoreOutcome::WaitingLimit { resets_at }));
+            }
+            let detail = |key| cause.details.get(key).and_then(Value::as_str);
+            let named = detail("resets_at").map(str::to_owned);
+            *by_another = named.is_some();
+            Ok(Some(
+                if named.is_none()
+                    && detail("reason") == Some(crate::accounts::gate::VENDOR_UNKNOWN)
+                {
+                    RestoreOutcome::LimitUnknown
+                } else {
+                    RestoreOutcome::WaitingLimit { resets_at: named }
+                },
+            ))
+        };
+        // Reuse Antigravity's preflight version. Before a named reset the gate also uses stored room.
+        let limit_check = retry
+            .filter(|episode| {
+                antigravity.is_some() || episode.wait_due_at.is_some_and(|reset| reset > now())
+            })
+            .map(|episode| gate::StartLimitCheck {
+                account: episode.account_id.as_deref(),
+                antigravity_version: antigravity.map(|proof| Some(&proof.version)),
+                ..Default::default()
+            });
+        let planned = plan_role(
             service,
             role,
             row,
@@ -471,18 +572,86 @@ impl Manager {
                 account_id: entry.account_id.as_deref(),
                 registered_role: true,
                 prompt: None,
+                mail: super::LaunchMail::None,
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                asked: false,
+                start_bound: crate::accounts::gate::start_bound::StartBound::Open,
+                limit_check,
+                gates: Gates::StrictRestore,
                 codex_rights: None,
             },
-        )?;
+        );
+        let mut launch = match planned {
+            Ok(launch) => launch,
+            Err(cause) => return waits(cause),
+        };
+        #[cfg(test)]
+        if retry.is_some() {
+            crate::pty::tests_hook::passes(
+                "after the window retry launch plan",
+                &entry.terminal_id,
+            );
+        }
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
-        // The person closed the window with this agent in it and has opened it again.
-        launch.by_person = true;
-        self.launch_role(service, store, None, &session, (launch, turn), false)?;
+        // The opening restore belongs to the person. A later check is unattended.
+        launch.by_person = retry.is_none();
+        if let Some(episode) = retry {
+            let (admission, account) = {
+                let db = store.lock().expect("store poisoned");
+                let admission = super::recovery::Admission::window_restore(&db, episode)?;
+                let id = admission.account_id();
+                let account = db
+                    .account(id)
+                    .map_err(store_failure)?
+                    .ok_or_else(|| not_found("account", id))?;
+                (admission, account)
+            };
+            let id = &account.account.id;
+            let billing_refused = || super::super::managed_plan::billing_unverified(id);
+            if account.account.has_no_plan() {
+                return Err(billing_refused());
+            }
+            if account.account.client == AccountClient::Antigravity {
+                let proof = antigravity
+                    .ok_or_else(|| AntigravityRefusal::SubscriptionUnverified.error(id))?;
+                billing_route::pin_antigravity_subscription(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    Some(&proof.reading),
+                )
+                .map_err(|cause| cause.error(id))?;
+            } else {
+                let codex = super::recovery::continuation_billing(
+                    service,
+                    &account,
+                    resume.as_ref().and_then(|binding| binding.id.as_deref()),
+                )
+                .ok_or_else(billing_refused)?;
+                if !super::super::moves::pin_window_retry_billing_route(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    codex,
+                ) {
+                    return Err(billing_refused());
+                }
+            }
+            launch.recovery = Some(admission);
+            launch.plan.generation.continuation =
+                Some(crate::agents::continuation::Choice::NothingOpen);
+        }
+        // Nobody has asked this agent for anything yet.
+        launch.plan.generation.brought_back = true;
+        if let Err(cause) = self.launch_role(service, store, None, &session, (launch, turn), false)
+        {
+            if retry.is_some() {
+                return Err(cause);
+            }
+            return waits(cause);
+        }
         Ok(Some(if resume.is_none() {
             RestoreOutcome::StartedNew
         } else if entry.stopped == Some(StopState::AtRest) {
@@ -498,40 +667,81 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
     store: &Store,
     row: &TerminalRecord,
 ) -> Result<()> {
+    check_pressed_resume_limit(service, store, row, crate::accounts::gate::Gates::Strict)
+        .map(|_| ())
+}
+
+pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+    gates: crate::accounts::gate::Gates,
+) -> Result<Option<Failure>> {
+    use crate::accounts::gate;
     let Some(reset) = store
         .restore_limit(&row.id, row.generation)
         .map_err(store_failure)?
     else {
-        return Ok(());
+        return Ok(None);
     };
-    match reset.as_deref().and_then(parse_limit_timestamp) {
-        Some(reset) if reset <= now() => return Ok(()),
-        None => {
-            let account = match store
-                .claude_account(&row.id, row.generation)
-                .map_err(store_failure)?
-            {
-                Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
-                None => None,
-            };
-            let reading = account.and_then(|row| row.account.limits);
-            if service
-                .accounts
-                .limits
-                .start_verdict(reading.as_ref(), now())
-                != LimitVerdict::Full
-            {
-                return Ok(());
-            }
-        }
-        _ => {}
+    let at = now();
+    let end = reset.as_deref().and_then(parse_limit_timestamp);
+    if end.is_some_and(|end| end <= at) {
+        return Ok(None);
     }
-    Err(error(
+    let account = match store
+        .claude_account(&row.id, row.generation)
+        .map_err(store_failure)?
+    {
+        Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
+        None => None,
+    };
+    if end.is_none()
+        && account
+            .as_ref()
+            .is_none_or(|account| service.start_verdict_at(account, at) != LimitVerdict::Full)
+    {
+        return Ok(None);
+    }
+    let held = error(
         ErrorCode::AccountUnusable,
         "The restored role is waiting for its account limit to reset",
         false,
         json!({"reason": "restore_limit", "resets_at": reset}),
-    ))
+    );
+    if let Some(account) = &account
+        && gates.offers_full_confirmation()
+        && gate::can_offer_full_confirmation(service, store, account, row.project_id.as_deref(), at)
+            .map_err(store_failure)?
+    {
+        // The live account check may allow the press or supply the terms for this restore refusal.
+        return Ok(Some(held));
+    }
+    Err(held)
+}
+
+pub(in crate::pty::lifecycle) fn keep_restore_reason(
+    held: Option<Failure>,
+    mut cause: Failure,
+) -> Failure {
+    if let Some(mut held) = held
+        && cause.code == ErrorCode::AccountUnusable
+        && cause.details.get("reason").and_then(Value::as_str) == Some("vendor_limit_reached")
+    {
+        for key in [
+            "account_id",
+            "client",
+            "confirm_full_limit",
+            crate::accounts::unknown_limit::FIELD,
+            "resets_at",
+        ] {
+            if let Some(value) = cause.details.remove(key) {
+                held.details.insert(key.into(), value);
+            }
+        }
+        return held;
+    }
+    cause
 }
 
 fn waiting_limit(
@@ -547,14 +757,9 @@ fn waiting_limit(
     if let Some(account_id) = &entry.account_id
         && let Some(account) = store.account(account_id).map_err(store_failure)?
     {
-        let limits = &service.accounts.limits;
-        match limits.start_verdict(account.account.limits.as_ref(), now()) {
-            LimitVerdict::Room => return Ok(None),
-            LimitVerdict::Full => {
-                let reading = account.account.limits.as_ref();
-                let reset = reading.and_then(|reading| limits.closed_until(reading));
-                return Ok(Some(reset.map(timestamp)));
-            }
+        match service.start_limit_at_restore(&account, now()) {
+            (LimitVerdict::Room, _) => return Ok(None),
+            (LimitVerdict::Full, reset) => return Ok(Some(reset.map(timestamp))),
             _ => {}
         }
     }

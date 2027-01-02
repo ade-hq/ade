@@ -1,4 +1,4 @@
-import { createSignal, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, test } from "vitest";
 import { CoreNotReady, type CoreSource } from "../data/core-source";
 import { CoreError, type CoreClient } from "../ipc/client";
@@ -843,6 +843,491 @@ describe("the core-backed team source", () => {
     expect(source.policyRevision?.(projectId)).toBe(0);
   });
 
+  // Event: the waiting list of all projects shows a card whose yes depends on
+  // the project's makers, and nobody has opened that project in this window,
+  // so its tasks are not followed. An account is removed on the phone. Later
+  // the person opens the project's page as well.
+  test("the steps of a project that is only read are read again when its accounts change, once (ADE-1130)", async () => {
+    const core = new FakeCore();
+    const [current, setCurrent] = createSignal<CoreClient | undefined>(
+      undefined,
+    );
+    const source = createCoreTeamSource({
+      currentClient: current,
+    } as unknown as CoreSource);
+    setCurrent(await core.harness.connect(welcome));
+    flush();
+    await tick();
+    const steps = () => source.strictness?.revision(projectId) ?? Number.NaN;
+    const say = async (name: string, data: object) => {
+      core.harness.frame({
+        t: "evt",
+        sub: 3,
+        ev: 900,
+        name,
+        data,
+      } as unknown as ServerFrame);
+      flush();
+      await tick();
+    };
+
+    // The row of the card reads the steps, and nothing follows the project's
+    // tasks.
+    const read = steps();
+    const row = createRoot((dispose) => {
+      void source.strictness?.read(projectId);
+      return dispose;
+    });
+    await tick();
+    expect(core.sent("events.subscribe")).toEqual([]);
+    expect(steps()).toBe(read);
+    await say("account.removed", { account_id: "a1" });
+    expect(steps()).toBe(read + 1);
+
+    // The card is answered and its row goes. What listens for the project
+    // does not go with the row that read first.
+    row();
+    flush();
+    await say("account.added", { account: { id: "a2" } });
+    expect(steps()).toBe(read + 2);
+
+    // Followed as well, one event is still one change.
+    const link = source.link?.(projectId);
+    if (!link) throw new Error("the core-backed source has no link");
+    stops.push(link.watch(() => undefined));
+    flush();
+    await tick();
+    expect(core.sent("events.subscribe")).toHaveLength(1);
+    const followed = steps();
+    await say("account.removed", { account_id: "a3" });
+    expect(steps()).toBe(followed + 1);
+    // Another project's accounts are not this one's.
+    await say("account.project.updated", {
+      settings: { project_id: "01a254bc-f780-7001-8001-0000000000a2" },
+    });
+    expect(steps()).toBe(followed + 1);
+  });
+
+  // Event: the person reads a child task in the window and answers on the
+  // phone the PM's card that makes its parent Fast. No `task.updated` comes
+  // for the child, and its page still shows two rounds of review and the old
+  // merge conditions. Another child stands in a tab behind.
+  test("a shown task that counts by another's step is read again when a step changes, and one out of sight when it is shown (ADE-1130)", async () => {
+    const values = {
+      usual: {
+        tests: "own_change",
+        review: "session",
+        rounds: 2,
+        care: "ask",
+        ci: "project",
+      },
+      fast: {
+        tests: "none",
+        review: "session",
+        rounds: 1,
+        care: "look",
+        ci: "skip",
+      },
+    } as const;
+    const by = { kind: "owner" } as const;
+    /** The core's tables while the parent is at `step`: both children count by it. */
+    const fill = (core: FakeCore, body: string, step: "usual" | "fast") => {
+      const own = {
+        step,
+        source: "task",
+        values: values[step],
+        by,
+        at,
+      } as const;
+      const fromParent = { ...own, source: "parent" } as const;
+      const parent = summary("t1", "ALPHA-1", { strictness: own });
+      const child = summary("t2", "ALPHA-2", {
+        parent_id: "t1",
+        head: "b2",
+        strictness: fromParent,
+      });
+      const behind = summary("t3", "ALPHA-3", {
+        parent_id: "t1",
+        head: "c3",
+        strictness: fromParent,
+      });
+      // Set to Fast itself, and merged into a branch that waits for its checks.
+      const fixed = summary("t4", "ALPHA-4", {
+        head: "d4",
+        strictness: {
+          step: "fast",
+          source: "task",
+          values: values.fast,
+          by,
+          at,
+        },
+        destination_checks: { mode: "all" },
+      });
+      core.tasks = [parent, child, behind, fixed];
+      core.details.set("t4", detail(fixed, { body }));
+      core.details.set("t1", detail(parent));
+      core.details.set("t2", detail(child, { body }));
+      core.details.set("t3", detail(behind, { body }));
+    };
+    const core = new FakeCore();
+    fill(core, "before the change", "usual");
+    const { link, changes, connect } = await follow(core);
+    /** The step the page has for the task, and where it comes from. */
+    const counts = (key: string) => last(changes, key)?.strictness?.counts;
+    /** A page says that it shows the task; a source without the word says nothing. */
+    const show = (key: string) =>
+      (link as typeof link & { show?: (key: string) => () => void }).show?.(
+        key,
+      ) ?? (() => undefined);
+    const checks = (of: FakeCore, id: string) =>
+      of
+        .sent("merge.check")
+        .filter((request) =>
+          (request.args as { task_ids: string[] }).task_ids.includes(id),
+        ).length;
+    const stepChanged = async (of: FakeCore) => {
+      of.harness.frame({
+        t: "evt",
+        sub: 7,
+        ev: 900,
+        name: "strictness.updated",
+        data: { project_id: projectId },
+      } as unknown as ServerFrame);
+      flush();
+      await settle();
+    };
+    const bodies = () =>
+      changes
+        .filter(
+          (change): change is Extract<TeamChange, { kind: "task" }> =>
+            change.kind === "task" && change.task.id === "ALPHA-2",
+        )
+        .map((change) => change.task.request?.body);
+
+    // The other child was read, and its tab went behind.
+    link.open("ALPHA-3");
+    show("ALPHA-3")();
+    // A task with a step of its own stands in a view beside.
+    link.open("ALPHA-4");
+    const beside = show("ALPHA-4");
+    await settle();
+    const own = { read: core.reads("t4"), checked: checks(core, "t4") };
+    expect(own).toEqual({ read: 1, checked: 1 });
+    // The child is on the screen, in two views, and its first read is still
+    // out: the task came, its merge check has not.
+    core.holding.add("merge.check");
+    link.open("ALPHA-2");
+    const view = show("ALPHA-2");
+    const other = show("ALPHA-2");
+    await settle();
+    expect(core.held.map((request) => request.op)).toEqual(["merge.check"]);
+    const read = { t2: core.reads("t2"), t3: core.reads("t3") };
+    const checked = { t2: checks(core, "t2"), t3: checks(core, "t3") };
+    expect(read).toEqual({ t2: 1, t3: 1 });
+    expect(checked).toEqual({ t2: 1, t3: 1 });
+
+    expect(counts("ALPHA-2")).toEqual({ step: "usual", source: "parent" });
+
+    // The parent goes to Fast, and the core answers so from now on.
+    fill(core, "after the change", "fast");
+    await stepChanged(core);
+    core.holding.delete("merge.check");
+    core.answerHeld("merge.check");
+    await settle();
+    // The shown child: one task and one merge check more, for two views.
+    expect(core.reads("t2")).toBe(read.t2 + 1);
+    expect(checks(core, "t2")).toBe(checked.t2 + 1);
+    // What was asked before the change never came onto the page.
+    expect(bodies()).not.toContain("before the change");
+    expect(bodies().at(-1)).toBe("after the change");
+    // The page has the child at the step its parent has now.
+    expect(counts("ALPHA-2")).toEqual({ step: "fast", source: "parent" });
+    // A step of the branch may have changed as well. The task with its own
+    // Fast takes the checks of that branch and no `task.updated` comes for
+    // it: one read, as for the child.
+    expect(core.reads("t4")).toBe(own.read + 1);
+    expect(checks(core, "t4")).toBe(own.checked + 1);
+    expect(counts("ALPHA-4")).toEqual({ step: "fast", source: "task" });
+    beside();
+    // The one behind was not asked, and still has the step it was read with.
+    expect(core.reads("t3")).toBe(read.t3);
+    expect(checks(core, "t3")).toBe(checked.t3);
+    expect(counts("ALPHA-3")).toEqual({ step: "usual", source: "parent" });
+
+    // Its tab comes forward: read once. Behind and forward again: nothing.
+    const forward = show("ALPHA-3");
+    await settle();
+    expect(core.reads("t3")).toBe(read.t3 + 1);
+    expect(checks(core, "t3")).toBe(checked.t3 + 1);
+    expect(counts("ALPHA-3")).toEqual({ step: "fast", source: "parent" });
+    forward();
+    const again = show("ALPHA-3");
+    await settle();
+    expect(core.reads("t3")).toBe(read.t3 + 1);
+    expect(checks(core, "t3")).toBe(checked.t3 + 1);
+
+    // One of the two views closes. The next change is still one read.
+    view();
+    await stepChanged(core);
+    expect(core.reads("t2")).toBe(read.t2 + 2);
+    expect(checks(core, "t2")).toBe(checked.t2 + 2);
+    expect(core.reads("t3")).toBe(read.t3 + 2);
+
+    // The connection drops and comes back: both are shown as before.
+    const next = new FakeCore();
+    fill(next, "after the change", "fast");
+    await connect(null);
+    await connect(next);
+    await settle();
+    expect({ t2: next.reads("t2"), t3: next.reads("t3") }).toEqual({
+      t2: 1,
+      t3: 1,
+    });
+    await stepChanged(next);
+    expect({ t2: next.reads("t2"), t3: next.reads("t3") }).toEqual({
+      t2: 2,
+      t3: 2,
+    });
+    other();
+    again();
+  });
+
+  // Event: the person reads a task with a head in the window and sets it to
+  // Fast on the phone, or says yes there to the PM's card for it. The core
+  // writes one journal row and sends `task.updated` with it, then
+  // `strictness.updated`.
+  describe("a task's own step, changed elsewhere (ADE-1130)", () => {
+    const by = { kind: "owner" } as const;
+    const values = {
+      usual: {
+        tests: "own_change",
+        review: "session",
+        rounds: 2,
+        care: "ask",
+        ci: "project",
+      },
+      fast: {
+        tests: "none",
+        review: "session",
+        rounds: 1,
+        care: "look",
+        ci: "skip",
+      },
+    } as const;
+    const own = (step: "usual" | "fast") =>
+      ({ step, source: "task", values: values[step], by, at }) as const;
+    /** The core's tables while the lower task is at `step`. */
+    const fill = (core: FakeCore, body: string, step: "usual" | "fast") => {
+      const lower = summary("t1", "ALPHA-1", {
+        head: "a1",
+        strictness: own(step),
+      });
+      const upper = summary("t2", "ALPHA-2", { head: "b2", stacked_on: "t1" });
+      core.tasks = [lower, upper];
+      core.details.set("t1", detail(lower, { body }));
+      core.details.set("t2", detail(upper, { body }));
+      return lower;
+    };
+    /** The row of the change as the core publishes it, with the task as it is now. */
+    const updated = (
+      core: FakeCore,
+      task: Common_TaskSummary,
+      fields: string[],
+    ) =>
+      core.updated(task, {
+        n: 1,
+        task_id: task.id,
+        project_id: projectId,
+        kind: "updated",
+        by,
+        at,
+        data: { fields },
+      });
+    const stepsChanged = (core: FakeCore) =>
+      core.harness.frame({
+        t: "evt",
+        sub: 7,
+        ev: 900,
+        name: "strictness.updated",
+        data: { project_id: projectId },
+      } as unknown as ServerFrame);
+    /** The merge checks asked for exactly this stack. */
+    const checks = (core: FakeCore, ...stack: string[]) =>
+      core
+        .sent("merge.check")
+        .filter(
+          (request) =>
+            (request.args as { task_ids: string[] }).task_ids.join() ===
+            stack.join(),
+        ).length;
+    const body = (changes: TeamChange[], key: string) =>
+      changes
+        .filter(
+          (change): change is Extract<TeamChange, { kind: "task" }> =>
+            change.kind === "task" &&
+            change.task.id === key &&
+            change.task.request !== undefined,
+        )
+        .at(-1)?.task.request?.body;
+    /** The tasks of `keys` open on a page, read and at rest. */
+    const shown = async (core: FakeCore, ...keys: string[]) => {
+      fill(core, "before the change", "usual");
+      const followed = await follow(core);
+      const { link } = followed;
+      for (const key of keys) {
+        link.open(key);
+        stops.push(
+          (link as typeof link & { show?: (key: string) => () => void }).show?.(
+            key,
+          ) ?? (() => undefined),
+        );
+      }
+      await settle();
+      return followed;
+    };
+
+    test("a shown task at rest is read once for the two events of its own step (ADE-1130)", async () => {
+      const core = new FakeCore();
+      const { changes } = await shown(core, "ALPHA-1");
+      const before = { read: core.reads("t1"), checked: checks(core, "t1") };
+      expect(before).toEqual({ read: 1, checked: 1 });
+
+      updated(core, fill(core, "after the change", "fast"), ["strictness"]);
+      stepsChanged(core);
+      flush();
+      await settle();
+      expect(core.reads("t1")).toBe(before.read + 1);
+      expect(checks(core, "t1")).toBe(before.checked + 1);
+      expect(last(changes, "ALPHA-1")?.strictness?.counts).toEqual({
+        step: "fast",
+        source: "task",
+      });
+      expect(body(changes, "ALPHA-1")).toBe("after the change");
+    });
+
+    test("a shown task above it in the stack is read once for the two events as well (ADE-1130)", async () => {
+      const core = new FakeCore();
+      const { changes } = await shown(core, "ALPHA-1", "ALPHA-2");
+      const before = {
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      };
+      expect(before).toEqual({
+        lower: 1,
+        upper: 1,
+        lowerChecked: 1,
+        upperChecked: 1,
+      });
+
+      updated(core, fill(core, "after the change", "fast"), ["strictness"]);
+      stepsChanged(core);
+      flush();
+      await settle();
+      expect({
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      }).toEqual({ lower: 2, upper: 2, lowerChecked: 2, upperChecked: 2 });
+      expect(last(changes, "ALPHA-1")?.strictness?.counts).toEqual({
+        step: "fast",
+        source: "task",
+      });
+      expect(body(changes, "ALPHA-1")).toBe("after the change");
+      expect(body(changes, "ALPHA-2")).toBe("after the change");
+    });
+
+    test("a row that names another field beside the step is read at task.updated (ADE-1130)", async () => {
+      const core = new FakeCore();
+      await shown(core, "ALPHA-1", "ALPHA-2");
+      const before = {
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      };
+
+      // No `strictness.updated` is sent here: the read is this event's own.
+      updated(core, fill(core, "after the change", "fast"), [
+        "strictness",
+        "title",
+      ]);
+      flush();
+      await tick();
+      expect({ lower: core.reads("t1"), upper: core.reads("t2") }).toEqual({
+        lower: before.lower + 1,
+        upper: before.upper + 1,
+      });
+      await settle();
+      expect({
+        lower: core.reads("t1"),
+        upper: core.reads("t2"),
+        lowerChecked: checks(core, "t1"),
+        upperChecked: checks(core, "t1", "t2"),
+      }).toEqual({
+        lower: before.lower + 1,
+        upper: before.upper + 1,
+        lowerChecked: before.lowerChecked + 1,
+        upperChecked: before.upperChecked + 1,
+      });
+    });
+
+    // Event: the page shows a finished task whose parent, the task it was
+    // stacked on, is still open, and the parent goes to Fast on the phone.
+    test("a shown closed task above it is read once, at task.updated, and asks no merge check (ADE-1130)", async () => {
+      const core = new FakeCore();
+      /** The tables with the closed task, which counts by the lower one's step. */
+      const fillClosed = (body: string, step: "usual" | "fast") => {
+        const lower = fill(core, body, step);
+        const closed = summary("t3", "ALPHA-3", {
+          state: "closed",
+          parent_id: "t1",
+          stacked_on: "t1",
+          head: "c3",
+          strictness: { ...own(step), source: "parent" },
+        });
+        core.tasks.push(closed);
+        core.details.set("t3", detail(closed, { body }));
+        return lower;
+      };
+      const checked = () =>
+        core
+          .sent("merge.check")
+          .filter((request) =>
+            (request.args as { task_ids: string[] }).task_ids.includes("t3"),
+          ).length;
+      fillClosed("before the change", "usual");
+      const { link, changes } = await follow(core);
+      link.open("ALPHA-3");
+      stops.push(
+        (link as typeof link & { show?: (key: string) => () => void }).show?.(
+          "ALPHA-3",
+        ) ?? (() => undefined),
+      );
+      await settle();
+      const read = core.reads("t3");
+      expect(read).toBe(1);
+      expect(last(changes, "ALPHA-3")?.strictness?.counts).toEqual({
+        step: "usual",
+        source: "parent",
+      });
+
+      updated(core, fillClosed("after the change", "fast"), ["strictness"]);
+      stepsChanged(core);
+      flush();
+      await settle();
+      expect(core.reads("t3")).toBe(read + 1);
+      expect(last(changes, "ALPHA-3")?.strictness?.counts).toEqual({
+        step: "fast",
+        source: "parent",
+      });
+      expect(body(changes, "ALPHA-3")).toBe("after the change");
+      expect(checked()).toBe(0);
+    });
+  });
+
   test("a question about a task created while away keeps its task (B4, round 2)", async () => {
     const first = new FakeCore();
     first.tasks = [summary("t1", "ALPHA-1")];
@@ -859,6 +1344,49 @@ describe("the core-backed team source", () => {
     expect(questions?.map((item) => [item.id, item.taskId])).toEqual([
       ["q1", "ALPHA-2"],
     ]);
+  });
+
+  test("a question answered while a reconnect reads does not come back with the older list (ADE-1024)", async () => {
+    const first = new FakeCore();
+    first.tasks = [summary("t1", "ALPHA-1")];
+    const { changes, connect } = await follow(first);
+    await connect(null);
+
+    const second = new FakeCore();
+    const asked = mail("q1", "t1");
+    second.tasks = first.tasks;
+    second.questions = [asked];
+    // The questions of the reconnect are answered at once and shown after the list of tasks.
+    second.holding.add("task.list");
+    await connect(second);
+    second.questions = [];
+    second.mailUpdated(asked);
+    await tick();
+    second.answerHeld("task.list");
+    await tick();
+    expect(lastOf(changes, "ready")?.ready).toBe(true);
+    const shown = lastOf(changes, "questions")?.questions;
+    expect(shown, "the answered question is back").toEqual([]);
+  });
+
+  test("a stream of messages has the questions read one at a time (ADE-1024)", async () => {
+    const core = new FakeCore();
+    core.tasks = [summary("t1", "ALPHA-1")];
+    const { changes } = await follow(core);
+    const before = core.sent("mail.list").length;
+    core.holding.add("mail.list");
+    for (let event = 1; event <= 100; event += 1) {
+      core.questions = [mail(`q${event}`, "t1")];
+      core.mailUpdated(mail(`q${event}`, "t1"));
+    }
+    await tick();
+    while (core.held.length) {
+      core.answerHeld("mail.list");
+      await tick();
+    }
+    const shown = lastOf(changes, "questions")?.questions;
+    expect(shown?.map((item) => item.id)).toEqual(["q100"]);
+    expect(core.sent("mail.list").length - before).toBe(2);
   });
 
   test("a question that went up comes and goes with its own message and with its task (ADE-523)", async () => {
@@ -1019,7 +1547,7 @@ describe("the core-backed team source", () => {
     ]);
   });
 
-  test("a by-key read the client refuses on a live connection can be asked again (review B21)", async () => {
+  test("a by-key read waits for a place on a full live connection (review B21)", async () => {
     const core = new FakeCore();
     core.tasks = [summary("t1", "ALPHA-1")];
     core.details.set("t9", detail(summary("t9", "ALPHA-9")));
@@ -1033,17 +1561,22 @@ describe("the core-backed team source", () => {
     );
     await tick();
     expect(core.held).toHaveLength(welcome.limits.max_inflight);
-    // The client refuses the next one itself and stays open: a failed
-    // read, not a wait for a connection that is not coming.
-    await expect(link.find("ALPHA-9")).rejects.toThrow(
-      "Core request limit reached",
-    );
-
-    // Once the queue drains, the same client reads it.
+    const asked = link.find("ALPHA-9");
+    const byKey = () =>
+      core
+        .sent("task.get")
+        .filter(
+          ({ args }) =>
+            JSON.stringify(args) ===
+            JSON.stringify({ task: { project_id: projectId, key: "ALPHA-9" } }),
+        );
+    await tick();
+    expect(byKey()).toHaveLength(0);
     core.holding.delete("task.get");
     core.answerHeld("task.get");
     await Promise.all(queued);
-    expect(await link.find("ALPHA-9")).toBe(true);
+    expect(await asked).toBe(true);
+    expect(byKey()).toHaveLength(1);
     expect(last(changes, "ALPHA-9")?.title).toBe("ALPHA-9");
   });
 

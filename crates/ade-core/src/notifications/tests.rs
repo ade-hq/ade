@@ -267,6 +267,7 @@ fn a_stop_of_the_core_names_the_time_that_is_known_and_invents_none() {
             no_account,
             goes_on,
             until: until.map(str::to_owned),
+            unanswered: None,
         };
         for (language, next) in [(English, english), (Russian, russian)] {
             let text = why.text(&after, &now, language);

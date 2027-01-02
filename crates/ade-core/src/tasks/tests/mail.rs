@@ -582,6 +582,250 @@ fn every_pair_of_the_address_table_is_allowed_or_refused() {
 }
 
 #[test]
+fn a_taskless_worker_can_answer_the_pm_that_wrote_to_it() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let other_project = core.seed_project("other");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "developer", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        db.execute(
+            "UPDATE roles SET started_by = ?2 WHERE id = ?1",
+            params![
+                role_id(&worker),
+                json!({"kind":"role","role_id":role_id(&lead)}).to_string()
+            ],
+        )
+        .unwrap();
+
+        let question = call(
+            &core,
+            &pm,
+            "mail.send",
+            json!({"project_id":project,"to":to(&worker),"kind":"question","text":"Can you read this?"}),
+        )
+        .unwrap()["message"]
+            .clone();
+        assert!(question["task_id"].is_null());
+        assert_eq!(inbox(&core, &worker)[0]["id"], question["id"]);
+
+        let reply = |target: Value, id: &Value, kind: &str| {
+            call(
+                &core,
+                &worker,
+                "mail.send",
+                json!({"project_id":project,"to":target,"kind":kind,"reply_to":id,"text":"Yes."}),
+            )
+        };
+        let by_key = json!({"kind":"role_key","key":"planner"});
+        let answer = reply(by_key.clone(), &question["id"], "answer").unwrap();
+        assert_eq!(answer["message"]["kind"], "answer");
+        assert_eq!(answer["message"]["to"], to(&pm));
+        assert_eq!(answer["message"]["reply_to"], question["id"]);
+        assert_eq!(inbox(&core, &pm)[0]["id"], answer["message"]["id"]);
+        let question_id = question["id"].as_str().unwrap();
+        assert_delivery(&core, question_id, "acked", 1);
+        assert!(
+            !core
+                .service
+                .store_handle()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .question_is_open(question_id)
+                .unwrap()
+        );
+
+        let letter_to_lead = send(&core, &pm, &project, to(&lead), "For the lead").unwrap();
+        let other_lead = running_role(&db, &project, "other-lead", "lead");
+        let foreign_lead = running_role(&db, &other_project, "developer", "lead");
+        let foreign = send(
+            &core,
+            &Caller::Owner,
+            &other_project,
+            to(&foreign_lead),
+            "Elsewhere",
+        )
+        .unwrap();
+        let owner_letter = send(
+            &core,
+            &Caller::Owner,
+            &project,
+            to(&worker),
+            "From the owner",
+        )
+        .unwrap();
+        let missing = json!(Uuid::now_v7());
+        for (target, id) in [
+            (to(&pm), &letter_to_lead["id"]),
+            (to(&pm), &foreign["id"]),
+            (to(&pm), &missing),
+            (to(&other_lead), &question["id"]),
+            (to(&Caller::Owner), &owner_letter["id"]),
+        ] {
+            let error = reply(target, id, "note").unwrap_err();
+            assert_eq!(error.code, ErrorCode::PermissionDenied);
+            assert_eq!(error.details["reason"], "outside_scope");
+        }
+        let error = send(&core, &worker, &project, to(&pm), "New mail").unwrap_err();
+        assert_eq!(error.details["reason"], "outside_scope");
+
+        db.execute(
+            "UPDATE roles SET removed_at = ?2 WHERE id = ?1",
+            params![role_id(&pm), now()],
+        )
+        .unwrap();
+        let replacement = running_role(&db, &project, "planner", "pm");
+        for target in [by_key, to(&pm), to(&replacement)] {
+            let error = reply(target, &question["id"], "note").unwrap_err();
+            assert_eq!(error.details["reason"], "outside_scope");
+        }
+        assert!(inbox(&core, &replacement).is_empty());
+    });
+}
+
+#[test]
+fn naming_a_letter_preserves_the_workers_existing_mail_scope() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let starter = running_role(&db, &project, "starter", "lead");
+        let task_lead = running_role(&db, &project, "developer", "lead");
+        let worker = running_role(&db, &project, "builder", "worker");
+        db.execute(
+            "UPDATE roles SET started_by = ?2 WHERE id = ?1",
+            params![
+                role_id(&worker),
+                json!({"kind":"role","role_id":role_id(&starter)}).to_string()
+            ],
+        )
+        .unwrap();
+        let pm_letter = send(&core, &pm, &project, to(&worker), "For the worker").unwrap();
+        let owner_question = call(
+            &core,
+            &Caller::Owner,
+            "mail.send",
+            json!({"project_id":project,"to":to(&worker),"kind":"question","text":"Can you read this?"}),
+        )
+        .unwrap()["message"]
+            .clone();
+        let task = call(
+            &core,
+            &pm,
+            "task.create",
+            json!({"project_id":project,"title":"Work","kind":"routine"}),
+        )
+        .unwrap()["task"]["id"]
+            .clone();
+        for (from, to_role, purpose) in [(&pm, &task_lead, "lead"), (&task_lead, &worker, "work")] {
+            call(
+                &core,
+                from,
+                "task.dispatch",
+                json!({"task_id":task,"to":to(to_role),"purpose":purpose}),
+            )
+            .unwrap();
+        }
+        let notice = inbox(&core, &worker)
+            .into_iter()
+            .find(|message| message["notice"]["event"] == "dispatched")
+            .expect("the worker received the dispatch notice");
+        assert_eq!(notice["from"]["kind"], "core");
+
+        let mut refused = Vec::new();
+        for (case, target, original, kind) in [
+            (
+                "to the starting lead about the PM's letter",
+                &starter,
+                &pm_letter,
+                "note",
+            ),
+            (
+                "to the task's lead without a task ID",
+                &task_lead,
+                &pm_letter,
+                "note",
+            ),
+            (
+                "to the starting lead about the owner's question",
+                &starter,
+                &owner_question,
+                "answer",
+            ),
+            (
+                "to the starting lead about a core notice",
+                &starter,
+                &notice,
+                "note",
+            ),
+        ] {
+            let to_role = to(target);
+            match call(
+                &core,
+                &worker,
+                "mail.send",
+                json!({"project_id":project,"to":to_role,"kind":kind,"reply_to":original["id"],"text":"Received."}),
+            ) {
+                Ok(sent) => {
+                    let message = &sent["message"];
+                    assert_eq!(message["to"], to_role, "{case}");
+                    assert_eq!(message["kind"], kind, "{case}");
+                    assert_eq!(message["reply_to"], original["id"], "{case}");
+                    assert!(message["task_id"].is_null(), "{case}");
+                }
+                Err(error) => refused.push((case, error)),
+            }
+        }
+        assert!(refused.is_empty(), "{refused:?}");
+    });
+}
+
+#[test]
+fn a_reviewer_can_reply_to_a_letter_from_a_live_session() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let reviewer = running_role(&db, &project, "reader", "reviewer");
+        let sender = session(&db, &project, "external-lead");
+        let letter = send(&core, &sender, &project, to(&reviewer), "For review").unwrap();
+        assert_eq!(inbox(&core, &reviewer)[0]["id"], letter["id"]);
+        let reply = || {
+            call(
+                &core,
+                &reviewer,
+                "mail.send",
+                json!({"project_id":project,"to":to(&sender),"reply_to":letter["id"],"text":"Received"}),
+            )
+        };
+        let note = reply().unwrap();
+        assert_eq!(note["message"]["kind"], "note");
+        assert_eq!(note["message"]["reply_to"], letter["id"]);
+        assert_eq!(inbox(&core, &sender)[0]["id"], note["message"]["id"]);
+        assert_delivery(&core, letter["id"].as_str().unwrap(), "acked", 1);
+
+        db.execute(
+            "UPDATE control_sessions SET expires_at = 1 WHERE name = 'external-lead'",
+            [],
+        )
+        .unwrap();
+        let error = reply().unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(error.details["reason"], "outside_scope");
+    });
+}
+
+#[test]
 fn dispatcher_is_whoever_gave_the_caller_its_assignment() {
     run(async {
         let core = Core::start();
@@ -1059,8 +1303,61 @@ fn a_time_that_has_not_come_is_refused_from_a_role_and_not_from_the_owner() {
         assert!(!error.admitted);
         assert_eq!(error.details["pointer"], "/args/text");
         assert!(error.details.contains_key("time") && error.details.contains_key("stamp"));
+        let clock = later.format("%H:%M");
+        let text_with_quote = format!("See this.\n«лог» Влил в {clock}");
+        let located = send(&core, &pm, &project, to(&lead), &text_with_quote).unwrap_err();
+        assert_eq!(located.code, ErrorCode::FutureTime);
+        assert_eq!(located.details["pointer"], "/args/text");
+        assert_eq!(located.details["line"], 2);
+        assert_eq!(located.details["column"], 14);
+        assert_eq!(
+            located.message,
+            format!(
+                "Future time {clock} at /args/text, line 2, column 14. For a deadline, write \"Deadline {clock}\"."
+            )
+        );
         assert!(inbox(&core, &lead).is_empty());
         send(&core, &Caller::Owner, &project, to(&lead), &text).unwrap();
+    });
+}
+
+#[test]
+fn the_deadline_hint_and_russian_schedule_can_be_sent() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        let lead = running_role(&db, &project, "developer", "lead");
+        let later = chrono::Local::now() + chrono::Duration::hours(2);
+        let zone = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+        for clock in [
+            later.format("%H:%M").to_string(),
+            later
+                .with_timezone(&zone)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+                .to_string(),
+        ] {
+            let refused = send(
+                &core,
+                &pm,
+                &project,
+                to(&lead),
+                &format!("Finished at {clock}"),
+            )
+            .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::FutureTime);
+            let rewrites: Vec<_> = refused.message.split('"').skip(1).step_by(2).collect();
+            let english = format!("Deadline {clock}");
+            let russian = format!("Срок {clock}");
+            assert_eq!(rewrites, [english.as_str()]);
+            for rewrite in [rewrites[0], russian.as_str()] {
+                let delivered = send(&core, &pm, &project, to(&lead), rewrite).unwrap();
+                assert_eq!(delivered["text"], rewrite);
+            }
+        }
     });
 }
 
@@ -1992,5 +2289,42 @@ fn a_pm_sessions_question_reaches_the_owners_notification_under_its_name() {
             mail::asker(&store, &from),
             Some(("external-pm".to_owned(), None))
         );
+    });
+}
+
+#[test]
+fn the_notice_for_a_question_names_the_role_as_it_is_displayed() {
+    run(async {
+        let core = Core::start();
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+        let project = core.seed_project("shop");
+        drop(owner);
+        let traced = Arc::new(Traced::default());
+        let core = restart_with(core, vec![traced.clone()]);
+        let mut owner = core.owner(&FEATURES).await;
+        owner.ready().await;
+
+        let db = Connection::open(core.database()).unwrap();
+        let pm = running_role(&db, &project, "planner", "pm");
+        db.execute(
+            "UPDATE roles SET title = ?1, legacy_title = ?2 WHERE id = ?3",
+            ("ПМ", "PM", role_id(&pm)),
+        )
+        .unwrap();
+        let posted = call(
+            &core,
+            &pm,
+            "mail.send",
+            json!({"project_id":project,"to":{"kind":"owner"},"kind":"question","text":"Which option?"}),
+        )
+        .unwrap();
+        let events = traced.0.lock().unwrap().join("\n");
+        assert!(events.contains("notifications.owner_question"), "{events}");
+        assert!(!events.contains("notifications.question_unreadable"));
+        let from = serde_json::from_value(posted["message"]["from"].clone()).unwrap();
+        let store = core.service.store_handle().unwrap();
+        let name = mail::asker(&store.lock().unwrap(), &from).map(|(name, _)| name);
+        assert_eq!(name.as_deref(), Some("PM"));
     });
 }

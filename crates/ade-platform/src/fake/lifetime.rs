@@ -44,6 +44,7 @@ impl FakeLifetime {
             core_version: crate::build_id().to_owned(),
             phase,
             session: None,
+            shutdown_ready: None,
         })
     }
 
@@ -159,6 +160,7 @@ impl FakeLifetime {
                 core_version: crate::build_id().to_owned(),
                 phase: InstancePhase::Serving,
                 session: None,
+                shutdown_ready: None,
             });
             (id, pid)
         };

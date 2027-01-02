@@ -20,6 +20,7 @@ import type { ActionId, ActionState, Target } from "../../actions/types";
 import { ChevronLeft } from "../../components/icons";
 import { strings } from "../../strings";
 import { SearchIcon } from "../icons";
+import { requireFreshEnter } from "../press";
 import {
   flatRows,
   paletteGroups,
@@ -187,7 +188,12 @@ export function Palette(props: {
     queueMicrotask(() => setAnnounced(line));
   };
 
-  const run = (id: ActionId, target: Target, focusAccount?: true) => {
+  const run = (
+    id: ActionId,
+    target: Target,
+    focusAccount?: true,
+    enterDownAt?: number,
+  ) => {
     const entry = actionEntry(id);
     if (!entry) return;
     close();
@@ -195,7 +201,7 @@ export function Palette(props: {
     // What the action opens on another tab is the palette's arrival: it
     // takes the focus there without a scroll, and what the action started
     // carries its ticket (arrival.ts).
-    beginArrival().act(() => {
+    beginArrival(id === "role.start" ? enterDownAt : undefined).act(() => {
       if (focusAccount && target.kind === "role")
         props.ctx.do.roleAction(
           target.projectId,
@@ -206,7 +212,7 @@ export function Palette(props: {
     });
   };
 
-  const choose = (row: Row | undefined) => {
+  const choose = (row: Row | undefined, enterDownAt?: number) => {
     if (!row) return;
     if (row.kind === "more") {
       const group = row.group;
@@ -228,11 +234,11 @@ export function Palette(props: {
     if (!row.id || !row.target) return;
     if (row.state.kind !== "ready") {
       const fix = fixOf(props.ctx, row.state);
-      if (fix) run(fix.entry.id, fix.target);
+      if (fix) run(fix.entry.id, fix.target, undefined, enterDownAt);
       else say(row.state.reason);
       return;
     }
-    run(row.id, row.target, row.focusAccount);
+    run(row.id, row.target, row.focusAccount, enterDownAt);
   };
 
   const back = () => {
@@ -247,7 +253,7 @@ export function Palette(props: {
     switch (event.key) {
       case "Enter":
         event.preventDefault();
-        choose(row);
+        choose(row, performance.now());
         return;
       case "ArrowDown":
       case "ArrowUp":
@@ -296,7 +302,10 @@ export function Palette(props: {
       class="command-palette"
       aria-labelledby={labelId}
       data-phone={phone() ? "" : undefined}
-      ref={(element) => (dialog = element)}
+      ref={(element) => {
+        dialog = element;
+        requireFreshEnter(element);
+      }}
       // A close event of an earlier closing can come after a new ask has
       // opened the dialog again.
       onClose={() => {

@@ -7,7 +7,6 @@ import { ClientMark } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
 import { strings } from "../strings";
 import { LocalUsage } from "./LocalUsage";
-import { SpendMatrix } from "./SpendMatrix";
 import {
   Answer,
   Brief,
@@ -505,7 +504,7 @@ function Unallocated(props: RowsProps & { wide: boolean }) {
 const hasRows = (result: SpendResult) =>
   result.rows.length > 0 || result.unallocated.length > 0;
 
-function MonthCoverage(props: { result: SpendResult }) {
+export function MonthCoverage(props: { result: SpendResult }) {
   const text = strings.usage.monthCoverage;
   return (
     <Show when={props.result.month_coverage}>
@@ -596,7 +595,7 @@ function TaskKindSpend(props: { result: SpendResult }) {
 export function SpendView(props: {
   scope: string | null;
   period: Period;
-  by: SpendBreakdown;
+  by: Exclude<SpendBreakdown, "matrix">;
   /** The dimensions this scope can be split by. */
   offered: readonly Dimension[];
   onBy: (by: SpendBreakdown) => void;
@@ -604,9 +603,8 @@ export function SpendView(props: {
   wide: boolean;
 }) {
   const source = useContext(UsageSourceContext);
-  const matrixView = () => props.by === "matrix";
   const taskView = () => props.by === "task-kind";
-  const listView = () => !matrixView() && !taskView();
+  const listView = () => !taskView();
   // Both belong to one question: another period or dimension starts with its
   // first rows and nothing open.
   const question = () => [props.scope ?? "", props.period, props.by].join();
@@ -636,9 +634,8 @@ export function SpendView(props: {
     }
     return {
       period: props.period,
-      by: selected === "matrix" ? "project" : selected,
-      limit: props.wide || all() || matrixView() ? allRows : firstRows,
-      ...(matrixView() ? { matrix: true } : {}),
+      by: selected,
+      limit: props.wide || all() ? allRows : firstRows,
       ...scope,
     };
   });
@@ -706,38 +703,6 @@ export function SpendView(props: {
       <Show when={taskView()}>
         <Answer watch={watch}>
           {(result) => <TaskKindSpend result={result()} />}
-        </Answer>
-      </Show>
-      <Show when={matrixView()}>
-        <Answer watch={watch}>
-          {(result) => (
-            <>
-              <MonthCoverage result={result()} />
-              <Show
-                when={result().matrix}
-                fallback={
-                  <p class="muted">{strings.usage.matrix.unavailable}</p>
-                }
-              >
-                {(matrix) => (
-                  <>
-                    <Show
-                      when={matrix().columns.length > 0}
-                      fallback={
-                        <Show when={!result().local?.length}>
-                          <p class="muted">{text.empty}</p>
-                        </Show>
-                      }
-                    >
-                      <SpendMatrix matrix={matrix()} result={result()} />
-                    </Show>
-                    <LocalUsage rows={result().local} />
-                    <Coverage coverage={result().coverage} wide={props.wide} />
-                  </>
-                )}
-              </Show>
-            </>
-          )}
         </Answer>
       </Show>
       <Show when={listView()}>

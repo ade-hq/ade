@@ -197,25 +197,26 @@
   overflow-wrap: anywhere;
 }
 
-/* Tones shared by badges, states and hints; ADE-182's global roster too. */
+/* Tones shared by badges, states and hints; ADE-182's global roster and
+   ADE-935's folders too. */
 
-:is(.team-work, .team-summary, .global-roster) [data-tone="ok"] {
+:is(.team-work, .team-summary, .global-roster, .wt-table) [data-tone="ok"] {
   --tone: var(--ok);
 }
 
-:is(.team-work, .team-summary, .global-roster) [data-tone="warn"] {
+:is(.team-work, .team-summary, .global-roster, .wt-table) [data-tone="warn"] {
   --tone: var(--warn);
 }
 
-:is(.team-work, .team-summary, .global-roster) [data-tone="danger"] {
+:is(.team-work, .team-summary, .global-roster, .wt-table) [data-tone="danger"] {
   --tone: var(--danger);
 }
 
-:is(.team-work, .team-summary, .global-roster) [data-tone="accent"] {
+:is(.team-work, .team-summary, .global-roster, .wt-table) [data-tone="accent"] {
   --tone: var(--accent-text);
 }
 
-:is(.team-work, .team-summary, .global-roster) [data-tone="muted"] {
+:is(.team-work, .team-summary, .global-roster, .wt-table) [data-tone="muted"] {
   --tone: var(--text-muted);
 }
 
@@ -259,6 +260,12 @@
 
 .agent-state .state-dot {
   background: var(--tone);
+}
+
+/* ADE-1208: the round and the time of a hand-in, under its words. */
+.agent-row-round {
+  display: block;
+  font-size: var(--text-xs);
 }
 
 .agent-state:is([data-tone="warn"], [data-tone="danger"]) {
@@ -610,6 +617,11 @@
   text-overflow: ellipsis;
 }
 
+.agent-row-waiting .agent-row-account[data-launch-account] > .role-launch-cost {
+  display: block;
+  font-size: inherit;
+}
+
 .agent-row-account[data-missing],
 .team-facts dd[data-missing] {
   color: var(--danger);
@@ -856,6 +868,10 @@
   white-space: nowrap;
 }
 
+.task-part-summary[data-wrap] {
+  white-space: normal;
+}
+
 .task-part-toggle .chevron {
   grid-area: chevron;
   display: inline-flex;
@@ -976,6 +992,25 @@
 .answer-form textarea,
 .task-messages .composer textarea {
   inline-size: 0;
+}
+
+/* What a turn after the answer may cost, read before the press. */
+.answer-held {
+  margin: 0;
+  color: var(--warn-text, var(--text));
+  overflow-wrap: anywhere;
+}
+
+/* A phone's browser can lay its bar over the lower edge of the page. */
+.answer-held,
+.answer-form button[type="submit"],
+.owner-page-primary:has(+ .answer-held) {
+  scroll-margin-block-end: var(--space-4);
+}
+
+/* Its place stays, so the button does too. */
+.answer-held[data-gone] {
+  visibility: hidden;
 }
 
 /* The longer button of a closed question goes under a field it would squeeze. */
@@ -1148,6 +1183,16 @@
   flex-basis: 100%;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+.review-hold {
+  min-inline-size: 0;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.review-hold > button {
+  margin-block-start: var(--space-3);
 }
 
 .merge-item[data-state="fail"] .merge-item-reason {
@@ -1743,6 +1788,14 @@
   overflow-wrap: anywhere;
 }
 
+.full-limit-dialog h4 {
+  margin: 0;
+}
+
+.full-limit-dialog .team-dialog-actions {
+  margin-block-start: var(--space-2);
+}
+
 .team-dialog-note {
   color: var(--text-muted);
   font-size: var(--text-xs);
@@ -1978,6 +2031,28 @@
    role's row actions, the role form shared with «Новый проект», and the
    removed roles' history. */
 
+.roster-heading {
+  flex-wrap: wrap;
+}
+
+.roster-heading-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+  max-inline-size: 100%;
+}
+
+.roster-heading-actions:empty {
+  display: none;
+}
+
+@container (width < 30rem) {
+  .roster-heading-actions {
+    flex-basis: 100%;
+  }
+}
+
 .team-section-head .roster-add {
   margin-inline-start: auto;
 }
@@ -2051,6 +2126,41 @@
 .roster-item > :is(.press-note, .press-answer) {
   margin: 0;
   padding: 0 var(--space-4) var(--space-2);
+}
+
+.roster-start {
+  min-inline-size: 0;
+  padding: 0 var(--space-4) var(--space-2);
+}
+
+.roster-start > .role-tab-action {
+  row-gap: var(--space-1);
+}
+
+.roster-start > .role-tab-action > button:is(.primary, [data-settled]) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: 100%;
+}
+
+.roster-start
+  > .role-tab-action
+  > button:is(.primary, [data-settled])
+  .role-action-label {
+  white-space: normal;
+}
+
+.roster-start > .roster-charge-check {
+  margin-block-start: var(--space-1);
+}
+
+.roster-table[data-live] .agent-row[data-roster-start] .agent-row-name-text,
+.roster-table[data-live]:has(.roster-start)
+  .agent-row[data-stopped]
+  .agent-row-name-text {
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 /* shell.css comes later and clears an icon button's border. */
@@ -2225,6 +2335,7 @@ textarea.role-input {
 }
 
 .role-input[aria-invalid="true"],
+.dropdown-button[aria-invalid="true"],
 [role="radiogroup"][aria-invalid="true"] .choice {
   border-color: var(--danger);
 }
@@ -2413,7 +2524,7 @@ textarea.role-input {
     align-items: center;
   }
 
-  .roster-item > :is(.roster-task, .roster-launch) {
+  .roster-item > :is(.roster-task, .roster-launch, .roster-start) {
     grid-column: 1 / -1;
   }
 
@@ -2473,17 +2584,25 @@ textarea.role-input {
 
 /* A held task shares the card surface with its role in the stacked roster. */
 @container (width < 52rem) {
-  .roster-table[data-live] .roster-item:has(> .roster-task) {
+  .roster-table[data-live]
+    .roster-item:has(> :is(.roster-task, .roster-start)) {
     gap: var(--space-1);
     border: 1px solid var(--glass-edge);
     border-radius: var(--radius);
     background: var(--surface);
   }
 
-  .roster-table[data-live] .roster-item:has(> .roster-task) > .agent-row {
+  .roster-table[data-live]
+    .roster-item:has(> :is(.roster-task, .roster-start))
+    > .agent-row {
     border: 0;
     border-end-start-radius: 0;
     border-end-end-radius: 0;
+  }
+
+  .roster-item:has(> .roster-start) .agent-row-state {
+    flex-basis: 100%;
+    overflow-wrap: normal;
   }
 }
 
@@ -2505,16 +2624,18 @@ textarea.role-input {
     column-gap: var(--space-2);
   }
 
-  .roster-table[data-live] :is(.roster-columns, .agent-row) {
-    grid-template-columns:
-      2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr) minmax(5.5rem, 0.7fr)
-      minmax(8.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
+  .roster-table[data-live] {
+    --roster-columns: 2rem minmax(13.5rem, 1.5fr) minmax(9rem, 1.1fr)
+      minmax(5.5rem, 0.7fr) minmax(8.25rem, 0.8fr) minmax(5.5rem, 0.7fr) 1.25rem;
   }
 
-  .roster-table[data-live][data-standalone] :is(.roster-columns, .agent-row) {
-    grid-template-columns:
-      2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr) minmax(7.25rem, 0.6fr)
-      minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+  .roster-table[data-live][data-standalone] {
+    --roster-columns: 2rem minmax(6rem, 1.4fr) minmax(9rem, 1.15fr)
+      minmax(7.25rem, 0.6fr) minmax(8.25rem, 0.9fr) minmax(3.5rem, 0.7fr) 9rem;
+  }
+
+  .roster-table[data-live] :is(.roster-columns, .agent-row) {
+    grid-template-columns: var(--roster-columns);
   }
 
   .roster-table[data-live][data-standalone] .agent-row-account {
@@ -2526,8 +2647,12 @@ textarea.role-input {
     grid-column: 7;
   }
 
-  .roster-table[data-live] .roster-task {
+  .roster-table[data-live] :is(.roster-task, .roster-start) {
     padding-inline-start: calc(var(--space-3) + 2rem + var(--space-2) + 1px);
+  }
+
+  .roster-table[data-live] .copy-wait-full {
+    display: none;
   }
 
   .roster-table[data-live] .agent-row-state {
@@ -2546,6 +2671,130 @@ textarea.role-input {
 
   .roster-table[data-live] :is(.agent-row-state, .agent-row-account) {
     white-space: normal;
+  }
+}
+
+@media (min-width: 64rem) {
+  .roster-table[data-live] .roster-item:has(> .roster-start) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+  }
+
+  .roster-start,
+  .roster-start > .role-tab-action {
+    display: contents;
+  }
+
+  .roster-start > .role-tab-action > button {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    margin-inline-end: var(--space-3);
+  }
+
+  .roster-start > .roster-charge-check {
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin: 0 var(--space-3) var(--space-2);
+  }
+
+  .roster-start .role-action-reason,
+  .roster-item:has(> .roster-start)
+    > :is(.press-answer, .roster-launch, .roster-task) {
+    grid-column: 1 / -1;
+  }
+
+  .roster-start .role-action-reason {
+    padding: 0 var(--space-3) var(--space-2);
+  }
+
+  .roster-item:has(> .roster-start .role-launch-cost) {
+    row-gap: var(--space-1);
+  }
+
+  .roster-start .role-action-reason:has(+ .role-launch-cost) {
+    padding-block-end: 0;
+  }
+
+  @container (width < 52rem) {
+    .roster-table[data-live] .roster-item:has(> .roster-start) > .agent-row {
+      border-end-start-radius: var(--radius);
+      border-end-end-radius: var(--radius);
+    }
+
+    .roster-item:has(> .roster-start) :is(.agent-row-state, .agent-row-task) {
+      flex-basis: auto;
+    }
+  }
+
+  @container (min-width: 52rem) {
+    .roster-table[data-live][data-standalone]:has(.roster-start)
+      :is(.roster-columns, .agent-row) {
+      grid-template-columns:
+        2rem minmax(8.25rem, 1.4fr) minmax(7.75rem, 1.15fr) minmax(
+          7.25rem,
+          0.6fr
+        )
+        minmax(8.25rem, 0.9fr) minmax(3rem, 0.7fr) 8.5rem;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-item:has(> .roster-start) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .roster-table[data-live][data-standalone] .roster-start {
+      display: block;
+    }
+
+    .roster-table[data-live][data-standalone] .roster-start > .role-tab-action {
+      display: grid;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-start
+      > .role-tab-action
+      > button {
+      grid-column: auto;
+      grid-row: auto;
+      justify-self: start;
+      margin-inline-end: 0;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-start
+      > .roster-charge-check {
+      margin: var(--space-1) 0 0;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-start
+      .role-action-reason {
+      padding: 0;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start) {
+      --roster-start-column: 8.75rem;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      :is(.roster-columns, .agent-row) {
+      grid-template-columns:
+        2rem minmax(9rem, 1.5fr) minmax(6.5rem, 1.1fr) minmax(4rem, 0.7fr)
+        minmax(8.25rem, 0.8fr) minmax(3.25rem, 0.7fr) 1.25rem;
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      .roster-item {
+      grid-template-columns: minmax(0, 1fr) var(--roster-start-column);
+    }
+
+    .roster-table[data-live]:not([data-standalone]):has(.roster-start)
+      .roster-columns {
+      padding-inline-end: calc(
+        var(--space-3) + var(--roster-start-column) + var(--space-2)
+      );
+    }
   }
 }
 
@@ -2711,27 +2960,797 @@ textarea.role-input {
   .roster-table[data-live] .agent-row-waiting > .agent-row-actions {
     grid-area: auto;
     grid-column: 3 / -1;
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
 
-  /* What a paused project does with a start is a sentence, too long for the
-     account's column: it goes across the whole row under the role. */
+  /* The sentences about a launch account go across the whole row. */
   .roster-table[data-live]
     .agent-row-waiting
-    > .agent-row-details:has(> .agent-row-account[data-paused]) {
+    > .agent-row-details:has(
+      > .agent-row-account:is([data-paused], [data-launch-account])
+    ) {
     display: contents;
   }
 
-  .roster-table[data-live] .agent-row-waiting .agent-row-account[data-paused] {
+  .roster-table[data-live]
+    .agent-row-waiting
+    .agent-row-account:is([data-paused], [data-launch-account]) {
     grid-row: 2;
     grid-column: 1 / -1;
   }
 
   .roster-table[data-live]
     .agent-row-waiting
-    .agent-row-account[data-paused]
+    .agent-row-account:is([data-paused], [data-launch-account])
     + .agent-row-state {
     grid-row: 1;
     grid-column: 5;
   }
+}
+
+.roster-table[data-live]
+  .agent-row-waiting
+  .agent-row-account[data-launch-account] {
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+
+/* ADE-933: the agents a role started, folded under its row. The line keeps its
+   height whatever it counts, and so does every row in the branch: an agent that
+   works, finishes or fails moves nobody else's row. */
+.row-fold {
+  position: relative;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-rows: 1.5rem 1.25rem;
+  align-items: center;
+  column-gap: var(--space-3);
+  min-inline-size: 0;
+  margin-inline-start: var(--space-4);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.row-fold > .muted {
+  grid-row: 1 / -1;
+}
+
+.row-fold:has(> .row-fold-toggle:hover) {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* The whole line presses it; what stands above it presses for itself. */
+.row-fold-toggle {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 0;
+  padding: 0 0 0 var(--space-2);
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 600;
+}
+
+/* The line shows the hover, not its first words. */
+button.quiet.row-fold-toggle:not(:disabled):hover {
+  background: none;
+}
+
+.row-fold-toggle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.row-fold-toggle:focus-visible {
+  outline: none;
+}
+
+.row-fold:has(> .row-fold-toggle:focus-visible) {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.row-fold-toggle > .chevron {
+  flex: none;
+  margin-inline-start: 0;
+  transform: rotate(-90deg);
+}
+
+.row-fold-toggle[aria-expanded="true"] > .chevron {
+  transform: none;
+}
+
+.row-fold-facts {
+  display: contents;
+}
+
+.row-fold-numbers {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  display: flex;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding-inline-start: calc(var(--space-2) + 1.25rem + var(--space-2));
+  overflow: hidden;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-fold-attention {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: 1.75rem;
+  padding: 0 var(--space-2);
+  border-color: transparent;
+  color: var(--warn);
+  font-size: inherit;
+}
+
+.row-fold-attention > .state-dot {
+  margin: 0;
+  background: var(--warn);
+}
+
+.roster-branch {
+  display: grid;
+  margin-block-start: var(--space-2);
+  margin-inline-start: var(--space-4);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.roster-branch > .roster-item + .roster-item {
+  border-block-start: 1px solid var(--glass-edge);
+}
+
+/* A row of a branch: who, what for and in what state, then what it runs on. */
+.roster-table[data-live] .roster-branch .agent-row[data-under] {
+  grid-template-areas:
+    "mark name name open"
+    "mark state note open"
+    "mark more more open";
+  grid-template-rows: 1.5rem 1.5rem 1.25rem;
+  grid-template-columns: 1.75rem fit-content(100%) minmax(0, 1fr) 1.25rem;
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-block-size: 0;
+  padding: 0.375rem var(--space-3);
+  border-color: transparent;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.roster-table[data-live] .roster-branch .agent-row[data-under] > .agent-mark {
+  grid-area: mark;
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.6875rem;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row[data-under]
+  > .agent-row-open {
+  grid-area: open;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row[data-under]
+  > .agent-row-state {
+  grid-area: state;
+  font-size: var(--text-xs);
+}
+
+.roster-table[data-live] .roster-branch .agent-row-line {
+  display: contents;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-line > .agent-row-title {
+  grid-area: name;
+  flex-wrap: nowrap;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-line
+  .agent-row-title
+  > :not(.agent-row-name) {
+  flex: none;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-line .agent-row-name {
+  min-inline-size: 4.75rem;
+  font-weight: 550;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-line .agent-row-name-text {
+  white-space: nowrap;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-note {
+  grid-area: note;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+}
+
+.roster-table[data-live] .roster-branch .agent-row-note > .role-control {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  max-inline-size: 100%;
+  overflow: hidden;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-note > .role-control:empty {
+  display: none;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-note .roster-task,
+.roster-table[data-live] .roster-branch .agent-row-note .roster-launch {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .roster-task
+  > .roster-task-key {
+  flex: none;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .role-control
+  > :not(.role-set),
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .roster-task
+  > :not(.roster-task-key),
+.roster-table[data-live]
+  .roster-branch
+  .agent-row[data-under]
+  .agent-state
+  > span:last-child,
+.roster-table[data-live]
+  .roster-branch
+  :is(.agent-row-more, .agent-row-runs)
+  > * {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Why the agent stopped, or what looks wrong, says more than the task's title:
+   it takes the title's place behind the key. */
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .roster-task:has(> .roster-task-ended)
+  > :not(.roster-task-key, .roster-task-ended) {
+  display: none;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-note
+  .roster-task
+  > .roster-task-ended {
+  flex: 0 1 auto;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-more {
+  grid-area: more;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.roster-table[data-live] .roster-branch .agent-row-runs {
+  display: contents;
+}
+
+.roster-table[data-live] .roster-branch .agent-row-runs > .agent-row-model {
+  flex: 0 1 auto;
+  /* The client's mark stays whole where its model has no room. */
+  min-inline-size: var(--client-mark-size, 1.25rem);
+}
+
+/* The account tells two agents apart, so the model gives way first. */
+.roster-table[data-live] .roster-branch .agent-row-runs > .agent-row-account {
+  flex: 0 0 auto;
+  max-inline-size: 70%;
+}
+
+/* Inline, so that a cut model ends in an ellipsis. */
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-runs
+  > .agent-row-model
+  > .client-name {
+  display: inline;
+  vertical-align: baseline;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row-runs
+  > .agent-row-model
+  .client-mark {
+  margin-inline-end: var(--space-1);
+  vertical-align: calc(0.35em - var(--client-mark-size, 1.25rem) / 2);
+}
+
+.roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {
+  flex: 0 1 auto;
+}
+
+.roster-table[data-live] .roster-branch .agent-row[data-under][data-gone] {
+  opacity: 0.6;
+}
+
+.roster-table[data-live]
+  .roster-branch
+  .agent-row[data-gone]
+  > .agent-row-open {
+  visibility: hidden;
+}
+
+/* Behind the state goes the task, and the badge where it fits whole: what does
+   not fit goes to a second line, which the row does not show. */
+@container (width < 28rem) {
+  .roster-table[data-live] .roster-branch .agent-row-note {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    block-size: 1.5rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note > * {
+    align-items: center;
+    block-size: 1.5rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note > .role-control {
+    order: 1;
+  }
+
+  /* The notice of an unconfirmed start is whole beside the state. */
+  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {
+    font-size: var(--text-xs);
+  }
+
+  /* The reason says that the agent stopped: the word leaves it its room, and
+     stays for a screen reader. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]:has(.roster-task-ended)
+    .agent-state[data-ended]
+    > span:last-child {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+  }
+
+  /* The widest mark stays whole beside a name that is still to be read. */
+  .roster-table[data-live] .roster-branch .deaf-mark {
+    padding-inline: 0.375rem;
+    font-size: 0.6875rem;
+  }
+
+  /* The task's key stands above and the folder on the agent's own page: the
+     model and the account have the line to themselves, up to the arrow. */
+  .roster-table[data-live] .roster-branch .agent-row-more {
+    gap: var(--space-2);
+    margin-inline-end: calc(-1 * var(--space-2));
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {
+    display: none;
+  }
+}
+
+@container (min-width: 28rem) {
+  .roster-table[data-live] .roster-branch .agent-row[data-under] {
+    grid-template-areas:
+      "mark line state open"
+      "mark more more open";
+    grid-template-rows: 1.5rem 1.25rem;
+    grid-template-columns: 1.75rem minmax(0, 1fr) minmax(0, max-content) 1.25rem;
+    padding-block: 0.25rem;
+    padding-inline-end: var(--space-4);
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-line {
+    grid-area: line;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-line > .agent-row-title {
+    flex: 0 1 auto;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note {
+    flex: 1 1 40%;
+  }
+
+  /* A mark is whole, and the name beside it still to be read. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line
+    > .agent-row-title:has(> :is(.deaf-mark, .hook-status-chip)) {
+    min-inline-size: min(17rem, 100%);
+  }
+
+  /* The badge stays whole beside a long name, and so does the task's key. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-note:has(> .role-control:not(:empty)) {
+    flex-shrink: 0;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-note:has(> .role-control:not(:empty)):has(
+      > :is(.roster-task, .roster-launch)
+    ) {
+    flex-basis: 62%;
+  }
+
+  /* The notice takes its own width and no more: the rest is the name's. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-note:has(> .role-control:not(:empty)):has(> .roster-launch) {
+    flex: 0 0 auto;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]
+    > .agent-row-state {
+    /* The longest words, of an agent that waits for its own command, whole. */
+    max-inline-size: 20rem;
+    font-size: var(--text-sm);
+  }
+}
+
+/* A main role on a card: who and who started it in one line. */
+@container (width < 52rem) {
+  .roster-table[data-live] .agent-row-identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-3);
+  }
+
+  /* Whole pixels: the page scrolls by them, and a row that ends between two
+     leaves what it scrolls to a part of one short. */
+  .roster-table[data-live] .agent-row-identity .agent-row-name {
+    line-height: 1.5rem;
+  }
+
+  .roster-table[data-live] .agent-row-details > .agent-row-task {
+    flex-basis: auto;
+  }
+}
+
+/* The state stands at the right edge, as in the rows of a branch. */
+/* Here the line has room for a name and one thing more. A mark that asks
+   nothing gives way to the task, and what asks for the person does not. */
+@container (28rem <= width < 38rem) {
+  /* The notice of an unconfirmed start stands under the name, as on a phone:
+     whom the row calls the person to is read whole. The same space shows a stopped task
+     or a task beside a mark that asks for the person. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]:is(
+      :has(.roster-launch),
+      :has(.roster-task-ended):has(.deaf-mark),
+      :has(.roster-task):has(.deaf-mark:not([data-quiet]))
+    ) {
+    grid-template-areas:
+      "mark name name state open"
+      "mark note more more open";
+    grid-template-columns:
+      1.75rem minmax(0, max-content) minmax(0, 1fr) minmax(0, max-content)
+      1.25rem;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]
+    .agent-row-line:is(
+      :has(.roster-launch),
+      :has(.roster-task-ended):has(.deaf-mark),
+      :has(.roster-task):has(.deaf-mark:not([data-quiet]))
+    ) {
+    display: contents;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-note .roster-launch {
+    font-size: var(--text-xs);
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line:has(.roster-task, .roster-launch):not(
+      :has(.roster-task-ended):has(.deaf-mark)
+    )
+    .deaf-mark[data-quiet] {
+    display: none;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line:has(.roster-task, .roster-launch):not(
+      :has(.roster-task-ended):has(.deaf-mark)
+    )
+    > .agent-row-title:not(
+      :has(> :is(.hook-status-chip, .deaf-mark:not([data-quiet])))
+    ) {
+    min-inline-size: 0;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line:is(
+      :has(.roster-launch),
+      :has(.roster-task-ended):has(.deaf-mark),
+      :has(.roster-task):has(.deaf-mark:not([data-quiet]))
+    )
+    .role-control,
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line:has(.hook-status-chip)
+    > .agent-row-note:not(:has(.roster-task-ended, .roster-launch)),
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row-line:has(.deaf-mark):not(:has(.roster-task, .roster-launch))
+    > .agent-row-note {
+    display: none;
+  }
+}
+
+@container (28rem <= width < 52rem) {
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone) {
+    grid-template-columns:
+      auto fit-content(45%) fit-content(45%) minmax(0, 1fr)
+      minmax(0, max-content) auto;
+    grid-template-areas:
+      "mark name name name state open"
+      "mark model account folder folder open";
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details {
+    display: contents;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-state {
+    grid-area: state;
+    max-inline-size: 14rem;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-model {
+    grid-area: model;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-account {
+    grid-area: account;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > .agent-row-task {
+    grid-area: folder;
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > :not(.agent-row-state) {
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+  }
+}
+
+/* On a phone it begins the second line, there too. */
+@container (width < 28rem) {
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details::after {
+    content: "";
+    order: -1;
+    flex-basis: 100%;
+    margin-block-start: calc(-1 * var(--space-1));
+  }
+
+  .roster-table[data-live]
+    .agent-row:not([data-under], .agent-row-waiting, .agent-row-standalone)
+    > .agent-row-details
+    > :is(.agent-row-state, .agent-row-task) {
+    order: -2;
+  }
+}
+
+/* One line for the numbers; from here a main role takes two. */
+@container (min-width: 38rem) {
+  .row-fold {
+    display: flex;
+    block-size: 2.25rem;
+  }
+
+  .row-fold-numbers {
+    gap: var(--space-3);
+    padding: 0;
+    font-size: inherit;
+  }
+}
+
+@container (min-width: 52rem) {
+  .roster-table[data-live] .roster-branch > .roster-item {
+    padding-block: 0;
+  }
+
+  .roster-table .roster-fold + :is(.roster-item, .roster-fold) {
+    border-block-start: 1px solid var(--glass-edge);
+  }
+
+  .roster-branch {
+    margin: 0;
+    border: 0;
+    border-block-start: 1px solid var(--glass-edge);
+    border-radius: 0;
+    background: none;
+  }
+
+  .row-fold {
+    margin-inline: calc(var(--space-3) + 1.25rem) var(--space-3);
+  }
+
+  /* The table's own columns, so the state and the folder stand under their
+     names; a long state may use the folder's room on its own line. */
+  .roster-table[data-live] .roster-branch .agent-row[data-under] {
+    grid-template-columns: var(--roster-columns);
+    grid-template-areas:
+      "mark line line line state state open"
+      "mark more more more more folder open";
+    column-gap: var(--space-2);
+    padding-inline: var(--space-3);
+  }
+
+  /* An agent that waits for its own command says so in two lines under the
+     state's name, and the folder steps aside. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under][data-background] {
+    grid-template-areas:
+      "mark line line line state state open"
+      "mark more more folder state state open";
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under][data-background]
+    .agent-state
+    > span:last-child {
+    line-height: 1.25rem;
+    white-space: normal;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under]
+    > .agent-row-state {
+    padding-inline-end: 0;
+  }
+
+  /* On the first line like every other state, with room for a second. */
+  .roster-table[data-live]
+    .roster-branch
+    .agent-row[data-under][data-background]
+    > .agent-row-state {
+    align-self: start;
+    padding-block-start: 0.125rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row[data-under] > .agent-mark {
+    margin-inline-start: 1.25rem;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-more {
+    display: contents;
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-runs {
+    grid-area: more;
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+  }
+
+  .roster-table[data-live] .roster-branch .agent-row-more > .agent-row-task {
+    grid-area: folder;
+  }
+
+  .roster-table[data-live]
+    .roster-branch
+    :is(.agent-row-line, .agent-row-runs) {
+    padding-inline-start: 1.25rem;
+  }
+}
+
+@container (width < 52rem) {
+  .roster-table[data-live] .copy-wait-short {
+    display: none;
+  }
+}
+
+/* The own step of a task: what counts, then the picker and what a choice gives. */
+
+.task-strictness-now,
+.task-strictness-destination,
+.task-strictness-preview p {
+  margin: 0;
+}
+
+.task-strictness-preview {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.task-strictness-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }

@@ -21,13 +21,15 @@ use crate::{
     supervisor::timestamp,
     wire::strictness::Strictness,
     wire::tasks::{
-        TaskActor, TaskAssignment, TaskAssignmentState, TaskBoardStatus, TaskCiState, TaskClose,
-        TaskContinues, TaskCurrentHolder, TaskEvent, TaskEventData, TaskEventKind, TaskEventsArgs,
-        TaskEventsResult, TaskHolder, TaskListArgs, TaskListArgsState, TaskListResult, TaskMail,
-        TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
-        TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
-        TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskTarget, TaskWords,
+        TaskActor, TaskAssignment, TaskAssignmentEnd, TaskAssignmentState, TaskBoardStatus,
+        TaskCiState, TaskClose, TaskContinues, TaskCurrentHolder, TaskEvent, TaskEventData,
+        TaskEventKind, TaskEventsArgs, TaskEventsResult, TaskHolder, TaskListArgs,
+        TaskListArgsState, TaskListResult, TaskMail, TaskMailDelivery, TaskMailDeliveryReach,
+        TaskMailKind, TaskMailOrigin, TaskMailbox, TaskNotice, TaskNoticeEvent, TaskPolicy,
+        TaskPurpose, TaskRef, TaskReportRef, TaskReportResult, TaskState, TaskStatus, TaskSummary,
+        TaskTarget, TaskWords, TaskWorkerEnded,
     },
+    wire::terminals::HandedIn,
 };
 
 pub(crate) mod dispatch_queue;
@@ -41,7 +43,8 @@ pub(super) use journal::{
 pub(crate) use mail::Inbox;
 pub use mail::NewMail;
 pub(super) use mail::{
-    WATCH as MAIL_WATCH, acknowledge, fail_removed_mail, insert_mail, repeat_notices,
+    WATCH as MAIL_WATCH, acknowledge, clear_pending_document_mail, fail_removed_mail, insert_mail,
+    repeat_notices,
 };
 pub(crate) use raised::Stuck;
 
@@ -91,6 +94,18 @@ pub struct TaskRecord {
     pub created_by: TaskActor,
     pub close: Option<TaskClose>,
     pub earlier_closes: Vec<TaskClose>,
+    /// Not stored yet: the store writes it with the operation's own change.
+    pub succession: Option<Box<Succession>>,
+}
+
+/// The planning assignment an operation gives its caller on a task with no planner
+/// (tasks.md 2.2). It is stored ahead of that operation's change, in the same transaction, so a
+/// refused operation leaves nothing.
+#[derive(Debug, Clone)]
+pub struct Succession {
+    pub assignment: TaskAssignment,
+    /// The holder of the newest planning assignment the task had.
+    pub from: TaskHolder,
 }
 
 #[derive(Debug)]
@@ -231,6 +246,7 @@ impl Store {
                 let close: Option<TaskClose> = optional_json(row, "close")?;
                 let outcome = close.as_ref().map(|close| close.outcome);
                 Ok(TaskRecord {
+                    succession: None,
                     summary: summary(row, outcome)?,
                     opened_at: row.get("opened_at")?,
                     body: row.get("body")?,
@@ -250,6 +266,37 @@ impl Store {
         if let Some(task) = &mut task {
             crate::strictness::show(self, task)?;
             self.with_task_ci(&mut task.summary)?;
+            if task.summary.state == TaskState::Open
+                && task.summary.holder.as_ref().is_none_or(|holder| {
+                    matches!(holder.purpose, TaskPurpose::Plan | TaskPurpose::Lead)
+                })
+                && self
+                    .task_review_slots(&task.summary.id, Some(task.opened_at), true)?
+                    .last()
+                    .is_some_and(|(_, slot)| slot.split())
+            {
+                let journal = self.task_reviews(&task.summary.id)?;
+                journal.project_review_hold(task);
+                if journal.latest_slot(task).is_some_and(|slot| {
+                    if slot.called_off {
+                        let still_offered = match &slot.subject {
+                            crate::wire::tasks::TaskSubject::Commit { head, .. } => {
+                                task.summary.head.as_ref() == Some(head)
+                            }
+                            crate::wire::tasks::TaskSubject::Report { report_id, .. } => {
+                                task.summary.report_id.as_ref() == Some(report_id)
+                            }
+                        };
+                        !still_offered || journal.called_off_refusal(task, &slot.subject).is_some()
+                    } else {
+                        slot.split()
+                            && slot.summary_verdict(&journal, Some(&slot.subject))
+                                == Some(crate::wire::tasks::TaskReviewSummaryVerdict::Changes)
+                    }
+                }) {
+                    task.summary.step = crate::wire::tasks::TaskStep::Review;
+                }
+            }
         }
         Ok(task)
     }
@@ -399,6 +446,64 @@ impl Store {
         )
     }
 
+    /// Whether the notice after a failed press (tasks.md 2.4) has told of this very stop, by its
+    /// time. Other notices do not count: a stop can stand here that none has told of.
+    pub(crate) fn told_after_a_press(
+        &self,
+        task_id: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
+                 AND json_extract(data, '$.assignment_id') = ?2
+                 AND json_extract(data, '$.cause') = 'move'
+                 AND json_extract(data, '$.worker_ended.reason') = ?3
+                 AND json_extract(data, '$.worker_ended.at') = ?4)",
+            params![task_id, assignment, enum_text(stop.reason)?, stop.at],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn stop_move_refusal(
+        &self,
+        task: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT json_extract(data, '$.move_refusal') FROM task_events
+             WHERE task_id = ?1 AND kind = 'worker_ended'
+                 AND json_extract(data, '$.assignment_id') = ?2
+                 AND json_extract(data, '$.worker_ended.reason') = ?3
+                 AND json_extract(data, '$.worker_ended.at') = ?4
+                 AND json_extract(data, '$.move_refusal') IS NOT NULL
+             ORDER BY n DESC LIMIT 1",
+            params![task, assignment, enum_text(stop.reason)?, stop.at],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn told_same_stop(
+        &self,
+        task: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+        text: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_events e JOIN messages m
+                 ON m.task_id = e.task_id AND json_extract(m.notice, '$.n') = e.n
+             WHERE e.task_id = ?1 AND e.kind = 'worker_ended'
+                 AND json_extract(e.data, '$.assignment_id') = ?2
+                 AND json_extract(e.data, '$.worker_ended.reason') = ?3
+                 AND json_extract(e.data, '$.worker_ended.at') = ?4 AND m.text = ?5)",
+            params![task, assignment, enum_text(stop.reason)?, stop.at, text],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn latest_task_event(&self, task_id: &str) -> Result<Option<TaskEvent>, StoreError> {
         read_one(
             &self.connection,
@@ -468,8 +573,14 @@ impl Store {
                         })
                     },
                 )?;
+                let slot: Option<crate::tasks::review_parts::Slot> =
+                    optional_json(row, "review_slot")?;
                 Ok(TaskAssignment {
                     id,
+                    budget_round: slot.as_ref().map(|slot| slot.number),
+                    part: slot
+                        .as_ref()
+                        .and_then(crate::tasks::review_parts::Slot::part),
                     task_id: task_id.into(),
                     parent_id: row.get("parent_id")?,
                     holder,
@@ -576,6 +687,24 @@ impl Store {
             |row| row.get(0),
         )?)
     }
+
+    /// The task had a PM or a lead, each of them was a role that is removed, and nothing is open
+    /// or queued on it. A session stays a holder under its name, and what the owner gave to a
+    /// worker stays the owner's (tasks.md 2.2).
+    pub(crate) fn task_has_no_planner(&self, task_id: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_assignments
+                    WHERE task_id = ?1 AND purpose IN ('plan', 'lead'))
+                AND NOT EXISTS(SELECT 1 FROM task_assignments a
+                    LEFT JOIN roles r ON r.id = a.role_id
+                    WHERE a.task_id = ?1 AND (a.ended_at IS NULL
+                        OR (a.purpose IN ('plan', 'lead') AND r.removed_at IS NULL)))
+                AND NOT EXISTS(SELECT 1 FROM task_dispatch_queue
+                    WHERE task_id = ?1 AND state = 'queued')",
+            [task_id],
+            |row| row.get(0),
+        )?)
+    }
 }
 
 pub(super) fn put_policy(
@@ -672,6 +801,7 @@ pub(super) fn update(
     task: &TaskRecord,
     entry: &TaskJournalEntry,
 ) -> Result<(), StoreError> {
+    journal::put_succession(connection, task)?;
     journal::write_record(connection, task)?;
     append_event(
         connection,
@@ -796,6 +926,7 @@ fn summary(
         not_done: optional_json(row, "not_done")?,
         target: None,
         strictness: None,
+        destination_checks: None,
         created_at: timestamp(row.get("created_at")?),
         updated_at: timestamp(row.get("updated_at")?),
     })
@@ -1039,6 +1170,58 @@ impl Store {
         )
     }
 
+    /// The role's latest assignment, where it ended by the role's own return or verdict, this
+    /// generation was its last, and no open assignment followed. A person's stop hides it only
+    /// when recorded before this generation's exit (tasks.md 2.8, conditions 3 to 5).
+    pub(crate) fn handed_in(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+        ended_at: Millis,
+    ) -> Result<Option<HandedIn>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT a.purpose, a.attempt, a.\"end\" AS ending, r.round, r.verdict,
+                 EXISTS (SELECT 1 FROM task_dispatch_queue
+                     WHERE target_role_id = ?1 AND state = 'queued') AS queued,
+                 EXISTS (SELECT 1 FROM role_person_stops WHERE role_id = ?1) AS person_stop
+             FROM (SELECT * FROM task_assignments WHERE role_id = ?1
+                   ORDER BY started_at DESC, id DESC LIMIT 1) a
+             LEFT JOIN review_receipts r ON r.task_id = a.task_id AND r.assignment_id = a.id
+             WHERE a.purpose IN ('work','review')
+               AND json_extract(a.\"end\", '$.reason') IN ('returned','reviewed')
+               AND (SELECT terminal_id = ?2 AND generation = ?3 FROM assignment_generations
+                    WHERE assignment_id = a.id
+                    ORDER BY started_at DESC, terminal_id DESC, generation DESC LIMIT 1)
+               AND NOT EXISTS (SELECT 1 FROM task_assignments
+                    WHERE role_id = ?1 AND ended_at IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM role_person_stops s
+                    WHERE s.role_id = ?1 AND s.stopped_at <= ?4)",
+            params![role, terminal, integer(generation)?, ended_at],
+            |row| {
+                let end: TaskAssignmentEnd = from_json(row, "ending")?;
+                // Only a submitted review has a receipt, and it ends without a result.
+                let verdict = (row.get::<_, Option<String>>("verdict")?)
+                    .map(|_| from_text(row, "verdict"))
+                    .transpose()?;
+                let round = match row.get::<_, Option<i64>>("round")? {
+                    Some(round) => round,
+                    None => row.get("attempt")?,
+                };
+                Ok(HandedIn {
+                    purpose: from_text(row, "purpose")?,
+                    result: end.result,
+                    verdict,
+                    round: unsigned(round)?,
+                    at: end.at,
+                    dispatch_queued: row.get("queued")?,
+                    person_stop: row.get("person_stop")?,
+                })
+            },
+        )
+    }
+
     pub(crate) fn task_open_for_generation(
         &self,
         terminal: &str,
@@ -1071,10 +1254,30 @@ impl Store {
         journal::review_round(&self.connection, task)
     }
 
+    /// The rounds of this opening that are taken: answered, or given out and not answered yet.
     pub(crate) fn task_used_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
+        self.task_review_rounds_in_opening(&task.summary.id, false)
+    }
+
+    /// The rounds of this opening that somebody answered, for a close. A round in which one part
+    /// was answered is one, and a review that nobody answered is none.
+    pub(crate) fn task_answered_review_rounds(&self, task: &TaskRecord) -> Result<u64, StoreError> {
+        self.task_review_rounds_in_opening(&task.summary.id, true)
+    }
+
+    fn task_review_rounds_in_opening(&self, id: &str, answered: bool) -> Result<u64, StoreError> {
         unsigned(self.connection.query_row(
-            "SELECT count(*) FROM review_receipts WHERE task_id = ?1 AND at >= ?2",
-            params![task.summary.id, task.opened_at],
+            "SELECT
+               (SELECT count(DISTINCT json_extract(a.review_slot, '$.number'))
+                FROM task_assignments a
+                WHERE a.task_id = t.id AND json_extract(a.review_slot, '$.opening') = t.opened_at
+                  AND ((NOT ?2 AND a.ended_at IS NULL) OR EXISTS
+                       (SELECT 1 FROM review_receipts r WHERE r.assignment_id = a.id)))
+               + (SELECT count(*) FROM review_receipts r WHERE r.task_id = t.id AND r.at >= t.opened_at
+                  AND NOT EXISTS (SELECT 1 FROM task_assignments a
+                                  WHERE a.id = r.assignment_id AND a.review_slot IS NOT NULL))
+             FROM tasks t WHERE t.id = ?1",
+            params![id, answered],
             |row| row.get::<_, i64>(0),
         )?)
     }

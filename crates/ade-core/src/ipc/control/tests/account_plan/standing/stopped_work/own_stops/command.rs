@@ -7,6 +7,7 @@ use super::*;
 use crate::pty::tests_hook;
 
 mod antigravity;
+mod in_settings;
 
 /// What Claude Code begins a turn with when a background command of the agent has ended.
 const COMMAND_ENDED: &str = "<task-notification>\n<status>completed</status>\n</task-notification>";
@@ -185,9 +186,47 @@ async fn nothing_waits_for_a_command_where_one_more_turn_can_cost_money() {
         let told = stop_notice(&core).await;
         let cut = match column {
             "kind" => ". Its background command had not finished and was ended. ",
+            "overage" if value == "unknown" => {
+                ". Its background command had not finished and was ended: it could not be checked \
+                 whether one more turn on this account would cost money. "
+            }
             _ => CUT_AT_COST[0],
         };
         assert!(told.contains(cut), "{told}");
+    }
+}
+
+/// Event: the person has put a key into the account's settings. The turn after the command is paid
+/// there too, so the ceiling stops the agent at once, and the notice says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_waits_for_a_command_on_an_account_signed_in_with_a_key() {
+    for method in ["api_key", "api_key_helper", "third_party"] {
+        let core = looks_often("");
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = beside_a_command(&core, &mut owner, &pair).await;
+        hear_notices(&core);
+        let key = "UPDATE accounts SET sign_in =
+            json_set(sign_in, '$.state', 'signed_in', '$.method', ?1) WHERE id = ?2";
+        let key = under_lock(&core, || {
+            core.db().execute(key, params![method, pair.first.id])
+        });
+        assert_eq!(key.unwrap(), 1);
+        println!("{}: subscription, none, {method}", pair.first.id);
+        ceiling(&core, &pair.first, 50);
+        pair.first.reading(&core, 60, now() + 60 * MINUTE);
+        check_gates(&core, &pair.project);
+        // Either the stop comes or the wait for the command, and only the stop may.
+        let until = || core.service().pty.test_command_wait(id(&worker.terminal));
+        wait("the stop or the wait", || {
+            let runs = terminal_generation(&core, &worker.terminal, 1).is_some();
+            (!runs || until().is_some()).then_some(())
+        })
+        .await;
+        assert_eq!(until(), None, "it waits for the command on {method}");
+        stopped(&core, &worker.terminal).await;
+        let told = stop_notice(&core).await;
+        assert!(told.contains(CUT_AT_COST[0]), "{told}");
     }
 }
 
@@ -219,7 +258,9 @@ async fn the_return_to_the_first_account_waits_for_a_command_that_costs_nothing(
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         let reset = far_reset();
+        approve_claude_copy(&core, &pair.project, &[&pair.second]);
         let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first]);
         let current = json!({"id": first["terminal"]["id"], "generation": 2});
         let paid = "UPDATE accounts SET overage = ?1 WHERE id = ?2";
         // This case writes under the core's lock: a report that meets another writer is lost.

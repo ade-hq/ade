@@ -6,7 +6,7 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    accounts::{self, gate},
+    accounts::{self, departure::By, gate},
     claude::{Generation, Transcript, carry},
     ipc::{internal, not_found},
     store::{AccountRecord, HandoverRecord, HandoverSide, Store, TerminalRecord},
@@ -238,12 +238,23 @@ impl Snapshot {
             .flatten()
             .filter(|row| row.closed_at.is_none());
         let (generation, account) = if let Some(row) = &terminal {
+            let source = match &role.session {
+                Some(session) if session.verification == AdapterVerification::Verified => store
+                    .conversation_generation(
+                        &row.id,
+                        row.generation,
+                        session.client,
+                        session.id.as_deref(),
+                    )
+                    .map_err(|_| internal())?,
+                _ => row.generation,
+            };
             (
                 store
-                    .claude_generation(&row.id, row.generation)
+                    .claude_generation(&row.id, source)
                     .map_err(|_| internal())?,
                 store
-                    .claude_account(&row.id, row.generation)
+                    .claude_account(&row.id, source)
                     .map_err(|_| internal())?,
             )
         } else {
@@ -312,7 +323,10 @@ impl Snapshot {
                 .agent_mode(&role.project_id)
                 .map_err(|_| internal())?
                 .unwrap_or(AdapterAgentMode::Single),
-            role_brief: store.first_prompt(&role.id).map_err(|_| internal())?,
+            role_brief: store
+                .first_prompt(&role.id)
+                .map_err(|_| internal())?
+                .map(|text| crate::agents::introductions::handover(&text)),
             role,
             project_name: project.name,
             default_branch: project.default_branch,
@@ -447,14 +461,39 @@ impl Snapshot {
         let departure = store
             .departure(&self.role.id, &target.account.id)
             .map_err(|_| internal())?;
-        if departure.is_some_and(|until| {
-            until.map_or(self.from.client == AccountClient::QwenCode, |until| {
-                until > now()
-            })
-        }) {
-            resume.reasons.push(Reason::LeftOnLimit);
+        // The press asks the account (accounts.md 5.3, check 2), so a departure with a reset ahead
+        // refuses here only where a current answer of the account's own shows no room.
+        let mut asked_at_press = false;
+        match departure {
+            Some(Some(until)) if until > now() => {
+                let proved = service
+                    .reset_early(
+                        store,
+                        &self.role.id,
+                        &target.account.id,
+                        By::Hand { since: None },
+                    )
+                    .map_err(|_| internal())?;
+                if !proved {
+                    let limits = target.account.limits.as_ref();
+                    let answer = service
+                        .answer_since_left(store, &self.role.id, &target.account.id, limits)
+                        .map_err(|_| internal())?;
+                    if answer.is_some() {
+                        resume.reasons.push(Reason::LeftOnLimit);
+                    } else {
+                        asked_at_press = true;
+                    }
+                }
+            }
+            Some(None) if self.from.client == AccountClient::QwenCode => {
+                resume.reasons.push(Reason::LeftOnLimit);
+            }
+            _ => {}
         }
-        if accounts::moves::metered_refusal(target).is_some() {
+        if accounts::moves::metered_refusal(target).is_some()
+            || service.accounts.proofs.names_a_key(target)
+        {
             resume.reasons.push(Reason::Metered);
         } else if self.from.client == AccountClient::ClaudeCode {
             resume.deferred.push(Deferred::SignInReported);
@@ -480,6 +519,9 @@ impl Snapshot {
             LimitVerdict::Unknown => resume.deferred.push(Deferred::ReadingNow),
             LimitVerdict::Room => {}
         }
+        if asked_at_press && !resume.deferred.contains(&Deferred::ReadingNow) {
+            resume.deferred.push(Deferred::ReadingNow);
+        }
         if gate::refuse_held(store, &target.account.id).is_err() {
             resume.reasons.push(Reason::AccountHeld);
         }
@@ -503,9 +545,10 @@ impl Snapshot {
                 (gate::GateKind::OverflowMaximum, LimitGateState::At) => {
                     resume.reasons.push(Reason::OverflowMaximumExceeded)
                 }
-                (gate::GateKind::VendorLimit, LimitGateState::At)
-                    if !resume.reasons.contains(&Reason::ReadingFull) =>
-                {
+                (
+                    gate::GateKind::VendorLimit | gate::GateKind::ProjectThreshold,
+                    LimitGateState::At,
+                ) if !resume.reasons.contains(&Reason::ReadingFull) => {
                     resume.reasons.push(Reason::ReadingFull)
                 }
                 (_, LimitGateState::Unknown) if !resume.deferred.contains(&Deferred::GateRead) => {

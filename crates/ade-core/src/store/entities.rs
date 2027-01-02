@@ -41,15 +41,23 @@ impl Store {
         id: &str,
         include_removed: bool,
     ) -> Result<Option<AdapterRole>, StoreError> {
+        self.role_row(id, include_removed)?
+            .map(|role| self.project_role(role))
+            .transpose()
+    }
+
+    pub(crate) fn role_row(
+        &self,
+        id: &str,
+        include_removed: bool,
+    ) -> Result<Option<AdapterRole>, StoreError> {
         read_one(
             &self.connection,
             "SELECT r.*, t.id AS terminal_id FROM roles r
              LEFT JOIN terminals t ON t.role_id = r.id WHERE r.id = ?1 AND (?2 OR r.removed_at IS NULL)",
             params![id, include_removed],
             role,
-        )?
-        .map(|role| self.project_role(role))
-        .transpose()
+        )
     }
 
     pub(crate) fn role_profile(&self, role: &str) -> Result<Option<RoleProfile>, StoreError> {
@@ -84,7 +92,34 @@ impl Store {
         {
             session.resumable = false;
         }
+        if role.removed_at.is_none() {
+            let tab = role
+                .terminal_id
+                .as_deref()
+                .map(|id| self.terminal(id))
+                .transpose()?
+                .flatten();
+            if tab.is_none_or(|tab| tab.closed_at.is_some()) {
+                role.refused_starts =
+                    self.visible_refusals(&role.id, false, crate::supervisor::now())?;
+            }
+        }
         Ok(role)
+    }
+
+    pub(crate) fn legacy_tab_title(
+        &self,
+        terminal_id: &str,
+        title: &str,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT r.legacy_title FROM roles r JOIN terminals t ON t.role_id = r.id
+             WHERE t.id = ?1 AND r.title = ?2
+               AND r.legacy_title IS NOT NULL",
+            params![terminal_id, title],
+            |row| Ok(row.get(0)?),
+        )
     }
 
     pub(crate) fn role_id(&self, terminal: &str) -> Result<Option<String>, StoreError> {
@@ -235,6 +270,44 @@ impl Store {
         )
     }
 
+    pub(crate) fn stopped_terminals(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Vec<TerminalRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.* FROM terminals t JOIN generations g
+             ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
+               AND (?1 IS NULL OR t.project_id = ?1)
+               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate')
+                   IN ('vendor_limit', 'project_threshold', 'start_bound')
+             ORDER BY t.id",
+            [project],
+            terminal,
+        )
+    }
+
+    /// Whether an agent on the account has stopped at the limit of its subscription from `from` on
+    /// and before `to`, with its tab still open. One statement; without `from` any stop counts.
+    pub(crate) fn stopped_at_limit_between(
+        &self,
+        account: &str,
+        from: Option<i64>,
+        to: i64,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM terminals t JOIN generations g
+             ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
+               AND (?2 IS NULL OR g.ended_at >= ?2) AND g.ended_at < ?3
+               AND json_extract(g.launch, '$.account_id') = ?1
+               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit')",
+            params![account, from, to],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Read one generation (§4.5.10).
     pub fn generation(
         &self,
@@ -305,6 +378,7 @@ impl Store {
         let transaction = self.connection.unchecked_transaction()?;
         self.apply_and_tell(changes)?;
         transaction.commit()?;
+        super::note_store_commit();
         Ok(())
     }
 
@@ -327,6 +401,9 @@ fn write_generation(
 ) -> Result<(), StoreError> {
     super::tasks::end_generation(connection, record, after)?;
     put_generation(connection, record)?;
+    if let Some(at) = record.ended_at {
+        super::person_stop::generation_ended(connection, &record.terminal_id, at)?;
+    }
     super::pick::follow_generation(connection, record)
 }
 
@@ -374,6 +451,9 @@ pub(super) fn apply_changes(
             }
             Change::ReassignTaskMail(args) => super::tasks::move_mail(connection, args)?,
             Change::PutMail(mail) => super::tasks::insert_mail(connection, mail)?,
+            Change::ClearPendingDocumentMail { role, keep } => {
+                super::tasks::clear_pending_document_mail(connection, role, *keep)?;
+            }
             Change::PutPlainNotice(notice) => super::tasks::put_plain_notice(connection, notice)?,
             Change::OwnerRound(proposal) => super::owner_pages::insert_round(connection, proposal)?,
             Change::OwnerVerdict(id, round, verdict, mail) => {
@@ -431,6 +511,16 @@ pub(super) fn apply_changes(
             Change::EndGeneration(record, after) => {
                 write_generation(connection, record, *after)?;
             }
+            Change::RecordGateContinuation(terminal, generation) => {
+                super::gate_continuations::record(connection, terminal, *generation)?;
+            }
+            Change::SettleLiveGateContinuation(terminal, generation) => {
+                super::gate_continuations::settle(connection, terminal, *generation, "pending")?;
+            }
+            Change::SetPersonStop(role, stop) => super::person_stop::set(connection, role, stop)?,
+            Change::ClearPersonStop(role, operation) => {
+                super::person_stop::clear(connection, role, operation)?;
+            }
             Change::StaysStopped { role, at } => {
                 super::tasks::stays_stopped(connection, role, *at)?;
             }
@@ -453,6 +543,9 @@ pub(super) fn apply_changes(
                         role.model, role.effort, role.worktree_id, at, enum_text(control.set)?,
                         to_json(&control.started_by)?, to_optional_json(control.keep.as_ref())?, to_optional_json(role.local.as_ref())?],
                 )?;
+            }
+            Change::PromoteRole(id) => {
+                connection.execute("UPDATE roles SET seat = 'lead' WHERE id = ?1", [id])?;
             }
             Change::LinkRole { terminal, role } => {
                 connection.execute(
@@ -509,6 +602,33 @@ pub(super) fn apply_changes(
                 at,
             } => {
                 super::creations::put_waiting_role(connection, role, *standing, *first_prompt, *at)?
+            }
+            Change::PutCodexTaskStart {
+                start,
+                first_prompt,
+            } => super::codex_task_starts::put(connection, start, *first_prompt)?,
+            Change::RemoveCodexTaskStart(op_id) => {
+                super::codex_task_starts::remove(connection, op_id)?
+            }
+            Change::SetCodexTaskSetup {
+                home,
+                revision,
+                terminal,
+            } => super::codex_task_starts::set_setup(connection, home, revision, terminal)?,
+            Change::PutCreatedMemory {
+                project,
+                roles,
+                files,
+            } => {
+                super::control::connect_created_memory(connection, project, roles, files)?;
+            }
+            Change::PutTeamRules { role, text } => {
+                connection.execute(
+                    "UPDATE roles SET first_prompt = ?2 WHERE id = ?1 AND removed_at IS NULL
+                     AND first_prompt IS NULL AND project_id IN
+                        (SELECT id FROM projects WHERE agent_mode = 'team')",
+                    params![role, text],
+                )?;
             }
             Change::PutRoleIntroduction { role, text } => {
                 super::creations::put_introduction(connection, role, text)?
@@ -571,16 +691,41 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
+            Change::PutAdapterState(terminal, state) => {
+                super::claude::put_adapter_state(connection, terminal, state)?;
+            }
             Change::PutHandover(record) => {
                 super::handovers::put_handover(connection, record)?;
+                if record.op_id != record.id || record.to_generation.is_some() {
+                    super::gate_continuations::settle(
+                        connection,
+                        &record.terminal_id,
+                        record.from_generation,
+                        "pending",
+                    )?;
+                }
                 super::pick::follow_handover(connection, record)?;
             }
             Change::PutMove(record) => {
                 super::moves::put_move(connection, record)?;
+                if record.op_id.is_some() {
+                    super::gate_continuations::settle(
+                        connection,
+                        &record.terminal_id,
+                        record.generation,
+                        "pending",
+                    )?;
+                }
                 super::pick::follow_move(connection, record)?;
             }
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
             Change::PutRecovery(write) => super::recovery::put(connection, write)?,
+            Change::RecoveryDrain {
+                terminal,
+                generation,
+                at,
+                at_limit,
+            } => super::recovery::put_drain(connection, terminal, *generation, *at, *at_limit)?,
             Change::RecoveryLimit {
                 terminal,
                 generation,
@@ -641,6 +786,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
     let key: String = row.get("key")?;
     let set = optional_text(row, "seat")?.unwrap_or_else(|| ControlSet::for_owner_key(&key));
     Ok(AdapterRole {
+        refused_starts: Vec::new(),
         local: optional_json(row, "local")?,
         sandbox: Some(from_text(row, "sandbox")?),
         sandbox_by: optional_json(row, "sandbox_by")?,
@@ -649,6 +795,7 @@ fn role(row: &Row<'_>) -> Result<AdapterRole, StoreError> {
         project_id: row.get("project_id")?,
         key,
         title: row.get("title")?,
+        legacy_title: row.get("legacy_title")?,
         client: from_text(row, "client")?,
         model: row.get("model")?,
         effort: row.get("effort")?,
@@ -686,7 +833,7 @@ pub(super) fn read_one<T>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
-    decode: fn(&Row<'_>) -> Result<T, StoreError>,
+    decode: impl FnOnce(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Option<T>, StoreError> {
     let mut statement = connection.prepare(sql)?;
     statement.query(params)?.next()?.map(decode).transpose()

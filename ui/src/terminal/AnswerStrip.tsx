@@ -10,8 +10,10 @@ import {
   createUniqueId,
   onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import { revealQuietly } from "../actions/arrival";
+import { isStillStopping } from "../core/errors";
 import { notConnected } from "../data/start-reason";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type {
@@ -20,6 +22,7 @@ import type {
   Common_Waits,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { createReadPacer } from "../usage/refresh";
 import { asksInTerminal, type questionTaps } from "./keys";
 
 const text = strings.terminal.answer;
@@ -42,6 +45,17 @@ const isAnswered = (error: unknown) =>
   error.code === "conflict" &&
   error.payload.details.reason === "question_answered";
 
+/** Why an answer did not reach the agent, as the card says it. */
+type Unsent = "silent" | "stopping";
+const unsent = (error: unknown): Unsent =>
+  error instanceof CoreError &&
+  isStillStopping(error.code, error.payload.details)
+    ? "stopping"
+    : "silent";
+
+const noteText = (note: "openFirst" | Unsent) =>
+  note === "openFirst" ? words.openFirst : text[note];
+
 function heading({ kind, tool = "" }: Common_AgentQuestion): string {
   if (kind === "question") return words.asksQuestion;
   return Object.hasOwn(text.asks, tool)
@@ -63,11 +77,11 @@ function QuestionCard(props: {
   id: string;
   question: Common_AgentQuestion;
   taps: Taps;
-  /** Sends the answer; `silent` when nothing came back, so it can be repeated. */
+  /** Sends the answer, and says why it did not reach the agent. */
   onAnswer: (
     question: Common_AgentQuestion,
     choice: string,
-  ) => Promise<"silent" | undefined>;
+  ) => Promise<Unsent | undefined>;
 }) {
   const headingId = createUniqueId();
   /** The text the person has opened: another one of this question is folded. */
@@ -75,7 +89,7 @@ function QuestionCard(props: {
   const opened = () => openedText() === props.question.text;
   const [cut, setCut] = createSignal(false);
   const [sending, setSending] = createSignal(false);
-  const [note, setNote] = createSignal<"openFirst" | "silent">();
+  const [note, setNote] = createSignal<"openFirst" | Unsent>();
   let card!: HTMLDivElement;
   let asked!: HTMLPreElement;
   /** As in the dialogue: Deny, then Allow. */
@@ -177,11 +191,7 @@ function QuestionCard(props: {
         </div>
       </Show>
       <Show when={note()}>
-        {(kind) => (
-          <p role="alert">
-            {kind() === "silent" ? text.silent : words.openFirst}
-          </p>
-        )}
+        {(kind) => <p role="alert">{noteText(kind())}</p>}
       </Show>
     </div>
   );
@@ -206,33 +216,70 @@ export function AnswerStrip(props: {
   );
   const [told, setTold] = createSignal<"sent" | "late">();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let reads = 0;
+  let reads: ReturnType<typeof createReadPacer> | undefined;
+  let lastWait: Common_Waits | undefined;
+  let answered = 0;
   let shownNow = true;
   onCleanup(() => {
     shownNow = false;
     clearTimeout(timer);
   });
 
-  async function read(client: CoreClient, terminal_id: string) {
-    const mine = ++reads;
-    const next = await client.request("agent.question", { terminal_id }).then(
-      ({ question }) => question,
-      () => null,
-    );
-    if (mine === reads) setQuestion(next);
+  function update(waits: Common_Waits | undefined) {
+    const first = !asksInTerminal(lastWait) || lastWait?.id !== waits?.id;
+    lastWait = waits;
+    if (first || !asksInTerminal(waits)) setQuestion(null);
+    if (asksInTerminal(waits)) void reads?.poke(!first);
   }
 
-  // Every update of the tab brings a new `waits`: the core sends one when the
-  // question or the number of the others has changed.
   createEffect(
-    () => [props.client, props.terminalId, props.waits] as const,
-    ([client, id, waits]) => {
-      if (asksInTerminal(waits)) {
-        void read(client, id);
-        return;
-      }
-      reads++;
+    () => [props.client, props.terminalId] as const,
+    ([client, terminal_id]) => {
+      const visit = new AbortController();
+      const { signal } = visit;
+      const pacer = createReadPacer(0, async (background) => {
+        const waiting = untrack(() => props.waits);
+        const beforeAnswer = answered;
+        if (!asksInTerminal(waiting)) return;
+        const next = await client
+          .request("agent.question", { terminal_id }, undefined, {
+            background,
+            read: true,
+            signal,
+          })
+          .then(
+            ({ question }) => question,
+            (error: unknown) =>
+              error instanceof CoreError && error.code === "not_found"
+                ? null
+                : undefined,
+          );
+        if (next === undefined) return;
+        const current = untrack(() => props.waits);
+        if (
+          !signal.aborted &&
+          beforeAnswer === answered &&
+          asksInTerminal(current) &&
+          current?.id === waiting?.id
+        )
+          setQuestion(next);
+      });
+      reads = pacer;
+      lastWait = undefined;
       setQuestion(null);
+      update(untrack(() => props.waits));
+      return () => {
+        reads = undefined;
+        pacer.stop();
+        visit.abort();
+      };
+    },
+  );
+  // An update can change the question or the number waiting after it.
+  createEffect(
+    () => props.waits,
+    (waits) => {
+      if (waits !== lastWait) update(waits);
     },
   );
 
@@ -261,10 +308,12 @@ export function AnswerStrip(props: {
   async function answer(
     asked: Common_AgentQuestion,
     choice: string,
-  ): Promise<"silent" | undefined> {
+  ): Promise<Unsent | undefined> {
     const { client, terminalId: terminal_id } = props;
-    const close = () =>
+    const close = () => {
+      answered++;
       setQuestion((now) => (now?.id === asked.id ? null : now));
+    };
     try {
       await client.request("agent.answer", {
         terminal_id,
@@ -272,11 +321,13 @@ export function AnswerStrip(props: {
         choice,
       });
     } catch (error) {
-      if (!isAnswered(error)) return notConnected(error) ? undefined : "silent";
+      if (!isAnswered(error))
+        return notConnected(error) ? undefined : unsent(error);
       if (!shownNow) return undefined;
       tell("late");
       close();
-      void read(client, terminal_id);
+      if (client === props.client && terminal_id === props.terminalId)
+        void reads?.poke(false);
       return undefined;
     }
     if (!shownNow) return undefined;

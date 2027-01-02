@@ -85,7 +85,9 @@ const texts = {
     bubblewrap_missing:
       "Для запуска в песочнице нужен Bubblewrap (bwrap). Установите Bubblewrap или выключите песочницу.",
     sandbox_setup_failed:
-      "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
+      "Песочница не запускается на этом компьютере. Чаще всего система не разрешает bwrap создавать «user namespaces». Найдите в справке системы, как это разрешить, или попросите администратора. Песочницу можно и выключить.",
+    sandbox_launch_failed:
+      "Песочница не запустилась. Устраните причину, указанную ниже, и запустите агента снова или выключите песочницу.",
     signed_out: "В аккаунте не выполнен вход",
   },
   en: {
@@ -98,7 +100,9 @@ const texts = {
     bubblewrap_missing:
       "Worktree sandbox could not start because Bubblewrap (bwrap) is missing. Install Bubblewrap or choose Off.",
     sandbox_setup_failed:
-      "The sandbox did not start: usually this computer's system does not allow it. Look in the system's documentation for how to allow “user namespaces” for bwrap, or ask the administrator. You can also turn the sandbox off.",
+      "The sandbox does not start on this computer. Most often the system does not let bwrap create “user namespaces”. Look up in the system's documentation how to allow it, or ask the administrator. You can also turn the sandbox off.",
+    sandbox_launch_failed:
+      "The sandbox did not start. Fix the cause shown below and start the agent again, or turn the sandbox off.",
     signed_out: "The account is signed out",
   },
 };
@@ -110,6 +114,7 @@ describe.each(["ru", "en"] as const)("a refused replacement in %s", (lang) => {
   test.each([
     ["bubblewrap_missing", "bubblewrap_missing"],
     ["sandbox_setup_failed", "The core's words · sandbox_setup_failed"],
+    ["sandbox_launch_failed", "The core's words · sandbox_launch_failed"],
   ] as const)(
     "%s reads as at a start, at once and later",
     async (reason, detail) => {

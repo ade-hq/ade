@@ -95,7 +95,8 @@ pub(super) fn read_on_account(
         role_id: None,
         project_id: Some(role.project_id.clone()),
     };
-    let account = LaunchAccount::resolve(service, &resolve, cwd, &env, Gates::Skipped, false)?;
+    let account =
+        LaunchAccount::resolve(service, &resolve, cwd, &env, Gates::Skipped, false, None)?;
     service.apply_codex_store(&mut env, &account.account_id)?;
     account_environment(&mut env, &account);
     let home = account.home.clone().unwrap_or_else(|| {

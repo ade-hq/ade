@@ -272,6 +272,7 @@ fn gh(
     args: &[&str],
     limit: u64,
 ) -> Option<Vec<u8>> {
+    let _spent = crate::meter::Spent::on(crate::meter::Part::GitHub);
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     let mut child = platform
         .processes

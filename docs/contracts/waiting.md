@@ -1,17 +1,32 @@
 # What waits for the person
 
-One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `unread` therefore comes only to a connection with the feature `unread_wait` (core-ipc.md 2.7); any other gets such a tab without `waits`, as before the reason existed. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
+One rule in the core says whether an agent's tab waits for the person. The notices follow it. The list and the number of Overview, the project's card, the project's overview and the single agent's page read it from the tab's optional field `waits` (`common.schema.json#/$defs/Waits`), and none of them reads the adapter's state for it (tasks.md 9.2). A core without the field gives them no waits. A new `reason` extends a closed list, so a reader that checks the older list can refuse the tab. `unread` therefore comes only to a connection with the feature `unread_wait` (core-ipc.md 2.7); any other gets such a tab without `waits`, as before the reason existed. So does `payer_changed` with `payer_changed_wait`. `terminal.updated` comes when a wait begins, ends or gives way to the next, also when time alone did it.
 
 Questions by mail, proposals, approvals of role control, merges and CI are not states of a tab. They keep their own sources (tasks.md 9.2, control.md 10, owner-pages.md). So does a question that the agents did not answer among themselves, and a role that does not read what happened to its tasks: both reach the person by the steps of tasks.md 3.6, with a row and one notice, or, for a role that does not read, with the row alone while its tab already waits for the person.
 
 ## 1. The wait
 
-A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
+A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?, paid_elsewhere?, by_room?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
-- `obstacle` comes only with `limit_reset` of a terminal: why adehq did not restart the agent by itself (recovery.md, a terminal: a restart). It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
+- `obstacle` comes only with `limit_reset`: why adehq did not restart the agent of a terminal by itself (recovery.md, a terminal: a restart), or `sign_in_unanswered` where the client of a dialogue did not say who pays. It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
+- `paid_elsewhere` comes with `limit_reset`, `payer_changed` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. With `limit_reset` in a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
+- `by_room` comes only with `limit_reset`, as `true`: no announced reset is over, the account's own answer showed room (recovery.md, room). A reader that does not know it says that the limit has reset.
+
+Where a key pays, `limit_reset` keeps the words of `metered`. For the rest the row says one of these, whole:
+
+| `paid_elsewhere` | Russian | English |
+| --- | --- | --- |
+| `address` in a file | «В файле настроек {path} указан другой адрес сервиса, поэтому adehq не знает, кто оплачивает работу, и сам агента не запускает. Запустите его сами.» | "The settings file {path} names another service address, so adehq does not know who pays for the work and does not start the agent itself. Start it yourself." |
+| `address` in a variable | «В окружении компьютера ({name}) указан другой адрес сервиса, …» | "The computer's environment ({name}) names another service address, …" |
+| `way` in a file | «В файле настроек {path} указан другой способ оплаты, …» | "The settings file {path} sets another way to pay, …" |
+| `way` in a variable | «В окружении компьютера ({name}) указан другой способ оплаты, …» | "The computer's environment ({name}) sets another way to pay, …" |
+| `unreadable` | «Файл настроек {path} не читается, поэтому adehq не знает, кто оплачивает работу, и сам агента не запускает. Проверьте файл или запустите агента сами.» | "The settings file {path} cannot be read, so adehq does not know who pays for the work and does not start the agent itself. Check the file or start the agent yourself." |
+| `way` with neither | «adehq не знает, кто оплачивает работу, и сам агента не запускает. Запустите его сами.» | "adehq does not know who pays for the work and does not start the agent itself. Start it yourself." |
+
+The row of `unread` has the title «{role}: есть письмо» / "{role}: there is a letter", and its small line says the same sentence, or, where a key pays, «Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.» / "A key pays for the work here, so the agent will read the letter when you write to it or start it." The project's own overview has no small line and says both in one. The approval card of `payer_unknown` leaves out «Оплата» / "Billing" and «Платная работа после лимита» / "Paid work after the limit", also beside other reasons, and says the first half alone, up to «кто оплачивает работу» / "who pays for the work", since the person is about to decide there. Where there is no file or variable to name it says «неизвестно, кто оплачивает работу» / "it is not known who pays for the work", and the tag of the closed card is «неизвестно, кто платит» / "payer not known".
 
 ## 2. The reasons
 
@@ -27,8 +42,15 @@ The first that holds is the tab's wait.
 | `limit_reset` | the client still runs in `at_limit`, the limit is proved to have reset, and the core does not make the agent go on: a terminal that it could not restart by itself, a role without the recovery switch, or a line that was held back or did not arrive (recovery.md, a role that stands at its limit). It goes when a turn starts or the person writes | the state's start |
 | `move_blocked` | an account move was refused, still stands, and no other move runs (accounts.md 5). Also a stopped agent that only a hold keeps from an account (pick.md) | the block's id |
 | `limit` | the client runs in `at_limit` and nothing goes on by itself, see below | the state's start |
+| `payer_changed` | another payer than the plan came during the agent's work, so letters and events begin no turn there (accounts.md 1.7), also while none waits yet. It goes when the plan pays again or a person lets the agent go on | the change: two letters and two looks at the same payer keep it, the next change has another |
 | `unread` | the agent has stood idle for 60 s with a letter that nobody has read, and nothing will wake it for it, see below | the state's start or the letter's, whichever is later |
 | `try_failed` | the tab does not run, the one try after an announced reset did not start (recovery.md, "Limits and resets"), no agent got the letter about it, no wait for a new reset has been stored since, the account is not on hold and no person has stopped the agent. It goes when the agent starts again | the generation |
+
+| `start_refused` | A current refused start needs the person under adapters.md 8.1, and the display tab has no other primary wait. With `refused_starts` only. | the refusal's `refusal_id` |
+
+A refusal has `needs_person: true` while its target is stopped, no reset is known, relief is unproved, and adehq has no automatic continuation. Use the target's state even when its line is anchored to a running asker. Overview takes this refusal from the tab or roster projection. If it also supplies the tab's primary `waits`, use its `refusal_id` as the wait ID and show one row. Existing primary waits keep their precedence. With several eligible refusals at one tab, the newest eligible refusal supplies the primary wait when free, and Overview shows one entry per eligible refusal. A known reset or relief removes this waiting entry. The stopped line remains at the role until a successful launch or “Got it”.
+
+Send the local owner's desktop notice once per eligible `refusal_id`, using the persisted notification mark across restarts. The person's refusal notice is separate from task and queued-letter notices. Do not relay this category as a worker wait to an agent or other caller. An old page receives no `start_refused` value or derived row.
 
 On a phone, a terminal whose tab waits with `hooks_question`, `permission` or `question` has a row of keys under it: 1 2 3 4 Esc ↑ ↓ Enter. They are keys and not answers. A press goes in as typing does (core-ipc.md 4.5.5) and names no `id`. So that a double tap does not answer the next question, the page keeps back a second tap of the same digit, Enter or Esc within half a second, and a tap that began at a wait with another `id`.
 
@@ -38,9 +60,13 @@ The block follows the holds in force. Once a second the core compares the standi
 
 A block can also name an account with the reason `slowed`: it has some of its limit left, and adehq keeps that part near the limit (pick.md, "The pace of an account"). `until` is then when a start is possible there again, absent when no reset is known. Where the project moves its agents, adehq tries the move again by itself then, and for a stopped agent such a skip with a known time alone also makes a block (accounts.md 5.3). A failed try writes the next time into the same block, as for an overload below; while the account has no new reading, its reason is `reading_unknown` with that time. While automatic moves are off, or the plan no longer has the account, the block shows no time. Without a known time the reason only explains an account in a block. Setting `full` pace does not change the block, because a move chooses as if every account were slowed.
 
+An account that is left out only because its client did not say who is signed in has the reason `reading_unknown` with `unanswered` (accounts.md 5.3). `until` is when the core asks again, and the screens say so with the client's name. After an hour nobody asks any more: a new block without that time takes the place of the old one, so the person is told once more, and the words send them to the start.
+
 A block can name an account with the reason `model_overloaded`. Only the overload of its model keeps the agent from it, and `until` is when adehq tries the move again by itself (pick.md, "An overloaded model"). For a stopped agent such a skip alone also makes a block, because otherwise nothing would show why it stands and when the next try comes. The wait is `move_blocked` as before: until then the person can name another account or model. A failed try writes the new `until` into the same block, so its `id` stays and the person is told once. A successful one ends the wait.
 
 Codex reports nothing before its first turn, so its silence after a start without a first message is normal. A start with one is `start_unconfirmed` when Codex is still `starting` or `unknown` with a `pending` binding, no turn has been reported and the terminal has had neither output nor input for five minutes, as at its question about the folder. Its screen moves all through a turn, so a turn that no hook reports, as with an account that has none of ADE's, is no wait. New output, such as a redraw when the tab is opened, ends the wait and starts the five minutes again; the notice still comes once.
+
+A tab also waits with `limit` for a letter in the dispatch queue: the account of its agent may be at the limit, adehq cannot ask that account and knows no reset, so only the person can start the agent (tasks.md 2.2). The agent may stand idle or have stopped. The `id` is `limit_letter:` and the request's id, and `since` is the letter's time. Any other wait goes first, except `unread`. It raises no notice, the dispatcher is not told, and it goes when the letter is delivered or taken back. Event: on Windows, where Claude Code cannot be asked, a worker has used up the account at night, and the lead has sent another idle worker its next task.
 
 A limit after which work goes on without the person is not a wait:
 
@@ -60,6 +86,12 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Single agent | «Лимит сброшен, напишите агенту» | "Limit reset, write to the agent" |
 | Notice | «Лимит сброшен, но агент не продолжил: напишите ему» | "The limit has reset, but the agent did not go on: write to it" |
 
+With `by_room` the places say room, not a reset: the Overview row «{role}: лимит снова свободен, напишите агенту» / "{role}: the limit has room again, write to the agent", the project card and «Сейчас в проектах» «лимит снова свободен, нужно сообщение» / "the limit has room again, needs a message", the single agent «Лимит снова свободен, напишите агенту» / "The limit has room again, write to the agent", the agent's state «Лимит снова свободен» / "The limit has room again", and the notice «Лимит снова свободен, но агент не продолжил: напишите ему» / "The limit has room again, but the agent did not go on: write to it".
+
+With the obstacle `limit_refused_again` (recovery.md) the same places say that the limit refused again, whatever `by_room` says: the Overview row «{role}: лимит отказал снова, напишите агенту» / "{role}: the limit refused again, write to the agent", with no reason under it, the project card and «Сейчас в проектах» «лимит отказал снова, нужно сообщение» / "the limit refused again, needs a message", the single agent and the notice «Лимит отказал снова, напишите агенту» / "The limit refused again, write to the agent", and the agent's state «Лимит отказал снова» / "The limit refused again". The state follows the obstacle when it changes.
+
+The task's row and the letter to the PM still speak of a reset: the record of a stop does not keep `by_room`. A role's dialogue has no such obstacle, so after a refused go it says room.
+
 `try_failed` is the one wait of a tab that does not run. A single agent, and a lead with nobody above it, have no one to get the letter, so the person reads it here without opening the agent. It is in the list and the number of what waits like any other wait of a tab, raises no notice, and comes only to a connection with the feature `try_failed_wait` (core-ipc.md 2.7).
 
 | Place | Russian | English |
@@ -67,28 +99,66 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Row of a waiting list | «{role}: попытка не удалась, запустите агента» | "{role}: the try failed, start the agent" |
 | Project card | «попытка не удалась, запустите агента» | "the try failed, start the agent" |
 
-`unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
+`payer_changed` has no words of its own for why: the small line of its row is the sentence of the tab (core-ipc.md 4.5.18). A client that only does not say who is signed in makes no such wait at first. When it has been silent for half an hour, each tab where a letter or an event waits for its answer has one, without `paid_elsewhere`, and the person is told once for the account. It goes by itself with the answer, when the person lets the agent go on or when nothing waits there any more. The half hour counts from when the first question ended without an answer. Once five minutes have passed since the last one ended so, it begins anew, and a restart of the core forgets it, since no session outlives the core. The notice has the title «{agent}, {project}» and opens the agent's tab, where the person decides.
+
+| Place | Russian | English |
+| --- | --- | --- |
+| Row of a waiting list | «{role}: работа может идти не по подписке, решите, продолжать ли» | "{role}: work may not be on the subscription, decide whether to go on" |
+| Project card | «работа может идти не по подписке» | "work may not be on the subscription" |
+| Notice | «Работа может идти не по подписке: решите, продолжать ли агенту» | "Work may not be on the subscription: decide whether the agent goes on" |
+
+`unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. For a running PM or lead the person sees the wait. For a worker or reviewer its recipient is first the dispatcher of the open assignment, then the project's PM, then the person (tasks.md 3.6). A dispatcher or PM can receive it with a live generation, and a CLI dispatcher can receive it while its mailbox is open. If the one already told becomes unreachable while the letter still lies unread, the person sees the wait on the next look. With `paid_elsewhere` the person sees it for every role, since only a person ends it. Duty keeps its existing behavior. A strictness-only letter to a worker or reviewer is excluded. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
 
 | The agent | The wait begins |
 | --- | --- |
-| Codex: nothing wakes it | when its turn has been over for 60 s. With a letter that comes later, at once |
+| Codex waiting for a person to read the unread row | when its turn has been over for 60 s. With a letter that comes later, at once |
 | Claude Code, Qwen Code and Antigravity in a terminal: their open `ade event wait` does | when the role is `deaf` (tasks.md 3.3). Never while the wait is open |
 | OpenCode: the core's line does | 60 s after the letter, the end of the turn or the person's last action there, whichever was last. Also when the core sends no line, as after the person's Escape |
-| a managed dialogue of Claude Code: a turn that the core starts does | 60 s after the letter or the end of the turn |
+| a managed dialogue of Claude Code: a turn that the core starts does | 60 s after the letter or the end of the turn. Never while the letter waits only because the client does not say who pays: writing to the agent would not help |
 
-A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear, and the single agent of a project gets no mail of a team, so neither has this wait.
+The regular look can resume an untouched, deaf Claude Code generation to read queued letters, including a generation restored by the window. The open wait has first claim. If the automatic attempt is refused before stopping the role, the queued letters still follow the ordinary unread row and its audience. A newer letter can qualify for another attempt. The person can use «Дать прочитать» / “Have it read them” where offered. Qwen Code and Antigravity use that action for a deaf idle generation. The checks for the automatic resume are in tasks.md 3.3.
 
-It goes when the letter is read, when a turn begins or when the agent ends. A letter that comes during a turn has its 60 s after the turn. Event: the person writes in a Codex tab as a letter arrives: the row appears, and it goes with the turn that their message begins.
+The regular look can also wake an idle Codex PM or lead. It resumes the same session on the same account with one prompt for the queued letters. The core must see an untouched terminal or a settled submission that matches the completed turn, with no later input from the person. Open questions, background work, pending dispatches and an unconfirmed payer or account room hold the wake. A wake or a refusal during admission starts a five-minute interval. Input or a turn that changes during admission can cancel the wake without starting the interval. Letters stay queued and qualify on the next regular look after expiry.
+
+A silent Codex resume by the person or by window restore can also wake after 60 seconds if the previous generation verified the same session and the resumed generation has received no input from the person, with passive terminal reports excluded from that check.
+
+For automatic Codex mail, the core skips a clearly empty Enter, a bare slash word typed at rest without pasting or editing, and navigation that answers a known question. An unsettled line keeps its count. An unmatched turn closes automatic wake after the core skips Enter at rest or skips Up followed by Enter on a known question. A second message sent before the first finishes, a multiline paste, an image or a paste click, or Up followed by Enter at rest without a confirmed menu can leave the letter for the person until the next start. Up can recall a line, and a later turn with different text can complete while Codex still keeps earlier text in its recovery queue.
+
+A background command that the agent left running does not hold the wait back: it says nothing of the mail. A role that the core stops after its return has nothing left to hear. A project's single agent receives no team task mail. Its tab keeps the immediate queued-mail mark, and the Overview has no unread wait for it.
+
+An unread row carried through an admitted first mailbox message, including on an automatic Claude Code resume, stays until the recipient takes the last queued letter. A prompt receipt or a turn beginning leaves the row in place while the letters are queued. A higher-priority wait can take its place. The usual unread row goes when the letter is read, when a turn begins or when the agent ends. A letter that comes during a turn has its 60 s after the turn. Event: the person writes in a Codex tab as a letter arrives: the row appears, and it goes with the turn that their message begins.
 
 The oldest unread letter carries the wait, so another letter changes the number in the row and nothing else. After a restart the session stands with the same letter: when the person was told already, the wait has the same `id`, and they are not told again. Codex and Antigravity say nothing before their first turn, so a session of theirs that was resumed without a message counts as idle here until somebody writes to it.
 
 | Place | Russian | English |
 | --- | --- | --- |
-| Overview row | «{role}: не прочитано писем: {n}. Напишите агенту, чтобы он продолжил» | "{role}: unread messages: {n}. Write to the agent so that it goes on" |
+| Tab mark | «не прочитал писем: {n}» | "has not read {n} messages" (singular for one) |
+| Overview row | «{role} не прочитал {n} писем от команды» | "{role} has not read {n} messages from the team" |
+| Open the waiting letters | «Открыть письма» | "Open Letters" |
+| Ask the eligible running agent to read them | «Дать прочитать» | "Have it read them" |
+| Open the ordinary launch for stopped work | «Запустить» | "Start" |
 | Project card | «есть непрочитанные письма» | "has unread messages" |
 | Notice | «Агент свободен и не прочитал письмо: напишите ему» | "The agent is idle and has not read a message: write to it" |
 
-The tab's header does not name this wait. It keeps the mark of unread mail, and what it says of a role without its wait or of the role's task (tasks.md 9.2).
+Use the localized count and plural form. Here the team includes adehq. Say “from the team” only when `unread_mail_from_owner` is explicitly false (tasks.md 3.3). Opening the row shows the role's Letters. The owner's view leaves each queued letter at «Ждёт агента» / “Waiting for the agent” until the recipient takes it. A raised notice without a role tab still leads to the task of its oldest event.
+
+A running row offers the mailbox press beside its Open Letters control when the core projects the action. With an older core the row still opens Letters. The press stays in the current view, including Letters, and shows its pending or refusal state in place. If the view of the role has gone stale, the page reads its terminal row again before reporting that the list is up to date. If that row has already gone, the result remains visible in the window's status notice. When the focused header action disappears, focus goes to the visible header status. The shared view switch returns from Letters to the earlier view. An accepted press follows its original wait or the wait and generation returned by the core. When the last letter is taken before the stop and the reply precedes the clearing event, the header settles on the original generation. It shows the current state when that event arrives. A refusal belongs to the generation on which the person pressed.
+
+When the person stops a role with unread mail, its stopped work stays out of the overview for the first 60 seconds. From then on the same role has one work row with Start into its ordinary launch flow, including when a dispatch also waits for that role. Neither a second unread row nor a notice is due for the person's Stop.
+
+When the core confirms that it stopped a role to read its letters, it saves that fact with the source generation end. While the replacement is in progress the work row stays away. If the window closes with restore during the stop or before the start, its restore list includes this role. A successful restore reopens the same session silently with no stopped-work row. The letters are still queued and the regular mail check can wake the restored generation.
+
+If the role stays stopped, its existing work row is due immediately, with `mail_work_after` set to the source stop time. This covers a failed restore, a room or payer refusal, a failed or timed-out start, a pause or adehq ending between the stop and the start. Restarting adehq after that interruption preserves the row. The stopped generation makes no further automatic attempt. The letters remain queued in Letters. The one Start action uses the ordinary launch flow and its current checks. A person's own Stop keeps the 60-second rule.
+
+The stopped tab has an optional `mail_resume_refusal`: `room` for account room or project threshold; `payer` for a key, possible extra charges or an unconfirmed subscription; `start` for other causes, including an unknown result after restart. A later successful start clears the stopped state.
+
+| Reason | English | Russian |
+| --- | --- | --- |
+| `room` | adehq stopped the agent so it could read its letters but did not start it again: the account has no room left or the project's threshold is reached. | adehq остановил агента, чтобы он прочитал письма, но не запустил снова: лимит аккаунта закончился или достигнут порог проекта. |
+| `payer` | adehq stopped the agent so it could read its letters but did not start it again: it could not confirm that the subscription pays. | adehq остановил агента, чтобы он прочитал письма, но не запустил снова: не удалось подтвердить, что работу оплатит подписка. |
+| `start` | adehq stopped the agent so it could read its letters but could not start it again. | adehq остановил агента, чтобы он прочитал письма, но запустить снова не удалось. |
+
+The tab shows the unread mark while an unread wait for the person stands. The rest of the header keeps the ordinary agent and task state (tasks.md 9.2). The single agent and a stopped PM or lead keep the earlier queued-mail mark. A core without `unread_wait` keeps that mark for other seats. A worker or reviewer only shows a mark with an unread wait addressed to the person. The owner tab projection omits an unread wait addressed to a dispatcher or PM (`unread_wait_routing`, core-ipc.md 2.7).
 
 A request that the person closes in Claude Code's terminal with Escape or No has no report of its own but `Interrupt`, and no `Stop` follows. ADE listens to it from Claude Code 2.1.335 on: `waiting_approval` becomes `waiting_input` and the wait goes at once. `running` becomes `waiting_input` in the same way after Escape in the middle of an answer. A managed dialogue does not follow this report, since the core holds its requests and turns itself.
 
@@ -105,7 +175,7 @@ Below 2.1.335, and where the version is not known, ADE leaves the hook out: an o
 
 ## 4. Notices
 
-One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. `unread` alone has its notice later, when the row has stood for five minutes: the person may be about to write there, or the agent goes on. The five minutes are those of the oldest unread letter: when that one is read and another is the oldest, the row stays and its five minutes begin anew. The notice covers every letter of the role that is unread then, and each is kept as told with the stored generation. So one letter gives the person one notice, also after later turns, a restart or a new session, and whether this notice or step 3 of tasks.md 3.6 comes first. It has none while each unread letter of the role has gone up to the person already (tasks.md 3.6) or has been told of this way; one that has neither is enough for the notice. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
+One for each `id`, for every client, in the language of the interface, over the channels of core-ipc.md 4.9. The core looks at a running tab once a second and remembers what it has told for the life of the generation: a wait that goes and comes back, as a Claude Code limit does when its tab is read, is told once. `unread` alone has its notice later, when the wait has stood for five minutes. For the person it uses the usual notification and Overview row. For the dispatcher or PM it uses task mail once for the same unread letters (tasks.md 3.6). Telling a mailbox does not count as telling the person. The five minutes are those of the oldest unread letter: when that one is read and another is the oldest, the row stays and its five minutes begin anew. The notice covers every letter of the role that is unread then, and each is kept as told with the stored generation. So one letter gives the person one notice, also after later turns, a restart or a new session, and whether this notice or step 3 of tasks.md 3.6 comes first. It has none while each unread letter of the role has gone up to the person already (tasks.md 3.6) or has been told of this way; one that has neither is enough for the notice. A press opens the row: `?section=overview&waiting=<terminal>&wait=<id>`.
 
 These replace, for a role's tab, the notices of a waiting episode: "Waiting for your input", "Needs your permission", the limit and five minutes without output.
 
@@ -147,7 +217,7 @@ Two rows of the person come from tasks.md 3.6 and have no `waits`. Their words a
 | a question that nobody answered | at step 3 of tasks.md 3.6 | the question is no longer open |
 | a role that does not read what happened to its tasks | at step 3 of tasks.md 3.6, which also says how a turn of the role holds it back | the role has read them all |
 
-When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. While that wait is `unread`, the new row is not shown at all: both rows say the same of one role, and the tab's own says what to do. A question always has its notice.
+When the tab of the role that does not read has a wait of its own as its row begins, the person already has that row and its notice. The new row then comes without a notice, and none follows later. While that wait is `unread` and addressed to the person, the tab's row covers the same matter and stays on its own. A question always has its notice.
 
 A press on the notice opens the row, as in section 4.
 

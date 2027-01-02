@@ -30,7 +30,6 @@ import {
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import { introductions as english } from "../src/i18n/introductions/en";
-import { introductions as russian } from "../src/i18n/introductions/ru";
 import type {
   Common_Account,
   Common_AdapterRole,
@@ -106,6 +105,12 @@ interface Scenario {
   waitingSingle?: boolean;
   waitingPlan?: boolean;
   waitingPlanChoice?: "signed_out";
+  /** The accounts of a new project are only full until then (projects.md 2.1). */
+  fullUntil?: string;
+  /** The core leaves an account that can charge extra to the person (accounts.md 3.4). */
+  charges?: boolean;
+  /** The core takes the account only when the person chooses it (accounts.md 3.4). */
+  byHand?: boolean;
   /** The core's plan previews wait until the test answers them. */
   holdPreviews?: boolean;
   desktopFolder?: string;
@@ -415,6 +420,13 @@ function coreBridge(setup: Setup) {
   /** A key the core takes on every OS (platform `check_slug`). */
   const devices = new Set(["con", "prn", "aux", "nul"]);
   for (let n = 1; n <= 9; n++) devices.add(`com${n}`).add(`lpt${n}`);
+  /** The core starts a subscription there only when the person names it (accounts.md 3.4). */
+  const byToken = (item: Common_Account) =>
+    item.sign_in.method === "oauth_token";
+  const leaves = (item: Common_Account) =>
+    item.overage === "possible" || byToken(item);
+  const leftFor = (item: Common_Account) =>
+    byToken(item) && item.overage === "none" ? "billing_unverified" : "metered";
   const goodKey = (key: string) =>
     /^[a-z0-9]+(-[a-z0-9]+)*$/.test(key) &&
     key.length <= 64 &&
@@ -436,9 +448,11 @@ function coreBridge(setup: Setup) {
       ...(role.model ? { model: role.model } : {}),
       account_id:
         role.account_id ??
-        (role.start === "now"
+        (role.start === "now" && !scenario.fullUntil && !scenario.byHand
           ? (accounts.find(
-              (item) => item.client === role.client && item.is_default,
+              (item) =>
+                item.client === role.client &&
+                (scenario.charges ? !leaves(item) : item.is_default),
             )?.id ?? null)
           : null),
       start: role.start,
@@ -516,7 +530,49 @@ function coreBridge(setup: Setup) {
         problems.push({
           code: "no_account",
           pointer: `/roles/${position}/account_id`,
-          details: { client: role.client },
+          details: {
+            client: role.client,
+            ...(scenario.fullUntil
+              ? {
+                  reason: "no_eligible_option",
+                  retry_at: scenario.fullUntil,
+                  candidates: [
+                    {
+                      account_id: accounts[0]?.id ?? null,
+                      client: role.client,
+                      model: "sonnet",
+                      effort: null,
+                      reasons: ["vendor_limit_reached"],
+                    },
+                  ],
+                }
+              : scenario.charges
+                ? {
+                    reason: "no_eligible_option",
+                    retry_at: null,
+                    candidates: accounts.map((item) => ({
+                      account_id: item.id,
+                      client: item.client,
+                      model: "sonnet",
+                      effort: null,
+                      reasons: [leftFor(item)],
+                    })),
+                  }
+                : scenario.byHand
+                  ? {
+                      reason: "no_eligible_option",
+                      retry_at: null,
+                      by_hand: accounts[0]?.id,
+                      candidates: accounts.map((item) => ({
+                        account_id: item.id,
+                        client: item.client,
+                        model: "sonnet",
+                        effort: null,
+                        reasons: ["billing_unverified"],
+                      })),
+                    }
+                  : {}),
+          },
         });
     return checkedOut({
       root: { display: root, canonical: root },
@@ -1504,7 +1560,8 @@ function coreBridge(setup: Setup) {
                 } else answer(frame.id, refusal("unsupported"));
                 break;
               case "account.resolve": {
-                if (!scenario.noAccounts) {
+                const named = scenario.fullUntil && frame.args.account_id;
+                if (!scenario.noAccounts && !named) {
                   answer(frame.id, refusal("unsupported"));
                   break;
                 }
@@ -1530,6 +1587,17 @@ function coreBridge(setup: Setup) {
                   });
                 break;
               }
+              case "account.update": {
+                const saved = accounts.find(
+                  (item) => item.id === frame.args.account_id,
+                )!;
+                const overage = frame.args.overage as Common_Account["overage"];
+                publishAccount({ ...saved, overage });
+                reply({
+                  account: accounts.find((item) => item.id === saved.id)!,
+                });
+                break;
+              }
               case "account.plan.get":
                 reply({
                   revision: 1,
@@ -1541,10 +1609,13 @@ function coreBridge(setup: Setup) {
                 break;
               case "account.plan.preview": {
                 const respond = () => {
+                  const full = scenario.fullUntil && !planNext.account_id;
                   const planned = accounts.find((item) =>
                     planNext.account_id
                       ? item.id === planNext.account_id
-                      : !item.is_default,
+                      : scenario.charges
+                        ? !leaves(item)
+                        : !full && !item.is_default,
                   );
                   const choice =
                     planned && scenario.waitingPlanChoice
@@ -1569,11 +1640,23 @@ function coreBridge(setup: Setup) {
                             transition: "start",
                           }
                         : null,
-                    reason: planned ? null : "no_account_in_plan",
-                    retry_at: null,
+                    reason: planned
+                      ? null
+                      : full
+                        ? "vendor_limit_reached"
+                        : scenario.charges
+                          ? "metered"
+                          : "no_account_in_plan",
+                    retry_at: full ? scenario.fullUntil : null,
                     limits: [],
                     auto_move: true,
-                    skipped: [],
+                    skipped:
+                      scenario.charges && !planned
+                        ? accounts.map((item) => ({
+                            account_id: item.id,
+                            reason: leftFor(item),
+                          }))
+                        : [],
                   });
                 };
                 if (heldPreviews) heldPreviews.push(respond);
@@ -1897,11 +1980,11 @@ test("@chromium a team created without an account still defers starts after Cont
     ],
   });
   expect(continued?.args.continue).toBe(first?.op_id);
-  for (const name of ["ПМ", "Разработка"])
+  for (const name of ["PM", "Development"])
     await expect(
       agentsPanel(page).getByRole("group", { name, exact: true }),
     ).toContainText("Ждёт запуска");
-  for (const name of ["ПМ", "Разработка"]) {
+  for (const name of ["PM", "Development"]) {
     const row = agentsPanel(page).getByRole("group", { name, exact: true });
     await expect(
       row.getByRole("button", { name: "Добавить аккаунт", exact: true }),
@@ -1913,12 +1996,12 @@ test("@chromium a team created without an account still defers starts after Cont
   expect(await sent(page, "agent.start")).toHaveLength(0);
   await addFixtureAccount(page);
   await agentsPanel(page)
-    .getByRole("button", { name: "Запустить «ПМ»", exact: true })
+    .getByRole("button", { name: "Запустить «PM»", exact: true })
     .click();
   await expect
     .poll(async () => (await sent(page, "agent.start"))[0]?.args)
     .toMatchObject({
-      role: { key: "pm", title: "ПМ" },
+      role: { key: "pm", title: "PM" },
       client: "claude_code",
     });
   expect((await sent(page, "agent.start"))[0]?.args).not.toHaveProperty(
@@ -1935,6 +2018,373 @@ async function addFixtureAccount(page: Page, addedAccount = account) {
     ).ADE_ADD_ACCOUNT(added);
   }, addedAccount);
 }
+
+/** The accounts of new projects are only full, and one outside of them is a paid key. */
+const fullAccounts: Scenario = {
+  waitingPlan: true,
+  fullUntil: "2027-01-04T02:00:00.000Z",
+};
+
+test("@chromium a full list offers another account in the wizard and chooses none", async ({
+  page,
+}) => {
+  await openCore(page, 1440, fullAccounts);
+  await addFixtureAccount(page, {
+    ...account,
+    id: "01a254c3-1000-7005-8005-5eed00000a09",
+    label: "Ключ",
+    kind: "api_key",
+    is_default: false,
+  });
+  await start(page);
+  await answer(page, { title: "Склад" });
+  const problems = wizard(page).locator(".wizard-problems");
+  await expect(problems).toContainText(
+    "PM сейчас не запустится: лимит аккаунтов для новых проектов закончился.",
+  );
+  const choice = problems.getByRole("combobox");
+  await expect(choice).toContainText("Выберите аккаунт");
+  await choice.click();
+  await expect(problems.getByRole("option", { name: /Ключ/ })).toContainText(
+    "Ключ API, оплата по использованию",
+  );
+  await problems.getByRole("option", { name: /Запасной/ }).click();
+  await expect(problems).toHaveCount(0);
+  await wizard(page)
+    .getByRole("button", { name: "Да, создать", exact: true })
+    .click();
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  expect((await createdRoles(page))[0]).toMatchObject({
+    key: "pm",
+    start: "now",
+    account_id: spare,
+  });
+});
+
+test("@chromium a project made while its accounts are full says so and starts its PM later", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2027-01-04T01:30:00.000Z") });
+  await openCore(page, 1440, fullAccounts);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await expect(wizard(page).locator(".wizard-defer")).toContainText(
+    /Запустите PM на странице проекта после .+\./,
+  );
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  const row = agentsPanel(page).getByRole("group", { name: "PM", exact: true });
+  await expect(row).toContainText(
+    /PM не запущен: лимит аккаунтов проекта закончился\. Запустить можно после .+\./,
+  );
+  const press = row.getByRole("button", { name: "Запустить «PM»" });
+  const choice = row.getByRole("combobox", {
+    name: "Выберите аккаунт",
+    exact: true,
+  });
+  await expect(choice).toHaveText("По порядку запуска");
+  await expect(press).toBeDisabled();
+
+  // An account of the person's own choice starts, whatever the plan says.
+  await choice.click();
+  await row.getByRole("option", { name: "Запасной", exact: true }).click();
+  await expect(press).toBeEnabled();
+  await expect(row).not.toContainText("Выберем при запуске");
+  await choice.click();
+  await row
+    .getByRole("option", { name: "По порядку запуска", exact: true })
+    .click();
+  await expect(press).toBeDisabled();
+
+  // The limit has reset: the card asks by itself, and names the account.
+  await page.evaluate((id) => {
+    (
+      window as unknown as {
+        ADE_PLAN_NEXT: (next: { account_id: string }) => void;
+      }
+    ).ADE_PLAN_NEXT({ account_id: id });
+  }, spare);
+  await page.clock.fastForward(31 * 60_000);
+  await expect(row).toContainText("Аккаунт: Запасной");
+  await expect(row).not.toContainText("лимит аккаунтов проекта закончился");
+  await expect(row).not.toContainText("Выберем при запуске");
+  expect(await sent(page, "agent.start")).toHaveLength(0);
+  await press.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ role: { key: "pm" }, expect_account_id: spare });
+});
+
+/** An account that adehq leaves to the person. */
+const charging: Common_Account = {
+  ...account,
+  label: "Claude 1",
+  overage: "possible",
+  sign_in: { ...account.sign_in, identity: "person@example.com" },
+};
+const tokenLine =
+  "Аккаунт «Claude 1» подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам. Можно запустить на нём.";
+const chargeLine =
+  "На аккаунте «Claude 1» возможна доплата сверх подписки, поэтому adehq не выбирает его сам. Можно запустить на нём или сначала проверить доплату.";
+
+test("@chromium the wizard names the only account that can charge extra and starts there when asked", async ({
+  page,
+}) => {
+  await openCore(page, 1440, {
+    noAccounts: true,
+    waitingPlan: true,
+    charges: true,
+  });
+  await addFixtureAccount(page, charging);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  const problems = wizard(page).locator(".wizard-problems");
+  await expect(problems).toContainText(chargeLine);
+  await expect(problems).not.toContainText("нет доступного");
+  await expect(problems.locator(".wizard-defer")).toContainText(
+    "Запустите PM на странице проекта.",
+  );
+  await expect(
+    problems.getByRole("button", { name: "Проверить", exact: true }),
+  ).toBeVisible();
+  await problems
+    .getByRole("button", { name: "Запустить на «Claude 1»", exact: true })
+    .click();
+  await expect(problems).toHaveCount(0);
+  await wizard(page)
+    .getByRole("button", { name: "Да, создать", exact: true })
+    .click();
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  expect((await createdRoles(page))[0]).toMatchObject({
+    key: "pm",
+    start: "now",
+    account_id: work,
+  });
+});
+
+for (const width of [390, 1200])
+  test(
+    `the wizard names the account on a token and starts there, ${width}`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description: "the sentence wraps on the phone, and the PM reads both",
+      },
+    },
+    async ({ page }, info) => {
+      await openCore(page, width, {
+        noAccounts: true,
+        waitingPlan: true,
+        byHand: true,
+      });
+      await addFixtureAccount(page, {
+        ...account,
+        label: "Claude 1",
+        sign_in: { ...account.sign_in, method: "oauth_token" },
+      });
+      await start(page);
+      await answer(page, { title: "Склад" });
+      const problems = wizard(page).locator(".wizard-problems");
+      await expect(
+        problems.getByText(tokenLine, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        problems.getByRole("button", { name: "Проверить", exact: true }),
+      ).toHaveCount(0);
+      await capture(page, info, "token");
+      await problems
+        .getByRole("button", { name: "Запустить на «Claude 1»", exact: true })
+        .click();
+      await expect(problems).toHaveCount(0);
+      await wizard(page)
+        .getByRole("button", { name: "Да, создать", exact: true })
+        .click();
+      await expect(page.locator("#project-title")).toHaveText("Склад");
+      expect((await createdRoles(page))[0]).toMatchObject({
+        key: "pm",
+        account_id: work,
+      });
+    },
+  );
+
+// An answer about extra charges does not make adehq take a token, so the card says the same after it.
+for (const overage of ["unknown", "none"] as const)
+  test(`@chromium a waiting PM starts on the only account by its token, extra charges ${overage}`, async ({
+    page,
+  }, info) => {
+    await openCore(page, 1200, {
+      noAccounts: true,
+      waitingPlan: true,
+      charges: true,
+    });
+    await addFixtureAccount(page, {
+      ...account,
+      label: "Claude 1",
+      overage,
+      sign_in: { ...account.sign_in, method: "oauth_token" },
+    });
+    await start(page);
+    await answer(page, { title: "Склад" });
+    // The wizard is its own case, so what it says does not hide the card.
+    await expect
+      .soft(wizard(page).locator(".wizard-problems"))
+      .toContainText(tokenLine);
+    await capture(page, info, `token-wizard-${overage}`);
+    await deferCreation(wizard(page));
+    await expect(page.locator("#project-title")).toHaveText("Склад");
+    const row = agentsPanel(page).getByRole("group", {
+      name: "PM",
+      exact: true,
+    });
+    await expect(row.getByText(tokenLine, { exact: true })).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: "Проверить", exact: true }),
+    ).toHaveCount(0);
+    await capture(page, info, `token-card-${overage}`);
+    await row
+      .getByRole("button", { name: "Запустить на «Claude 1»", exact: true })
+      .click();
+    await expect
+      .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+      .toMatchObject({ role: { key: "pm" }, account_id: work });
+  });
+
+test("@chromium a waiting PM starts on the account that can charge extra only by its name", async ({
+  page,
+}) => {
+  await openCore(page, 1440, {
+    noAccounts: true,
+    waitingPlan: true,
+    charges: true,
+  });
+  await addFixtureAccount(page, charging);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  const row = agentsPanel(page).getByRole("group", { name: "PM", exact: true });
+  await expect(row).toContainText(chargeLine);
+  await expect(
+    row.getByRole("button", { name: "Запустить «PM»", exact: true }),
+  ).toHaveCount(0);
+
+  // With a second one the person chooses by name, and nothing is chosen for them.
+  await addFixtureAccount(page, {
+    ...charging,
+    id: spare,
+    label: "Claude 2",
+    is_default: false,
+  });
+  await expect(row).toContainText(
+    "На аккаунтах «Claude 1» и «Claude 2» возможна доплата",
+  );
+  const startOn = row.getByRole("button", { name: /^Запустить на/ });
+  await expect(startOn).toHaveCount(0);
+  await row
+    .getByRole("combobox", { name: "Выберите аккаунт", exact: true })
+    .click();
+  await row.getByRole("option", { name: "Claude 2", exact: true }).click();
+  await expect(startOn).toHaveText("Запустить на «Claude 2»");
+  await startOn.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ role: { key: "pm" }, account_id: spare });
+});
+
+test("@chromium a start form says whose account it is to start, not that none has room", async ({
+  page,
+}) => {
+  await openCore(page, 1440, {
+    noAccounts: true,
+    waitingPlan: true,
+    charges: true,
+  });
+  await addFixtureAccount(page, charging);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  await agentsPanel(page)
+    .getByRole("button", { name: "Добавить роль", exact: true })
+    .click();
+  const form = page.locator(".core-role-form");
+  const field = form.getByRole("combobox", { name: "Аккаунт", exact: true });
+  await expect(field).toHaveText("Выберите аккаунт");
+  await expect(form).toContainText(
+    "На аккаунте «Claude 1» возможна доплата сверх подписки, поэтому adehq не выбирает его сам.",
+  );
+  await expect(form).not.toContainText("нет аккаунта с запасом");
+
+  // Without a choice the press says at the field what is missing, and starts nobody.
+  await form.getByRole("radio", { name: "Разработка", exact: true }).check();
+  const press = form.getByRole("button", { name: "Запустить", exact: true });
+  await press.click();
+  const missing = form.getByRole("alert");
+  await expect(missing).toHaveText("Выберите аккаунт.");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(field).toBeFocused();
+  expect(await sent(page, "agent.start")).toHaveLength(0);
+
+  await field.click();
+  await form.getByRole("option", { name: /Claude 1/ }).click();
+  await expect(missing).toHaveCount(0);
+  await press.click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ account_id: work });
+});
+
+test("@chromium the check of extra charges answers for the account and frees the start", async ({
+  page,
+}) => {
+  await openCore(page, 1440, {
+    noAccounts: true,
+    waitingPlan: true,
+    charges: true,
+  });
+  await addFixtureAccount(page, charging);
+  await start(page);
+  await answer(page, { title: "Склад" });
+  await deferCreation(wizard(page));
+  await expect(page.locator("#project-title")).toHaveText("Склад");
+  const row = agentsPanel(page).getByRole("group", { name: "PM", exact: true });
+  const check = row.getByRole("button", { name: "Проверить", exact: true });
+  const dialog = page.getByRole("dialog", {
+    name: "Возможна ли доплата после лимита?",
+    exact: true,
+  });
+  await check.click();
+  await expect(
+    dialog.getByRole("link", { name: "claude.ai/settings/usage" }),
+  ).toHaveAttribute("href", "https://claude.ai/settings/usage");
+  await expect(dialog).toContainText("person@example.com");
+  const answers = dialog.getByRole("group", { name: "Claude 1", exact: true });
+  await expect(answers.getByRole("radio", { name: "Возможна" })).toBeChecked();
+
+  // Put off, nothing is saved and the focus is back where it was.
+  await dialog.getByRole("button", { name: "Не сейчас", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(check).toBeFocused();
+  expect(await sent(page, "account.update")).toHaveLength(0);
+
+  await check.click();
+  await answers.getByRole("radio", { name: "Доплаты нет" }).check();
+  await dialog
+    .getByRole("button", { name: "Сохранить ответы", exact: true })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect((await sent(page, "account.update")).map(({ args }) => args)).toEqual([
+    { account_id: work, overage: "none" },
+  ]);
+  await expect(row).not.toContainText("возможна доплата");
+  await row
+    .getByRole("button", { name: "Запустить «PM»", exact: true })
+    .click();
+  await expect
+    .poll(async () => (await sent(page, "agent.start"))[0]?.args)
+    .toMatchObject({ role: { key: "pm" }, expect_account_id: work });
+});
 
 test("@chromium a saved single agent starts from its project after adding an account", async ({
   page,
@@ -2002,6 +2452,10 @@ for (const launch of ["default", "picked", "plan"] as const) {
       await choice.click();
       await card.getByRole("option", { name: "Запасной", exact: true }).click();
     }
+    if (launch !== "plan")
+      await expect(card.locator(".saved-role-start")).toContainText(
+        `Начнётся на «${launch === "picked" ? "Запасной" : account.label}»`,
+      );
     await card
       .getByRole("button", { name: "Запустить «Agent»", exact: true })
       .click();
@@ -2014,10 +2468,10 @@ for (const launch of ["default", "picked", "plan"] as const) {
       expect(started?.args).not.toHaveProperty("account_id");
     } else if (launch === "picked") {
       expect(started?.args.account_id).toBe(spare);
-      expect(started?.args).not.toHaveProperty("expect_account_id");
+      expect(started?.args.expect_account_id).toBe(spare);
     } else {
       expect(started?.args).not.toHaveProperty("account_id");
-      expect(started?.args).not.toHaveProperty("expect_account_id");
+      expect(started?.args.expect_account_id).toBe(account.id);
     }
   });
 }
@@ -2087,8 +2541,8 @@ test("@chromium an account just added for a waiting role is signed in before it 
   await expect(page.locator("#project-title")).toHaveText("Склад");
   const role = (name: string) =>
     agentsPanel(page).getByRole("group", { name, exact: true });
-  const setup = role("Разработка").locator(".wizard-setup");
-  await role("Разработка")
+  const setup = role("Development").locator(".wizard-setup");
+  await role("Development")
     .getByRole("button", { name: "Добавить аккаунт", exact: true })
     .click();
   await setup
@@ -2096,7 +2550,7 @@ test("@chromium an account just added for a waiting role is signed in before it 
     .click();
   await setup.getByRole("button", { name: "Создать", exact: true }).click();
   const asksToSignIn = async () => {
-    for (const name of ["ПМ", "Разработка"]) {
+    for (const name of ["PM", "Development"]) {
       const card = role(name).locator(".saved-role-start");
       await expect(card.locator(":scope > p")).toHaveText(
         "Остался вход в аккаунт.",
@@ -2112,13 +2566,13 @@ test("@chromium an account just added for a waiting role is signed in before it 
   await expect(setup).toHaveCount(0);
   await asksToSignIn();
   // The card's own button leads back to the sign-in.
-  await role("ПМ")
+  await role("PM")
     .locator(".saved-role-start")
     .getByRole("button", { name: "Войти", exact: true })
     .click();
-  await expect(role("ПМ").locator(".wizard-setup")).toBeVisible();
+  await expect(role("PM").locator(".wizard-setup")).toBeVisible();
   await addFixtureAccount(page);
-  for (const name of ["ПМ", "Разработка"])
+  for (const name of ["PM", "Development"])
     await expect(
       role(name).getByRole("button", {
         name: `Запустить «${name}»`,
@@ -2183,6 +2637,127 @@ test("@chromium a confirmed sign-out keeps the sign-in after its tab has ended",
   await expect(page.locator(".saved-role-start > button")).toHaveText("Войти");
   await expect(start).toHaveCount(0);
 });
+
+test(
+  "ADE-913 a saved role offers one action through sign-out and sign-in",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { setup, start } = await createWaitingAccount(page, 1440);
+    const card = page.locator(".single-agent-card .saved-role-start");
+    const action = card.locator(":scope > button");
+    await card.evaluate((card) => {
+      const duplicates: string[][] = [];
+      const observer = new MutationObserver(() => {
+        const labels = Array.from(
+          card.querySelectorAll(":scope > button"),
+          (button) => button.textContent ?? "",
+        );
+        if (labels.length > 1) duplicates.push(labels);
+      });
+      observer.observe(card, { childList: true, subtree: true });
+      Reflect.set(window, "ADE_913_DUPLICATES", duplicates);
+    });
+    const onlyAction = async (label: string) => {
+      await expect(action).toHaveCount(1);
+      await expect(action).toHaveText(label);
+      expect(
+        await page.evaluate(() => Reflect.get(window, "ADE_913_DUPLICATES")),
+      ).toEqual([]);
+    };
+    await onlyAction("Войти");
+    await setup.getByRole("button", { name: "Войти", exact: true }).click();
+    const running = setup.getByText("Завершите вход в браузере.", {
+      exact: true,
+    });
+    await expect(running).toBeVisible();
+    await onlyAction("Войти");
+    await addFixtureAccount(page, {
+      ...account,
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    });
+    await onlyAction("Войти");
+    await page.evaluate(() =>
+      (window as unknown as { ADE_END_SIGN_IN: () => void }).ADE_END_SIGN_IN(),
+    );
+    await expect(running).toHaveCount(0);
+    await onlyAction("Войти");
+    await addFixtureAccount(page);
+    await expect(start).toBeEnabled();
+    await onlyAction("Запустить");
+  },
+);
+
+for (const device of ["mouse", "touch"] as const) {
+  test(
+    `ADE-913 a ${device} press on Sign in does not Start when the account becomes ready`,
+    { tag: device === "mouse" ? "@nightly-webkit" : "@chromium" },
+    async ({ browserName, page }) => {
+      // Chromium also delivers a real click at the end of the CDP touch gesture.
+      const { setup, start } = await createWaitingAccount(page, 1440);
+      const action = page.locator(
+        ".single-agent-card .saved-role-start > button",
+      );
+      await expect(action).toHaveText("Войти");
+      await action.scrollIntoViewIfNeeded();
+      const point = await action.evaluate((button) => {
+        const card = button.closest(".saved-role-start")!;
+        const layout = getComputedStyle(card);
+        const control = getComputedStyle(button);
+        if (layout.display !== "grid" || control.visibility !== "visible")
+          throw new Error("The saved card action is not visible in its grid");
+        const { x, y, width, height } = button.getBoundingClientRect();
+        window.addEventListener(
+          "pointerup",
+          () => Reflect.set(window, "ADE_913_SIGN_IN_POINTER_UP", true),
+          { capture: true, once: true },
+        );
+        button.addEventListener(
+          "click",
+          () => Reflect.set(window, "ADE_913_SIGN_IN_CLICK", true),
+          { once: true },
+        );
+        return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+      });
+      const touch =
+        device === "touch"
+          ? await page.context().newCDPSession(page)
+          : undefined;
+      if (touch)
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [point],
+        });
+      else {
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+      }
+      await addFixtureAccount(page);
+      await expect(setup).toHaveCount(0);
+      if (touch)
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      else await page.mouse.up();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            Reflect.get(window, "ADE_913_SIGN_IN_POINTER_UP"),
+          ),
+        )
+        .toBe(true);
+      if (browserName === "chromium")
+        await expect
+          .poll(() =>
+            page.evaluate(() => Reflect.get(window, "ADE_913_SIGN_IN_CLICK")),
+          )
+          .toBe(true);
+      expect(await sent(page, "agent.start")).toEqual([]);
+      await expect(start).toBeEnabled();
+      expect(await sent(page, "agent.start")).toEqual([]);
+    },
+  );
+}
 
 test("@chromium an account nobody has checked starts as before", async ({
   page,
@@ -2264,31 +2839,31 @@ test("@chromium each waiting role of a team asks for a missing account, then sta
     agentsPanel(page).getByRole("group", { name, exact: true });
   const add = (name: string) =>
     role(name).getByRole("button", { name: "Добавить аккаунт", exact: true });
-  for (const name of ["ПМ", "Разработка"]) {
+  for (const name of ["PM", "Development"]) {
     await expect(add(name)).toBeVisible();
     await expect(
       role(name).getByRole("button", { name: /^Запустить/ }),
     ).toHaveCount(0);
   }
-  const setup = role("Разработка").locator(".wizard-setup");
-  await add("Разработка").click();
+  const setup = role("Development").locator(".wizard-setup");
+  await add("Development").click();
   await expect(setup).toBeVisible();
   await addFixtureAccount(page);
   await expect(setup).toHaveCount(0);
-  for (const name of ["ПМ", "Разработка"])
+  for (const name of ["PM", "Development"])
     await expect(
       role(name).getByRole("button", {
         name: `Запустить «${name}»`,
         exact: true,
       }),
     ).toBeEnabled();
-  await role("Разработка")
-    .getByRole("button", { name: "Запустить «Разработка»", exact: true })
+  await role("Development")
+    .getByRole("button", { name: "Запустить «Development»", exact: true })
     .click();
   await expect
     .poll(async () => (await sent(page, "agent.start"))[0]?.args)
     .toMatchObject({
-      role: { key: "lead", title: "Разработка" },
+      role: { key: "lead", title: "Development" },
       client: "claude_code",
     });
   expect((await sent(page, "agent.start"))[0]?.args).not.toHaveProperty(
@@ -2305,6 +2880,7 @@ test("@chromium a waiting role the plan gives another client's account keeps its
     ...account,
     id: spare,
     client: "codex",
+    sign_in: { ...account.sign_in, method: "chatgpt" },
     label: "Codex из плана",
     is_default: false,
   });
@@ -2313,12 +2889,12 @@ test("@chromium a waiting role the plan gives another client's account keeps its
   await deferCreation(wizard(page));
   await expect(page.locator("#project-title")).toHaveText("Склад");
   const lead = agentsPanel(page).getByRole("group", {
-    name: "Разработка",
+    name: "Development",
     exact: true,
   });
   await expect(lead).toContainText("Codex из плана");
   await expect(
-    lead.getByRole("button", { name: "Запустить «Разработка»", exact: true }),
+    lead.getByRole("button", { name: "Запустить «Development»", exact: true }),
   ).toBeEnabled();
   await expect(
     lead.getByRole("button", { name: "Добавить аккаунт", exact: true }),
@@ -2416,6 +2992,7 @@ test("@chromium browser Back from a deferred plan lets the new agent start at cr
   await addFixtureAccount(page, {
     ...account,
     client: "codex",
+    sign_in: { ...account.sign_in, method: "chatgpt" },
     label: "Codex",
   });
   await button(words.next).click();
@@ -2478,16 +3055,16 @@ test("@chromium a folder dialog error stays beside the typed path", async ({
   await expect(box.getByText(error, { exact: true })).toHaveCount(0);
 });
 
-test("@webkit the deferred plan can be reviewed from the keyboard and fits the project frames", async ({
-  context,
-}, info) => {
-  // The PM needs the same state at these sizes and in both interface languages.
-  for (const { width, height, language, desktopFrame } of [
-    { width: 1440, height: 900, language: "ru", desktopFrame: false },
-    { width: 390, height: 844, language: "ru", desktopFrame: false },
-    { width: 800, height: 600, language: "ru", desktopFrame: true },
-    { width: 1440, height: 900, language: "en", desktopFrame: false },
-  ] as const) {
+// The PM needs the same state at these sizes and in both interface languages.
+for (const { width, height, language, desktopFrame } of [
+  { width: 1440, height: 900, language: "ru", desktopFrame: false },
+  { width: 390, height: 844, language: "ru", desktopFrame: false },
+  { width: 800, height: 600, language: "ru", desktopFrame: true },
+  { width: 1440, height: 900, language: "en", desktopFrame: false },
+] as const) {
+  test(`@webkit the deferred plan can be reviewed from the keyboard and fits the project frames, ${language} at ${width}x${height}`, async ({
+    context,
+  }, info) => {
     const page = await context.newPage();
     const { button, box, words } = await openSingleAgent(
       page,
@@ -2538,8 +3115,8 @@ test("@webkit the deferred plan can be reviewed from the keyboard and fits the p
     await setup.scrollIntoViewIfNeeded();
     await frame("project");
     await page.close();
-  }
-});
+  });
+}
 
 /** The first three steps with their answers, up to the plan. */
 async function answer(
@@ -2667,10 +3244,10 @@ async function teamCreated(page: Page) {
   const panel = agentsPanel(page);
   await expect(panel).toBeVisible();
   await expect(
-    panel.getByRole("button", { name: "ПМ", exact: true }),
+    panel.getByRole("button", { name: "PM", exact: true }),
   ).toContainText("Работает");
   await expect(
-    panel.getByRole("group", { name: "Разработка", exact: true }),
+    panel.getByRole("group", { name: "Development", exact: true }),
   ).toContainText("Ждёт запуска");
 }
 
@@ -2692,10 +3269,10 @@ for (const width of [320, 390, 1440]) {
     ).toBeVisible();
     await expect(
       box.getByText(
-        /ПМ: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
+        /PM: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
       ),
     ).toBeVisible();
-    await expect(box.getByText(/Разработка: .*ждёт запуска/)).toBeVisible();
+    await expect(box.getByText(/Development: .*ждёт запуска/)).toBeVisible();
     await capture(page, info, "4-plan");
     await box.getByRole("button", { name: "Да, создать", exact: true }).click();
     await expect(
@@ -2732,7 +3309,7 @@ test("a failed start, another account and the plan approved again", async ({
   const box = wizard(page);
   await box.getByRole("button", { name: "Да, создать", exact: true }).click();
   const failure = box.locator(".wizard-failure");
-  await expect(failure).toContainText("«ПМ» не запущен");
+  await expect(failure).toContainText("«PM» не запущен");
   await expect(failure).toContainText("В аккаунте не выполнен вход", quick);
   // After signing in from Settings, «Повторить» continues (projects.md 7.2).
   await expect(
@@ -2740,11 +3317,11 @@ test("a failed start, another account and the plan approved again", async ({
   ).toBeVisible(quick);
   await capture(page, info, "start-failed");
   await failure.getByRole("button", { name: "Выбрать аккаунт" }).click();
-  const picker = box.getByRole("combobox", { name: "Аккаунт для «ПМ»" });
+  const picker = box.getByRole("combobox", { name: "Аккаунт для «PM»" });
   await expect(picker).toBeFocused();
   await picker.click();
   await page.getByRole("option", { name: /Запасной/ }).click();
-  await expect(box.getByText(/ПМ: .*Запасной/)).toBeVisible();
+  await expect(box.getByText(/PM: .*Запасной/)).toBeVisible();
   await expect(box.getByText("сделано").first()).toBeVisible();
   await capture(page, info, "start-choose");
   await box.getByRole("button", { name: "Да, запустить", exact: true }).click();
@@ -2889,10 +3466,10 @@ test("one agent instead of a team", async ({ page }, info) => {
   const box = wizard(page);
   await expect(
     box.getByText(
-      /Агент: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
+      /Agent: Claude Code, модель по умолчанию, Рабочий, запустится сразу/,
     ),
   ).toBeVisible();
-  await expect(box.getByText(/Разработка/)).toHaveCount(0);
+  await expect(box.getByText(/Development/)).toHaveCount(0);
   await capture(page, info, "single-plan");
   await box.getByRole("button", { name: "Да, создать", exact: true }).click();
   await expect(
@@ -2928,7 +3505,7 @@ test("the browser's back and a lost connection keep the approved creation", asyn
   await expect(
     box.getByRole("heading", { name: "Кто будет в команде?" }),
   ).toHaveCount(0);
-  await expect(box.getByRole("button", { name: "Настроить: ПМ" })).toHaveCount(
+  await expect(box.getByRole("button", { name: "Настроить: PM" })).toHaveCount(
     0,
   );
   await capture(page, info, "back-during-run");
@@ -3167,7 +3744,7 @@ test("a client installed after a failed start, then «Повторить»", asy
   const box = wizard(page);
   await box.getByRole("button", { name: "Да, создать", exact: true }).click();
   const failure = box.locator(".wizard-failure");
-  await expect(failure).toContainText("«ПМ» не запущен");
+  await expect(failure).toContainText("«PM» не запущен");
   await expect(failure).toContainText(
     "Установите программу агента в «Настройках» и повторите попытку.",
   );
@@ -3295,7 +3872,7 @@ for (const width of [390, 1440]) {
       .click();
     const team = box.getByRole("list", { name: "Команда" });
     const added = team.locator('[data-agent="added-0"]');
-    await expect(added).toContainText("Дизайн");
+    await expect(added).toContainText("Design");
     await expect(added).toContainText("постоянная: согласования с вами");
     await expect(added).toContainText("ждёт запуска");
     await expect(
@@ -3305,14 +3882,14 @@ for (const width of [390, 1440]) {
     await next(page);
     await expect(
       box.getByText(
-        "Дизайн: Claude Code, модель по умолчанию, аккаунт выберем при запуске, ждёт запуска; постоянная: согласования с вами; с первым заданием",
+        "Design: Claude Code, модель по умолчанию, аккаунт выберем при запуске, ждёт запуска; постоянная: согласования с вами; с первым заданием",
       ),
     ).toBeVisible();
     await capture(page, info, "role-plan");
     await box.getByRole("button", { name: "Да, создать", exact: true }).click();
     await teamCreated(page);
     await expect(
-      agentsPanel(page).getByRole("group", { name: "Дизайн", exact: true }),
+      agentsPanel(page).getByRole("group", { name: "Design", exact: true }),
     ).toContainText("Ждёт запуска");
     const [create] = await sent(page, "project.create");
     expect(create?.args).toMatchObject({
@@ -3322,7 +3899,7 @@ for (const width of [390, 1440]) {
           { key: "lead", start: "later" },
           {
             key: "design",
-            title: "Дизайн",
+            title: "Design",
             client: "claude_code",
             start: "later",
             standing: { area: "design", reason: "approval" },
@@ -3361,7 +3938,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await expect(
     box.getByRole("heading", { name: "Кто будет в команде?" }),
   ).toBeFocused();
-  const configure = box.getByRole("button", { name: "Настроить: ПМ" });
+  const configure = box.getByRole("button", { name: "Настроить: PM" });
   await tabTo(page, configure);
   await page.keyboard.press("Enter");
   await expect(configure).toHaveAttribute("aria-expanded", "true");
@@ -3370,9 +3947,15 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
     .first();
   await tabTo(page, model);
   await expect(model).toHaveText("По умолчанию · Claude Opus 5.5");
+  const source = box.locator(".model-catalog-details summary");
+  await tabTo(page, source);
+  await page.keyboard.press("Enter");
   await expect(
     box.getByText("Из настроек Claude Code", { exact: true }),
   ).toBeVisible();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Shift+Tab");
+  await expect(model).toBeFocused();
   await expect(box.getByText(/Список adehq от|Список на/)).toHaveCount(0);
   await page.keyboard.press("Enter");
   const opus = box.getByRole("option", {
@@ -3403,7 +3986,7 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
   await tabTo(page, box.getByRole("button", { name: "Далее", exact: true }));
   await page.keyboard.press("Enter");
   await expect(
-    box.getByText(/ПМ: Claude Code, Claude Opus, Рабочий/),
+    box.getByText(/PM: Claude Code, Claude Opus, Рабочий/),
   ).toBeVisible();
   const yes = box.getByRole("button", { name: "Да, создать", exact: true });
   await expect(yes).toBeEnabled();
@@ -3424,14 +4007,14 @@ test("the keyboard alone creates a project", async ({ page }, info) => {
 // ADE-442: what each role is told at its first start (projects.md 1.1).
 const roleWords = {
   ru: {
-    introductions: russian,
+    introductions: english,
     name: "Название",
     next: "Далее",
     back: "Назад",
     create: "Да, создать",
     setUp: (role: string) => `Настроить: ${role}`,
-    lead: "Разработка",
-    pm: "ПМ",
+    lead: "Development",
+    pm: "PM",
     add: "Добавить роль",
     confirm: "Да, добавить роль",
     area: "Область",
@@ -3440,17 +4023,17 @@ const roleWords = {
     reason: "Почему роль постоянная",
     approval: /Согласования с вами/,
     introduction: "Вводная",
-    reviewer: "Ревьюер",
-    worker: "Исполнитель",
-    designLine: "Дизайн:",
+    reviewer: "Reviewer",
+    worker: "Worker",
+    designLine: "Design:",
     model: "Модель",
     task: "Первое задание",
     withTask: "с первым заданием",
     usesLimit:
-      "ПМ прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
-    waitsForYou: "ПМ запустится без сообщения и будет ждать, пока вы напишете.",
+      "PM прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+    waitsForYou: "PM запустится без сообщения и будет ждать, пока вы напишете.",
     waitingHint:
-      "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+      "Агент получит этот текст первым заданием. Его можно изменить или очистить.",
   },
   en: {
     introductions: english,
@@ -3479,7 +4062,7 @@ const roleWords = {
       "The PM reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.",
     waitsForYou: "The PM starts without a message and waits for you to write.",
     waitingHint:
-      "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+      "The agent receives this as its first task. You can edit or clear it.",
   },
 } as const;
 type RoleLanguage = keyof typeof roleWords;
@@ -3531,6 +4114,34 @@ async function fillRole(
   await page.getByRole("option", { name: words.approval }).click();
 }
 
+test(
+  "an added role keeps its edited name when its area changes",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { words, box, button, form } = await openAgentsStep(page, "ru", 390);
+    await button(words.add).click();
+    const name = form.getByLabel(words.roleName, { exact: true });
+    const area = form.getByRole("combobox", { name: words.area });
+    const chooseArea = async (label: RegExp) => {
+      await area.click();
+      await page.getByRole("option", { name: label }).click();
+    };
+    await expect(name).toHaveValue("Design");
+    await chooseArea(/^Разработка/);
+    await expect(name).toHaveValue("Development 2");
+    await name.fill("Интеграции");
+    await chooseArea(/^Дизайн/);
+    await expect(name).toHaveValue("Интеграции");
+    await fillRole(page, form, words);
+    await form
+      .getByRole("button", { name: words.confirm, exact: true })
+      .click();
+    await expect(box.locator('[data-agent="added-0"]')).toContainText(
+      "Интеграции",
+    );
+  },
+);
+
 /** The first message under a role's line of the plan. */
 function plannedTask(box: Locator, line: RegExp | string) {
   return box
@@ -3576,9 +4187,9 @@ test("each kind of role gets its introduction, seen before the start", async ({
   await button(words.confirm).click();
   await button(words.next).click();
   for (const [line, text] of [
-    [/^ПМ:/, texts.pm],
-    [/^Разработка:/, texts.lead],
-    [/^Дизайн:/, texts.worker],
+    [/^PM:/, texts.pm],
+    [/^Development:/, texts.lead],
+    [/^Design:/, texts.worker],
     [/^Проверка:/, texts.reviewer],
   ] as const) {
     const planned = plannedTask(box, line);
@@ -3643,7 +4254,7 @@ test("a changed first message is sent as it is and an emptied one is not sent", 
   await button(words.next).click();
   const lead = box
     .locator(".wizard-writes li")
-    .filter({ hasText: /^Разработка:/ });
+    .filter({ hasText: /^Development:/ });
   await expect(lead).toBeVisible();
   await expect(lead).not.toContainText(words.withTask);
   await expect(lead.locator(".wizard-first-task")).toHaveCount(0);
@@ -3680,8 +4291,8 @@ for (const [name, empty] of [
     await expect(task("pm")).toHaveValue(empty);
     await button(words.next).click();
     // The lead's text is on the plan, the PM's is not.
-    await expect(plannedTask(box, /^Разработка:/)).toHaveCount(1);
-    await expect(plannedTask(box, /^ПМ:/)).toHaveCount(0);
+    await expect(plannedTask(box, /^Development:/)).toHaveCount(1);
+    await expect(plannedTask(box, /^PM:/)).toHaveCount(0);
     await button(words.create).click();
     await teamCreated(page);
     const [create] = await sent(page, "project.create");
@@ -3739,7 +4350,7 @@ test("a core without role control introduces no role, and the person's text stil
   await task("pm").fill("Осмотри проект и жди");
   await expect(task("pm")).toHaveAccessibleDescription(words.usesLimit);
   await button(words.next).click();
-  await expect(plannedTask(box, /^ПМ:/)).toHaveCount(1);
+  await expect(plannedTask(box, /^PM:/)).toHaveCount(1);
   await expect(box.locator(".wizard-first-task")).toHaveCount(1);
   await button(words.create).click();
   await teamCreated(page);
@@ -3780,9 +4391,9 @@ test("a dropped connection on the way to the plan leaves the introductions as th
   await comeBack();
   await expect(task("pm")).toHaveValue(texts.pm);
   await button(words.next).click();
-  await expect(plannedTask(box, /^ПМ:/)).toHaveCount(1);
+  await expect(plannedTask(box, /^PM:/)).toHaveCount(1);
   await comeBack();
-  const planned = plannedTask(box, /^ПМ:/).locator("p");
+  const planned = plannedTask(box, /^PM:/).locator("p");
   await expect(planned).toHaveCount(1);
   expect(await planned.textContent()).toBe(texts.pm);
   await button(words.create).click();
@@ -4037,8 +4648,8 @@ const agentWords = {
   ru: {
     single: /^Один агент/,
     team: /^Команда/,
-    agent: "Агент",
-    line: "Агент:",
+    agent: "Agent",
+    line: "Agent:",
     field: "Вводная для агента",
     client: "CLI агента",
     overview: "Обзор",
@@ -4246,7 +4857,7 @@ test("a team chosen after the single agent leaves its introduction behind", asyn
   await box.getByRole("radio", { name: own.team }).check();
   await expect(field).toHaveCount(0);
   await button(words.next).click();
-  await expect(plannedTask(box, /^ПМ:/)).toHaveCount(1);
+  await expect(plannedTask(box, /^PM:/)).toHaveCount(1);
   await button(words.create).click();
   await teamCreated(page);
   const roles = await createdRoles(page);
@@ -4534,7 +5145,7 @@ test("@chromium one agent on OpenCode 2 is created without an account, and its m
   );
   await button(words.next).click();
   await expect(box).toContainText(
-    "Агент: OpenCode 2, аккаунт выберем при запуске",
+    "Agent: OpenCode 2, аккаунт выберем при запуске",
   );
   await deferCreation(box);
   await expect(page.locator("#project-title")).toHaveText("Shop");
@@ -4681,7 +5292,7 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
     expect.objectContaining({ key: "lead", start: "later" }),
     expect.objectContaining({ client: "open_code2", start: "later" }),
   ]);
-  const pm = agentsPanel(page).getByRole("group", { name: "ПМ", exact: true });
+  const pm = agentsPanel(page).getByRole("group", { name: "PM", exact: true });
   await expect(pm).toContainText("Ждёт запуска");
   await expect(pm.locator(".agent-row-model")).toHaveText("OpenCode 2");
   await expect(pm).toContainText("Для OpenCode 2 нет аккаунта");
@@ -4690,6 +5301,31 @@ test("@chromium a team's PM and an added role take OpenCode 2 without an account
   ).toBeVisible();
   expect(await sent(page, "agent.start")).toHaveLength(0);
 });
+
+test(
+  "ADE-913 releasing Space from Sign in cannot start the agent after the account becomes ready",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { setup, start } = await createWaitingAccount(page, 1440);
+    await setup.getByRole("button", { name: "Закрыть", exact: true }).click();
+    const signIn = page
+      .locator(".single-agent-card .saved-role-start")
+      .getByRole("button", { name: "Войти", exact: true });
+    await signIn.focus();
+    await page.keyboard.down("Space");
+    await addFixtureAccount(page);
+    await expect(start).toBeEnabled();
+    await page.keyboard.up("Space");
+    expect(await sent(page, "agent.start")).toEqual([]);
+    await expect(start).toBeFocused();
+
+    await addFixtureAccount(page, {
+      ...account,
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    });
+    await expect(signIn).toBeFocused();
+  },
+);
 
 const unreadableGitFile =
   "~/.config/git/owner-configuration-for-the-long-running-team-and-its-repositories.gitconfig";

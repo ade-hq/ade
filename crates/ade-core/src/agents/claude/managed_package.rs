@@ -88,6 +88,11 @@ pub(crate) fn is_there(service: &Service) -> bool {
     pin().is_some_and(|pin| Store::new(&service.platform).cached_npm(&pin).is_ok())
 }
 
+/// Whether `prepare` has a package to download: a machine that has none is refused at once.
+pub(crate) fn needs_download(service: &Service) -> bool {
+    pin().is_some() && !is_there(service)
+}
+
 /// A launch was refused only because its package is not there, and `prepare` can fetch it.
 pub(crate) fn is_missing(refused: &Error<ErrorCode>) -> bool {
     let failure = refused.details.get("failure");
@@ -301,6 +306,8 @@ pub(crate) mod tests {
             kind: AccountKind::Subscription,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: canonical.as_str().into(),
                 canonical_path: Some(canonical.as_str().into()),
@@ -331,6 +338,7 @@ pub(crate) mod tests {
                 file_id: paths.file_id(&home).unwrap(),
                 canonical,
                 limit_failure: None,
+                charges: Default::default(),
                 sole_writer_confirmed_at: None,
                 created_at: 0,
                 updated_at: 0,
@@ -369,6 +377,7 @@ pub(crate) mod tests {
                 &env,
                 crate::accounts::gate::Gates::Skipped,
                 true,
+                None,
             )
             .unwrap()
         });

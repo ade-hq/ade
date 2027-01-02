@@ -5,8 +5,10 @@ import type { Page } from "@playwright/test";
 import type {
   Common_Account,
   Common_StrictnessStep,
+  Common_TaskDetail,
   Common_TaskSummary,
   Common_strictness_get_result,
+  Common_task_update_args,
 } from "../../src/ipc/wire.generated";
 
 type Steps = {
@@ -17,10 +19,14 @@ type Steps = {
   asked: string[];
   /** Once set, the open tasks of every project, instead of the fake core's. */
   tasks?: Common_TaskSummary[];
+  reviewTask?: Common_TaskDetail;
+  grants: NonNullable<Common_task_update_args["allow_review_round"]>[];
   /** The branches that Git finds. */
   known: string[];
   /** What the page asked to set, in order. */
   set: { branch?: string; step: Common_StrictnessStep | null }[];
+  /** What the page asked to set for a task, in order. */
+  taskSet: { task_id: string; step: Common_StrictnessStep | null }[];
   changed: (projectId: string) => void;
   publish: (name: string, data: object) => void;
   /** `strictness.get` is refused. */
@@ -38,6 +44,7 @@ export const addSteps = (
   read: Common_strictness_get_result,
   known: string[],
   others: Record<string, Common_strictness_get_result> = {},
+  reviewTask?: Common_TaskDetail,
 ) =>
   page.addInitScript(
     (given) => {
@@ -60,6 +67,8 @@ export const addSteps = (
         ...given,
         asked: [],
         set: [],
+        taskSet: [],
+        grants: [],
         changed: (project_id) => publish("strictness.updated", { project_id }),
         publish,
         failing: false,
@@ -134,6 +143,25 @@ export const addSteps = (
             ),
             next: null,
           });
+        if (op === "task.get") return reply({ task: steps.reviewTask });
+        if (op === "task.update") {
+          const task = steps.reviewTask;
+          const grant = (args as Common_task_update_args).allow_review_round;
+          const review = task?.review;
+          if (
+            !task ||
+            !grant ||
+            !review ||
+            grant.opening !== review.opening ||
+            grant.rounds_used !== review.rounds_used ||
+            grant.max_rounds !== review.max_rounds
+          ) {
+            return refuse("conflict", { reason: "review_round_changed" });
+          }
+          steps.grants.push(grant);
+          review.round_granted = true;
+          return reply({ task });
+        }
         if (op === "strictness.get") {
           steps.asked.push(project_id);
           const tell = () =>
@@ -148,6 +176,42 @@ export const addSteps = (
           step: Common_StrictnessStep | null;
         };
         const { branch, step } = asked;
+        // A step for one task (strictness.md 4): the task takes what its
+        // picker says the choice gives, and the page hears of the task.
+        const ofTask = (args as { task_id?: string }).task_id;
+        if (ofTask !== undefined) {
+          steps.taskSet.push({ task_id: ofTask, step });
+          const task = steps.reviewTask;
+          const choice = task?.strictness_picker?.choices.find(
+            (choice) => choice.step === step,
+          );
+          if (!task || task.id !== ofTask || !choice)
+            return refuse("not_found", { kind: "task", id: ofTask });
+          if (choice.unavailable)
+            return refuse("conflict", {
+              reason: choice.unavailable,
+              makers: read.makers,
+            });
+          const by = { kind: "owner" as const };
+          const at = new Date().toISOString();
+          delete task.strictness;
+          delete task.destination_checks;
+          if (choice.counts && choice.source && choice.values)
+            task.strictness = {
+              step: choice.counts,
+              source: choice.source,
+              values: choice.values,
+              by,
+              at,
+            };
+          if (choice.destination_checks)
+            task.destination_checks = choice.destination_checks;
+          steps.tasks = steps.tasks?.map((held) =>
+            held.id === ofTask ? task : held,
+          );
+          steps.publish("task.updated", { task, event: null });
+          return reply({ strictness: step && { step, by, at } });
+        }
         steps.set.push({ ...(branch === undefined ? {} : { branch }), step });
         const place = branch ?? null;
         const strictness = step && {
@@ -193,7 +257,16 @@ export const addSteps = (
               if (
                 op !== "strictness.get" &&
                 op !== "strictness.set" &&
-                !(op === "task.list" && steps.tasks)
+                !(op === "task.list" && steps.tasks) &&
+                !(
+                  steps.reviewTask &&
+                  ((op === "task.get" &&
+                    (given as { task?: { task_id?: string } }).task?.task_id ===
+                      steps.reviewTask.id) ||
+                    (op === "task.update" &&
+                      (given as Common_task_update_args).task_id ===
+                        steps.reviewTask.id))
+                )
               )
                 return invoke(command, args);
               setTimeout(() => answer(id, op, given));
@@ -203,12 +276,27 @@ export const addSteps = (
         },
       });
     },
-    { read, known, others },
+    { read, known, others, reviewTask },
   );
+
+/** The core returns a fresh review record on the next detail read. */
+export const putReviewTask = (page: Page, task: Common_TaskDetail) =>
+  page.evaluate((task) => {
+    const steps = (window as unknown as StepsWindow).ADE_STEPS;
+    steps.reviewTask = task;
+    steps.publish("task.updated", { task, event: null });
+  }, task);
+
+export const roundGrants = (page: Page) =>
+  page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.grants);
 
 /** What the page asked the core to set so far. */
 export const stepsSet = (page: Page) =>
   page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.set);
+
+/** What the page asked the core to set for a task so far. */
+export const taskStepsSet = (page: Page) =>
+  page.evaluate(() => (window as unknown as StepsWindow).ADE_STEPS.taskSet);
 
 /** Another window or the core changed the steps, and the page hears of it. */
 export const changeSteps = (

@@ -20,14 +20,15 @@ pub(crate) fn snapshot(
     service: &Service,
     args: &SubscribeArgs,
     store: Option<&Store>,
-    (agents, accounts, create_project, window_close, profile_recovery, late_waits): (
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        LateWaits,
-    ),
+    (
+        agents,
+        accounts,
+        create_project,
+        window_close,
+        restore_next_check,
+        profile_recovery,
+        late_waits,
+    ): (bool, bool, bool, bool, bool, bool, LateWaits),
 ) -> Result<SubscriptionSnapshot, StoreError> {
     let includes = |topic| args.topics.contains(&topic);
     let mut result = SubscriptionSnapshot {
@@ -81,7 +82,13 @@ pub(crate) fn snapshot(
             rows.into_iter()
                 .map(|row| {
                     let mut terminal = service.pty.view(service, store, row, &generations)?;
-                    terminal.filter_features((agents, accounts, window_close, late_waits));
+                    terminal.filter_features((
+                        agents,
+                        accounts,
+                        window_close,
+                        restore_next_check,
+                        late_waits,
+                    ));
                     Ok::<_, StoreError>(terminal)
                 })
                 .collect::<Result<_, _>>()?,
@@ -296,17 +303,30 @@ pub(crate) fn terminal(
         .clone()
         .unwrap_or_else(|| format!("{} {}", basename(&row.shell.program), basename(&row.cwd)));
     Ok(Terminal {
+        refused_starts: Vec::new(),
         accounts: None,
         account_move_blocked: None,
         limit_move: None,
+        account_return_delay: None,
         waits: None,
+        letters_held: None,
+        payer_unanswered: None,
         restore_limit: None,
+        next_check_at: None,
         return_stop_pending: false,
+        handed_in: None,
+        dialogue_downloading: false,
         unsent_line: false,
         unread_mail: false,
         unread_mail_count: None,
+        unread_mail_from_owner: None,
+        read_waiting_mail: false,
+        mail_work_after: None,
+        mail_resume_refusal: None,
         deaf: false,
         gate_waits_until: None,
+        limit_goes_on: None,
+        limit_room: false,
         background: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),

@@ -22,6 +22,7 @@ type Setup = FixtureBuild & {
   roles: Common_AdapterRole[];
   terminalIds: [string, string];
   initiallyFinished?: boolean;
+  roomCase?: "retry" | "pressure";
   /** A running agent in place of the two ended terminals. */
   agentTerminal?: Common_Terminal;
 };
@@ -67,6 +68,10 @@ declare global {
       stops: unknown[];
       mail: Args<"mail.send">[];
       attachments: string[];
+      openProject: (id?: string) => void;
+      fillReadRoom: (count: number) => Promise<number>;
+      releaseReadRoom: () => void;
+      runReads: { answered: number; refused: number };
     };
   }
 }
@@ -117,6 +122,22 @@ function bridge(setup: Setup) {
   const callbacks = new Map<number, (message: unknown) => void>();
   const subscriptions = new Set<number>();
   const snapshot: Snapshot = { binding: null, run: null };
+  const pressureProjects =
+    setup.roomCase === "pressure"
+      ? [1, 2].map((number) => ({
+          ...setup.project,
+          id: `01a254bc-f780-7009-8001-00000000000${number}`,
+          key: `pressure-${number}`,
+          name: `Pressure ${number}`,
+          path: `/home/user/project/pressure-${number}`,
+          canonical_path: `/home/user/project/pressure-${number}`,
+          common_dir: `/home/user/project/pressure-${number}/.git`,
+        }))
+      : [];
+  const projects = [setup.project, ...pressureProjects];
+  const held: (() => void)[] = [];
+  let pressureRead: (() => void) | undefined;
+  let refuseRead = false;
   const ended: Common_Terminal[] = setup.terminalIds.map((id, position) => ({
     id,
     project_id: setup.project.id,
@@ -156,7 +177,8 @@ function bridge(setup: Setup) {
     message.set(body, 1);
     channel?.({ message, index: index++ });
   };
-  const update = () => {
+  const update = (notify = true) => {
+    if (!notify) return;
     ++ev;
     for (const sub of subscriptions) {
       send({
@@ -168,6 +190,10 @@ function bridge(setup: Setup) {
       });
     }
   };
+  function openProject(id?: string) {
+    history.pushState(null, "", id ? `/?project=${id}` : "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
   window.adeRunFixture = {
     display(delivery, active = false) {
       const success = delivery === "success";
@@ -196,7 +222,7 @@ function bridge(setup: Setup) {
               recipient: setup.binding.bound_by,
             }
           : null;
-      update();
+      update(!setup.roomCase || !delivery || success);
     },
     save(changed) {
       snapshot.binding = { ...setup.binding, ...changed };
@@ -221,6 +247,24 @@ function bridge(setup: Setup) {
     stops: [],
     mail: [],
     attachments: [],
+    openProject,
+    async fillReadRoom(count) {
+      // These are actual requests from two other project views. Leaving a
+      // view does not give the core's place back until its answer arrives.
+      const [first, second] = pressureProjects;
+      if (!first || !second) throw new Error("Missing pressure projects");
+      for (let i = 0; i < count; i++) {
+        await new Promise<void>((arrived) => {
+          pressureRead = arrived;
+          openProject(i % 2 ? second.id : first.id);
+        });
+      }
+      return held.length;
+    },
+    releaseReadRoom() {
+      for (const reply of held.splice(0)) reply();
+    },
+    runReads: { answered: 0, refused: 0 },
   };
   if (setup.initiallyFinished) window.adeRunFixture.display("success");
   Object.assign(window, {
@@ -287,7 +331,7 @@ function bridge(setup: Setup) {
               cursor: { epoch, ev },
               snapshot: {
                 core: status,
-                projects: [setup.project],
+                projects,
                 terminals,
                 operations: [],
                 worktrees: [],
@@ -300,7 +344,7 @@ function bridge(setup: Setup) {
             reply({});
             break;
           case "project.list":
-            reply({ projects: [setup.project] });
+            reply({ projects });
             break;
           case "terminal.list":
             reply({ terminals });
@@ -366,10 +410,38 @@ function bridge(setup: Setup) {
             reply({ worktrees: [] });
             break;
           case "project.run.show":
+            if (
+              pressureProjects.some(({ id }) => id === data.args.project_id)
+            ) {
+              held.push(() => reply({ binding: null, run: null }));
+              pressureRead?.();
+              pressureRead = undefined;
+              break;
+            }
+            if (refuseRead) {
+              refuseRead = false;
+              window.adeRunFixture.runReads.refused++;
+              send({
+                t: "res",
+                id: data.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "too_many_requests",
+                  message: "Too many requests in flight",
+                  admitted: false,
+                  retryable: true,
+                  details: { limit: limits.max_inflight },
+                },
+              });
+              break;
+            }
+            window.adeRunFixture.runReads.answered++;
             reply(snapshot);
             break;
           case "project.run.start":
             window.adeRunFixture.starts.push(data.args);
+            refuseRead = setup.roomCase === "retry";
             snapshot.run = null;
             window.adeRunFixture.display("offline");
             send({
@@ -490,6 +562,105 @@ for (const locale of ["ru", "en"] as const) {
     removed_at: null,
   });
   const roles = [role("lead", leadId), ...(ru ? [role("pm", pmId)] : [])];
+
+  if (!ru) {
+    async function openRun(
+      page: Page,
+      roomCase: NonNullable<Setup["roomCase"]>,
+      fill = 56,
+    ) {
+      await addCoreBridge(page, bridge, {
+        project,
+        binding,
+        locale,
+        roles,
+        terminalIds,
+        initiallyFinished: true,
+        roomCase,
+      });
+      await page.clock.install();
+      if (roomCase === "pressure") {
+        await page.goto("/");
+        await expect(
+          page
+            .locator(".project-list")
+            .getByText(project.name, { exact: true }),
+        ).toBeVisible();
+        const held = await page.evaluate(
+          (count) => window.adeRunFixture.fillReadRoom(count),
+          fill,
+        );
+        expect(held).toBe(fill);
+        await page.evaluate(
+          (id) => window.adeRunFixture.openProject(id),
+          projectId,
+        );
+      } else {
+        await page.goto(`/?project=${projectId}`);
+      }
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      return page.locator(".run-control").getByRole("button", { name: label });
+    }
+
+    function runReads(page: Page) {
+      return page.evaluate(() => window.adeRunFixture.runReads);
+    }
+
+    test("Run retries its read after a refusal before admission", async ({
+      page,
+    }) => {
+      const button = await openRun(page, "retry");
+      await button.click();
+      await expect
+        .poll(() => runReads(page))
+        .toEqual({ answered: 1, refused: 1 });
+      await page.clock.runFor(250);
+      await expect
+        .poll(() => runReads(page))
+        .toEqual({ answered: 2, refused: 1 });
+      await expect(page.locator(".run-summary")).toContainText("when started");
+      await expect(button).toBeEnabled();
+    });
+
+    test("Run reads on opening while 56 requests are held", async ({
+      page,
+    }) => {
+      const button = await openRun(page, "pressure");
+      await expect(button).toBeEnabled();
+      expect(await runReads(page)).toEqual({ answered: 1, refused: 0 });
+    });
+
+    test("Run refreshes after a press while 56 requests are held", async ({
+      page,
+    }) => {
+      const button = await openRun(page, "pressure");
+      await expect(button).toBeEnabled();
+      await page.evaluate(() => window.adeRunFixture.save({}));
+      await page.clock.runFor(250);
+      expect(await runReads(page)).toEqual({ answered: 1, refused: 0 });
+      await button.click();
+      await expect
+        .poll(() => runReads(page))
+        .toEqual({ answered: 2, refused: 0 });
+      await expect(page.locator(".run-summary")).toContainText("when started");
+      await expect(button).toBeEnabled();
+    });
+
+    test("Run cancels its unsent read when leaving the project", async ({
+      page,
+    }) => {
+      await openRun(page, "pressure", 64);
+      const view = page.locator(`[data-project-page="${projectId}"]`);
+      await expect(view).toBeVisible();
+      expect(await runReads(page)).toEqual({ answered: 0, refused: 0 });
+      await page.evaluate(() => window.adeRunFixture.openProject());
+      await expect(view).toHaveCount(0);
+      await page.evaluate(() => window.adeRunFixture.releaseReadRoom());
+      await page.clock.runFor(1000);
+      expect(await runReads(page)).toEqual({ answered: 0, refused: 0 });
+    });
+  }
+
   for (const width of [390, 1024, 1200, 1440]) {
     test(`project Run in ${locale} at ${width}px`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });

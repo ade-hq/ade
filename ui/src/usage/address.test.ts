@@ -3,7 +3,9 @@ import { expect, test } from "vitest";
 import {
   dimensionsIn,
   dropUsageParams,
+  moveLegacySpend,
   readUsagePlace,
+  setUsageLanding,
   writeUsagePlace,
   type UsagePlace,
 } from "./address";
@@ -17,6 +19,23 @@ const defaults: UsagePlace = {
 
 test("an address without parameters is the default view", () => {
   expect(readUsagePlace("?section=resources")).toEqual(defaults);
+});
+
+test("a legacy Spend address keeps its scope and month and the Resources rail opens Models", () => {
+  const saved = new URL(
+    "http://localhost/?section=resources&scope=lotus&period=2026-11&by=matrix",
+  );
+  expect(moveLegacySpend(saved)).toBe(true);
+  expect(saved.search).toBe(
+    "?section=limits&scope=lotus&period=2026-11&by=matrix",
+  );
+
+  const rail = new URL(
+    "http://localhost/?section=resources&scope=lotus&period=2026-11",
+  );
+  setUsageLanding(rail, "resources");
+  expect(rail.search).toBe("?section=resources&view=models");
+  expect(moveLegacySpend(rail)).toBe(false);
 });
 
 test("a value the view does not know falls back to its default", () => {

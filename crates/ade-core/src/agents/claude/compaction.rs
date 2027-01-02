@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -78,18 +78,14 @@ pub(crate) fn standing(control: &ControlRole, has_standing_record: bool) -> bool
     has_standing_record || !matches!(control.set, ControlSet::Worker | ControlSet::Reviewer)
 }
 
-pub(crate) fn validate(
+pub(crate) fn validate_update<'a>(
     paths: &dyn Paths,
     checkout: &CanonicalPath,
-    settings: &ProjectCompactionSettings,
-    role: Option<&ControlRole>,
+    before: &ProjectCompactionSettings,
+    after: &ProjectCompactionSettings,
+    roles: impl IntoIterator<Item = (&'a ControlRole, &'a ControlRole)>,
 ) -> Result<(), &'static str> {
-    if role.is_some_and(|role| {
-        role.idle_compaction && (role.restart_path.is_none() || role.corrections_path.is_none())
-    }) {
-        return Err("both_role_paths_required");
-    }
-    if settings.decisions_path.as_deref().is_some_and(|path| {
+    if after.decisions_path.as_deref().is_some_and(|path| {
         !Path::new(path)
             .extension()
             .and_then(|extension| extension.to_str())
@@ -97,12 +93,56 @@ pub(crate) fn validate(
     }) {
         return Err("compaction_decisions_needs_markdown");
     }
-    let sources = sources(settings, role);
-    if pointer_units(&sources) > POINTER_BUDGET {
+    let shared = sources(after, None);
+    let shared_units = pointer_units(&shared);
+    if shared_units > POINTER_BUDGET {
         return Err("compaction_pointer_budget");
     }
-    for source in sources {
-        if open(paths, checkout, settings, source.path).is_err() {
+    validate_sources(
+        paths,
+        checkout,
+        before,
+        after,
+        &sources(before, None),
+        &shared,
+    )?;
+    for (original, role) in roles {
+        if role.idle_compaction && (role.restart_path.is_none() || role.corrections_path.is_none())
+        {
+            return Err("both_role_paths_required");
+        }
+        let files = role_sources(Some(role));
+        if shared_units + pointer_units(&files) > POINTER_BUDGET {
+            return Err("compaction_pointer_budget");
+        }
+        validate_sources(
+            paths,
+            checkout,
+            before,
+            after,
+            &role_sources(Some(original)),
+            &files,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_sources(
+    paths: &dyn Paths,
+    checkout: &CanonicalPath,
+    before: &ProjectCompactionSettings,
+    after: &ProjectCompactionSettings,
+    previous: &[Source<'_>],
+    proposed: &[Source<'_>],
+) -> Result<(), &'static str> {
+    for source in proposed {
+        let retained = previous
+            .iter()
+            .any(|old| old.path == source.path && old.excerpt == source.excerpt);
+        let must_open = !retained
+            || (before.records_directory != after.records_directory
+                && usable(paths, checkout, before, source.path));
+        if must_open && !usable(paths, checkout, after, source.path) {
             return Err("compaction_path_not_allowed");
         }
     }
@@ -142,9 +182,10 @@ pub(crate) fn approved_directory(paths: &dyn Paths, path: &str) -> io::Result<St
     Ok(path.as_str().to_owned())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Excerpt {
     Head,
+    Corrections,
     HeadAndTail,
     Latest,
 }
@@ -153,6 +194,7 @@ struct Source<'a> {
     title: &'static str,
     path: &'a str,
     excerpt: Excerpt,
+    role: bool,
 }
 
 impl Source<'_> {
@@ -161,18 +203,14 @@ impl Source<'_> {
     }
 }
 
-fn sources<'a>(
-    settings: &'a ProjectCompactionSettings,
-    role: Option<&'a ControlRole>,
-) -> Vec<Source<'a>> {
-    let mut files = Vec::new();
-    if let Some(role) = role {
-        files.extend(
+fn role_sources(role: Option<&ControlRole>) -> Vec<Source<'_>> {
+    role.into_iter()
+        .flat_map(|role| {
             [
                 (
                     "Corrections",
                     role.corrections_path.as_deref(),
-                    Excerpt::Head,
+                    Excerpt::Corrections,
                 ),
                 (
                     "Restart",
@@ -186,20 +224,30 @@ fn sources<'a>(
                     title,
                     path: path?,
                     excerpt,
+                    role: true,
                 })
-            }),
-        );
-    }
+            })
+        })
+        .collect()
+}
+
+fn sources<'a>(
+    settings: &'a ProjectCompactionSettings,
+    role: Option<&'a ControlRole>,
+) -> Vec<Source<'a>> {
+    let mut files = role_sources(role);
     files.extend(settings.rule_paths.iter().map(|path| Source {
         title: "Supplemental rule",
         path,
         excerpt: Excerpt::Head,
+        role: false,
     }));
     if let Some(path) = &settings.decisions_path {
         files.push(Source {
             title: "Latest decisions",
             path,
             excerpt: Excerpt::Latest,
+            role: false,
         });
     }
     files
@@ -242,7 +290,7 @@ fn denied() -> io::Error {
     io::Error::from(io::ErrorKind::PermissionDenied)
 }
 
-fn open(
+pub(super) fn open(
     paths: &dyn Paths,
     checkout: &CanonicalPath,
     settings: &ProjectCompactionSettings,
@@ -308,15 +356,20 @@ pub(crate) fn reread(
     checkout: &CanonicalPath,
     settings: &ProjectCompactionSettings,
     role: &ControlRole,
+    protected: (&[String], &[String]),
 ) -> CompactionContextResult {
     let files = sources(settings, Some(role));
-    let Some(mut remaining) = BUDGET.checked_sub(pointer_units(&files)) else {
+    let mut text = if role.set == ControlSet::Pm {
+        format!("{}\n", crate::strictness::text::RECORD_DECISIONS)
+    } else {
+        String::new()
+    };
+    let Some(mut remaining) = BUDGET.checked_sub(pointer_units(&files) + units(&text)) else {
         return CompactionContextResult {
             status: CompactionStatus::Unavailable,
             text: None,
         };
     };
-    let mut text = String::new();
     let mut available = 0;
     let mut partial = false;
     for source in files {
@@ -326,9 +379,41 @@ pub(crate) fn reread(
         } else {
             remaining
         };
-        match open(paths, checkout, settings, source.path)
-            .and_then(|file| excerpt(file, source.excerpt, budget))
-        {
+        let approved = if source.role {
+            protected.1
+        } else {
+            protected.0
+        };
+        let from_discovery = approved.iter().any(|path| path == source.path);
+        let read = if from_discovery {
+            super::memory::snapshot(paths, checkout, source.path).and_then(|bytes| {
+                let len = bytes.len() as u64;
+                excerpt(Cursor::new(bytes), len, source.excerpt, budget)
+            })
+        } else {
+            open(paths, checkout, settings, source.path).and_then(|file| {
+                use crate::wire::projects::MemoryState;
+                match super::memory::checked_file(file) {
+                    Ok(bytes) => {
+                        let len = bytes.len() as u64;
+                        excerpt(Cursor::new(bytes), len, source.excerpt, budget)
+                    }
+                    // The owner can still name a large file manually. Apply the filter
+                    // to what this bounded excerpt would actually send.
+                    Err(MemoryState::TooLarge) => {
+                        let file = open(paths, checkout, settings, source.path)?;
+                        let len = file.metadata()?.len();
+                        let (body, clipped) = excerpt(file, len, source.excerpt, budget)?;
+                        if crate::handover::filter::looks_sensitive(&body) {
+                            return Err(denied());
+                        }
+                        Ok((body, clipped))
+                    }
+                    Err(_) => Err(denied()),
+                }
+            })
+        };
+        match read {
             Ok((body, clipped)) => {
                 available += 1;
                 remaining -= units(&body);
@@ -358,8 +443,12 @@ pub(crate) fn reread(
     }
 }
 
-fn excerpt(mut file: File, mode: Excerpt, budget: usize) -> io::Result<(String, bool)> {
-    let size = file.metadata()?.len();
+fn excerpt(
+    mut file: impl Read + Seek,
+    size: u64,
+    mode: Excerpt,
+    budget: usize,
+) -> io::Result<(String, bool)> {
     let mut head = Vec::new();
     let mut tail = Vec::new();
     if !matches!(mode, Excerpt::Latest) || size <= READ_BYTES {
@@ -378,13 +467,20 @@ fn excerpt(mut file: File, mode: Excerpt, budget: usize) -> io::Result<(String, 
     };
     let text = match mode {
         Excerpt::Head => take_units(&head, budget).to_owned(),
-        Excerpt::HeadAndTail if complete && units(&head) <= budget => head.to_string(),
-        Excerpt::HeadAndTail if budget >= 5 => {
-            let head = take_units(&head, (budget - 5) / 2);
+        Excerpt::Corrections | Excerpt::HeadAndTail if complete && units(&head) <= budget => {
+            head.to_string()
+        }
+        Excerpt::Corrections | Excerpt::HeadAndTail if budget >= 5 => {
+            let divisor = if matches!(mode, Excerpt::Corrections) {
+                4
+            } else {
+                2
+            };
+            let head = take_units(&head, (budget - 5) / divisor);
             let tail = tail_units(tail, budget - 5 - units(head));
             format!("{head}\n...\n{tail}")
         }
-        Excerpt::HeadAndTail => take_units(&head, budget).to_owned(),
+        Excerpt::Corrections | Excerpt::HeadAndTail => take_units(&head, budget).to_owned(),
         Excerpt::Latest => {
             let recent = tail_units(tail, budget);
             let offset = tail.len() - recent.len();

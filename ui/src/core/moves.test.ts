@@ -177,6 +177,24 @@ describe("the refusal of a target", () => {
       ).toBe(text[reason]);
   });
 
+  test("says for a move by hand that the account was asked, and what came of it", () => {
+    const until = "2030-01-01T10:00:00Z";
+    const said = (asked: string, more: object = {}) =>
+      moveErrorText("no_move_target", {
+        skipped: {
+          account_id: "any",
+          reason: "left_on_limit",
+          asked,
+          ...more,
+        },
+      });
+    const { moveLeftNoRoom, moveLeftNoAnswer } = strings.terminal.role;
+    expect(said("no_room", { until })).toBe(moveLeftNoRoom(until));
+    expect(said("no_answer", { until })).toBe(moveLeftNoAnswer(until));
+    expect(said("no_room")).toBe(moveLeftNoRoom());
+    expect(said("no_answer")).toBe(moveLeftNoAnswer());
+  });
+
   test("has a line for every reason the core can give", () => {
     expect(Object.keys(text).sort()).toEqual([
       "home",

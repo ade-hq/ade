@@ -8,10 +8,11 @@ use crate::{
     store::Store,
     tasks::ended::AfterStop,
     wire::{
-        accounts::LimitGateKind,
+        accounts::{LimitGateKind, PaidElsewhere},
         agents::AccountClient,
         control::{ControlApproval, ControlApprovalState, ControlRequester},
         session::{RestoreEntry, RestoreOutcome},
+        terminals::{RestartObstacle, WaitReason, Waits},
     },
 };
 
@@ -193,6 +194,113 @@ fn an_approval_without_a_project_is_named_after_adehq() {
     );
 }
 
+/// Event: an account shows room again with no announced reset over, or the limit refuses once more
+/// after that room, and the person would look for a reset that never happened.
+#[test]
+fn a_wait_after_room_says_room_and_not_a_reset() {
+    let core = Core::start(|_| {});
+    for (by_room, obstacle, paid_elsewhere, [english, russian]) in [
+        (
+            false,
+            Some(RestartObstacle::Metered),
+            Some(PaidElsewhere::unnamed()),
+            [
+                "The limit has reset, start the agent yourself",
+                "Лимит сброшен, запустите агента сами",
+            ],
+        ),
+        (
+            true,
+            Some(RestartObstacle::Metered),
+            Some(PaidElsewhere::unnamed()),
+            [
+                "The limit has room again, start the agent yourself",
+                "Лимит снова свободен, запустите агента сами",
+            ],
+        ),
+        (
+            false,
+            Some(RestartObstacle::Metered),
+            Some(PaidElsewhere::by_key()),
+            [
+                "The limit has reset, but the agent did not go on: write to it",
+                "Лимит сброшен, но агент не продолжил: напишите ему",
+            ],
+        ),
+        (
+            true,
+            None,
+            None,
+            [
+                "The limit has room again, but the agent did not go on: write to it",
+                "Лимит снова свободен, но агент не продолжил: напишите ему",
+            ],
+        ),
+        (
+            true,
+            Some(RestartObstacle::LimitRefusedAgain),
+            None,
+            [
+                "The limit refused again, write to the agent",
+                "Лимит отказал снова, напишите агенту",
+            ],
+        ),
+        (
+            false,
+            None,
+            None,
+            [
+                "The limit has reset, but the agent did not go on: write to it",
+                "Лимит сброшен, но агент не продолжил: напишите ему",
+            ],
+        ),
+    ] {
+        let wait = Waits {
+            id: "limit_reset:1:1796720400000".into(),
+            reason: WaitReason::LimitReset,
+            since: "2026-12-24T10:00:00.000Z".into(),
+            obstacle,
+            paid_elsewhere,
+            by_room,
+        };
+        core.says(
+            [
+                ["Project · Role", english, "Open in Overview"],
+                ["Project · Role", russian, "Открыть в «Обзоре»"],
+            ],
+            |service| {
+                let who = ("Project", "Role");
+                service
+                    .notifications
+                    .wait_began(service, &wait, who, "terminal");
+            },
+        );
+    }
+}
+
+#[test]
+fn another_payer_asks_for_a_decision() {
+    let core = Core::start(|_| {});
+    core.says(
+        [
+            [
+                "Role, Project",
+                "Work may not be on the subscription: decide whether the agent goes on",
+                "Open terminal",
+            ],
+            [
+                "Role, Project",
+                "Работа может идти не по подписке: решите, продолжать ли агенту",
+                "Открыть терминал",
+            ],
+        ],
+        |service| {
+            let (who, tab) = (("Project", "Role"), ("terminal", "project"));
+            service.notifications.payer_changed(service, who, tab);
+        },
+    );
+}
+
 #[test]
 fn a_stop_of_the_core_says_why() {
     use LimitGateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
@@ -201,6 +309,7 @@ fn a_stop_of_the_core_says_why() {
         no_account: false,
         goes_on: false,
         until: None,
+        unanswered: None,
     };
     let share = [
         "Stopped at the end of its turn: the project reached its 30% limit on Work",
@@ -230,6 +339,14 @@ fn a_stop_of_the_core_says_why() {
             [
                 "Stopped at the end of its turn: Work exceeded the 80% overflow maximum",
                 "Остановлен в конце хода: на резервном аккаунте Work превышен порог 80\u{a0}%",
+            ],
+            again,
+        ),
+        (
+            Stopped::Gate(LimitGateKind::ProjectThreshold, 99, "Work"),
+            [
+                "Stopped at the end of its turn: Work reached the project's threshold, 99%",
+                "Остановлен в конце хода: аккаунт Work дошёл до порога проекта, 99\u{a0}%",
             ],
             again,
         ),
@@ -287,6 +404,7 @@ fn a_stop_that_ended_a_command_says_so_between_its_reason_and_what_follows() {
         no_account: false,
         goes_on: false,
         until: None,
+        unanswered: None,
     };
     let why = Stopped::Gate(LimitGateKind::Ceiling, 90, "Work");
     let words = [
@@ -440,8 +558,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let english = format!(
         "One: session resumed\n\
          Two: interrupted mid-turn; continue when ready\n\
-         Three: waiting for the account limit to reset (Work) at {day} Jan {time}\n\
-         Four: waiting for the account limit to reset\n\
+         Three: waiting for the account limit to reset (Work) at {day} Jan {time}. After the reset, press Start\n\
+         Four: waiting for the account limit to reset. After the reset, press Start\n\
          Five: started a new session: adehq cannot resume sessions with this version of Codex\n\
          Six: role or project removed\n\
          Seven: could not restore the session"
@@ -449,8 +567,8 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let russian = format!(
         "One: сессия возобновлена\n\
          Two: остановлен посреди работы, продолжите, когда нужно\n\
-         Three: ждёт сброса лимита (Work), {day} янв., {time}\n\
-         Four: ждёт сброса лимита\n\
+         Three: ждёт сброса лимита (Work), {day} янв., {time}. После сброса нажмите «Запустить»\n\
+         Four: ждёт сброса лимита. После сброса нажмите «Запустить»\n\
          Five: начата новая сессия, adehq не поддерживает возобновление с этой версией Codex\n\
          Six: роль или проект удалены\n\
          Seven: не удалось восстановить сессию"
@@ -474,11 +592,56 @@ fn each_restored_agent_has_a_line_with_what_became_of_it() {
     );
 }
 
+/// Nobody knows the limit of these accounts, so adehq has not started their agents.
+#[test]
+fn an_agent_whose_limit_is_unknown_is_not_counted_as_restored() {
+    let core = Core::start(|_| {});
+    let entries = [
+        back("One", None, RestoreOutcome::Continued),
+        back("Two", Some("Work"), RestoreOutcome::LimitUnknown),
+        back("Three", None, RestoreOutcome::LimitUnknown),
+    ];
+    core.says(
+        [
+            [
+                "Restored 1 agent: 1 resumed, 2 not started: limit unknown",
+                "One: session resumed\n\
+                 Two: could not check the limit (Work). Press Start to try again\n\
+                 Three: could not check the limit. Press Start to try again",
+                "Open terminal",
+            ],
+            [
+                "Восстановлен 1 агент: 1 продолжает, 2 не запущены: лимит неизвестен",
+                "One: сессия возобновлена\n\
+                 Two: не удалось узнать лимит (Work). Нажмите «Запустить», чтобы попробовать ещё раз\n\
+                 Three: не удалось узнать лимит. Нажмите «Запустить», чтобы попробовать ещё раз",
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries),
+    );
+    core.says(
+        [
+            [
+                "Restored 0 agents: 1 not started: limit unknown",
+                "Two: could not check the limit (Work). Press Start to try again",
+                "Open terminal",
+            ],
+            [
+                "Восстановлено 0 агентов: 1 не запущен: лимит неизвестен",
+                "Two: не удалось узнать лимит (Work). Нажмите «Запустить», чтобы попробовать ещё раз",
+                "Открыть терминал",
+            ],
+        ],
+        |service| service.notifications.window_restored(service, &entries[1..2]),
+    );
+}
+
 /// `control.recovery.reasons` in the window's dictionary.
 fn window_reasons(dictionary: &str) -> BTreeMap<&str, &str> {
     let (before, after) = dictionary.split_once("crash_budget:").unwrap();
     let start = before.rfind("reasons: {").unwrap();
-    let end = dictionary.len() - after.len() + after.find('}').unwrap();
+    let end = dictionary.len() - after.len() + after.find("} as Record<string, string>").unwrap();
     regex::Regex::new(r#"(\w+):\s+"([^"]+)""#)
         .unwrap()
         .captures_iter(&dictionary[start..end])
@@ -492,7 +655,7 @@ fn window_reasons(dictionary: &str) -> BTreeMap<&str, &str> {
 #[test]
 fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_code() {
     /// Only a recovery that was called off, or one attempt of it, has these: no notice.
-    const UNTOLD: [&str; 9] = [
+    const UNTOLD: [&str; 12] = [
         "stopped",
         "removed",
         "reaped",
@@ -502,14 +665,18 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
         "outside_authority",
         "core_restart",
         "ended",
+        "policy_removed",
+        "role_removed",
+        "tab_missing",
     ];
     let core = Core::start(|_| {});
     let failed = |code: Option<&str>, texts: [&str; 2]| {
         core.tab_says(texts, |service| {
             let names = (Some("Project".into()), Some("Role".into()));
+            let client = Some(AccountClient::ClaudeCode);
             service
                 .notifications
-                .recovery_failed(service, names, code, None);
+                .recovery_failed(service, names, code, client, None);
         });
     };
     let bare = [
@@ -526,19 +693,42 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
             failed(Some(code), bare);
             continue;
         }
+        if *code == "handover_transcript_unavailable" {
+            failed(
+                Some(code),
+                [
+                    "Not recovered: the previous conversation could not be read. Restart the agent with a new session.",
+                    "Не восстановлен: прежний разговор не удалось прочитать. Перезапустите агента с новой сессией.",
+                ],
+            );
+            continue;
+        }
         let (en_end, ru_end) = if matches!(*code, "not_resumable" | "unsupported_resume") {
             (
                 "Restart the agent with a new session.",
                 "Перезапустите агента с новой сессией.",
             )
+        } else if *code == "client_not_installed" {
+            (
+                "Install it, then press Start.",
+                "Установите его и нажмите «Запустить».",
+            )
+        } else if *code == "extra_charges_unchecked" {
+            ("Start the agent yourself.", "Запустите агента сами.")
         } else {
             ("Resume it when ready.", "Возобновите его, когда нужно.")
         };
         failed(
             Some(code),
             [
-                &format!("Not recovered: {english}. {en_end}"),
-                &format!("Не восстановлен: {}. {ru_end}", russian[code]),
+                &format!(
+                    "Not recovered: {}. {en_end}",
+                    english.replace("{client}", "Claude Code")
+                ),
+                &format!(
+                    "Не восстановлен: {}. {ru_end}",
+                    russian[code].replace("{client}", "Claude Code")
+                ),
             ],
         );
     }
@@ -559,13 +749,192 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
         .filter(|code| !english.contains_key(code))
         .collect();
     assert!(errors.contains(&"internal"));
-    for code in errors
-        .into_iter()
-        .chain(["lease_held", "pending", "unknown"])
-    {
+    for code in errors.into_iter().chain(["pending", "unknown"]) {
         failed(Some(code), bare);
     }
     failed(None, bare);
+}
+
+#[test]
+fn every_named_recovery_end_reason_has_words_in_both_languages() {
+    use crate::{
+        supervisor::{duty::failed_recovery_letter, recovery_reason::RecoveryEndReason},
+        wire::agents::RecoveryCause,
+    };
+
+    let languages = [
+        (
+            "en",
+            Language::English,
+            include_str!("../../../../../ui/src/i18n/en.ts"),
+            "the agent program was not found on the computer",
+        ),
+        (
+            "ru",
+            Language::Russian,
+            include_str!("../../../../../ui/src/i18n/ru.ts"),
+            "программа агента не найдена на компьютере",
+        ),
+    ];
+    let core = Core::start(|_| {});
+    let notice = |code, client| {
+        core.service.notifications.recovery_failed(
+            &core.service,
+            (Some("Project".into()), Some("Role".into())),
+            Some(code),
+            client,
+            None,
+        );
+        let mut shown = core.shown();
+        assert_eq!(shown.len(), 1, "{code}: {shown:?}");
+        shown.pop().unwrap().1
+    };
+    let client = AccountClient::Codex;
+    let mut missing = Vec::new();
+    for (locale, language, dictionary, _) in languages {
+        save(&core.service, locale);
+        let window = window_reasons(dictionary);
+        for (reason, sends_notice) in RecoveryEndReason::NAMED {
+            let code = reason.code();
+            let screen = window
+                .get(code)
+                .filter(|words| !words.trim().is_empty())
+                .map(|words| words.replace("{client}", client_name(client)));
+            if let Some(screen) = &screen {
+                assert!(
+                    !screen.contains('{'),
+                    "{code} on screen in {locale}: {screen}"
+                );
+            } else {
+                missing.push(format!("{code} missing on screen in {language:?}"));
+            }
+            if !*sends_notice {
+                continue;
+            }
+            let message = notice(code, Some(client));
+            assert!(
+                !message.contains('{'),
+                "{code} in notice in {locale}: {message}"
+            );
+            if let Some(screen) = &screen {
+                if !message.contains(&format!(": {screen}.")) {
+                    missing.push(format!(
+                        "{code} missing in notice in {language:?}: {message}"
+                    ));
+                }
+            } else if crate::notifications::recovery_words(code, language, Some(client)).is_none() {
+                missing.push(format!("{code} missing in notice in {language:?}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+
+    for (locale, language, dictionary, fallback) in languages {
+        save(&core.service, locale);
+        assert!(dictionary.contains(&format!("missingAgentProgram: \"{fallback}\"")));
+        let code = "client_not_installed";
+        let message = notice(code, None);
+        let expected = match language {
+            Language::English => {
+                "Not recovered: The agent program was not found on the computer. Install it, then press Start."
+            }
+            Language::Russian => {
+                "Не восстановлен: Программа агента не найдена на компьютере. Установите её и нажмите «Запустить»."
+            }
+        };
+        assert_eq!(message, expected);
+    }
+
+    assert_eq!(Language::chosen(&core.service), Language::Russian);
+    let english_window = window_reasons(languages[0].2);
+    for (reason, sends_notice) in RecoveryEndReason::NAMED {
+        if !*sends_notice {
+            continue;
+        }
+        let code = reason.code();
+        let words = english_window[code].replace("{client}", client_name(client));
+        let letter = failed_recovery_letter("Role", RecoveryCause::Crash, code, Some(client));
+        assert!(!letter.contains('{'), "{code} in letters: {letter}");
+        assert_eq!(
+            letter,
+            format!("Role was not recovered after a crash: {words}."),
+            "{code}"
+        );
+    }
+
+    let forwarded = RecoveryEndReason::from_error_code("internal");
+    assert!(matches!(&forwarded, RecoveryEndReason::Forwarded(_)));
+    assert_eq!(
+        failed_recovery_letter("Role", RecoveryCause::Crash, forwarded.code(), None),
+        "Role was not recovered after a crash: internal."
+    );
+    assert_eq!(
+        failed_recovery_letter("Role", RecoveryCause::Crash, "client_not_installed", None),
+        "Role was not recovered after a crash: the agent program was not found on the computer."
+    );
+}
+
+#[test]
+fn a_recovery_notice_names_only_the_successors_that_need_a_charge_answer() {
+    use crate::wire::agents::RecoverySuccessorCharges;
+
+    let core = Core::start(|_| {});
+    for (possible, unchecked, en, ru) in [
+        (
+            &["A"][..],
+            &[][..],
+            "extra charges are possible on “A”",
+            "на «A» возможна доплата",
+        ),
+        (
+            &[][..],
+            &["B"][..],
+            "it was not checked whether “B” can have extra charges",
+            "возможна ли доплата на «B», не проверено",
+        ),
+        (
+            &["A", "B"][..],
+            &[][..],
+            "extra charges are possible on “A” and “B”",
+            "на «A» и «B» возможна доплата",
+        ),
+        (
+            &["A", "B", "C"][..],
+            &[][..],
+            "extra charges are possible on “A”, “B” and 1 more",
+            "на «A», «B» и ещё 1 возможна доплата",
+        ),
+        (
+            &["A"][..],
+            &["B"][..],
+            "extra charges are possible on “A” and were not checked on “B”",
+            "на «A» возможна доплата, на «B» она не проверена",
+        ),
+    ] {
+        let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let charges =
+            RecoverySuccessorCharges::from_names(named(possible), named(unchecked)).unwrap();
+        let english = format!(
+            "The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and {en}. Start the agent yourself."
+        );
+        let russian = format!(
+            "Агент не восстановлен: не удалось подтвердить, что за прежний разговор платит подписка, а {ru}. Запустите агента сами."
+        );
+        core.says(
+            [
+                ["Role, Project", &english, "Open terminal"],
+                ["Role, Project", &russian, "Открыть терминал"],
+            ],
+            |service| {
+                service.notifications.recovery_successor_charges(
+                    service,
+                    (Some("Project".into()), Some("Role".into())),
+                    &charges,
+                    None,
+                )
+            },
+        );
+    }
 }
 
 #[test]
@@ -598,7 +967,7 @@ fn a_failed_recovery_offers_a_new_session_only_when_it_cannot_resume() {
             let names = (Some("Project".into()), Some("Role".into()));
             service
                 .notifications
-                .recovery_failed(service, names, Some(code), None);
+                .recovery_failed(service, names, Some(code), None, None);
         });
     }
 }
@@ -620,9 +989,10 @@ fn a_failed_recovery_without_records_names_adehq_and_a_role() {
             ],
         ],
         |service| {
+            let names = (None, None);
             service
                 .notifications
-                .recovery_failed(service, (None, None), Some("attempts"), None);
+                .recovery_failed(service, names, Some("attempts"), None, None);
         },
     );
 }
@@ -801,4 +1171,125 @@ async fn a_connected_chat_is_greeted_and_told_in_russian() {
     let (stream, sent) = bot_request(&listener, &token, "sendMessage").await;
     assert_eq!(sent["text"], "Project · Role\nЖдёт вашего сообщения");
     bot_reply(stream, &json!({"message_id": 2})).await;
+}
+
+#[test]
+fn a_paid_work_approval_notice_explains_the_charge_in_both_languages() {
+    use crate::wire::control::ControlApprovalReason;
+    let core = Core::start(|_| {});
+    let at = "2026-12-24T10:00:00.000Z";
+    let card = ControlApproval {
+        id: uuid::Uuid::now_v7().to_string(),
+        project_id: None,
+        requester: ControlRequester::Cli { session: None },
+        op: "role.start".into(),
+        reasons: vec![ControlApprovalReason::OverageAccount],
+        subject: Default::default(),
+        state: ControlApprovalState::Pending,
+        created_at: at.into(),
+        expires_at: at.into(),
+        decided_at: None,
+    };
+    core.says(
+        [
+            [
+                "adehq · CLI",
+                "Paid work after the limit. When the subscription limit runs out, the agent can keep working for an extra charge if the account has enabled it.",
+                "Open the request",
+            ],
+            [
+                "adehq · CLI",
+                "Платная работа после лимита. Когда лимит подписки кончается, агент может продолжить за отдельные деньги, если в аккаунте включена такая оплата.",
+                "Открыть запрос",
+            ],
+        ],
+        |service| service.notifications.control_approval(service, &core.store, &card),
+    );
+}
+
+/// Event: the client of the only free account does not say who is signed in, when the agent stops
+/// and for an hour after it.
+#[test]
+fn a_silent_client_is_named_with_the_next_question_and_after_the_last_one() {
+    use chrono::{Local, TimeZone};
+    let now = Local.with_ymd_and_hms(2026, 12, 24, 14, 0, 0).unwrap();
+    let after = AfterStop {
+        no_account: true,
+        goes_on: true,
+        until: Some((now + chrono::Duration::minutes(5)).to_rfc3339()),
+        unanswered: Some(AccountClient::ClaudeCode),
+    };
+    let last = super::super::stopped::not_moved;
+    for (language, asks, stays) in [
+        (
+            Language::English,
+            "Claude Code did not say who is signed in. adehq will ask again at 14:05.",
+            "The agent did not move to another account: Claude Code did not say who is signed in \
+             there. Start the agent yourself.",
+        ),
+        (
+            Language::Russian,
+            "Claude Code не ответил, кто вошёл в аккаунт. adehq спросит ещё раз в 14:05.",
+            "Агент не перешёл на другой аккаунт: Claude Code не ответил, кто в него вошёл. \
+             Запустите агента сами.",
+        ),
+    ] {
+        let text = Stopped::NoSuccessor.text(&after, &now, language);
+        assert!(text.ends_with(asks), "{text}");
+        assert_eq!(last(AccountClient::ClaudeCode, language), stays);
+    }
+}
+
+/// Event: a stopped agent did not go to the only other account. Its client has named a key, or the
+/// installed Claude Code is too old or blocked. No name is at hand once the account is gone.
+#[test]
+fn an_account_that_waits_for_the_person_is_told_by_its_name() {
+    use super::super::stopped::NotMoved;
+    use crate::wire::accounts::ClientVersion;
+    let named = Some("Work");
+    for (why, english, russian) in [
+        (
+            NotMoved::Key(AccountClient::ClaudeCode, named),
+            "The agent did not move to the account “Work”: Claude Code runs on an API key there, \
+             and the key would pay. If that suits you, start the agent yourself.",
+            "Агент не перешёл на аккаунт «Work»: Claude Code там работает по ключу API, и платить \
+             будет ключ. Если это вам подходит, запустите агента сами.",
+        ),
+        (
+            NotMoved::Key(AccountClient::Codex, named),
+            "The agent did not move to the account “Work”: Codex runs on an API key there, and the \
+             key would pay. If that suits you, start the agent yourself.",
+            "Агент не перешёл на аккаунт «Work»: Codex там работает по ключу API, и платить будет \
+             ключ. Если это вам подходит, запустите агента сами.",
+        ),
+        (
+            NotMoved::Key(AccountClient::ClaudeCode, None),
+            "The agent did not move to another account: Claude Code runs on an API key there, and \
+             the key would pay. If that suits you, start the agent yourself.",
+            "Агент не перешёл на другой аккаунт: Claude Code там работает по ключу API, и платить \
+             будет ключ. Если это вам подходит, запустите агента сами.",
+        ),
+        (
+            NotMoved::Version(ClientVersion::TooOld, named),
+            "The agent did not move to the account “Work”: the installed version of Claude Code \
+             does not tell how much of its limit is left. Update Claude Code to 2.1.318 or later, \
+             and adehq will check this account by itself.",
+            "Агент не перешёл на аккаунт «Work»: установленная версия Claude Code не сообщает, \
+             сколько лимита на нём осталось. Обновите Claude Code до 2.1.318 или новее, и adehq \
+             проверит этот аккаунт сам.",
+        ),
+        (
+            NotMoved::Version(ClientVersion::Blocked, named),
+            "The agent did not move to the account “Work”: with the installed version of Claude \
+             Code adehq cannot tell how much of its limit is left. If you need it now, start the \
+             agent yourself. Once the next version is installed, adehq will check this account by \
+             itself.",
+            "Агент не перешёл на аккаунт «Work»: с установленной версией Claude Code adehq не может \
+             узнать, сколько лимита на нём осталось. Если нужно, запустите агента сами. После \
+             установки следующей версии Claude Code adehq проверит этот аккаунт сам.",
+        ),
+    ] {
+        assert_eq!(why.text(Language::English), english);
+        assert_eq!(why.text(Language::Russian), russian);
+    }
 }

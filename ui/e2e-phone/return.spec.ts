@@ -341,18 +341,119 @@ for (const name of ["Terminals", "Settings"])
       window.dispatchEvent(new PageTransitionEvent("pagehide")),
     );
     await page.getByRole("tab", { name, exact: true }).click();
-    const said = page
-      .getByRole("tabpanel", { name, exact: true })
-      .getByText("No connection to adehq: wait until it is back.", {
-        exact: true,
-      });
-    await expect(said).toBeVisible();
+    const panel = page.getByRole("tabpanel", { name, exact: true });
+    const places =
+      name === "Settings"
+        ? [
+            "When usage reaches the limit",
+            "Accounts this project works on",
+          ].map((title) =>
+            panel.getByRole("region", { name: title, exact: true }),
+          )
+        : [panel];
+    const offline = "No connection to adehq: wait until it is back.";
+    for (const place of places) {
+      await expect(place.getByText(offline, { exact: true })).toBeVisible();
+    }
     // The values read last are let go after 4 s, and the place still says it.
     await page.waitForTimeout(5_000);
-    await expect(said).toBeVisible();
+    const noticeAfterExpiry = panel.getByText(offline, { exact: true });
+    if (name === "Settings") await expect(noticeAfterExpiry).toHaveCount(1);
+    await expect(noticeAfterExpiry).toBeVisible();
     expect(
       await page.evaluate(
         () => Reflect.get(globalThis, "phoneFell") as boolean,
       ),
     ).toBe(false);
   });
+
+test("ADE-1181 the phone keeps both project Settings drafts across a suspension", async ({
+  page,
+  request,
+}) => {
+  await phone(page, request, 0);
+  const settings = page.getByRole("tab", { name: "Settings", exact: true });
+  await settings.click();
+  const panel = page.getByRole("tabpanel", { name: "Settings", exact: true });
+  const policy = panel.locator("#project-limit-policy");
+  const plan = panel.locator("#project-account-plan");
+  const percent = policy.getByRole("textbox", {
+    name: "Used (%)",
+    exact: true,
+  });
+  const inherited = policy.getByRole("radio", {
+    name: /^Use the common setting/,
+  });
+  const switchToAll = plan.getByRole("button", {
+    name: "Switch to all subscriptions",
+    exact: true,
+  });
+  const all = plan.getByRole("radio", { name: /^All connected subscriptions/ });
+  const limitSave = policy.getByRole("button", { name: "Save", exact: true });
+  const planSave = plan.getByRole("button", { name: "Save", exact: true });
+  const draftNotice =
+    "No connection to adehq. Your unsaved changes are still here. You can save them once it is back.";
+  const offline = panel.getByText(draftNotice, { exact: true });
+  const plainOffline = panel.getByText(
+    "No connection to adehq: wait until it is back.",
+    { exact: true },
+  );
+
+  // The return fixture registers this project with no default plan or subscriptions.
+  await expect(inherited).toBeChecked();
+  const storedPercent = await percent.inputValue();
+  await policy
+    .getByRole("radio", { name: "Set for this project", exact: true })
+    .check();
+  await percent.fill("73");
+  await switchToAll.click();
+  await expect(all).toBeChecked();
+  await expect(limitSave).toBeEnabled();
+  await expect(planSave).toBeEnabled();
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pagehide")),
+  );
+  for (const section of [policy, plan]) {
+    await expect(section.getByText(draftNotice, { exact: true })).toBeVisible();
+  }
+  await expect(plainOffline).toHaveCount(0);
+  // The same page stays mounted and its timers run while the phone session is suspended.
+  await page.waitForTimeout(5_000);
+  const expired = { timeout: 1_500 };
+  await expect
+    .soft(percent, "threshold draft after expiry")
+    .toHaveValue("73", expired);
+  await expect.soft(all, "plan draft after expiry").toBeChecked(expired);
+  await expect.soft(limitSave, "offline threshold Save").toBeDisabled(expired);
+  await expect.soft(planSave, "offline plan Save").toBeDisabled(expired);
+  for (const section of [policy, plan]) {
+    await expect(section.getByText(draftNotice, { exact: true })).toBeVisible();
+  }
+  await expect(plainOffline).toHaveCount(0);
+  await expect(page.locator(".load-error")).toHaveCount(0);
+
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    ),
+  );
+  await expect(line(page)).toHaveCount(0, { timeout: 20_000 });
+  await expect(offline).toHaveCount(0);
+  await expect
+    .soft(percent, "threshold draft after reconnect")
+    .toHaveValue("73");
+  await expect.soft(all, "plan draft after reconnect").toBeChecked();
+  await expect.soft(limitSave, "threshold Save after fresh read").toBeEnabled();
+  await expect.soft(planSave, "plan Save after fresh read").toBeEnabled();
+  await expect(page.locator(".load-error")).toHaveCount(0);
+
+  // A fresh read after the reconnect must still show the original saved settings.
+  await page.reload();
+  await expect(settings).toBeVisible({ timeout: 20_000 });
+  if ((await settings.getAttribute("aria-selected")) !== "true")
+    await settings.click();
+  await expect(inherited).toBeChecked();
+  await expect(percent).toHaveValue(storedPercent);
+  await expect(switchToAll).toBeVisible();
+});

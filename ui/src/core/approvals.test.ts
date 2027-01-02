@@ -115,6 +115,16 @@ describe("the second button", () => {
       overageConsent(approval({ reasons: ["standing_role", "cli_write"] })),
     ).toBeNull();
   });
+
+  // Event: an agent starts on Antigravity without naming the account. Each such
+  // start asks, whatever the project allowed.
+  test("is absent where nobody knows who pays", () => {
+    expect(
+      overageConsent(
+        approval({ reasons: ["overage_account", "payer_unknown"] }),
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("the row's words", () => {

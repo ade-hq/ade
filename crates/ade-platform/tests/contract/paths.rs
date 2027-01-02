@@ -168,11 +168,11 @@ pub fn paths_file_id_aliases(env: &Env) {
     let other = env.dir.join("other");
     std::fs::write(&other, b"y").expect("file");
     assert_ne!(paths.file_id(&other).expect("other"), id);
+    let hard = env.dir.join("hard");
+    std::fs::hard_link(&file, &hard).expect("hard link");
+    assert_eq!(paths.file_id(&hard).expect("hard"), id);
     #[cfg(unix)]
     {
-        let hard = env.dir.join("hard");
-        std::fs::hard_link(&file, &hard).expect("hard link");
-        assert_eq!(paths.file_id(&hard).expect("hard"), id);
         let soft = env.dir.join("soft");
         std::os::unix::fs::symlink(&file, &soft).expect("symlink");
         assert_eq!(paths.file_id(&soft).expect("soft"), id);

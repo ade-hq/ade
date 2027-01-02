@@ -11,6 +11,7 @@ import type { Meetings_meeting as Meeting } from "../ipc/wire.generated";
 import { ChevronDown } from "../shell/icons";
 import { MoreMenu } from "../shell/MoreMenu";
 import { strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import { demoMeetings, hasDemoMeetings } from "./demo";
 import { meetingError } from "./errors";
 import { MeetingImport } from "./MeetingImport";
@@ -57,17 +58,23 @@ export function MeetingsPanel(props: {
   let listRevision = 0;
   let transcriptRevision = 0;
 
-  async function loadTranscript(id: string, offset = 0) {
+  async function loadTranscript(
+    id: string,
+    offset = 0,
+    background = false,
+    signal?: AbortSignal,
+  ) {
     const client = props.client;
     if (!client) return;
     const revision = ++transcriptRevision;
     try {
-      const data = await client.request("meeting.get", {
-        ...scope,
-        meeting_id: id,
-        offset,
-      });
-      if (revision !== transcriptRevision) return;
+      const data = await client.request(
+        "meeting.get",
+        { ...scope, meeting_id: id, offset },
+        undefined,
+        { background, read: true, signal },
+      );
+      if (signal?.aborted || revision !== transcriptRevision) return;
       setTranscript((previous) => ({
         ...data,
         segments:
@@ -76,34 +83,39 @@ export function MeetingsPanel(props: {
             : data.segments,
       }));
     } catch (cause) {
-      if (revision === transcriptRevision) setFailure(cause);
+      if (!signal?.aborted && revision === transcriptRevision)
+        setFailure(cause);
     }
   }
 
-  function select(id: string | null) {
+  function select(id: string | null, background = false, signal?: AbortSignal) {
     setConfirm(undefined);
     ++transcriptRevision;
     setSelected(id);
     setTranscript(null);
     if (demo) {
       if (demoTranscript?.meeting.id === id) setTranscript(demoTranscript);
-    } else if (id) void loadTranscript(id);
+    } else if (id) return loadTranscript(id, 0, background, signal);
   }
 
-  async function refresh() {
+  async function refresh(background = false, signal?: AbortSignal) {
     const client = props.client;
     if (!client) return;
     const revision = ++listRevision;
     const before = selectedMeeting();
     try {
-      const data = await client.request("meeting.list", scope);
-      if (revision !== listRevision) return;
+      const data = await client.request("meeting.list", scope, undefined, {
+        background,
+        read: true,
+        signal,
+      });
+      if (signal?.aborted || revision !== listRevision) return;
       setFailure(undefined);
       setCatalogue(data);
       const item = data.meetings.find((meeting) => meeting.id === selected());
       if (!item) {
         const first = data.meetings[0];
-        if (first) select(first.id);
+        if (first) await select(first.id, background, signal);
         else {
           setSelected(null);
           setTranscript(null);
@@ -113,22 +125,25 @@ export function MeetingsPanel(props: {
         before.status !== item.status ||
         before.transcript_present !== item.transcript_present
       ) {
-        void loadTranscript(item.id);
+        await loadTranscript(item.id, 0, background, signal);
       }
     } catch (cause) {
-      if (revision === listRevision) setFailure(cause);
+      if (!signal?.aborted && revision === listRevision) setFailure(cause);
     }
   }
 
   createEffect(
-    () => props.open,
-    (open) => {
-      if (!open || !props.client) return;
-      void refresh();
-      const timer = setInterval(() => {
-        if (catalogue()?.importing && !busy()) void refresh();
-      }, 2000);
-      return () => clearInterval(timer);
+    () => [props.open, props.client] as const,
+    ([open, client]) => {
+      if (!open || !client) return;
+      return pollRead(
+        2000,
+        (signal, first) => {
+          if (first || (catalogue()?.importing && !busy()))
+            return refresh(!first, signal);
+        },
+        true,
+      );
     },
   );
 

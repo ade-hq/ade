@@ -420,6 +420,9 @@ test(
       .getByRole("button", { name: "Строгость" })
       .click({ position: { x: 24, y: 24 } });
     await strictness
+      .getByRole("button", { name: "+ Своя строгость для ветки" })
+      .click();
+    await strictness
       .getByRole("combobox", { name: "Ветка со своей строгостью" })
       .click();
     await expect(
@@ -616,7 +619,7 @@ async function answerBranchRead(page: Page, key: string) {
 test(
   "reopening after a completed search starts the phone list at its catalogue",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -669,7 +672,7 @@ test(
 test(
   "a search reply for old text does not replace the current rows",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await openTarget(page, {
@@ -714,7 +717,7 @@ test(
 test(
   "the first typed letter sends a branch search",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await openTarget(page, {
@@ -745,7 +748,7 @@ test(
 test(
   "the gone target notice survives a search reply and Escape",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const picker = await openTarget(
@@ -773,6 +776,9 @@ test(
     await expect(
       targetList(page).getByRole("option", { name: "main-from-search" }),
     ).toBeVisible();
+    await expect(
+      targetList(page).getByRole("option", { selected: true }),
+    ).toHaveAttribute("title", "removed · origin");
     await search.press("Escape");
     await expect(notice).toBeVisible();
   },
@@ -781,7 +787,7 @@ test(
 test(
   "the branch list shows local rows before a remote update arrives",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const local: Result<"project.branches"> = {
@@ -962,7 +968,7 @@ test(
 test(
   "long branch names retain distinct endings in phone rows and in the field",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1015,7 +1021,7 @@ test(
 test(
   "a pushed hand-in offers remote targets only",
   {
-    tag: ["@chromium", "@nightly-webkit"],
+    tag: "@nightly-webkit",
   },
   async ({ page }) => {
     const { waiting, approvals } = nothingWaits();
@@ -1222,6 +1228,10 @@ test(
       await strictness
         .getByRole("button", { name: "Строгость" })
         .click({ position: { x: 24, y: 24 } });
+      const start = strictness.getByRole("button", {
+        name: "+ Своя строгость для ветки",
+      });
+      await start.click();
       const add = strictness.getByRole("combobox", {
         name: "Ветка со своей строгостью",
       });
@@ -1252,8 +1262,11 @@ test(
           .toEqual({ project_id: teamId, branch: "release", step: "fast" });
         await step.click();
         await page.getByRole("option", { name: /^Как у проекта/ }).click();
-        await expect(add).toBeFocused();
+        await expect(start).toBeFocused();
         await expect(step).toHaveCount(0);
+        await expect(add).toHaveCount(0);
+        await start.click();
+        await expect(add).toBeFocused();
         await add.click();
         await pick.click();
         await expect(step).toBeVisible();
@@ -1294,6 +1307,12 @@ test(
     const label = "Ветка со своей строгостью";
     const field = region.getByRole("combobox", { name: label });
     const list = region.getByRole("listbox", { name: label });
+    const start = region.getByRole("button", {
+      name: "+ Своя строгость для ветки",
+    });
+    await expect(field).toHaveCount(0);
+    await start.press("Enter");
+    await expect(field).toBeFocused();
     await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
     await expect(field).toHaveAccessibleDescription(/ Выберите$/);
     await field.focus();
@@ -1314,6 +1333,14 @@ test(
     await field.press("Escape");
     await expect(field).toHaveAttribute("aria-expanded", "false");
     await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
+    await field.press("Escape");
+    await expect(field).toHaveCount(0);
+    await expect(start).toBeFocused();
+    await start.click();
+    await region.getByRole("button", { name: "Отмена", exact: true }).click();
+    await expect(field).toHaveCount(0);
+    await expect(start).toBeFocused();
+    await start.click();
     await field.press("Enter");
     await expect(list.getByRole("option", { name: "main" })).toBeVisible();
     await field.press("Enter");
@@ -1503,7 +1530,7 @@ test.describe("the branch list on a touch screen", () => {
 
 test(
   "a deleted local target and a vanished local choice say branch not found",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await openTarget(
       page,
@@ -1537,7 +1564,7 @@ test(
 
 test(
   "a branch response capped at two hundred points to search",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await openTarget(page, {
       revision: 0,
@@ -1561,7 +1588,7 @@ test(
 
 test(
   "a partial remote answer names that remote without suggesting search",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     await openTarget(page, {
       revision: 0,
@@ -1596,7 +1623,7 @@ test(
 
 test(
   "a core without project_branches keeps the target input",
-  { tag: ["@chromium", "@nightly-webkit"] },
+  { tag: "@nightly-webkit" },
   async ({ page }) => {
     const { waiting, approvals } = nothingWaits();
     await addControlCore(page, {

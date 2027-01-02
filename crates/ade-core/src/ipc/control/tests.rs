@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     ffi::OsStr,
     fs,
     net::{Ipv4Addr, SocketAddr, TcpListener},
@@ -14,7 +15,7 @@ use ade_platform::{
     TraceSink,
     fake::{self, Event, FakeConfig, FakeContainment, FakeHandle, ProcCtx},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use uuid::Uuid;
@@ -36,8 +37,10 @@ use crate::{
 
 mod account_plan;
 mod agent_answer;
+mod attachments;
 mod cleanup_settings;
 mod failed_read;
+mod held_press;
 mod introduction;
 mod matrix;
 mod open_wait;
@@ -45,6 +48,7 @@ mod owner_pages;
 mod project_branches;
 mod project_run;
 mod prompt_context;
+mod reads;
 mod return_dispatch;
 mod start_message;
 mod stop_reasons;
@@ -58,6 +62,8 @@ mod worktree_commits;
 const BOUND: Duration = Duration::from_secs(10);
 /// More than a start has; a core that repeats a step must not fill the log.
 const START_STEPS: usize = 30;
+/// More than the stop of some twenty agents has.
+const STOP_STEPS: usize = 200;
 const FEATURES: &[&str] = &[
     "agents",
     "accounts",
@@ -68,13 +74,21 @@ const FEATURES: &[&str] = &[
     "window_close",
 ];
 
+/// The events, and what the wall clock showed when the core last began to stop.
 #[derive(Default)]
-struct Trace(Mutex<Vec<TraceEvent>>);
+struct Trace(Mutex<Vec<TraceEvent>>, std::sync::atomic::AtomicI64);
 
 impl TraceSink for Trace {
     fn event(&self, event: &TraceEvent) {
+        if event.stage == Stage::Core("core.stopping") {
+            self.1.store(now(), std::sync::atomic::Ordering::Relaxed);
+        }
         self.0.lock().unwrap().push(event.clone());
     }
+}
+
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap()
 }
 
 /// The fake machine's own readings, and a disk with room. A core with it can install a package.
@@ -115,8 +129,11 @@ struct Core {
     lifetime: Arc<dyn CoreLifetime>,
     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
     launches: mpsc::Receiver<Launch>,
+    /// What the fixture's own Claude was asked beside its sessions, when, and what it said.
+    asked: Arc<Mutex<Vec<(i64, String)>>>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
+    store: PathBuf,
     program_files: Option<PathBuf>,
     /// ADE-49: the base environment names no `ProgramFiles`, as no Windows profile block does.
     without_program_files: bool,
@@ -124,6 +141,16 @@ struct Core {
     roomy_disk: bool,
     machine: Arc<FakeHandle>,
     owner_pid: u32,
+}
+
+fn with_codex_processes(
+    processes: Option<Arc<dyn Procs + Send + Sync>>,
+) -> impl FnOnce(&Arc<Service>) + Send + 'static {
+    move |service| {
+        if let Some(processes) = processes {
+            service.set_test_codex_processes(processes);
+        }
+    }
 }
 
 impl Core {
@@ -154,6 +181,20 @@ impl Core {
         contents: &str,
         claude_managed_settings: Option<&str>,
     ) -> Self {
+        Self::start_fixture_with_platform(
+            containment,
+            contents,
+            claude_managed_settings,
+            |_, _, _| {},
+        )
+    }
+
+    fn start_fixture_with_platform(
+        containment: FakeContainment,
+        contents: &str,
+        claude_managed_settings: Option<&str>,
+        configure: impl FnOnce(&mut Platform, &FakeHandle, &Path),
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let program_files = claude_managed_settings.map(|settings| {
@@ -173,6 +214,7 @@ impl Core {
             fs::create_dir_all(config).unwrap();
             fs::write(config.join("config.toml"), contents).unwrap();
         }
+        let store = platform.paths.dirs().state.join("ade.sqlite3");
         // The core asks a client for its version in the person's home.
         fs::create_dir_all(platform.paths.home()).unwrap();
         let bin = path.join("bin");
@@ -199,11 +241,26 @@ impl Core {
         let claude = bin.join("claude");
         fs::write(&claude, "").unwrap();
         let (send, launches) = mpsc::channel();
+        let client_trace = platform.trace.clone();
+        let installed = bin.join("claude-version");
+        let asked = Arc::<Mutex<Vec<(i64, String)>>>::default();
+        let notes = asked.clone();
         machine.register_program(
             claude,
             Arc::new(move |ctx: ProcCtx, args| {
+                let note = |what: &str| {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let folder = home.and_then(|home| Path::new(home).file_name());
+                    let line = format!("{what}, in {folder:?}");
+                    notes.lock().unwrap().push((now(), line));
+                };
                 if args == ["--version"] {
-                    ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                    // Another version than the usual one, where a case has installed it.
+                    let version = fs::read_to_string(&installed);
+                    let version = version.unwrap_or_else(|_| "2.1.341".into());
+                    note(&format!("its version: {version}"));
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
                     return;
                 }
                 if args == ["auth", "status"] {
@@ -211,11 +268,50 @@ impl Core {
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
                         .map(PathBuf::from);
-                    let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                    // A case that names a method also counts the questions, a byte for each.
+                    let named = home.as_ref().map(|home| home.join("auth-method"));
+                    let method = named.and_then(|named| fs::read_to_string(named).ok());
+                    if method.is_some() {
+                        let asked = home.as_ref().unwrap().join("asked");
+                        let mut file = fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(asked)
+                            .unwrap();
+                        std::io::Write::write_all(&mut file, b".").unwrap();
+                    }
+                    let method = method.as_deref().unwrap_or("claude.ai");
+                    note(&format!("who is signed in: {method}"));
+                    if method == "silent" {
+                        return;
+                    }
+                    if method == "open" {
+                        // The client says nothing, and stays until the case names another method.
+                        let named = home.as_ref().unwrap().join("auth-method");
+                        while fs::read_to_string(&named).is_ok_and(|named| named == "open")
+                            && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
+                        {
+                        }
+                        return;
+                    }
+                    let mut status = if method == "untold" {
+                        json!({"configDirectory": home})
+                    } else {
+                        json!({"authMethod": method, "configDirectory": home})
+                    };
+                    account_plan::add_claude_organization(&mut status, home.as_deref());
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    if home.is_some_and(|home| home.join("trace-auth-answer").is_file()) {
+                        client_trace.emit(
+                            "claude auth status",
+                            Some(ctx.pid()),
+                            Stage::Core("fixture.claude_auth_answered"),
+                        );
+                    }
                     return;
                 }
                 if claude_answers::asked(&args) {
+                    note("its limits");
                     claude_answers::answer(&ctx);
                     return;
                 }
@@ -245,6 +341,8 @@ impl Core {
                 }
             }),
         );
+        let mut platform = platform;
+        configure(&mut platform, &machine, &bin);
         let client = machine.another_instance();
         let owner_pid = client.processes.current().unwrap().pid;
         let lifetime = client.lifetime;
@@ -254,8 +352,10 @@ impl Core {
             lifetime,
             thread: Some(thread),
             launches,
+            asked,
             trace,
             root,
+            store,
             program_files,
             without_program_files: false,
             roomy_disk: false,
@@ -265,11 +365,23 @@ impl Core {
     }
 
     fn serve(
-        mut platform: Platform,
+        platform: Platform,
         bin: &Path,
         program_files: Option<&Path>,
         without_program_files: bool,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
+    ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
+        let prepare = with_codex_processes(codex_processes);
+        Self::serve_with(platform, bin, program_files, without_program_files, prepare)
+    }
+
+    /// `prepare` changes the core before it opens its store.
+    fn serve_with(
+        mut platform: Platform,
+        bin: &Path,
+        program_files: Option<&Path>,
+        without_program_files: bool,
+        prepare: impl FnOnce(&Arc<Service>) + Send + 'static,
     ) -> (Weak<Service>, thread::JoinHandle<Result<(), StartError>>) {
         let mut env = platform.shells.base_environment(false).unwrap().env;
         env.set("PATH", bin);
@@ -291,9 +403,7 @@ impl Core {
                 ipc::default_limits(),
                 Some(vec![Ipv4Addr::LOCALHOST]),
                 move |service| {
-                    if let Some(processes) = codex_processes {
-                        service.set_test_codex_processes(processes);
-                    }
+                    prepare(service);
                     // The fixture must not retain the service's instance guard during stop.
                     send.send(Arc::downgrade(service)).unwrap();
                 },
@@ -315,19 +425,24 @@ impl Core {
         &mut self,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) {
-        assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+        self.restart_with(with_codex_processes(codex_processes));
+    }
+
+    fn restart_with(&mut self, prepare: impl FnOnce(&Arc<Service>) + Send + 'static) {
+        let stopped = self.lifetime.stop(BOUND).unwrap();
+        assert_eq!(stopped, Stopped::Graceful, "{}", self.stop_steps());
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
         let mut platform = self.machine.another_instance();
         if self.roomy_disk {
             platform.machine_load = Arc::new(RoomyDisk(platform.machine_load));
         }
-        let (service, thread) = Self::serve(
+        let (service, thread) = Self::serve_with(
             platform,
             &bin,
             self.program_files.as_deref(),
             self.without_program_files,
-            codex_processes,
+            prepare,
         );
         self.service = service;
         self.thread = Some(thread);
@@ -391,12 +506,90 @@ impl Core {
         format!("{state}; {}", steps.join(", "))
     }
 
+    /// What the last stop came through, each step with its time since the core began to stop. The
+    /// trace says how each terminal was closed, and the store when its end was noted there, one
+    /// after another. As above only the core's own markers: whatever ended has a number, not its id.
+    fn stop_steps(&self) -> String {
+        let trace = self.trace.0.lock().unwrap().clone();
+        let last = |step| {
+            trace
+                .iter()
+                .rposition(|event| event.stage == Stage::Core(step))
+        };
+        let begun = last("core.stopping").filter(|begun| last("endpoint.serving") < Some(*begun));
+        let Some(begun) = begun else {
+            return String::from("it did not come to core.stopping");
+        };
+        let zero = trace[begun].at;
+        let mut terminals: Vec<String> = Vec::new();
+        let mut number = |tag: &str| {
+            let known = terminals.iter().position(|known| known == tag);
+            known.unwrap_or_else(|| {
+                terminals.push(tag.into());
+                terminals.len() - 1
+            }) + 1
+        };
+        let mut steps: Vec<(i64, String)> = trace[begun..]
+            .iter()
+            .filter_map(|event| {
+                let at = millis(event.at.saturating_sub(zero));
+                let step = match event.stage {
+                    Stage::Core(step) => return Some((at, step.into())),
+                    Stage::CloseBegin => "close_begin",
+                    Stage::Hangup => "hangup",
+                    Stage::Kill => "kill",
+                    Stage::Exit(_) => "exit",
+                    Stage::CloseEnd { ok: true } => "close_end",
+                    Stage::CloseEnd { ok: false } => "close_end with an error",
+                    _ => return None,
+                };
+                Some((at, format!("{step} of {}", number(&event.tag))))
+            })
+            .collect();
+        let zero = self.trace.1.load(std::sync::atomic::Ordering::Relaxed);
+        let left = match self.ends_since(zero) {
+            Some((ends, open)) => {
+                for (tag, at) in ends {
+                    steps.push((at - zero, format!("end noted of {}", number(&tag))));
+                }
+                format!("{open} without a noted end")
+            }
+            None => String::from("the store said nothing of the ends"),
+        };
+        steps.sort_by_key(|(at, _)| *at);
+        let more = steps.len().saturating_sub(STOP_STEPS);
+        let steps: Vec<_> = steps
+            .iter()
+            .take(STOP_STEPS)
+            .map(|(at, step)| format!("{step} at {at} ms"))
+            .collect();
+        let over = now() - zero;
+        format!(
+            "{}; {more} more; {left}; over at {over} ms; core_stopping_utc_ms={zero}",
+            steps.join(", ")
+        )
+    }
+
+    /// The terminals whose end the store has noted since, by the tag that they have in the trace, and
+    /// how many it still holds for running. The service can be gone by now, and its file is still
+    /// there. A stop that hangs can hold the store as well.
+    fn ends_since(&self, at: i64) -> Option<(Vec<(String, i64)>, i64)> {
+        let db = Connection::open_with_flags(&self.store, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        db.busy_timeout(Duration::from_secs(1)).ok()?;
+        let ends = "SELECT terminal_id || ':' || n, ended_at FROM generations WHERE ended_at >= ?1";
+        let mut ends = db.prepare(ends).ok()?;
+        let ends = ends
+            .query_map([at], |row| Ok((row.get(0)?, row.get(1)?)))
+            .ok()?
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let open = "SELECT COUNT(*) FROM generations WHERE ended_at IS NULL";
+        Some((ends, db.query_row(open, [], |row| row.get(0)).ok()?))
+    }
+
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
         let (client, server) = tokio::io::duplex(65_536);
-        let mut client = Client {
-            stream: client,
-            id: 0,
-        };
+        let mut client = Client::new(client);
         let mut hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"ct2-fixture","version":"1"},"features":features});
         if let Some(auth) = auth {
             hello["auth"] = auth;
@@ -466,7 +659,10 @@ impl Core {
     fn write_pick_policy(&self, text: &str) {
         let config = self.service().platform.paths.dirs().config.clone();
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join(crate::pick::POLICY_FILE), text).unwrap();
+        // The held-start watcher may read the policy while the fixture replaces it.
+        let next = config.join(format!(".pick-policy-{}.tmp", Uuid::now_v7()));
+        fs::write(&next, text).unwrap();
+        fs::rename(next, config.join(crate::pick::POLICY_FILE)).unwrap();
     }
 
     async fn account(&self, owner: &mut Client) -> String {
@@ -536,7 +732,11 @@ impl Drop for Core {
         if let Some(thread) = self.thread.take() {
             if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
                 // The stop waited out its whole bound: something still holds the service.
-                assert!(thread::panicking(), "the core did not stop by itself");
+                assert!(
+                    thread::panicking(),
+                    "the core did not stop by itself: {}",
+                    self.stop_steps()
+                );
                 return;
             }
             thread.join().unwrap().unwrap();
@@ -547,9 +747,22 @@ impl Drop for Core {
 struct Client {
     stream: DuplexStream,
     id: u32,
+    pending_events: Option<VecDeque<Value>>,
 }
 
 impl Client {
+    fn new(stream: DuplexStream) -> Self {
+        Self {
+            stream,
+            id: 0,
+            pending_events: None,
+        }
+    }
+
+    fn keep_events(&mut self) {
+        self.pending_events.get_or_insert_default();
+    }
+
     async fn send(&mut self, frame: &Value) {
         let bytes = serde_json::to_vec(frame).unwrap();
         self.stream
@@ -561,15 +774,20 @@ impl Client {
     }
 
     async fn read(&mut self) -> Value {
-        tokio::time::timeout(BOUND, async {
-            let len = self.stream.read_u32().await.unwrap();
-            assert_eq!(self.stream.read_u8().await.unwrap(), 0);
-            let mut body = vec![0; usize::try_from(len - 1).unwrap()];
-            self.stream.read_exact(&mut body).await.unwrap();
-            serde_json::from_slice(&body).unwrap()
-        })
-        .await
-        .unwrap()
+        if let Some(event) = self.pending_events.as_mut().and_then(VecDeque::pop_front) {
+            return event;
+        }
+        tokio::time::timeout(BOUND, self.read_frame())
+            .await
+            .unwrap()
+    }
+
+    async fn read_frame(&mut self) -> Value {
+        let len = self.stream.read_u32().await.unwrap();
+        assert_eq!(self.stream.read_u8().await.unwrap(), 0);
+        let mut body = vec![0; usize::try_from(len - 1).unwrap()];
+        self.stream.read_exact(&mut body).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
     }
 
     async fn req(&mut self, op: &str, args: Value) -> Value {
@@ -609,10 +827,71 @@ impl Client {
             request["op_id"] = json!(op_id);
         }
         self.send(&request).await;
-        let response = self.read().await;
-        assert_eq!(response["id"], self.id);
-        response
+        tokio::time::timeout(BOUND, async {
+            loop {
+                let frame = self.read_frame().await;
+                if frame["t"] == "evt"
+                    && let Some(events) = &mut self.pending_events
+                {
+                    events.push_back(frame);
+                    continue;
+                }
+                assert!(
+                    frame["t"] == "res" && frame["id"] == self.id,
+                    "{op}: expected response id {}, received {frame}",
+                    self.id
+                );
+                return frame;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{op}: timed out waiting for response id {}", self.id))
     }
+}
+
+#[tokio::test]
+#[should_panic(
+    expected = r#"terminal.list: expected response id 1, received {"data":{"terminal":{"id":"worker","limit_goes_on":false}},"ev":1,"name":"terminal.updated","sub":1,"t":"evt"}"#
+)]
+async fn control_call_names_the_operation_and_full_foreign_frame() {
+    let (local, remote) = tokio::io::duplex(4096);
+    let mut client = Client::new(local);
+    let mut server = Client::new(remote);
+    server
+        .send(&json!({
+            "data": {"terminal": {"id": "worker", "limit_goes_on": false}},
+            "ev": 1, "name": "terminal.updated", "sub": 1, "t": "evt"
+        }))
+        .await;
+    server
+        .send(&json!({"t":"res","id":1,"ok":true,"ev":1,"result":{"terminals":[]}}))
+        .await;
+    client.req("terminal.list", json!({})).await;
+}
+
+#[tokio::test]
+async fn subscribed_control_call_keeps_events_before_its_reply_in_order() {
+    let (local, remote) = tokio::io::duplex(4096);
+    let mut client = Client::new(local);
+    let mut server = Client::new(remote);
+    client.keep_events();
+    let event = |ev, answer: Value| {
+        json!({
+            "t": "evt", "sub": 1, "ev": ev, "name": "terminal.updated",
+            "data": {"terminal": {"id": "worker", "limit_goes_on": answer}}
+        })
+    };
+    let first = event(1, Value::Null);
+    let second = event(2, json!(false));
+    let later = event(3, json!(true));
+    let reply = json!({"t":"res","id":1,"ok":true,"ev":2,"result":{"terminals":[]}});
+    for frame in [&first, &second, &reply, &later] {
+        server.send(frame).await;
+    }
+    assert_eq!(client.req("terminal.list", json!({})).await, reply);
+    assert_eq!(client.read().await, first);
+    assert_eq!(client.read().await, second);
+    assert_eq!(client.read().await, later);
 }
 
 fn ok(response: &Value) -> &Value {

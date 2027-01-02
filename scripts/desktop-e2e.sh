@@ -18,6 +18,8 @@
 # it afterwards, to show a check going red.
 # Hosted CI runs the scenarios and display pass in separate jobs. With no argument, the runner
 # keeps its combined entry point and includes the display pass on GitHub Actions.
+# The CI phases share one checkout and target directory, with separate time limits for the
+# release guard, build, and window runs.
 set -euo pipefail
 
 # ADE-86: refuses on the owner's workstation; see scripts/local-test-guard.sh.
@@ -25,26 +27,26 @@ bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURC
 export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 
 suite=${1:-all}
-if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]; then
-  echo "Usage: $0 [all|scenarios|display]" >&2
+phase=${2:-combined}
+if (($# > 2)) || [[ $suite != all && $suite != scenarios && $suite != display ]] ||
+  [[ $phase != combined && $phase != release-guard && $phase != prepare && $phase != run-prepared ]]; then
+  echo "Usage: $0 [all|scenarios|display] [combined|release-guard|prepare|run-prepared]" >&2
   exit 2
 fi
 
 repo=$PWD
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-# The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
-# XDG directories set below would hide from it.
-browser_env=(-u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME
-  -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS "HOME=$HOME" "PATH=$PATH")
-for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR \
-  DBUS_SESSION_BUS_ADDRESS; do
-  [[ -z ${!name:-} ]] || browser_env+=("$name=${!name}")
-done
 out="$repo/artifacts/desktop-e2e"
-rm -rf -- "$out"
+if [[ $phase == combined ]]; then
+  rm -rf -- "$out"
+fi
 mkdir -p "$out"
 
 if [[ -n ${ADE_E2E_BREAK:-} ]]; then
+  if [[ $phase != combined ]]; then
+    echo "ADE_E2E_BREAK requires the combined desktop run" >&2
+    exit 2
+  fi
   git apply "$ADE_E2E_BREAK"
   trap 'git apply -R "$ADE_E2E_BREAK"; node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --logLevel warn' EXIT
   node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --logLevel warn
@@ -52,7 +54,7 @@ fi
 
 # The e2e feature must refuse a build without debug assertions, as ade-core's test-loopback does:
 # checking ade-desktop alone without them stands in for a release build.
-if [[ $suite != display ]]; then
+if [[ $phase == release-guard || ( $phase == combined && $suite != display ) ]]; then
   if cargo check --locked -p ade-desktop --features e2e --target-dir "$target" \
     --config 'profile.dev.package.ade-desktop.debug-assertions=false' \
     --message-format short >"$out/release-guard.log" 2>&1; then
@@ -64,16 +66,33 @@ if [[ $suite != display ]]; then
     exit 1
   fi
   echo "pass: the e2e feature refuses a release build"
+  if [[ $phase == release-guard ]]; then exit 0; fi
 fi
 
 # The dev profile: ade-core refuses test-loopback in a release build. The window still embeds
 # ui/dist, since ade-desktop always enables Tauri's custom-protocol feature.
-built=$SECONDS
-cargo build --locked -p ade-desktop -p ade-core \
-  --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox --target-dir "$target"
-echo "Build took $((SECONDS - built)) s"
+if [[ $phase != run-prepared ]]; then
+  built=$SECONDS
+  cargo build --locked -p ade-desktop -p ade-core \
+    --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox --target-dir "$target"
+  echo "Build took $((SECONDS - built)) s"
+  if [[ $phase == prepare ]]; then exit 0; fi
+fi
 desktop="$target/debug/ade-desktop"
 core="$target/debug/ade-core"
+if [[ ! -x $desktop || ! -x $core ]]; then
+  echo "FAIL: prepared desktop and core executables are missing from $target/debug" >&2
+  exit 1
+fi
+
+# The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
+# XDG directories set below would hide from it.
+browser_env=(-u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME
+  -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS "HOME=$HOME" "PATH=$PATH")
+for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR \
+  DBUS_SESSION_BUS_ADDRESS; do
+  [[ -z ${!name:-} ]] || browser_env+=("$name=${!name}")
+done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ade-e2e.XXXXXX")
 root="$work/root"
@@ -271,6 +290,19 @@ while IFS= read -r line; do
       stty "$saved"
       printf 'ADE36-claude-enter:%s:end\n' "$bytes"
       ;;
+    capture-link)
+      saved=$(stty -g)
+      stty raw -echo
+      printf '\033[?1049h\033[H\033[?1002h\033[?1006h%s\r\n' 'https://example.invalid/ade-1210'
+      if capture=$(timeout --foreground 5s bash -c 'IFS= read -r -d x bytes && printf "%s" "$bytes"'); then
+        bytes=$(printf '%s' "$capture" | od -An -v -tx1 -w80)
+      else
+        bytes=timeout
+      fi
+      printf '\033[?1006l\033[?1002l\033[?1049l'
+      stty "$saved"
+      printf 'ADE1210-bytes:%s:end\n' "$bytes"
+      ;;
     exit) exit 0 ;;
   esac
 done
@@ -280,8 +312,13 @@ EOF
 printf '#!%s\n' "$work/missing-interpreter" >"$home/bin/codex"
 cat >"$home/bin/xdg-open" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log"
+case "${1-}" in
+  https://example.invalid/ade-1210)
+    printf '%s\n' "$@" >>"$ADE_E2E_OUT/terminal-address-open.log" ;;
+  *) printf '%s\n' "$@" >>"$ADE_E2E_OUT/browser-open.log" ;;
+esac
 EOF
+: >"$out/terminal-address-open.log"
 cat >"$home/bin/code" <<'EOF'
 #!/bin/sh
 name=${1##*/}
@@ -340,6 +377,16 @@ check_install_link() {
     echo 'pass: the installation link reached the system URL opener'
   else
     echo 'FAIL: the installation link did not reach the system URL opener' >&2
+    status=1
+  fi
+}
+
+check_terminal_address_open() {
+  ((status == 0)) || return 0
+  if cmp -s "$out/terminal-address-open.log" <(printf '%s\n' 'https://example.invalid/ade-1210'); then
+    echo 'pass: the terminal address reached the system URL opener once'
+  else
+    echo 'FAIL: expected exactly one terminal address in the system URL opener log' >&2
     status=1
   fi
 }
@@ -513,6 +560,7 @@ if command -v weston >/dev/null && command -v weston-screenshooter >/dev/null &&
     env -u DISPLAY "${russian[@]}" WAYLAND_DISPLAY=ade-e2e-wide GDK_BACKEND=wayland "$desktop"
   finish_worktree_fixtures
   check_install_link
+  check_terminal_address_open
   check_editor_launches
   stop_weston
   # The 800px run reads what the wide run made; after a failure it would only fail again.
@@ -579,6 +627,7 @@ else
     env -u WAYLAND_DISPLAY "${russian[@]}" GDK_BACKEND=x11 "$desktop"
   finish_worktree_fixtures
   check_install_link
+  check_terminal_address_open
   check_editor_launches
   ADE_E2E_SCRIPT="$english" window "$out/desktop-xvfb-en.log" \
     xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24' \
@@ -647,6 +696,27 @@ else
     writeFileSync(process.argv[3], account.id);
     console.log(account.home.canonical_path);
   ' "$repo/ui/e2e-phone/core.mjs" "$root/port.json" "$work/claude-account")
+  # Only this window uses a responding Codex. The installation test still
+  # exercises the missing interpreter. Record only a real app-server quota read.
+  mkdir -p "$out/lan"
+  rm -f "$out/lan/limits-armed" "$out/lan/limits-read"
+  mv "$home/bin/codex" "$work/codex-missing"
+  cat >"$home/bin/codex" <<EOF
+#!/bin/sh
+[ "\$1" = app-server ] || exit 1
+IFS= read -r init || exit 1
+printf '%s\n' '{"id":0,"result":{}}'
+IFS= read -r initialized || exit 1
+IFS= read -r request || exit 1
+case "\$request" in
+  *'"method":"account/rateLimits/read"'*)
+    [ -f "$out/lan/limits-armed" ] || exit 1
+    printf '%s\n' read >"$out/lan/limits-read"
+    printf '%s\n' '{"id":1,"result":{}}'
+    ;;
+esac
+EOF
+  chmod +x "$home/bin/codex"
   single="$work/single.js"
   {
     printf '%s\n' 'globalThis.ADE_E2E_SINGLE = true;'
@@ -665,6 +735,7 @@ else
     echo "Weston did not start for the single-agent run" >&2
     status=1
   fi
+  mv "$work/codex-missing" "$home/bin/codex"
 fi
 
 # ADE-459: real key presses in the terminal, through X, in the layouts "us,ru". A key event a script
@@ -1156,6 +1227,9 @@ async function setup() {
       { client: "claude_code", label, kind: "subscription", make_default: true },
       true,
     );
+    // The lead starts agents below, and each such start asks the client who pays. In a folder with
+    // this file the stand-in names the plan and has room, as for the accounts of the display pass.
+    await writeFile(join(account.home.canonical_path, ".ade-display-pass-account"), "");
     await client.request("control.overage.set", {
       project_id: project.id,
       account_id: account.id,

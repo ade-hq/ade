@@ -50,7 +50,7 @@ const labels = {
     introduction:
       "Агент прочитает этот текст вместе с вашим первым сообщением. До него агент ничего не делает и не тратит лимит. Текст можно изменить или очистить.",
     notChosen:
-      "План сам не выбирает OpenCode 2: adehq не знает его расхода и остатка",
+      "adehq сам не выбирает OpenCode 2: не знает его расхода и остатка",
   },
   en: {
     locale: "en-US",
@@ -74,7 +74,7 @@ const labels = {
     introduction:
       "The agent reads this text with your first message. Until then it does nothing and uses none of your limit. You can edit the text or clear it.",
     notChosen:
-      "The plan does not choose OpenCode 2 by itself: adehq does not know its cost or what is left",
+      "adehq does not choose OpenCode 2 by itself: it does not know its cost or what is left",
   },
 } as const;
 
@@ -238,7 +238,11 @@ for (const language of ["ru", "en"] as const) {
         `opencode-start-${name}-${language}-${String(width)}.png`;
 
       const roleForm = async (page: Page, setup: Partial<ControlSetup>) => {
-        await open(page, `/?project=${teamId}&tab=agents`, setup);
+        await open(page, `/?project=${teamId}&tab=agents`, {
+          // As the core does: the client's default account answers `account.resolve`.
+          resolveNoAccount: true,
+          ...setup,
+        });
         const panel = page.getByRole("tabpanel", { name: text.agents });
         await panel
           .getByRole("button", { name: text.add, exact: true })
@@ -540,7 +544,7 @@ for (const language of ["ru", "en"] as const) {
         }) => {
           await roleForm(page, {
             ...found("installed"),
-            launches: ["no_account", "started"],
+            launches: ["started"],
           });
           const form = page.locator(".core-role-form");
           const name = form.getByRole("textbox", { name: text.name });
@@ -554,6 +558,8 @@ for (const language of ["ru", "en"] as const) {
           });
           await start.click();
           await expect(form.getByText(missing(openCode))).toBeVisible();
+          // ADE-1096: the press asked the core for the account and started nobody.
+          expect(await starts(page)).toEqual([]);
           // The words say it, so no code line stands beside them.
           await expect(form.getByText("Код ответа")).toHaveCount(0);
           await addButton(form).click();
@@ -584,13 +590,11 @@ for (const language of ["ru", "en"] as const) {
           const sentRole = expect.objectContaining({
             client: "open_code2",
             role: expect.objectContaining({ title: text.role }),
+            model: "anthropic/claude-sonnet-5-6",
+            expect_account_id: openCodeAccount.id,
           });
           const args = (await starts(page)).map((item) => item.args);
-          expect(args).toEqual([sentRole, sentRole]);
-          expect(args[0]).not.toHaveProperty("model");
-          expect(args[1]).toMatchObject({
-            model: "anthropic/claude-sonnet-5-6",
-          });
+          expect(args).toEqual([sentRole]);
         });
 
         test("@chromium with a plan, a role without an account leads to one and nothing starts", async ({
@@ -635,6 +639,7 @@ for (const language of ["ru", "en"] as const) {
             ...openCodeAccount,
             id: "01a254bc-f780-7006-8006-1c0000000817",
             client: "codex",
+            sign_in: { ...openCodeAccount.sign_in, method: "chatgpt" },
             label: "Codex",
           });
           await expect(form.getByText(missing("Codex"))).toHaveCount(0);

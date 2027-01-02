@@ -2302,6 +2302,8 @@ fn the_answer_language_is_told_once_and_a_new_one_takes_its_place() {
 #[test]
 #[ignore = "needs the official OpenCode build; opencode-real.yml runs it"]
 fn the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn() {
+    const TEAM: &str = "This project has a team now. What you were told earlier about being its \
+                        only agent no longer holds.";
     const TEXT: &str = "You are the only agent here.\nAsk before you paint the fence.";
     const AGENTS: &str = "Keep answers short.";
     const RULES: &str = "Name the day first.";
@@ -2370,11 +2372,55 @@ fn the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn(
     bench.becomes_a_team(&project);
     bench.reopens(&project);
     let request = reads(&mut bench, "ECHO");
-    let left = format!(
-        "The instructions changed:\nInstructions from: {rule}\nThis project has a team now. What \
-         you were told earlier about being its only agent no longer holds.\n\nDo all that was asked, "
+    assert_eq!(
+        times(&request, TEAM),
+        1,
+        "ECHO: the team sentence must occur once: {request}"
     );
-    assert_eq!(times(&request, &left), 1, "{request}");
+    let full = format!("The instructions changed:\nInstructions from: {rule}\n");
+    let diff = format!("The instructions from {rule} changed. Here's the diff:\n");
+    let mut updates = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .filter_map(|message| {
+            if let Some((_, body)) = message.split_once(&full) {
+                return Some((message, body, false));
+            }
+            let (_, fenced) = message.split_once(&diff)?;
+            let (body, _) = fenced
+                .strip_prefix("\x60\x60\x60diff\n")?
+                .split_once("\n\x60\x60\x60")?;
+            Some((message, body, true))
+        });
+    let (message, body, is_diff) = updates
+        .next()
+        .unwrap_or_else(|| panic!("ECHO: no update of the introduction: {request}"));
+    assert!(
+        updates.next().is_none(),
+        "ECHO: repeated introduction update: {request}"
+    );
+    assert_eq!(message.matches(&rule).count(), 1, "{message}");
+    let team_line = if is_diff {
+        format!("+{TEAM}")
+    } else {
+        TEAM.into()
+    };
+    assert!(body.lines().any(|line| line == team_line), "{message}");
+    if is_diff {
+        assert!(
+            body.lines()
+                .any(|line| line == "-You are the only agent here."),
+            "ECHO: the diff does not remove the single-agent line: {message}"
+        );
+    }
+    assert!(
+        !body.lines().any(|line| {
+            line.contains("You are the only agent here.") && !(is_diff && line.starts_with('-'))
+        }),
+        "ECHO: the update still treats the agent as alone: {message}"
+    );
 }
 
 /// A launch is refused as early as it can be: without a model before anything starts, and a

@@ -15,7 +15,12 @@ use super::{
 };
 
 pub const FEATURE: &str = "usage";
-pub(crate) const OPS: &[&str] = &["usage.limits", "usage.spend", "usage.models"];
+pub(crate) const OPS: &[&str] = &[
+    "usage.limits",
+    "usage.limits.watch",
+    "usage.spend",
+    "usage.models",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UsagePeriod {
@@ -275,6 +280,8 @@ pub struct UsageLimitShare {
     pub gate: AccountLimitGate,
     pub basis: UsageBasis,
     pub inferred_end: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributed_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +313,8 @@ pub struct UsageLimitsAccount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<UsagePlace>,
     pub reading: UsageLimitsReading,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<LimitRenewal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_credits: Option<super::accounts::CodexCredits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,7 +352,23 @@ pub struct UsageLimitsArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LimitRenewal {
+    Reading,
+    Working,
+    Failed { since: Timestamp, why: UsageNoneWhy },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageLimitsWatchArgs {
+    pub account_ids: Vec<Uuid7>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageLimitsResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_refresh: Option<bool>,
     pub as_of: Timestamp,
     pub fresh_ms: i64,
     pub next_change_at: Option<Timestamp>,

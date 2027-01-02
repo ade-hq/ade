@@ -17,6 +17,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   agentRole,
   ago,
@@ -95,6 +96,31 @@ async function open(page: Page, path: string, setup: Partial<ControlSetup>) {
   await page.goto(path);
 }
 
+async function openWithDefault(
+  page: Page,
+  path: string,
+  setup: Partial<ControlSetup>,
+) {
+  await addLateAnswers(page, "account.resolve");
+  await open(page, path, setup);
+  const account = accounts.find(({ id }) => id === mainAccount)!;
+  await answerWith(page, "account.resolve", {
+    account,
+    binding: {
+      client: account.client,
+      account_id: account.id,
+      resolved_by: "client_default",
+    },
+  });
+  await releaseAnswers(page);
+}
+
+async function waitForDefault(form: Locator) {
+  await expect(
+    form.getByRole("combobox", { name: "Аккаунт", exact: true }),
+  ).toContainText("По порядку запуска: «Claude, основной»");
+}
+
 const launches = async (page: Page) =>
   (await controlRequests(page)).filter(
     ({ op }) => op === "agent.start" || op === "agent.relaunch",
@@ -154,7 +180,7 @@ async function frame(page: Page, info: TestInfo, name: string) {
 test("the refused package comes into view under the role form", async ({
   page,
 }, info) => {
-  await open(page, `/?project=${teamId}&tab=agents`, {
+  await openWithDefault(page, `/?project=${teamId}&tab=agents`, {
     launches: ["package_unavailable", "package_unavailable"],
   });
   const panel = page.getByRole("tabpanel", { name: "Агенты" });
@@ -163,6 +189,7 @@ test("the refused package comes into view under the role form", async ({
   await form.getByRole("switch", { name: text.managed }).click();
   const name = form.getByRole("textbox", { name: text.name });
   await name.fill(text.role);
+  await waitForDefault(form);
   const start = form.getByRole("button", { name: text.start, exact: true });
   await expect(start).not.toBeInViewport();
   await name.press("Enter");
@@ -227,7 +254,7 @@ test("the general list brings the refusal of a role form into view", async ({
 test("the general list brings the refused package of a new agent into view", async ({
   page,
 }) => {
-  await open(page, "/?section=agents", {
+  await openWithDefault(page, "/?section=agents", {
     terminals: [worker],
     roles: roles.filter((item) => item.id !== agentRole),
     launches: ["package_unavailable"],
@@ -240,6 +267,7 @@ test("the general list brings the refused package of a new agent into view", asy
     .click();
   const form = project.getByRole("form");
   await form.getByRole("switch", { name: text.managed }).click();
+  await waitForDefault(form);
   const start = form.getByRole("button", {
     name: text.startClaude,
     exact: true,
@@ -452,7 +480,9 @@ test("of two stopped roles the pressed one says why it did not start", async ({
   await resume.click();
   await refused(page, resume);
   await inView(pressed.getByRole("alert"), text.held);
-  await rightUnder(start, pressed.getByRole("alert"));
+  await expect(
+    pressed.locator(":scope > .global-roster-refusal").getByRole("alert"),
+  ).toHaveCount(1);
   await expect(page.getByRole("alert")).toHaveCount(1);
   await frame(page, info, "two-stopped-roles");
 });
@@ -513,12 +543,14 @@ test("a consent that was not revoked says so itself", async ({
     consents,
     refuseConsent: true,
   });
-  const group = page.getByRole("group", { name: "Траты сверх плана" });
+  const group = page.getByRole("group", {
+    name: "Платная работа после лимита",
+  });
   const items = group.getByRole("listitem");
   await expect(items).toHaveCount(2);
   const revoke = items
     .first()
-    .getByRole("button", { name: /^Отозвать согласие/ });
+    .getByRole("button", { name: /^Запретить платную работу после лимита/ });
   await pressAtEdge(revoke);
   await inView(items.first().getByRole("alert"), text.internal);
   await expect(group.getByRole("alert")).toHaveCount(1);

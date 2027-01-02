@@ -14,6 +14,9 @@ import {
   untrack,
   useContext,
 } from "solid-js";
+import { ConsentRouteProvider } from "./actions/consent-route";
+import { FullLimitConfirmationProvider } from "./core/FullLimitConfirmation";
+import { ReadWaitingMailProvider } from "./core/ReadWaitingMail";
 import { DemoDataSwitch } from "./components/DemoDataSwitch";
 import { tellDesktopMenu, watchDesktopMenu } from "./core/desktop-menu";
 import {
@@ -31,6 +34,7 @@ import { storeDiagnosticsText } from "./core/store-diagnostics-strings";
 import { syncPreferences } from "./core/settings-preferences";
 import { CreateSandbox } from "./core/SettingsPanel";
 import { BackButton, ProjectPage } from "./components/ProjectPage";
+import { ProjectMemoryOffer } from "./core/MemoryDiscovery";
 import { ProjectsRail } from "./components/ProjectsRail";
 import type { DataChoice } from "./data/source-choice";
 import { ProjectsSourceContext } from "./data/projects-source";
@@ -51,6 +55,7 @@ import { NoticeProvider } from "./shell/notice";
 import { SectionPage } from "./shell/SectionPage";
 import { SectionsDrawer, SectionsRail } from "./shell/Sections";
 import { keepPlace, returnToPlace } from "./shell/list-place";
+import { projectScroller } from "./shell/project-scroller";
 import { createSections, type Section } from "./shell/section-list";
 import { TopBar } from "./shell/TopBar";
 import "./shell/shell.css";
@@ -83,19 +88,6 @@ function settleFocus(next: string | null, previous: string | null) {
       ? row
       : document.getElementById("projects-heading");
   target?.focus({ preventScroll: next !== null });
-}
-
-/**
- * Wide layouts scroll the tab body, tablets scroll the pane, and phones
- * scroll the document.
- */
-function projectScroller() {
-  const body = document.querySelector<HTMLElement>(".pane .project-body");
-  if (body && getComputedStyle(body).overflowY === "auto") return body;
-  const pane = body?.closest(".pane");
-  return pane && getComputedStyle(pane).overflowY === "auto"
-    ? pane
-    : document.scrollingElement;
 }
 
 /**
@@ -171,7 +163,7 @@ function Shell(props: {
         href={props.navigation.href}
         onOpen={(id) => {
           props.wizard?.dismiss();
-          props.navigation.open(id);
+          props.navigation.openFromRail(id);
         }}
         onNewProject={props.onNewProject}
         onOpenCreation={props.onOpenCreation}
@@ -402,14 +394,19 @@ export function App(props: {
       shown: Boolean(props.demo && props.demo !== "core"),
     },
   });
-  /** Where a row of «Обзор» leads: the task, or the terminal. */
+  /** Where a row of «Обзор» leads. */
   const openWaiting: WaitingOpeners = {
+    role: (projectId, roleId) => palette.ctx.do.openRole(projectId, roleId),
     task: (projectId, taskKey) => palette.ctx.do.openTask(projectId, taskKey),
-    terminal(projectId, terminalId) {
+    terminal(projectId, terminalId, reveal) {
       palette.ctx.do.openProject(projectId, "terminals");
       terminalsHosts.whenShown(projectId, (host) =>
-        host.showTerminal(terminalId),
+        host.showTerminal(terminalId, undefined, reveal),
       );
+    },
+    letters(projectId, terminal) {
+      palette.ctx.do.openProject(projectId, "terminals");
+      terminalsHosts.whenShown(projectId, (host) => host.showLetters(terminal));
     },
     project: (projectId) => palette.ctx.do.openProject(projectId, "overview"),
   };
@@ -631,6 +628,9 @@ export function App(props: {
             />
           )}
         </Show>
+        <Show when={core}>
+          {(actions) => <ProjectMemoryOffer core={actions()} />}
+        </Show>
         <SectionsRail
           entries={sections.entries}
           current={sections.section()}
@@ -743,7 +743,7 @@ export function App(props: {
                     href={navigation.href}
                     onOpen={(id) => {
                       if (!inProjects()) sections.open("projects");
-                      navigation.open(id);
+                      navigation.openFromRail(id);
                     }}
                   />
                 )}
@@ -763,8 +763,33 @@ export function App(props: {
       <DesktopWindowClose />
     </NoticeProvider>
   );
+  const consentRoute = () => {
+    const project = navigation.projectId();
+    return JSON.stringify([
+      sections.section(),
+      project,
+      project && navigation.tab(project),
+      project && navigation.agentSection(project),
+      wizard()?.step(),
+    ]);
+  };
   const renderWaiting = () => (
-    <WaitingContext value={waiting}>{renderShell()}</WaitingContext>
+    <WaitingContext value={waiting}>
+      <ConsentRouteProvider route={consentRoute()}>
+        <FullLimitConfirmationProvider>
+          <ReadWaitingMailProvider
+            client={() => source.core?.terminalClient()}
+            accounts={() => source.core?.accounts()?.list()}
+            reread={(client, tab) =>
+              source.core?.rereadTerminal(client, tab.id, tab.project_id) ??
+              Promise.resolve(false)
+            }
+          >
+            {renderShell()}
+          </ReadWaitingMailProvider>
+        </FullLimitConfirmationProvider>
+      </ConsentRouteProvider>
+    </WaitingContext>
   );
   return backups ? (
     <DailyBackupsContext value={backups}>{renderWaiting()}</DailyBackupsContext>

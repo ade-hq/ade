@@ -3,21 +3,31 @@
 //! of every account a role runs on at the reading interval (accounts.md 4.4).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Condvar, Weak},
 };
 
+use serde_json::Value;
+
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{
+        gate,
+        moves::{metered_refusal, unchecked},
+    },
     agents::turn_end::holds_until,
+    claude::{Generation, VendorPromptAtStop},
     notifications::Stopped,
     pty::same_codex_binding,
     store::AccountRecord,
     supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
-        accounts::LimitGateState,
-        agents::{AccountClient, AdapterSession},
+        accounts::{
+            AccountLimitReading, LimitGateKind, LimitGateState, LimitVerdict, MoveSkipReason,
+            parse_limit_timestamp,
+        },
+        agents::{AccountClient, AdapterSession, AdapterState},
+        terminals::{AccountReturnDelay, AccountReturnReason},
     },
 };
 
@@ -32,14 +42,56 @@ const SLACK_MS: i64 = 100;
 const CHECKING: i64 = i64::MAX;
 /// The longest the clock sleeps before it looks whether the core still runs.
 const CLOCK_NAP: Duration = Duration::from_secs(60);
+const RETURN_NOTICE_DELAY_MS: i64 = 30 * 60_000;
+#[cfg(test)]
+mod reset_tests;
+
+/// Precision shared by the stop's reset and the account's reported window.
+pub(super) const RESET_WINDOW_TOLERANCE_MS: i64 = 60_000;
+
+fn reading_proves_reset(
+    reading: &AccountLimitReading,
+    proof_at: Option<i64>,
+    at: i64,
+    fresh_ms: i64,
+    reset: i64,
+    window: &str,
+) -> bool {
+    if reading.verdict_at(at, Some(fresh_ms)) != LimitVerdict::Room
+        || !proof_at.is_some_and(|read| read > reset && read <= at)
+    {
+        return false;
+    }
+    let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
+        return false;
+    };
+    reading.windows.iter().any(|observed| {
+        if observed.name != window || observed.reached || observed.used_percent.is_none() {
+            return false;
+        }
+        let Some(length) = gate::length_ms(observed).filter(|length| *length > 0) else {
+            return false;
+        };
+        observed.resets_at.as_deref().is_none_or(|end| {
+            parse_limit_timestamp(end).is_some_and(|end| {
+                end > reset.saturating_add(RESET_WINDOW_TOLERANCE_MS)
+                    && end
+                        <= read_at
+                            .saturating_add(length)
+                            .saturating_add(RESET_WINDOW_TOLERANCE_MS)
+            })
+        })
+    })
+}
 
 /// One periodic gate check per account a running role uses (accounts.md 4.4).
 #[derive(Default)]
 pub(crate) struct GateClock {
     state: Mutex<Clock>,
     wake: Condvar,
-    /// The terminals that a stop of a gate is moving now.
-    moving: Mutex<HashSet<String>>,
+    /// The terminals that the core moves now after a stop of a gate or looks for an account for
+    /// once more, with how many such ways are under way.
+    moving: Mutex<HashMap<String, usize>>,
     #[cfg(test)]
     queued_turns: Mutex<Option<Vec<GateScope>>>,
 }
@@ -49,15 +101,23 @@ struct Clock {
     /// When each watched account's next check is due, in ms.
     due: HashMap<String, i64>,
     running: bool,
+    #[cfg(test)]
+    parked: bool,
 }
 
-/// The move that follows a stop of a gate, for as long as this is held.
-struct GateMove(Arc<GateClock>, String);
+/// The move that follows a stop of a gate, or a later try of it, for as long as this is held.
+pub(super) struct GateMove(Arc<GateClock>, String);
 
 impl Drop for GateMove {
     fn drop(&mut self) {
         let mut moving = self.0.moving.lock().expect("gate moves poisoned");
-        moving.remove(&self.1);
+        // A person who changes the plan can begin a second try beside the first.
+        if let Some(count) = moving.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                moving.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -68,6 +128,132 @@ pub(in crate::pty) struct Returns {
     refused: usize,
     /// When the account is asked again.
     next: i64,
+    pub(in crate::pty) delay: Option<(
+        crate::store::account_plan::AccountPlanRevision,
+        AccountReturnDelay,
+    )>,
+}
+
+/// The departure the return check acts on, including its plan and original reset time.
+pub(super) struct Failback {
+    pub account: String,
+    pub left: u64,
+    pub revision: crate::store::account_plan::AccountPlanRevision,
+    pub reset: i64,
+}
+
+impl Failback {
+    fn delay(&self, reason: AccountReturnReason) -> AccountReturnDelay {
+        AccountReturnDelay {
+            account_id: self.account.clone(),
+            show_at: crate::supervisor::timestamp(
+                self.reset.saturating_add(RETURN_NOTICE_DELAY_MS),
+            ),
+            reason,
+        }
+    }
+}
+
+pub(super) fn blocked(reason: MoveSkipReason, until: Option<String>) -> AccountReturnReason {
+    AccountReturnReason::Blocked { reason, until }
+}
+
+/// Use only a current reading from after the reset. A full reading with no current blocking
+/// window names no reason for today's refusal.
+fn full_until(service: &Service, reading: &AccountLimitReading, at: i64) -> Option<Option<String>> {
+    let mut ends = reading
+        .windows
+        .iter()
+        .filter_map(|window| {
+            let end = match window.resets_at.as_deref() {
+                Some(end) => Some(parse_limit_timestamp(end)?),
+                None => None,
+            };
+            let full = window.reached
+                || window
+                    .used_percent
+                    .as_ref()
+                    .and_then(serde_json::Number::as_f64)
+                    .is_some_and(|used| {
+                        service
+                            .accounts
+                            .limits
+                            .room_percent
+                            .full(crate::pick::Purpose::Move, used)
+                    });
+            (full && end.is_none_or(|end| end >= at)).then_some(end)
+        })
+        .peekable();
+    ends.peek()?;
+    Some(
+        ends.collect::<Option<Vec<_>>>()
+            .and_then(|ends| ends.into_iter().max())
+            .map(crate::supervisor::timestamp),
+    )
+}
+
+fn reset_wait(
+    service: &Service,
+    db: &Store,
+    source: &str,
+    reset: i64,
+    window: &str,
+) -> Result<Option<AccountReturnReason>> {
+    let at = now();
+    let Some(reading) = db
+        .account(source)
+        .map_err(store_failure)?
+        .and_then(|row| row.account.limits)
+    else {
+        return Ok(Some(AccountReturnReason::NoReading));
+    };
+    let proof_at = db
+        .limit_evidence_at(source, &reading)
+        .map_err(store_failure)?;
+    let fresh_ms = service.accounts.limits.fresh_ms;
+    if reading_proves_reset(&reading, proof_at, at, fresh_ms, reset, window) {
+        return Ok(None);
+    }
+    let full = reading.verdict_at(at, Some(fresh_ms)) == LimitVerdict::Full
+        && proof_at.is_some_and(|read| read > reset && read <= at);
+    Ok(Some(
+        match full.then(|| full_until(service, &reading, at)).flatten() {
+            Some(until) => blocked(MoveSkipReason::ReadingFull, until),
+            None => AccountReturnReason::NoReading,
+        },
+    ))
+}
+
+pub(super) fn refusal(cause: &Failure, source: &str) -> Option<AccountReturnReason> {
+    let mut skips = Vec::new();
+    super::managed_plan::move_skips(cause, &Default::default(), &Default::default(), &mut skips);
+    if let Some(skip) = skips.into_iter().find(|skip| skip.account_id == source) {
+        return (skip.reason != MoveSkipReason::Unavailable)
+            .then(|| blocked(skip.reason, skip.until));
+    }
+    let skipped = cause.details.get("skipped");
+    let reason = skipped
+        .and_then(|skip| serde_json::from_value(skip["reason"].clone()).ok())
+        .or_else(
+            || match cause.details.get("reason").and_then(Value::as_str) {
+                Some("billing_unverified") => Some(MoveSkipReason::BillingRouteUnknown),
+                Some("signed_out" | "expired") => Some(MoveSkipReason::SignedOut),
+                Some("account_held") => Some(MoveSkipReason::AccountHeld),
+                _ if cause.code == ErrorCode::MeteredTarget => Some(MoveSkipReason::Metered),
+                _ => None,
+            },
+        )?;
+    let until = skipped
+        .and_then(|skip| skip["until"].as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            cause
+                .details
+                .get("until")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    (reason != MoveSkipReason::Unavailable).then(|| blocked(reason, until))
 }
 
 /// The running role generations one gate check covers.
@@ -169,26 +355,74 @@ enum Cut {
     Ended,
     /// The turn after it could cost money, so nothing waited for it.
     EndedAtCost,
+    /// It was not possible to check whether another turn was free.
+    EndedWithUnknownCost,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnCost {
+    Free,
+    Paid,
+    Unknown,
 }
 
 /// Whether an agent over these bounds may have another turn, to read what its command brought.
 /// Every bound here is a part of a subscription. One that is set in money belongs on the other side,
 /// and so does the vendor's own limit, where no turn can run.
 fn allows_a_turn(checks: &[gate::Check]) -> bool {
-    use gate::GateKind::{Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, VendorLimit};
+    use gate::GateKind::{
+        Ceiling, FiveHourShare, OverflowMaximum, ProjectShare, ProjectThreshold, StartBound,
+        VendorLimit,
+    };
     checks
         .iter()
         .filter(|check| check.gate.state == LimitGateState::At)
         .all(|check| match check.kind {
             Ceiling | ProjectShare | FiveHourShare | OverflowMaximum => true,
-            VendorLimit => false,
+            // Past the start bound the vendor may charge for a turn, as past the threshold.
+            ProjectThreshold | StartBound | VendorLimit => false,
         })
 }
 
-/// Whether a stop or a return of the core's may wait for a command of the agent's own: each wait ends
-/// with another turn, so only on an account where that costs no money.
-fn turn_is_free(account: Option<&AccountRecord>) -> bool {
-    account.is_some_and(|account| metered_refusal(account).is_none())
+/// A stop or a return may wait for a command only if another turn is free.
+/// An unchecked subscription can still have a payer named in its settings.
+fn turn_cost(
+    service: &Service,
+    account: Option<&AccountRecord>,
+    adapter: &Generation,
+    cwd: &Path,
+) -> TurnCost {
+    let Some(account) = account else {
+        return TurnCost::Unknown;
+    };
+    let metered = metered_refusal(account).is_some();
+    if metered && !unchecked(account) {
+        return TurnCost::Paid;
+    }
+    let session = adapter.binding.session.id.as_deref();
+    match super::moves::paid_elsewhere(service, account, session, cwd) {
+        Some(payer) if !payer.is_unnamed() => TurnCost::Paid,
+        None if !metered => TurnCost::Free,
+        _ => TurnCost::Unknown,
+    }
+}
+
+fn vendor_prompt_at_stop(
+    adapter: &Generation,
+    process: &Running,
+    last_write: Option<i64>,
+) -> Option<VendorPromptAtStop> {
+    if adapter.binding.client != AccountClient::ClaudeCode || !adapter.profile.current() {
+        return None;
+    }
+    let prompt = super::moves::prompt_key(adapter, process, now())?;
+    if prompt.input != last_write || !process.writer.check_handover_idle(last_write, false) {
+        return None;
+    }
+    Some(VendorPromptAtStop {
+        session_id: adapter.binding.session.id.clone()?,
+        resets_at: adapter.binding.limit.as_ref()?.resets_at.clone()?,
+    })
 }
 
 impl Manager {
@@ -213,6 +447,10 @@ impl Manager {
         let at = now().saturating_add(service.accounts.limits.min_interval_ms);
         let clock = &self.gate_clock;
         let mut state = clock.state.lock().expect("gate clock poisoned");
+        #[cfg(test)]
+        if state.parked {
+            return;
+        }
         let due = state.due.entry(account).or_insert(at);
         *due = (*due).min(at);
         if !state.running {
@@ -253,15 +491,16 @@ impl Manager {
         self.gates_due(account, now());
     }
 
-    /// One periodic check of an account's gates: the limits are read through
-    /// the cached path, so the per-account minimum interval holds. Returns
-    /// when the next check is due, or `None` when no role runs on the account.
+    /// One periodic check of an account's gates. Any read keeps the
+    /// per-account minimum interval. Returns when the next check is due,
+    /// or `None` when no role runs on the account.
     fn check_account(&self, service: &Arc<Service>, account: &str) -> Option<i64> {
         let store = service.store_handle()?;
-        let gated = {
+        let (gated, read) = {
             let store = store.lock().expect("store poisoned");
             let mut running = false;
             let mut gated = false;
+            let mut read = false;
             for session in self.all() {
                 let Some(process) = session.running() else {
                     continue;
@@ -275,27 +514,51 @@ impl Manager {
                     }
                 };
                 running = true;
-                gated |= super::managed_plan::read(&store, &target.project)
-                    .is_ok_and(|plan| plan.is_some())
-                    || match store.account(account) {
-                        Ok(Some(row)) => gate::checks(
-                            &store,
-                            &row,
-                            Some(&target.project),
-                            now(),
-                            service.accounts.limits.fresh_ms,
-                        )
-                        .is_ok_and(|checks| !checks.is_empty()),
-                        _ => false,
-                    };
+                let managed = super::managed_plan::read(&store, &target.project)
+                    .is_ok_and(|plan| plan.is_some());
+                let Ok(Some(row)) = store.account(account) else {
+                    gated |= managed;
+                    read |= managed;
+                    continue;
+                };
+                let threshold =
+                    gate::threshold::applies(&store, &row, &target.project).unwrap_or(false);
+                let other_gates = managed
+                    || gate::checks(
+                        &store,
+                        &row,
+                        Some(&target.project),
+                        now(),
+                        service.accounts.limits.fresh_ms,
+                    )
+                    .is_ok_and(|checks| {
+                        checks
+                            .iter()
+                            .any(|check| check.kind != LimitGateKind::ProjectThreshold)
+                    });
+                gated |= other_gates || threshold;
+                // Idle clients already get questions at dispatch and resume. Only a
+                // running turn needs a fresh reading for the project threshold alone.
+                read |= other_gates
+                    || threshold
+                        && store
+                            .claude_generation(&session.id, target.generation)
+                            .is_ok_and(|adapter| {
+                                adapter.is_some_and(|adapter| {
+                                    adapter.binding.state == AdapterState::Running
+                                })
+                            });
             }
             if !running {
                 return None;
             }
-            gated
+            (gated, read)
         };
-        if gated {
+        if read {
             let _ = service.read_account_limits(account);
+            self.check_stopping().ok()?;
+        }
+        if gated {
             self.enforce_gates(service, GateScope::Account(account.to_owned()));
         }
         let interval = service.accounts.limits.min_interval_ms;
@@ -336,6 +599,39 @@ impl Manager {
         }
     }
 
+    /// Select before launching any role in a fixture that counts another caller's reads.
+    #[cfg(test)]
+    pub(crate) fn test_park_periodic_gate_checks(&self) {
+        let mut state = self.gate_clock.state.lock().expect("gate clock poisoned");
+        assert!(
+            !state.running && state.due.is_empty(),
+            "the account gate clock has already started"
+        );
+        state.parked = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_account_gate_pending(&self, account: &str) -> bool {
+        // The clock keeps its entry while a check is running, including during the limit read.
+        self.gate_clock
+            .state
+            .lock()
+            .expect("gate clock poisoned")
+            .due
+            .contains_key(account)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_gate_rescheduled_after(&self, account: &str, at: i64) -> bool {
+        self.gate_clock
+            .state
+            .lock()
+            .expect("gate clock poisoned")
+            .due
+            .get(account)
+            .is_some_and(|due| *due != CHECKING && *due > at)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_queue_turn_gates(&self) {
         *self.gate_clock.queued_turns.lock().unwrap() = Some(Vec::new());
@@ -359,6 +655,10 @@ impl Manager {
     }
 
     fn enforce_gates(&self, service: &Arc<Service>, scope: GateScope) {
+        #[cfg(test)]
+        if let GateScope::Account(id) = &scope {
+            crate::pty::tests_hook::passes("before account gate reads", id);
+        }
         let Some(store) = service.store_handle() else {
             return;
         };
@@ -372,7 +672,11 @@ impl Manager {
                     generation,
                     binding,
                 };
-                let account = match self.read_turn_limits(service, &store, &origin) {
+                let account = self.read_turn_limits(service, &store, &origin);
+                if self.check_stopping().is_err() {
+                    return;
+                }
+                let account = match account {
                     Ok(account) => account,
                     Err(_) => {
                         service.trace("account.gate_check_failed");
@@ -421,6 +725,10 @@ impl Manager {
             {
                 service.trace("account.gate_check_failed");
             }
+        }
+        #[cfg(test)]
+        if let GateScope::Account(id) = &scope {
+            crate::pty::tests_hook::passes("account check returned", id);
         }
     }
 
@@ -495,10 +803,18 @@ impl Manager {
         else {
             return Ok(());
         };
-        process
-            .gate_pending
-            .store(false, std::sync::atomic::Ordering::Release);
+        // A refused end belongs to the monitor. It must keep its original reason,
+        // and duty checks the current policy before continuing a gate stop.
+        if process
+            .end_started
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(());
+        }
         if session.moving().is_some() {
+            process
+                .gate_pending
+                .store(false, std::sync::atomic::Ordering::Release);
             process.show_command_wait(None);
             return Ok(());
         }
@@ -509,6 +825,14 @@ impl Manager {
             // so an edit of a limit or a project's settings lands either
             // before this check or after the stop (accounts.md 4.4).
             let mut store = store.lock().expect("store poisoned");
+            #[cfg(test)]
+            crate::pty::tests_hook::passes("before gate checks window close", &session.id);
+            if service.window_close_pending() {
+                return Ok(());
+            }
+            process
+                .gate_pending
+                .store(false, std::sync::atomic::Ordering::Release);
             if let Some(origin) = origin
                 && !origin.current(self, &store)?
             {
@@ -531,9 +855,13 @@ impl Manager {
             }
             let plan = super::managed_plan::read(&store, &target.project)?;
             let account = store.account(&target.account).map_err(store_failure)?;
-            let removed = plan.as_ref().is_some_and(|plan| {
-                account.is_none() || gate::managed::entry(&plan.plan, &target.account).is_none()
-            });
+            let removed = match &plan {
+                Some(_) if account.is_none() => true,
+                Some(plan) => store
+                    .outside_plan(&plan.plan, &role, &target.account)
+                    .map_err(store_failure)?,
+                None => false,
+            };
             // A dialogue's limit is kept as its account's reading (recovery.md, "Limits and
             // resets") for choices and starts. It does not stop the agent that stands at that
             // limit: the stop would not ask whether anything raises it again.
@@ -548,29 +876,175 @@ impl Manager {
                 process.show_command_wait(None);
                 return Ok(());
             }
-            let checks = if let Some(row) = &account {
-                gate::checks(
-                    &store,
-                    row,
-                    Some(&target.project),
-                    now(),
-                    service.accounts.limits.fresh_ms,
-                )
-                .map_err(store_failure)?
+            let at = now();
+            let fresh_ms = service.accounts.limits.fresh_ms;
+            let mut threshold_permission = session
+                .threshold_permission
+                .lock()
+                .expect("PTY threshold permission poisoned");
+            let mut permission = threshold_permission
+                .as_mut()
+                .filter(|(generation, _)| *generation == target.generation)
+                .map(|(_, permission)| permission);
+            if let (Some(row), Some(permission)) = (&account, permission.as_deref_mut()) {
+                permission.update(row, at, fresh_ms);
+            }
+            let permission = permission.as_deref();
+            let mut checks = if let Some(row) = &account {
+                let mut checks = gate::checks(&store, row, Some(&target.project), at, fresh_ms)
+                    .map_err(store_failure)?;
+                if !checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+                    && gate::threshold::applies(&store, row, &target.project)
+                        .map_err(store_failure)?
+                    && let Some(gate) = gate::threshold::exhausted(row, at, fresh_ms)
+                {
+                    checks.push(gate::Check {
+                        kind: LimitGateKind::VendorLimit,
+                        limit: 100,
+                        gate,
+                    });
+                }
+                checks
             } else {
                 Vec::new()
             };
+            if let Some(reading) = account.as_ref().and_then(|row| row.account.limits.as_ref())
+                && checks
+                    .iter()
+                    .any(|check| check.kind == LimitGateKind::VendorLimit)
+                && store
+                    .claude_generation(&session.id, target.generation)
+                    .map_err(store_failure)?
+                    .is_some_and(|own| {
+                        own.vendor_quota_confirmed_at.is_some_and(|confirmed| {
+                            reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+                                || crate::wire::accounts::parse_limit_timestamp(&reading.read_at)
+                                    == Some(confirmed)
+                        })
+                    })
+            {
+                checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+            }
+            checks.retain_mut(|check| {
+                if check.kind != LimitGateKind::ProjectThreshold {
+                    return true;
+                }
+                let Some(live) = account.as_ref().and_then(|row| {
+                    gate::threshold::running(row, check.limit, (at, fresh_ms), permission)
+                }) else {
+                    return false;
+                };
+                *check = live;
+                true
+            });
+            let adapter = store
+                .claude_generation(&session.id, target.generation)
+                .map_err(store_failure)?;
+            let vendor_prompt = adapter
+                .as_ref()
+                .is_some_and(|adapter| super::moves::prompt_key(adapter, &process, at).is_some());
+            if target.client == AccountClient::Codex
+                && adapter.as_ref().is_some_and(|adapter| {
+                    crate::pty::unread::pristine(&process, adapter).is_some()
+                })
+            {
+                // The resumed Codex has never begun a turn. A person's next press still checks
+                // the vendor limit and its payer before it can start anything.
+                checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+            }
+            if checks
+                .iter()
+                .any(|check| check.kind == LimitGateKind::VendorLimit)
+            {
+                let has_saved_pool = match &plan {
+                    Some(plan) => {
+                        plan.plan.accounts.is_some()
+                            || !plan.plan.allowed.is_empty()
+                            || !plan.plan.overflow.is_empty()
+                    }
+                    None => super::managed_plan::read_for_move(&store, &target.project)?.is_some(),
+                };
+                if plan.is_none()
+                    && target.client == AccountClient::ClaudeCode
+                    && vendor_prompt
+                    && store
+                        .moves_from_limit_prompt(&target.project)
+                        .map_err(store_failure)?
+                {
+                    // The legacy list already owns a verified native prompt. Its live move
+                    // checks the target before stopping and records the prompt as the trigger.
+                    checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+                } else if !has_saved_pool {
+                    let in_turn = adapter.as_ref().is_some_and(|adapter| {
+                        matches!(
+                            adapter.binding.state,
+                            AdapterState::Running | AdapterState::WaitingApproval
+                        )
+                    });
+                    let ended_at = adapter.as_ref().and_then(|adapter| {
+                        match (target.client, adapter.binding.state) {
+                            (_, AdapterState::AtLimit) => None,
+                            (AccountClient::Codex, _) => process
+                                .turn_ended(last_write, &adapter.binding.session)
+                                .then(|| process.turn_ended_at(last_write))
+                                .flatten(),
+                            _ => adapter.turn.reported_end(),
+                        }
+                    });
+                    // A reading learned after the turn ended cannot stop a tab already idle.
+                    // The rest of the gate still checks the turn and fences the latest input.
+                    let exhausted_at_turn_end = if let Some(end) = ended_at {
+                        store
+                            .limits_stored_at(&target.account)
+                            .map_err(store_failure)?
+                            .is_some_and(|stored| stored <= end)
+                    } else {
+                        false
+                    };
+                    if !in_turn && !exhausted_at_turn_end {
+                        checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
+                    }
+                }
+            }
+            if vendor_prompt {
+                // The verified prompt is already a vendor stop. Its existing handler owns the
+                // move and the response to the person even if the last numeric reading was lower.
+                checks.retain(|check| check.kind != LimitGateKind::ProjectThreshold);
+            }
+            // The queue has found another account for automatic work that waits at the start bound
+            // for this agent. A command of the agent's own holds the stop, so the move says nothing.
+            if process
+                .start_bound_move
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                && !removed
+                && let Some(row) = &account
+                && let Some(held) = gate::start_bound::held(service, row, at)
+                && super::queued_dispatch::waits_at_start_bound(&store, &role, target.generation)?
+                && super::managed_plan::read_for_move(&store, &target.project)?
+                    .is_some_and(|plan| plan.plan.auto_move)
+                && adapter.as_ref().is_some_and(|adapter| {
+                    process.work_since(service, adapter, &session.id).is_none()
+                })
+            {
+                checks.push(gate::Check {
+                    kind: LimitGateKind::StartBound,
+                    limit: held.limit,
+                    gate: held.gate,
+                });
+            }
+            let threshold = checks
+                .iter()
+                .find(|check| check.kind == LimitGateKind::ProjectThreshold)
+                .cloned();
             if checks.is_empty() && plan.is_none() {
                 process.end_command_wait();
                 return Ok(());
             }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
-            let free = turn_is_free(account.as_ref());
-            // Taking the account out of the plan is the person's own act and waits for nothing. There
-            // and where a turn is not free the command is asked after for the notice alone.
-            let holds = !removed && free;
-            let asks = !holds || allows_a_turn(&checks);
+            let allows = allows_a_turn(&checks);
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
@@ -582,9 +1056,6 @@ impl Manager {
                             .and_then(gate::Check::reason)
                             .unwrap_or_default()
                     };
-                    let adapter = store
-                        .claude_generation(&session.id, target.generation)
-                        .map_err(store_failure)?;
                     let turn_ended = match target.client {
                         AccountClient::ClaudeCode => adapter.as_ref().is_some_and(|adapter| {
                             crate::pty::rest::stands(adapter, &process.writer, last_write)
@@ -603,13 +1074,36 @@ impl Manager {
                         .max(session.ring.last_output())
                         .map(|at| at.saturating_add(QUIET_MS))
                         .filter(|quiet_at| *quiet_at > now());
-                    let command = adapter
+                    let at_rest = adapter
                         .as_ref()
-                        .filter(|_| asks && turn_ended && quiet_at.is_none())
+                        .filter(|_| turn_ended && quiet_at.is_none());
+                    let cost = match at_rest {
+                        Some(adapter) => {
+                            let tab = terminal(&store, &session.id)?;
+                            let cwd = tab.cwd_canonical.as_path();
+                            turn_cost(service, account.as_ref(), adapter, cwd)
+                        }
+                        None => TurnCost::Unknown,
+                    };
+                    // Taking the account out of the plan is the person's own act and waits for
+                    // nothing. There and where a turn is not free the command is asked after for the
+                    // notice alone.
+                    let holds = !removed && cost == TurnCost::Free;
+                    let command = at_rest
+                        .filter(|_| !holds || allows)
                         .and_then(|adapter| process.work_since(service, adapter, &session.id));
                     held = command
                         .filter(|_| holds)
                         .and_then(|since| process.command_holds(since, now()));
+                    let vendor_prompt = at_rest
+                        .filter(|_| {
+                            !removed
+                                && held.is_none()
+                                && check
+                                    .as_ref()
+                                    .is_some_and(|check| check.kind == LimitGateKind::VendorLimit)
+                        })
+                        .and_then(|adapter| vendor_prompt_at_stop(adapter, &process, last_write));
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
@@ -624,12 +1118,30 @@ impl Manager {
                     } else {
                         // The role header shows the reason the core recorded.
                         if let Some(mut adapter) = adapter {
+                            adapter.vendor_prompt_at_stop = vendor_prompt;
                             adapter.cut = crate::agents::continuation::Cut {
                                 turn: false,
                                 command: command.is_some(),
                             };
                             if let Some(check) = &check {
-                                adapter.binding.gate_stop = Some(check.stop_record());
+                                if let (Some(row), Some(threshold)) = (&account, &threshold) {
+                                    gate::threshold::remember(
+                                        &store,
+                                        row,
+                                        &target.project,
+                                        threshold,
+                                        at,
+                                        permission,
+                                    )
+                                    .map_err(store_failure)?;
+                                }
+                                let stop = check.stop_record();
+                                if target.client == AccountClient::ClaudeCode
+                                    && stop.gate == LimitGateKind::VendorLimit
+                                {
+                                    adapter.vendor_gate_stopped_at = Some(now());
+                                }
+                                adapter.binding.gate_stop = Some(stop);
                                 adapter.failback_plan = plan
                                     .as_ref()
                                     .filter(|plan| plan.plan.auto_move)
@@ -644,13 +1156,28 @@ impl Manager {
                                 .adapter_dirty
                                 .store(true, std::sync::atomic::Ordering::Release);
                         }
+                        let move_plan = match check.as_ref().map(|check| check.kind) {
+                            Some(LimitGateKind::ProjectThreshold | LimitGateKind::StartBound) => {
+                                super::managed_plan::read_for_move(&store, &target.project)?
+                            }
+                            Some(LimitGateKind::VendorLimit) if plan.is_none() => {
+                                super::managed_plan::read_for_move(&store, &target.project)?
+                            }
+                            _ => plan,
+                        };
+                        // Window capture holds this same store lock. Reserve the stop before
+                        // releasing it, including the interval while the processes shut down.
+                        process
+                            .end_started
+                            .store(true, std::sync::atomic::Ordering::Release);
                         Decision::Stop(
                             check,
                             account.map(|row| row.account.label),
-                            plan.is_some_and(|plan| plan.plan.auto_move),
-                            command.map(|_| match removed || free {
-                                true => Cut::Ended,
-                                false => Cut::EndedAtCost,
+                            move_plan.is_some_and(|plan| plan.plan.auto_move),
+                            command.map(|_| match (removed, cost) {
+                                (true, _) | (_, TurnCost::Free) => Cut::Ended,
+                                (_, TurnCost::Paid) => Cut::EndedAtCost,
+                                (_, TurnCost::Unknown) => Cut::EndedWithUnknownCost,
                             }),
                         )
                     }
@@ -687,6 +1214,8 @@ impl Manager {
                 trace(reason, "account.gate_pending");
             }
             Decision::Stop(check, label, switching, cut) => {
+                #[cfg(test)]
+                crate::pty::tests_hook::passes("after gate reserves end", &session.id);
                 trace(
                     check
                         .as_ref()
@@ -695,8 +1224,29 @@ impl Manager {
                     "account.gate_stop",
                 );
                 // The move comes after the stop: until it is over, the agent is down on purpose.
-                let moving = switching.then(|| self.gate_move(&session.id));
-                self.stop_role_process(service, store, session, None, None)?;
+                let mut moving = switching.then(|| self.gate_move(&session.id));
+                // A stop without a limit check records that the account left the plan.
+                let continue_gate = switching
+                    && check.as_ref().is_none_or(|check| {
+                        crate::store::gate_continuations::recoverable(check.kind)
+                    });
+                self.finish_generation(
+                    service,
+                    store,
+                    session,
+                    &process,
+                    || StoppedGeneration {
+                        end: stop_generation(&process, self.grace),
+                        reason: EndReason::Closed,
+                        record_drain: false,
+                        continue_gate,
+                    },
+                    EndWriter::Gate(&mut moving),
+                )?;
+                // write_end handed this move to duty under the store lock.
+                if continue_gate && moving.is_none() {
+                    return Ok(());
+                }
                 drop(_fence);
                 drop(_order);
                 let mut none_free = false;
@@ -708,7 +1258,16 @@ impl Manager {
                         target.generation,
                         super::moves::ManagedBoundary::Gate(Default::default()),
                     ) {
-                        Ok(true) => return Ok(()),
+                        Ok(true) => {
+                            if continue_gate {
+                                store
+                                    .lock()
+                                    .expect("store poisoned")
+                                    .finish_gate_continuation(&session.id, target.generation, false)
+                                    .map_err(store_failure)?;
+                            }
+                            return Ok(());
+                        }
                         Ok(false) => service.trace("account.managed_successor_unavailable"),
                         Err(cause) => {
                             none_free = cause.code == ErrorCode::NoAccount;
@@ -716,16 +1275,45 @@ impl Manager {
                         }
                     }
                 }
-                drop(moving);
+                // The core that settles the continuation also sends the stop notice.
+                #[cfg(test)]
+                crate::pty::tests_hook::passes("before gate settles the stop", &session.id);
+                let settles_here = !continue_gate || self.check_stopping().is_ok();
+                if continue_gate && settles_here {
+                    store
+                        .lock()
+                        .expect("store poisoned")
+                        .finish_gate_continuation(&session.id, target.generation, false)
+                        .map_err(store_failure)?;
+                }
+                if let Some(moving) = moving {
+                    // The exit was published while the move still owned the stop.
+                    let db = store.lock().expect("store poisoned");
+                    drop(moving);
+                    self.publish_limit_answer_change(service, &db, &session.id);
+                }
+                if !settles_here {
+                    return Ok(());
+                }
                 let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();
                     let why = check.map_or(Stopped::Removed(label), |check| {
-                        Stopped::Gate(check.kind, check.limit, label.unwrap_or_default())
+                        // The account's own percent, where the bound is not a share of it.
+                        let percent = if matches!(
+                            check.kind,
+                            LimitGateKind::ProjectThreshold | LimitGateKind::StartBound
+                        ) {
+                            check.gate.percent.unwrap_or(check.limit)
+                        } else {
+                            check.limit
+                        };
+                        Stopped::Gate(check.kind, percent, label.unwrap_or_default())
                     });
                     let with_command = cut.map(|cut| match cut {
                         Cut::Ended => Stopped::WithCommand(&why),
                         Cut::EndedAtCost => Stopped::WithCommandAtCost(&why),
+                        Cut::EndedWithUnknownCost => Stopped::WithCommandWithUnknownCost(&why),
                     });
                     agent.gate_stopped(service, with_command.as_ref().unwrap_or(&why), &after);
                 }
@@ -742,7 +1330,7 @@ impl Manager {
         session: &Session,
         origin: Option<&TurnOrigin>,
     ) -> Result<()> {
-        use crate::wire::accounts::{LimitVerdict, MoveState, parse_limit_timestamp};
+        use crate::wire::accounts::MoveState;
         let account = checked.account.as_str();
         let Some(process) = session.running().filter(|process| {
             process.generation == checked.generation && session.moving().is_none()
@@ -750,39 +1338,29 @@ impl Manager {
             return Ok(());
         };
         let waits = || now() < process.returns.lock().expect("returns poisoned").next;
-        if waits() {
-            return Ok(());
-        }
         let input = process.writer.last_write();
-        let reset_proved = |db: &Store, source: &str, reset: i64, window: &str| -> Result<bool> {
-            let at = now();
-            Ok(db
-                .account(source)
-                .map_err(store_failure)?
-                .and_then(|row| row.account.limits)
-                .is_some_and(|reading| {
-                    reading.verdict_at(at, Some(service.accounts.limits.fresh_ms))
-                        == LimitVerdict::Room
-                        && parse_limit_timestamp(&reading.read_at)
-                            .is_some_and(|read| read > reset && read <= at)
-                        && reading.windows.iter().any(|observed| {
-                            !observed.reached
-                                && observed.used_percent.is_some()
-                                && observed.name == window
-                                && observed
-                                    .resets_at
-                                    .as_deref()
-                                    .and_then(parse_limit_timestamp)
-                                    .zip(
-                                        observed
-                                            .window_minutes
-                                            .and_then(|minutes| i64::try_from(minutes).ok()),
-                                    )
-                                    .is_some_and(|(ends, minutes)| {
-                                        ends.saturating_sub(minutes.saturating_mul(60_000)) == reset
-                                    })
-                        })
-                }))
+        let show = |db: &Store, check: &Failback, reason| {
+            self.show_return_wait(service, db, session, &process, Some((check, reason)));
+        };
+        // The announced reset, or before it the proof of an early one (accounts.md 5.3, check 2),
+        // which this return takes from what was read anyway.
+        let wait_for_reset = |db: &Store,
+                              role: &str,
+                              project: &str,
+                              source: &str,
+                              reset: i64,
+                              window: &str|
+         -> Result<Option<AccountReturnReason>> {
+            if reset <= now() {
+                return reset_wait(service, db, source, reset, window);
+            }
+            let by = crate::accounts::departure::By::Itself {
+                project: Some(project),
+            };
+            let early = service
+                .reset_early(db, role, source, by)
+                .map_err(store_failure)?;
+            Ok((!early).then_some(AccountReturnReason::NoReading))
         };
         // Another client gets a new session, so the agent would lose the conversation that it still
         // needs for its task.
@@ -793,7 +1371,7 @@ impl Manager {
                     && db.task_in_hand(role).map_err(store_failure)?,
             )
         };
-        let (project, source, generation, revision, reset, window, proved) = {
+        let (project, checked_return, window, reset_pending) = {
             let db = store.lock().expect("store poisoned");
             if let Some(origin) = origin
                 && !origin.current(self, &db)?
@@ -809,8 +1387,23 @@ impl Manager {
             let Some(plan) =
                 super::managed_plan::read(&db, &target.project)?.filter(|plan| plan.plan.auto_move)
             else {
+                self.show_return_wait(service, &db, session, &process, None);
                 return Ok(());
             };
+            let revision = plan.revision();
+            let outdated = process
+                .returns
+                .lock()
+                .expect("returns poisoned")
+                .delay
+                .as_ref()
+                .is_some_and(|(shown, _)| *shown != revision);
+            if outdated {
+                self.show_return_wait(service, &db, session, &process, None);
+            }
+            if waits() {
+                return Ok(());
+            }
             let Some(role) = db.role_id(&session.id).map_err(store_failure)? else {
                 return Ok(());
             };
@@ -827,11 +1420,6 @@ impl Manager {
             else {
                 return Ok(());
             };
-            if !super::moves::managed_idle(self, session, &process, &adapter, input)
-                || !process.writer.resting_since(input)
-            {
-                return Ok(());
-            }
             let moved = db
                 .moves_of(&session.id)
                 .map_err(store_failure)?
@@ -862,38 +1450,56 @@ impl Manager {
             let Some((source, generation)) = departed else {
                 return Ok(());
             };
-            let revision = plan.revision();
             let stop = db
                 .claude_generation(&session.id, generation)
                 .map_err(store_failure)?
                 .filter(|adapter| adapter.failback_plan == Some(revision))
                 .and_then(|adapter| adapter.binding.gate_stop);
-            let Some((reset, window)) = stop
-                .and_then(|stop| {
-                    let reset = parse_limit_timestamp(stop.resets_at.as_deref()?)?;
-                    Some((reset, stop.window?))
-                })
-                .filter(|(reset, _)| *reset <= now())
-            else {
+            let Some((reset, window)) = stop.and_then(|stop| {
+                let reset = parse_limit_timestamp(stop.resets_at.as_deref()?)?;
+                Some((reset, stop.window?))
+            }) else {
                 return Ok(());
             };
-            if keeps_task(&db, &role, &source)? {
-                return Ok(());
-            }
-            let proved = reset_proved(&db, &source, reset, &window)?;
-            (
-                target.project,
-                source,
-                generation,
+            let checked_return = Failback {
+                account: source,
+                left: generation,
                 revision,
                 reset,
-                window,
-                proved,
-            )
+            };
+            if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
+                show(&db, &checked_return, reason);
+                return Ok(());
+            }
+            if keeps_task(&db, &role, &checked_return.account)? {
+                show(&db, &checked_return, AccountReturnReason::UnfinishedTask);
+                return Ok(());
+            }
+            let why = wait_for_reset(
+                &db,
+                &role,
+                &target.project,
+                &checked_return.account,
+                reset,
+                &window,
+            )?;
+            if let Some(reason) = why.as_ref() {
+                show(&db, &checked_return, reason.clone());
+            }
+            (target.project, checked_return, window, why.is_some())
         };
-        if !proved {
-            let _ = service.read_account_limits(&source);
-        }
+        let read_refusal = if reset_pending {
+            // Ahead of the announced reset the account is not asked for this.
+            if checked_return.reset > now() {
+                return Ok(());
+            }
+            service
+                .read_account_limits(&checked_return.account)
+                .err()
+                .and_then(|cause| refusal(&cause, &checked_return.account))
+        } else {
+            None
+        };
         {
             let operations = self.project_role_operations(&project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -917,42 +1523,76 @@ impl Manager {
                 return Ok(());
             };
             let Some(plan) = super::managed_plan::read(&db, &project)?
-                .filter(|plan| plan.revision() == revision)
-                .filter(|_| {
-                    super::moves::managed_idle(self, session, &process, &adapter, input)
-                        && process.writer.resting_since(input)
-                })
+                .filter(|plan| plan.revision() == checked_return.revision)
             else {
                 return Ok(());
             };
+            if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
+                show(&db, &checked_return, reason);
+                return Ok(());
+            }
             // Nobody asked for this return, so it waits for a command as a ceiling does.
             let here = db.account(account).map_err(store_failure)?;
-            if turn_is_free(here.as_ref())
-                && process
-                    .work_since(service, &adapter, &session.id)
-                    .and_then(|since| holds_until(since, now()))
-                    .is_some()
+            let tab = terminal(&db, &session.id)?;
+            if process
+                .work_since(service, &adapter, &session.id)
+                .and_then(|since| holds_until(since, now()))
+                .is_some()
+                && turn_cost(
+                    service,
+                    here.as_ref(),
+                    &adapter,
+                    tab.cwd_canonical.as_path(),
+                ) == TurnCost::Free
             {
+                show(&db, &checked_return, AccountReturnReason::Working);
                 return Ok(());
             }
             let role = super::roles::live_role(&db, &adapter.binding.role_id)?;
-            let left = (source.as_str(), generation);
-            if keeps_task(&db, &role.id, &source)?
-                || super::managed_plan::failback_waits(&db, &plan, &role, account, left)?
+            let left = (checked_return.account.as_str(), checked_return.left);
+            if keeps_task(&db, &role.id, left.0)? {
+                show(&db, &checked_return, AccountReturnReason::UnfinishedTask);
+                return Ok(());
+            }
+            if let Some(until) =
+                super::managed_plan::failback_overloaded_until(&db, &plan, &role, account, left)?
             {
+                let reason = blocked(
+                    MoveSkipReason::ModelOverloaded,
+                    Some(crate::supervisor::timestamp(until)),
+                );
+                show(&db, &checked_return, reason);
+                return Ok(());
+            }
+            if waits() {
+                return Ok(());
+            }
+            if let Some(reason) = wait_for_reset(
+                &db,
+                &role.id,
+                &project,
+                left.0,
+                checked_return.reset,
+                &window,
+            )? {
+                let reason = if reason == AccountReturnReason::NoReading {
+                    read_refusal.unwrap_or(reason)
+                } else {
+                    reason
+                };
+                show(&db, &checked_return, reason);
                 return Ok(());
             }
             // Consume before ranking or launching. The original reset and
             // stop evidence remain available in the ended generation. Another
             // check can have been refused since this one began.
-            if waits()
-                || !reset_proved(&db, &source, reset, &window)?
-                || !db
-                    .consume_failback(&session.id, generation)
-                    .map_err(store_failure)?
+            if !db
+                .consume_failback(&session.id, checked_return.left)
+                .map_err(store_failure)?
             {
                 return Ok(());
             }
+            self.show_return_wait(service, &db, session, &process, None);
         }
         let moved = self.move_at_boundary(
             service,
@@ -960,14 +1600,89 @@ impl Manager {
             &session.id,
             process.generation,
             super::moves::ManagedBoundary::Failback {
-                account: source,
-                left: generation,
+                checked_return,
                 input,
-                revision,
             },
         );
         self.stays_down(service, store, &session.id);
         moved.map(drop)
+    }
+
+    fn return_input_wait(
+        &self,
+        session: &Session,
+        process: &Running,
+        adapter: &Generation,
+        input: Option<i64>,
+    ) -> Option<AccountReturnReason> {
+        if !super::moves::managed_idle(self, session, process, adapter, input)
+            || !process.writer.resting_since(input)
+        {
+            return Some(if process.writer.line_stands() {
+                AccountReturnReason::Unsent
+            } else if process.managed_busy() || adapter.binding.state == AdapterState::Running {
+                AccountReturnReason::Working
+            } else {
+                AccountReturnReason::Retry
+            });
+        }
+        None
+    }
+
+    fn show_return_wait(
+        &self,
+        service: &Service,
+        db: &Store,
+        session: &Session,
+        process: &Running,
+        wait: Option<(&Failback, AccountReturnReason)>,
+    ) {
+        let next = wait.map(|(check, reason)| (check.revision, check.delay(reason)));
+        {
+            let mut returns = process.returns.lock().expect("returns poisoned");
+            if returns.delay == next {
+                return;
+            }
+            returns.delay = next;
+        }
+        let published = db
+            .terminal(&session.id)
+            .map_err(store_failure)
+            .and_then(|tab| {
+                if let Some(tab) = tab
+                    .filter(|tab| tab.generation == process.generation && tab.closed_at.is_none())
+                {
+                    self.publish_updated(service, db, tab)?;
+                }
+                Ok(())
+            });
+        if published.is_err() {
+            service.trace("terminal.account_return_delay_update_failed");
+        }
+    }
+
+    pub(super) fn show_return_refusal(
+        &self,
+        service: &Service,
+        db: &Store,
+        session: &Session,
+        generation: u64,
+        check: &Failback,
+        reason: Option<AccountReturnReason>,
+    ) {
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == generation)
+        else {
+            return;
+        };
+        self.show_return_wait(
+            service,
+            db,
+            session,
+            &process,
+            reason.map(|why| (check, why)),
+        );
     }
 
     /// The account that `left` ran on cannot take the session just now, for one because its client
@@ -978,11 +1693,8 @@ impl Manager {
         store: &SharedStore,
         session: &Session,
         (generation, account): (u64, &str),
-        (left, revision, cause): (
-            u64,
-            crate::store::account_plan::AccountPlanRevision,
-            &Failure,
-        ),
+        check: &Failback,
+        cause: &Failure,
     ) -> Result<()> {
         let Some(process) = session
             .running()
@@ -1005,12 +1717,12 @@ impl Manager {
         });
         let stage = Stage::Core("account.return_refused");
         service.platform.trace.emit(&tag.to_string(), None, stage);
-        store
-            .lock()
-            .expect("store poisoned")
-            .restore_failback(&session.id, left, revision)
+        let db = store.lock().expect("store poisoned");
+        db.restore_failback(&session.id, check.left, check.revision)
             .map_err(store_failure)?;
         self.gates_due(account, next);
+        let why = refusal(cause, &check.account).unwrap_or(AccountReturnReason::Retry);
+        self.show_return_wait(service, &db, session, &process, Some((check, why)));
         Ok(())
     }
 
@@ -1037,24 +1749,26 @@ impl Manager {
         if crate::tasks::ended::own_stop(service, &mut store, terminal, true).is_err() {
             service.trace("tasks.own_stop_failed");
         }
+        self.publish_limit_answer_change(service, &store, terminal);
         // A start that ran nobody has no end that asks recovery to look, and a move may be all
         // that kept it from looking before.
         service.recovery.ended();
         after_stop(service, &store, terminal, none_free).unwrap_or_default()
     }
 
-    /// Whether a stop of a gate is moving this agent now.
+    /// Whether the core is deciding a prompt move, moving after a gate stop,
+    /// or looking for an account once more.
     pub(crate) fn gate_moves(&self, terminal: &str) -> bool {
         self.gate_clock
             .moving
             .lock()
             .expect("gate moves poisoned")
-            .contains(terminal)
+            .contains_key(terminal)
     }
 
-    fn gate_move(&self, terminal: &str) -> GateMove {
+    pub(super) fn gate_move(&self, terminal: &str) -> GateMove {
         let mut moving = self.gate_clock.moving.lock().expect("gate moves poisoned");
-        moving.insert(terminal.to_owned());
+        *moving.entry(terminal.to_owned()).or_default() += 1;
         GateMove(self.gate_clock.clone(), terminal.to_owned())
     }
 }
@@ -1111,6 +1825,10 @@ fn run_clock(clock: &GateClock, service: &Weak<Service>) {
         }
         for account in accounts {
             let next = service.pty.check_account(&service, &account);
+            if service.pty.check_stopping().is_err() {
+                stop();
+                return;
+            }
             let mut state = clock.state.lock().expect("gate clock poisoned");
             match next {
                 // An earlier due time set during the check stays.

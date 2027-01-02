@@ -259,6 +259,10 @@ struct Failure {
     exit: u8,
     error: Error,
     hint: &'static str,
+    awaited_approval: bool,
+    /// The answer to a read did not come in the time the command waits for it, while the
+    /// connection stood. Not printed.
+    late: bool,
 }
 
 impl Failure {
@@ -278,6 +282,8 @@ impl Failure {
                 details: JsonObject::new(),
             },
             hint,
+            awaited_approval: false,
+            late: false,
         }
     }
 
@@ -305,6 +311,14 @@ impl Failure {
 
     fn wire(error: Error) -> Self {
         let (exit, hint) = match error.code.as_str() {
+            // The task's chain shut the caller out, and the core's message says what helps.
+            "permission_denied" if error.details.contains_key("task_key") => {
+                if error.message.contains(": ade ") {
+                    (3, "Use the command in the message.")
+                } else {
+                    (3, "Ask the owner.")
+                }
+            }
             "permission_denied" | "unauthenticated" | "capability_revoked" | "session_expired" => {
                 (3, "Ask a role whose set allows this operation.")
             }
@@ -355,7 +369,13 @@ impl Failure {
             ),
             _ => (1, "Check the reported error before trying again."),
         };
-        Self { exit, error, hint }
+        Self {
+            exit,
+            error,
+            hint,
+            awaited_approval: false,
+            late: false,
+        }
     }
 
     fn unknown(op_id: Option<Uuid>) -> Self {
@@ -412,6 +432,16 @@ impl Failure {
                 .and_then(serde_json::Value::as_str)
             {
                 eprintln!("retry_at: {at}");
+            } else if let Some(at) = self
+                .error
+                .details
+                .get("resets_at")
+                .and_then(serde_json::Value::as_str)
+            {
+                let local = chrono::DateTime::parse_from_rfc3339(at)
+                    .map(|stamp| stamp.with_timezone(&chrono::Local).to_rfc3339())
+                    .unwrap_or_else(|_| at.to_owned());
+                eprintln!("resets_at: {local}");
             }
             for line in repeat::lines(&self.error.details) {
                 eprintln!("{line}");
@@ -485,7 +515,7 @@ mod tests {
         for (language, source) in [
             (
                 "en",
-                include_str!("../../../../ui/src/i18n/introductions/en.ts"),
+                include_str!("../../../../ui/src/i18n/introductions/en.json"),
             ),
             (
                 "ru",

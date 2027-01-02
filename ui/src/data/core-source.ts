@@ -1,10 +1,12 @@
 // The core-backed ProjectsSource: the desktop window's projects and worktrees
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
-import { createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
+import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
 import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
+import type { ShutdownReady } from "../ipc/carriers";
 import {
   ClosedHere,
   CoreClient,
@@ -29,6 +31,7 @@ import type {
 } from "../ipc/wire.generated";
 import {
   buildRemedy,
+  singleAgentMode,
   type AccountActions,
   type ControlActions,
   type ControlState,
@@ -43,6 +46,11 @@ import {
   type Worktree,
 } from "./projects-source";
 import { CoreNotReady, startReason } from "./start-reason";
+import {
+  ownerStandingMail,
+  ownerTerminalMail,
+  usesUnreadWait,
+} from "../waiting/unread";
 
 export { CoreNotReady };
 
@@ -108,6 +116,7 @@ export function toWorktree(worktree: Common_Worktree): Worktree {
     ...(worktree.head ? { head: worktree.head } : {}),
     state: worktree.state,
     ...(worktree.pinned_at ? { pinned: true } : {}),
+    created_at: worktree.created_at,
   };
 }
 
@@ -128,6 +137,45 @@ export function projectWorktrees(
     );
 }
 
+/** Every field of a row, so that a new one cannot be left out of the comparison. */
+const worktreeFields = Object.keys({
+  id: 0,
+  project_id: 0,
+  path: 0,
+  location: 0,
+  task: 0,
+  branch: 0,
+  head: 0,
+  state: 0,
+  pinned: 0,
+  created_at: 0,
+} satisfies Record<keyof Worktree, 0>) as (keyof Worktree)[];
+
+/**
+ * `next` with the objects of `before`: a row that says what it said is the
+ * object it was, and a list in which nothing changed is `before` itself
+ * (ADE-1238). What reads a row then runs again only when that row changed,
+ * whichever core sent the list and however often it was asked.
+ */
+export function keptWorktrees(
+  before: readonly Worktree[] | undefined,
+  next: readonly Worktree[],
+): readonly Worktree[] {
+  if (!before) return next;
+  const known = new Map(before.map((item) => [item.id, item]));
+  let same = before.length === next.length;
+  const list = next.map((item, index) => {
+    const was = known.get(item.id);
+    const kept =
+      was && worktreeFields.every((field) => was[field] === item[field])
+        ? was
+        : item;
+    if (kept !== before[index]) same = false;
+    return kept;
+  });
+  return same ? before : list;
+}
+
 /** Projects in the order the owner reads them: by name, then path. */
 export function projectList(projects: readonly Common_Project[]): Project[] {
   return projects
@@ -141,7 +189,10 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
 
 export interface CoreSourceOptions {
   /** With `early`, a connection may ask for it right behind its hello. */
-  connect: (early?: EarlyReads) => Promise<CoreClient>;
+  connect: (
+    early?: EarlyReads,
+    onPreviousCore?: (waiting: boolean) => void,
+  ) => Promise<CoreClient>;
   /** The welcome of the last connection, where the page before this one kept it. */
   known?: Wire["welcome"];
   listRepositories: (root: string) => Promise<readonly Repository[]>;
@@ -150,7 +201,7 @@ export interface CoreSourceOptions {
   /** This window's build and its sibling core's (ADE-10r); without it the window never reports a mismatch. */
   desktopBuild?: () => Promise<DesktopBuild>;
   /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
-  restartCore?: () => Promise<void>;
+  restartCore?: (send: (status: ShutdownReady | null) => void) => Promise<void>;
   /** How long a restart waits for the replacement's first answer. */
   restartBoundMs?: number;
   /** Keeps why there is no core, once per change; the desktop writes its log. */
@@ -274,16 +325,56 @@ function delay(ms: number, cancel: Promise<void>): Promise<void> {
   });
 }
 
+/** Each connection shares only the request in flight for these arguments. */
+function pendingAccountReads<T>() {
+  type Read = {
+    revision: number;
+    answer: Promise<T>;
+    next?: Promise<T>;
+  };
+  const connections = new WeakMap<CoreClient, Map<string, Read>>();
+  return function read(
+    connection: CoreClient,
+    key: string,
+    revision: () => number,
+    send: () => Promise<T>,
+    check: () => void,
+  ): Promise<T> {
+    let reads = connections.get(connection);
+    if (!reads) {
+      reads = new Map();
+      connections.set(connection, reads);
+    }
+    const stamp = revision();
+    const pending = reads.get(key);
+    if (pending) {
+      if (pending.revision === stamp) return pending.answer;
+      // Let the old read settle, even on refusal. Take the new revision when
+      // the single follow-up request is sent.
+      const refresh = () => {
+        check();
+        return read(connection, key, revision, send, check);
+      };
+      return (pending.next ??= pending.answer.then(refresh, refresh));
+    }
+    const active = reads;
+    const answer = send().finally(() => active.delete(key));
+    reads.set(key, { revision: stamp, answer });
+    return answer;
+  };
+}
+
 export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const store = createCoreStore(
     { topics: ["core", "projects", "worktrees", "terminals", "operations"] },
-    { accounts: true, control: true },
+    { accounts: true, control: true, usage: true },
   );
   const wait = options.wait ?? delay;
   const [connection, setConnection] = createSignal<CoreConnection>({
     state: "connecting",
     last: null,
   });
+  const [waitingForPreviousCore, setPreviousCoreWait] = createSignal(false);
   const [doubted, setDoubted] = createSignal(false);
   const [elsewhere, setElsewhere] = createSignal<(() => void) | undefined>(
     undefined,
@@ -316,17 +407,53 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   >([]);
   const [worktreeSandbox, setWorktreeSandbox] =
     createSignal<NonNullable<Session_status_result["sandbox"]>["worktree"]>();
-  function updateCloseStatus(status: Session_status_result) {
-    setWorktreeSandbox(status.sandbox?.worktree);
-    setCloseBehavior(status.close_behavior);
-    setRestoreSummary(status.restore_summary ?? []);
-    if (status.restore_summary) setRestoredRoles(status.restore_summary);
+  /** Counts the reads of `core.status` in the order in which they are asked. */
+  let closeReads = 0;
+  let closeShown = 0;
+  /** Whether the summary still lacks agents; undefined before the first answer of a connection. */
+  let restorePending: boolean | undefined;
+  /** Taken as the read is asked: an answer that a later read has overtaken changes nothing. */
+  function closeStatusRead() {
+    const read = ++closeReads;
+    return (status: Session_status_result) => {
+      if (read < closeShown) return;
+      closeShown = read;
+      restorePending = status.restore_pending ?? false;
+      setWorktreeSandbox(status.sandbox?.worktree);
+      setCloseBehavior(status.close_behavior);
+      setRestoreSummary(status.restore_summary ?? []);
+      if (status.restore_summary) setRestoredRoles(status.restore_summary);
+    };
+  }
+  /** The person has put the summary away, so no read from before that brings it back. */
+  function clearRestoreSummary() {
+    closeShown = ++closeReads;
+    setRestoreSummary([]);
+  }
+  /**
+   * The core is ready before it knows of every agent of the last window: it
+   * still asks some accounts for their limits (core-ipc.md 4.10).
+   */
+  async function readRestored(connected: CoreClient) {
+    const keep = closeStatusRead();
+    try {
+      const status = await connected.request("core.status", {}, undefined, {
+        background: true,
+        read: true,
+      });
+      if (client === connected) keep(status);
+    } catch {
+      // The connection has ended, or the next event reads it again.
+    }
   }
   const projectsRoot = () => store.core()?.projects_root ?? root();
   const [desktop, setDesktop] = createSignal<DesktopBuild | null>(null);
   // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
   const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
   const [restart, setRestart] = createSignal<RestartState>({ step: "idle" });
+  const [shutdownReady, setShutdownReady] = createSignal<ShutdownReady | null>(
+    null,
+  );
   // control.md 3.3: what `core.status` says of role control; null for a core
   // before CT-1, which names nothing.
   const [controlOffer, setControlOffer] =
@@ -417,6 +544,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     | {
         client: CoreClient;
         status: Promise<Session_status_result>;
+        keep: ReturnType<typeof closeStatusRead>;
         subscription: ReturnType<typeof store.connect>;
         /** Whether the subscription was accepted. */
         accepted: Promise<boolean>;
@@ -428,12 +556,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     const accepted = new Promise<boolean>((resolve) => {
       settle = resolve;
     });
+    const keep = closeStatusRead();
     const status = connected.request("core.status", {});
     // It is read once the connection stands, if it ever does.
     status.catch(() => undefined);
     ahead = {
       client: connected,
       status,
+      keep,
       subscription: store.connect(connected),
       accepted,
       settle,
@@ -489,17 +619,19 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     if (stopped || client !== connected) throw new CoreNotReady("disconnected");
   }
 
-  async function readStartup(
-    connected: CoreClient,
-  ): Promise<Session_status_result> {
+  async function readStartup(connected: CoreClient): Promise<{
+    status: Session_status_result;
+    keepCloseStatus: ReturnType<typeof closeStatusRead>;
+  }> {
     const deadline = Date.now() + READY_BOUND_MS;
-    let asked = ahead?.status;
+    let asked = ahead;
     for (let pause = 100; ; pause = Math.min(pause * 2, 1_000)) {
       requireCurrent(connected);
+      const keepCloseStatus = asked?.keep ?? closeStatusRead();
       const status = await answered(
         "core.status",
         STATUS_BOUND_MS,
-        asked ?? connected.request("core.status", {}),
+        asked?.status ?? connected.request("core.status", {}),
       );
       asked = undefined;
       requireCurrent(connected);
@@ -515,7 +647,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         clearTimeout(replacement.timer);
       }
       if (status.core.state === "ready" || status.core.state === "degraded")
-        return status;
+        return { status, keepCloseStatus };
       if (status.core.state !== "starting" || Date.now() > deadline)
         throw new CoreNotReady(status.core.state);
       await wait(pause, wake.promise);
@@ -541,8 +673,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       let connected: CoreClient | undefined;
       let ended: Error | undefined;
       let liveSince: number | undefined;
+      let opening = true;
       try {
-        connected = await options.connect(early());
+        connected = await options.connect(early(), (waiting) => {
+          if (opening && !stopped) setPreviousCoreWait(waiting);
+        });
+        opening = false;
+        setPreviousCoreWait(false);
         if (stopped) {
           connected.close();
           return;
@@ -566,18 +703,48 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           connected.welcome.core.instance_id
         )
           show(undefined);
+        restorePending = undefined;
+        const liveRestoreChecks = current.welcome.features.includes(
+          "restore_next_check_at",
+        );
+        if (
+          liveRestoreChecks ||
+          current.welcome.features.includes("restore_limit_unknown")
+        )
+          current.onEvent((event) => {
+            if (
+              event.name === "core.updated" &&
+              event.data.core.state === "ready" &&
+              (liveRestoreChecks || restorePending !== false)
+            )
+              void readRestored(current);
+          });
+        if (liveRestoreChecks)
+          current.onEvent((event) => {
+            if (event.name !== "terminal.updated") return;
+            const terminal = event.data.terminal;
+            if (
+              restoreSummary().some(
+                (entry) =>
+                  entry.terminal_id === terminal.id &&
+                  entry.generation < terminal.generation &&
+                  entry.next_check_at,
+              )
+            )
+              void readRestored(current);
+          });
         const build = connected.welcome.core.build ?? null;
         setCoreBuild(build);
         setRoleControl(offersControl(connected));
         if (!ahead && isKnown(connected.welcome)) askAhead(connected);
-        const status = await readStartup(connected);
+        const { status, keepCloseStatus } = await readStartup(connected);
         requireCurrent(connected);
         // A degraded replacement can serve its startup status. Project topics
         // and live actions have to wait for a ready core.
         if (status.core.state !== "degraded") {
           setRoot(status.projects_root);
           setControlOffer(status.control ?? null);
-          updateCloseStatus(status);
+          keepCloseStatus(status);
           // The snapshot can defer the UI's signal updates while views reload.
           const subscription = await answered(
             "events.subscribe",
@@ -599,6 +766,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           setConnection({ state: "live" });
           ahead?.settle(true);
           ahead = undefined;
+          // The event can have gone out between the status and the subscription.
+          if (restorePending) void readRestored(connected);
           // A later healthy connection can supersede a completed restart's failure.
           if (
             !replacement &&
@@ -623,6 +792,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           void followHeldStore(connected, lost);
         throw await lost;
       } catch (problem) {
+        opening = false;
+        setPreviousCoreWait(false);
         // What ended the connection says more than what then found it closed.
         const error =
           ended &&
@@ -703,6 +874,36 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     return live().request(op, args);
   }
 
+  const hasLimitPolicy = (connected: CoreClient | undefined) =>
+    connected?.welcome.features.includes("account_limit_policy") ?? false;
+
+  function planConflict(revision: number): CoreError {
+    return new CoreError({
+      code: "conflict",
+      message: "The project account plan changed. Reload it before saving.",
+      details: { revision },
+      admitted: false,
+      retryable: true,
+    });
+  }
+
+  const readProjectAccounts =
+    pendingAccountReads<Result<"account.project.get">>();
+  const readAccountResolve = pendingAccountReads<Result<"account.resolve">>();
+
+  async function getProjectAccounts(
+    projectId: string,
+  ): Promise<Result<"account.project.get">> {
+    const connected = live();
+    return readProjectAccounts(
+      connected,
+      projectId,
+      () => store.projectAccountReadStamp(projectId),
+      () => connected.request("account.project.get", { project_id: projectId }),
+      () => requireCurrent(connected),
+    );
+  }
+
   async function perform<K extends Mutation>(
     op: K,
     args: Args<K>,
@@ -719,6 +920,21 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
    * does not follow the connection: the open page hangs on this list, and its
    * forms would ask again the moment the connection ends (ADE-658).
    */
+  // ADE-1238: each project's list as it was read last, and the store's list it
+  // was made from. The same store list gives the same answer without work.
+  const lists = new Map<
+    string,
+    { of: readonly Common_Worktree[]; list: readonly Worktree[] }
+  >();
+  function worktreesOf(projectId: string): readonly Worktree[] {
+    const of = store.worktrees();
+    const last = lists.get(projectId);
+    if (last?.of === of) return last.list;
+    const list = keptWorktrees(last?.list, projectWorktrees(of, projectId));
+    lists.set(projectId, { of, list });
+    return list;
+  }
+
   function whenLive<T>(read: () => T): Promise<T> {
     const value = read();
     snapshotKnown();
@@ -818,12 +1034,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       );
       return terminal_id;
     },
-    async checkSignIn(accountId) {
-      const { account } = await live().request("account.check_sign_in", {
-        account_id: accountId,
-      });
-      return account;
-    },
+    checkSignIn: (accountId) =>
+      ask("account.check_sign_in", { account_id: accountId }),
+    readLimits: (accountId) =>
+      ask("account.read_limits", { account_id: accountId }),
     async sameAccount(accountId) {
       const { account } = await live().request("account.check_sign_in", {
         account_id: accountId,
@@ -859,6 +1073,20 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await perform("account.remove", { account_id: accountId }, track);
     },
     resolve: (args) => ask("account.resolve", args),
+    startReads: {
+      revision: store.accountResolveStamp,
+      async resolve(args) {
+        const connected = live();
+        const { client, project_id, role_id, account_id } = args;
+        return readAccountResolve(
+          connected,
+          JSON.stringify([client, project_id, role_id, account_id]),
+          () => untrack(() => store.accountResolveStamp(client, project_id)),
+          () => connected.request("account.resolve", args),
+          () => requireCurrent(connected),
+        );
+      },
+    },
     passiveModelOptions() {
       const connected = shown();
       if (
@@ -883,11 +1111,41 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     async refreshModelOptions(args) {
       return live().request("account.model_options_refresh", args);
     },
+    shownConnection: shown,
+    catalogueVersions: store.clientVersions,
+    limitPolicy: {
+      available: () => hasLimitPolicy(shown()),
+      stamp: store.limitPolicyStamp,
+      get: (projectId) =>
+        ask(
+          "account.limit_policy.get",
+          projectId ? { project_id: projectId } : {},
+        ),
+      set: (args) => ask("account.limit_policy.set", args),
+    },
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
+    planAllAvailable: () =>
+      untrack(shown)?.welcome.features.includes("account_plan_all") ?? false,
     getPlan: (projectId) =>
       ask("account.plan.get", projectId ? { project_id: projectId } : {}),
-    savePlan: (args) => ask("account.plan.set", args),
+    async savePlan(args) {
+      const connected = live();
+      if (args.project_id && args.plan && hasLimitPolicy(connected)) {
+        const current = await connected.request("account.plan.get", {
+          project_id: args.project_id,
+        });
+        requireCurrent(connected);
+        if (current.revision !== args.revision || !current.plan)
+          throw planConflict(current.revision);
+        // The limit policy owns this field. The old plan revision still guards the rest.
+        args = {
+          ...args,
+          plan: { ...args.plan, auto_move: current.plan.auto_move },
+        };
+      }
+      return connected.request("account.plan.set", args);
+    },
     previewPlan: (args) => ask("account.plan.preview", args),
     pageReads: {
       from: asked,
@@ -906,12 +1164,22 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         pageRead((connected) => connected.request("account.resolve", args)),
     },
     projectRevision: (projectId) =>
-      store.projectAccountChanges().get(projectId),
+      Math.max(
+        store.projectAccountChanges().get(projectId) ?? 0,
+        hasLimitPolicy(shown()) ? store.limitPolicyStamp(projectId) : 0,
+      ) || undefined,
     lastMoveEnd: (roleId) => store.moveEnds().get(roleId),
-    getProject: (projectId) =>
-      ask("account.project.get", { project_id: projectId }),
+    getProject: getProjectAccounts,
     async setProject(args) {
-      return (await live().request("account.project.set", args)).settings;
+      const connected = live();
+      if (hasLimitPolicy(connected)) {
+        const current = await connected.request("account.project.get", {
+          project_id: args.project_id,
+        });
+        requireCurrent(connected);
+        args = { ...args, auto_move: current.settings.auto_move };
+      }
+      return (await connected.request("account.project.set", args)).settings;
     },
   };
 
@@ -943,6 +1211,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   };
 
   const control: ControlActions = {
+    rolesReady: store.rolesReady,
     approvals: store.approvals,
     approvalsRead: store.approvalsRead,
     rereadApprovals: store.rereadApprovals,
@@ -981,8 +1250,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await live().request("control.session.end", { name });
     },
     role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
-    roleTitle: (roleId) =>
-      store.roles().find((role) => role.id === roleId)?.title,
+    roleTitle: (roleId) => {
+      const role = store.roles().find((role) => role.id === roleId);
+      return role && shownRoleTitle(role);
+    },
     localRoleSettings: () => client?.welcome.principal.kind === "owner",
     standingRole: (roleId) =>
       !!store.roles().find((role) => role.id === roleId)?.standing,
@@ -999,10 +1270,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         .filter(
           (role) => role.project_id === projectId && role.removed_at === null,
         )
-        .map(({ id, title, control }) => ({
-          id,
-          title,
-          duty: control?.set === "duty",
+        .map((role) => ({
+          id: role.id,
+          title: shownRoleTitle(role),
+          duty: role.control?.set === "duty",
         })),
     async setRecovery(args) {
       await live().request("role.recovery.set", args, ({ role }) =>
@@ -1042,13 +1313,91 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       : { offered: false, cause: offer.cause ?? null };
   }
 
+  const features = () => shown()?.welcome.features ?? [];
+  const unreadSets = createMemo(() => {
+    const sets = new Map(
+      store.roles().map((role) => [role.id, role.control?.set]),
+    );
+    const singleProjects = new Set(
+      store
+        .projects()
+        .filter((project) => singleAgentMode(project, true))
+        .map((project) => project.id),
+    );
+    // Single-agent projects can run without a role control snapshot.
+    for (const terminal of store.terminals()) {
+      const roleId = terminal.agent?.role_id;
+      if (
+        roleId &&
+        terminal.project_id &&
+        singleProjects.has(terminal.project_id) &&
+        !sets.get(roleId)
+      )
+        sets.set(roleId, "agent");
+    }
+    return sets;
+  });
+  const terminalViews = createMemo(() => {
+    const offered = features();
+    const sets = unreadSets();
+    const rolesPending = offered.includes("control") && !store.rolesReady();
+    return store.terminals().map((terminal) => {
+      const set = sets.get(terminal.agent?.role_id ?? "");
+      return ownerTerminalMail(
+        terminal,
+        offered,
+        set,
+        rolesPending && !!terminal.agent && set === undefined,
+      );
+    });
+  });
   const liveRoles = (projectId: string) => {
     const connected = shown();
     return connected && offersControl(connected) && store.rolesReady()
-      ? store.roles().filter((role) => role.project_id === projectId)
+      ? store
+          .roles()
+          .filter((role) => role.project_id === projectId)
+          .map((role) => ownerStandingMail(role, connected.welcome.features))
       : null;
   };
+  const [memoryOffer, setMemoryOffer] = createSignal<{
+    projectId: string;
+    preview: Result<"project.memory_preview">;
+  }>();
+  let memoryOfferTurn = 0;
+  function offerMemory(projectId: string) {
+    const turn = ++memoryOfferTurn;
+    setMemoryOffer(undefined);
+    const connection = shown();
+    if (
+      connection?.welcome.principal.kind !== "owner" ||
+      !connection.welcome.features.includes("project_memory_discovery")
+    )
+      return;
+    void connection
+      .request("project.memory_preview", { project_id: projectId })
+      .then((preview) => {
+        if (
+          turn === memoryOfferTurn &&
+          shown() === connection &&
+          preview.files.some((file) => file.state === "suggested")
+        ) {
+          setMemoryOffer({ projectId, preview });
+        }
+      })
+      .catch(() => {
+        // The project's Settings can retry this optional search.
+      });
+  }
   const core: CoreActions = {
+    memoryOffer,
+    offerMemory,
+    dismissMemoryOffer: (projectId) =>
+      setMemoryOffer((open) =>
+        open?.projectId === projectId ? undefined : open,
+      ),
+    unreadMailUsesWait: (roleId, state) =>
+      usesUnreadWait(features(), unreadSets().get(roleId ?? ""), state),
     localModels: () => ask("local_models.get", {}),
     localModelsAction: (args) => ask("local_models.action", args),
     search: (args) => ask("search.query", args),
@@ -1064,6 +1413,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     liveRoles,
     connection: seen,
+    waitingForPreviousCore,
     coreState() {
       const startup = startupStore();
       if (startup) return startup.core;
@@ -1087,8 +1437,14 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
       setCloseBehavior(result.behavior);
     },
-    async readCloseStatus() {
-      updateCloseStatus(await live().request("core.status", {}));
+    async readCloseStatus(background = false, signal) {
+      const keep = closeStatusRead();
+      const status = await live().request("core.status", {}, undefined, {
+        background,
+        read: true,
+        signal,
+      });
+      if (!signal?.aborted) keep(status);
     },
     runningRoleCount: () =>
       store
@@ -1098,11 +1454,26 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
             terminal.agent &&
             (terminal.state === "running" || terminal.state === "starting"),
         ).length,
-    async prepareWindowClose() {
-      const operation = prepareOperation("core.prepare_window_close", {});
+    async prepareWindowClose(restore = true) {
+      const operation = prepareOperation(
+        "core.prepare_window_close",
+        restore ? {} : { restore },
+      );
       const result = await operation.attempt(live());
-      setRestoreSummary([]);
+      clearRestoreSummary();
       setRestoredRoles([]);
+      return result;
+    },
+    heldWork: store.heldWork,
+    async projectAgents(projectId, action) {
+      const operation = prepareOperation(
+        action === "stop_all"
+          ? "project.agents.stop_all"
+          : "project.agents.start_all",
+        { project_id: projectId },
+      );
+      const result = await operation.attempt(live());
+      await store.readHeldWork(projectId);
       return result;
     },
     async cancelWindowClose() {
@@ -1113,7 +1484,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     restoredRoles,
     async dismissRestoreSummary() {
       await live().request("core.dismiss_restore_summary", {});
-      setRestoreSummary([]);
+      clearRestoreSummary();
     },
     async setProjectsRoot(path) {
       const { projects_root } = await live().request("core.set_projects_root", {
@@ -1151,6 +1522,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         : { own: build.own, core, remedy: buildRemedy(build) };
     },
     restart,
+    shutdownReady,
     async requestRestart() {
       setRestart({ step: "counting" });
       try {
@@ -1194,7 +1566,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       };
       replacement = waiting;
       try {
-        await options.restartCore();
+        await options.restartCore((status) => {
+          if (replacement === waiting) setShutdownReady(status);
+        });
+        setShutdownReady(null);
         // The old connection ends with the old core; connect to the new one at once.
         wake.resolve();
         if (!waiting.answered)
@@ -1211,6 +1586,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       } finally {
         clearTimeout(waiting.timer);
         replacement = undefined;
+        setShutdownReady(null);
       }
     },
     cancelRestart() {
@@ -1228,6 +1604,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     async registerProject(path, track, as) {
       const result = await perform("project.register", { path, ...as }, track);
+      if (result.outcome === "registered" && !result.project.sandbox)
+        offerMemory(result.project.id);
       return toProject(result.project);
     },
     async removeProject(projectId, track) {
@@ -1292,17 +1670,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
       return worktrees;
     },
-    worktrees: (projectId) =>
-      snapshotKnown() ? projectWorktrees(store.worktrees(), projectId) : null,
+    worktrees: (projectId) => (snapshotKnown() ? worktreesOf(projectId) : null),
     terminalClient: shown,
     cleanupPass: (projectId) => store.cleanupPasses().get(projectId),
     dialogueUpdates: store.dialogueUpdates,
     dialogueResync: store.dialogueResync,
     dialogueSnapshots: store.dialogueSnapshots,
-    terminal: (id) => store.terminals().find((terminal) => terminal.id === id),
+    terminal: (id) => terminalViews().find((terminal) => terminal.id === id),
+    rereadTerminal: store.rereadTerminal,
     terminals: (projectId) =>
-      store
-        .terminals()
+      terminalViews()
         .filter((terminal) => terminal.project_id === projectId)
         .sort((a, b) => a.position - b.position),
     async createTerminal(input, track) {
@@ -1336,11 +1713,16 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     creation: () =>
       shown()?.welcome.features.includes(CREATE_FEATURE) ? creation : null,
     roleControl,
-    async listRoles(projectId) {
-      const { roles } = await live().request("role.list", {
-        project_id: projectId,
-      });
-      return roles;
+    async listRoles(projectId, options) {
+      const { roles } = await live().request(
+        "role.list",
+        {
+          project_id: projectId,
+        },
+        undefined,
+        options,
+      );
+      return roles.map((role) => ownerStandingMail(role, features()));
     },
   };
 

@@ -120,6 +120,12 @@ impl Turn {
         !self.view.mail && self.from.is_none() && self.view.id.get_version_num() == 4
     }
 
+    /// A letter, or the brief of an agent or of the core. What a start by the person brought is the
+    /// person's own.
+    fn of_others(&self) -> bool {
+        self.view.mail || self.from.is_some()
+    }
+
     /// `/compact` as the person typed it, alone or with words after it. Nothing else goes out as
     /// a command of Claude Code (adapters.md 13.6).
     fn compact(&self) -> Option<String> {
@@ -242,21 +248,28 @@ impl Queue {
     }
 
     pub(crate) fn initial(&mut self, text: &str, from: Option<TaskActor>) {
+        self.insert_initial(text, from);
+    }
+
+    pub(crate) fn insert_initial(&mut self, text: &str, from: Option<TaskActor>) -> Option<Uuid> {
         // The launch prompt joins the same FIFO as messages from the composer. adehq's own line
         // says what became of the session, so it goes before the messages that still wait.
-        if !text.trim().is_empty() {
-            let at = (from == Some(TaskActor::Core))
-                .then(|| self.0.iter().position(Turn::waits))
-                .flatten()
-                .unwrap_or(self.0.len());
-            self.0.insert(
-                at,
-                Turn {
-                    from,
-                    ..Turn::new(Uuid::now_v7(), text, false)
-                },
-            );
+        if text.trim().is_empty() {
+            return None;
         }
+        let id = Uuid::now_v7();
+        let at = (from == Some(TaskActor::Core))
+            .then(|| self.0.iter().position(Turn::waits))
+            .flatten()
+            .unwrap_or(self.0.len());
+        self.0.insert(
+            at,
+            Turn {
+                from,
+                ..Turn::new(id, text, false)
+            },
+        );
+        Some(id)
     }
 
     /// The turns the person did not write: the id, whether it is a mail notice, whose id is
@@ -471,11 +484,14 @@ struct TransportState {
     ready: bool,
     vendor_busy: bool,
     fault: bool,
+    stopping_for_mode_switch: bool,
     approvals: VecDeque<Approval>,
     /// The request `permission` last named as waiting.
     named: Option<String>,
     /// The model of the turn that runs, by its `init`.
     model: Option<String>,
+    /// The next model observation to record on this generation.
+    observed_model: Option<String>,
     /// The turns that an overloaded model refused since the last look.
     overloads: Vec<Overload>,
     /// The reset of the window that the client's last word on the limits calls used up. It does
@@ -486,6 +502,11 @@ struct TransportState {
     /// The person's messages wait until then: the limit refused a turn of this session on this
     /// account, and nothing has gone through since.
     held_until: Option<i64>,
+    /// The person has sent this client a message.
+    person_wrote: bool,
+    /// What others queued waits until a person writes (accounts.md 5.3).
+    others_kept: bool,
+    admitted_prompt: Option<AdmittedPrompt>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -712,6 +733,11 @@ impl Approval {
     }
 }
 
+struct AdmittedPrompt {
+    id: Uuid,
+    kept: bool,
+}
+
 pub(crate) struct Runtime {
     paths: Arc<dyn Paths>,
     path: PathBuf,
@@ -889,6 +915,16 @@ impl Runtime {
             tracing::warn!("Could not remove the source row after a managed dialogue transfer");
         }
         Ok(())
+    }
+
+    /// A repeated message id only reads the result of the first press.
+    pub(crate) fn sends_message(&self, action: &DialogueTurnAction) -> bool {
+        match action {
+            DialogueTurnAction::Submit { id, .. } | DialogueTurnAction::SendWaiting { id } => {
+                !self.queue.0.iter().any(|turn| turn.view.id == *id)
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn action(
@@ -1082,21 +1118,83 @@ impl Runtime {
 
     /// Whether a turn goes on or is about to begin. A message held at the limit begins none.
     pub(crate) fn busy(&self) -> bool {
-        !self.transport.ready
-            || self.transport.vendor_busy
-            || self.transport.fault
-            || !self.transport.approvals.is_empty()
-            || self.queue.0.iter().any(Turn::active)
-            || self.upcoming().is_some()
+        !self.stands() || self.upcoming().is_some()
+    }
+
+    /// Whether no turn goes on, so the next one that may begins at once.
+    pub(crate) fn stands(&self) -> bool {
+        self.transport.ready
+            && !self.transport.vendor_busy
+            && !self.transport.fault
+            && self.transport.approvals.is_empty()
+            && !self.queue.0.iter().any(Turn::active)
+    }
+
+    /// Whether a turn goes on for certain.
+    pub(crate) fn turn_runs(&self) -> bool {
+        self.transport.vendor_busy || self.queue.0.iter().any(Turn::active)
+    }
+
+    /// The writer has committed the relaunch stop. Keep accepting final frames.
+    pub(crate) fn stop_for_mode_switch(&mut self) {
+        self.transport.stopping_for_mode_switch = true;
+    }
+
+    pub(crate) fn observed_model(&self) -> Option<&str> {
+        self.transport.observed_model.as_deref()
+    }
+
+    pub(crate) fn model_recorded(&mut self) {
+        self.transport.observed_model = None;
     }
 
     /// The place of the turn that goes out next.
     fn upcoming(&self) -> Option<usize> {
         let held = self.held_until().is_some();
-        self.queue
-            .0
-            .iter()
-            .position(|turn| turn.view.state == State::Queued && !(held && turn.waits()))
+        self.queue.0.iter().position(|turn| {
+            let others_kept = match &self.transport.admitted_prompt {
+                Some(prompt) if prompt.id == turn.view.id => prompt.kept,
+                _ => self.transport.others_kept && turn.of_others(),
+            };
+            turn.view.state == State::Queued && !(held && turn.waits()) && !others_kept
+        })
+    }
+
+    /// Whether a turn needs the ordinary payer check before it can go out.
+    pub(crate) fn others_wait(&self) -> bool {
+        self.queue.0.iter().any(|turn| {
+            turn.view.state == State::Queued
+                && turn.of_others()
+                && self
+                    .transport
+                    .admitted_prompt
+                    .as_ref()
+                    .is_none_or(|prompt| prompt.id != turn.view.id)
+        })
+    }
+
+    /// This generation's launch already settled the payer for this exact prompt.
+    pub(crate) fn admit_initial(&mut self, id: Uuid) {
+        self.transport.admitted_prompt = Some(AdmittedPrompt { id, kept: true });
+    }
+
+    pub(crate) fn has_admitted_prompt(&self) -> bool {
+        self.transport.admitted_prompt.is_some()
+    }
+
+    pub(crate) fn keep_admitted_prompt(&mut self, keep: bool) {
+        if let Some(prompt) = &mut self.transport.admitted_prompt {
+            prompt.kept = keep;
+        }
+    }
+
+    pub(crate) fn keep_others(&mut self, keep: bool) {
+        self.transport.others_kept = keep;
+    }
+
+    /// Whether a message of the person's has gone to this client, which runs for one generation.
+    pub(crate) fn person_wrote(&self) -> bool {
+        self.transport.person_wrote
     }
 
     /// The reset until which the person's messages wait.
@@ -1136,7 +1234,11 @@ impl Runtime {
             Some(false) => return Ok(GoOn::Submitted),
             None => {}
         }
-        if self.transport.fault || !self.transport.ready || held {
+        if self.transport.fault
+            || !self.transport.ready
+            || self.transport.stopping_for_mode_switch
+            || held
+        {
             return Ok(GoOn::Later);
         }
         let any = |state| self.queue.0.iter().any(|turn| turn.view.state == state);
@@ -1199,6 +1301,7 @@ impl Runtime {
         if self.transport.fault
             || !self.transport.ready
             || self.transport.vendor_busy
+            || self.transport.stopping_for_mode_switch
             || held
             || !self.transport.approvals.is_empty()
             || self.queue.0.iter().any(Turn::active)
@@ -1236,9 +1339,13 @@ impl Runtime {
             None => message["client_composed"] = true.into(),
         }
         turn.view.state = State::Submitting;
+        let of_person = !turn.of_others();
         self.save(next)?;
+        self.transport.person_wrote |= of_person;
         if self.send.try_send(message).is_err() {
             self.transport.fault = true;
+        } else {
+            self.transport.admitted_prompt = None;
         }
         Ok(())
     }
@@ -1269,6 +1376,11 @@ impl Runtime {
         match kind {
             Some("system") if frame["subtype"] == "init" => {
                 self.transport.model = frame["model"].as_str().map(str::to_owned);
+                if frame["session_id"].as_str() == Some(self.session.as_str())
+                    && let Some(model) = frame["model"].as_str().and_then(crate::accounts::model_id)
+                {
+                    self.transport.observed_model = Some(model);
+                }
             }
             Some("control_response") if frame["response"]["request_id"] == self.init => {
                 self.transport.ready = frame["response"]["subtype"] == "success";

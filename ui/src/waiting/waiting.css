@@ -86,6 +86,29 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 
+.ov-row.waiting-stopped {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.waiting-stopped > span:first-child {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+}
+
+.waiting-stopped > button {
+  flex: none;
+  max-inline-size: 100%;
+}
+
+@media (max-width: 30rem) {
+  .waiting-stopped > span:first-child {
+    flex-basis: 100%;
+  }
+}
+
 .waiting-row > .icon {
   margin-block-start: 0.125rem;
 }
@@ -132,7 +155,8 @@
 }
 
 /* In a narrow row an open question takes the width of the time beside it. */
-:is(.waiting-item, .ov-question):has(.waiting-since) {
+:is(.waiting-item, .ov-question):has(.waiting-since),
+.waiting-item[data-wide] {
   container-type: inline-size;
 }
 
@@ -147,6 +171,19 @@
 
   .waiting-since {
     display: inline;
+  }
+
+  /* The title stands beside the time, the small line under both. */
+  .waiting-item[data-wide] .waiting-row {
+    row-gap: 0.125rem;
+  }
+
+  .waiting-item[data-wide] .waiting-summary {
+    display: contents;
+  }
+
+  .waiting-item[data-wide] .waiting-where {
+    grid-area: 2 / 2 / auto / -1;
   }
 }
 
@@ -177,6 +214,27 @@
 }
 
 .waiting-panel .ov-question-body {
+  padding-inline: 0;
+}
+
+.codex-start,
+.codex-setup-notice {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.codex-start > p,
+.codex-setup-notice > p {
+  margin: 0;
+}
+
+.codex-setup-notice {
+  padding: var(--space-2);
+}
+
+.codex-setup-notice > .waiting-panel {
   padding-inline: 0;
 }
 
@@ -227,4 +285,38 @@
   flex: 1 1 16rem;
   margin: 0;
   overflow-wrap: break-word;
+}
+
+.read-waiting-mail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.25rem 0;
+  min-width: 0;
+}
+
+/* The row starts with its inset, an icon and the gap before the words, and ends with its inset. */
+.ov-row + .read-waiting-mail {
+  padding-inline: calc(var(--space-2) + 1.125rem + 0.625rem) var(--space-2);
+}
+
+.read-waiting-mail > button {
+  min-height: 2.75rem;
+  max-width: 100%;
+  white-space: normal;
+  word-break: normal;
+}
+
+.ov-row + .read-waiting-mail .read-waiting-mail-status {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.read-waiting-mail-status:empty {
+  position: absolute;
+}
+
+.role-tab-header > .read-waiting-mail {
+  justify-content: flex-start;
 }

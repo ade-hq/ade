@@ -121,7 +121,7 @@ function problems(page: Page): Promise<string[]> {
       if (box.width === 0 || box.height === 0) continue;
       if (
         (style.overflowX === "auto" || style.overflowX === "scroll") &&
-        !element.matches('[role="tablist"]') &&
+        !element.matches('[role="tablist"], .usage-matrix-scroll') &&
         element.scrollWidth > element.clientWidth + 1
       )
         found.push(`scrolls sideways: ${describe(element)}`);
@@ -180,6 +180,28 @@ for (const size of sizes) {
     }
   });
 }
+
+test("Limits reports a second horizontal scroller inside the account matrix @chromium", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const matrix = (current: Page) => current.locator(".usage-matrix-scroll");
+  await ready(page, "/?section=limits", matrix);
+  await matrix(page).evaluate((container) => {
+    const control = document.createElement("div");
+    control.className = "usage-matrix-scroll-control";
+    control.style.width = "80px";
+    control.style.overflowX = "auto";
+    const content = document.createElement("div");
+    content.style.width = "160px";
+    content.textContent = "Overflow control";
+    control.append(content);
+    container.append(control);
+  });
+  expect(await problems(page)).toEqual([
+    "scrolls sideways: div.usage-matrix-scroll-control «Overflow control»",
+  ]);
+});
 
 for (const width of [390, 1024, 1200, 1440]) {
   test(`ADE-208 demo catalogue and settings index at ${width}px`, async ({

@@ -31,11 +31,15 @@ export function placeUnder(
     cutRow?: string;
   } = {},
 ) {
+  let isOpen = false;
   createEffect(
     () => (open() ? { expanded: expanded?.() } : undefined),
     (state) => {
+      const opening = !isOpen;
+      isOpen = Boolean(state);
       if (!state) return;
-      const place = () => {
+      let side: "above" | "below" | undefined;
+      const place = (keepSide = false) => {
         const button = toggle();
         const box = panel();
         if (!button || !box) return;
@@ -64,17 +68,20 @@ export function placeUnder(
         const roomAbove = above - margin;
         const whole = window.innerHeight - 2 * margin;
         // A form that fits above can grow into its inner scroll region.
+        const room = side === "above" ? roomAbove : roomBelow;
+        const locked = keepSide && room >= 120 ? side : undefined;
         const [edge, cap, alignBottom]: [number, number, boolean?] =
-          height <= roomBelow
+          locked === "below" || (!locked && height <= roomBelow)
             ? [below, roomBelow]
-            : height <= roomAbove
+            : locked === "above" || height <= roomAbove
               ? [above, inner ? height : roomAbove, true]
               : state.expanded || Math.max(roomBelow, roomAbove) < 120
                 ? [margin, whole]
                 : roomBelow >= roomAbove
                   ? [below, roomBelow]
                   : [above, roomAbove, true];
-        let limit = Math.min(cap, whole);
+        side = alignBottom ? "above" : edge === below ? "below" : undefined;
+        let limit = Math.max(0, Math.min(cap, whole));
         if (cutRow && !state.expanded && height > limit) {
           const boxTop = box.getBoundingClientRect().top;
           const borderBottom =
@@ -97,15 +104,18 @@ export function placeUnder(
         box.style.top = `${top}px`;
         box.style.maxBlockSize = `${limit}px`;
       };
-      place();
-      window.addEventListener("resize", place);
-      // A role menu stays fixed during live header updates. Opening or closing
-      // its editor explicitly refits it after the menu content changes.
+      const fit = () => place();
+      fit();
+      window.addEventListener("resize", fit);
+      // The first frame finishes opening a role menu. Follow its button on
+      // the chosen side, then leave the rows alone through live updates.
       if (fixedWhileOpen) {
-        const frame = expanded ? requestAnimationFrame(place) : undefined;
+        const frame = requestAnimationFrame(() =>
+          place(opening && !state.expanded),
+        );
         return () => {
-          if (frame !== undefined) cancelAnimationFrame(frame);
-          window.removeEventListener("resize", place);
+          cancelAnimationFrame(frame);
+          window.removeEventListener("resize", fit);
         };
       }
 
@@ -116,12 +126,12 @@ export function placeUnder(
           return;
         place();
       };
-      const frame = requestAnimationFrame(place);
+      const frame = requestAnimationFrame(fit);
       window.addEventListener("scroll", scrolled, true);
       return () => {
         cancelAnimationFrame(frame);
         window.removeEventListener("scroll", scrolled, true);
-        window.removeEventListener("resize", place);
+        window.removeEventListener("resize", fit);
       };
     },
   );
@@ -191,8 +201,10 @@ export function MoreMenu(props: {
    * panel keeps `label`.
    */
   toggle?: JSX.Element;
-  /** The icon in place of «⋯»; `label` still names the button. */
+  /** The icon in place of «⋯». */
   icon?: JSX.Element;
+  /** The icon toggle's accessible name and tooltip. The panel keeps the label. */
+  toggleLabel?: string;
   toggleRef?: (button: HTMLButtonElement) => void;
   children: JSX.Element;
 }) {
@@ -235,8 +247,10 @@ export function MoreMenu(props: {
             ? "quiet more-menu-toggle more-menu-text"
             : "icon-button more-menu-toggle"
         }
-        aria-label={props.toggle ? undefined : props.label}
-        title={props.label}
+        aria-label={
+          props.toggle ? undefined : (props.toggleLabel ?? props.label)
+        }
+        title={props.toggleLabel ?? props.label}
         aria-expanded={open() ? "true" : "false"}
         aria-controls={id}
         ref={(element) => {

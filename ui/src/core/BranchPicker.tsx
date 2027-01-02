@@ -6,10 +6,11 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
-import type { CoreClient } from "../ipc/client";
+import { CoreSilent, type CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { createPacer } from "../usage/refresh";
 import { finishBranchPick } from "./branch-choice";
 import { BranchLabel } from "./BranchLabel";
 import "./branch-picker.css";
@@ -71,7 +72,7 @@ export function BranchPicker(props: {
   const [invalid, setInvalid] = createSignal(false);
   const [working, setWorking] = createSignal<Branch>();
   const [failure, setFailure] = createSignal<string>();
-  const [readFailure, setReadFailure] = createSignal(false);
+  const [readFailure, setReadFailure] = createSignal<"failed" | "silent">();
   let picker: HTMLDivElement | undefined;
   let searchField: HTMLInputElement | undefined;
   let note: HTMLDivElement | undefined;
@@ -153,7 +154,7 @@ export function BranchPicker(props: {
       setReading(undefined);
       setSearched(undefined);
       setFailure(undefined);
-      setReadFailure(false);
+      setReadFailure(undefined);
     },
   );
   const searchText = () => query().trim();
@@ -184,7 +185,12 @@ export function BranchPicker(props: {
       let sub: number | undefined;
       let searchTimer: ReturnType<typeof setTimeout> | undefined;
       let revision = 0;
-      const receive = async (refresh: Refresh = "none", search = "") => {
+      const visit = new AbortController();
+      const receive = async (
+        refresh: Refresh = "none",
+        search = "",
+        background = false,
+      ) => {
         const requested = search ? ++searchSeq : ++fullSeq;
         const current = () =>
           active &&
@@ -192,24 +198,43 @@ export function BranchPicker(props: {
             ? requested === searchSeq && search === searchText()
             : requested === fullSeq);
         try {
-          const result = await client.request("project.branches", {
-            project_id: id,
-            refresh,
-            search,
-          });
+          const result = await client.request(
+            "project.branches",
+            {
+              project_id: id,
+              refresh,
+              search,
+            },
+            undefined,
+            {
+              read: true,
+              background,
+              signal: visit.signal,
+              slow: () => {
+                if (current()) setReadFailure("silent");
+              },
+            },
+          );
           if (!current()) return;
           if (result.revision < revision) {
-            void receive("none", search);
+            if (background) void updates.poke();
+            else void receive("none", search);
             return;
           }
           if (search) setSearched({ search, result });
           else setReading(result);
           if (search || !searchText()) setInvalid(false);
-          setReadFailure(false);
-        } catch {
-          if (current()) setReadFailure(true);
+          setReadFailure(undefined);
+        } catch (error) {
+          if (current())
+            setReadFailure(error instanceof CoreSilent ? "silent" : "failed");
         }
       };
+      const updates = createPacer(0, async () => {
+        await receive("none", "", true);
+        const search = searchText();
+        if (active && search) await receive("none", search, true);
+      });
       const unsubscribe = (id: number) => {
         void client
           .request("events.unsubscribe", { sub: id })
@@ -247,9 +272,7 @@ export function BranchPicker(props: {
           event.data.project_id === id
         ) {
           revision = Math.max(revision, event.data.revision);
-          void receive();
-          const search = searchText();
-          if (search) void receive("none", search);
+          void updates.poke();
         }
       });
       load = (refresh = "none") => {
@@ -265,6 +288,8 @@ export function BranchPicker(props: {
       void subscribe();
       return () => {
         active = false;
+        visit.abort();
+        updates.stop();
         clearTimeout(searchTimer);
         load = undefined;
         stop();
@@ -306,6 +331,7 @@ export function BranchPicker(props: {
       rows.push({
         value: selectedKey(),
         label: label(props.value),
+        title: label(props.value),
         disabled: true,
       });
     }
@@ -488,7 +514,13 @@ export function BranchPicker(props: {
               <p role="status">{text.notFound}</p>
             </Show>
             <Show when={readFailure()}>
-              <p role="status">{strings.core.errors.git_failed}</p>
+              {(failure) => (
+                <p role="status">
+                  {failure() === "silent"
+                    ? strings.core.noCore.desktop.no_answer[0]
+                    : strings.core.errors.git_failed}
+                </p>
+              )}
             </Show>
           </div>
         )}

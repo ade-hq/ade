@@ -35,6 +35,8 @@ mod task_store;
 use project_clone_https::HttpsGit;
 
 const BOUND: Duration = Duration::from_secs(20);
+const CREATE_FEATURES: &[&str] = &["agents", "accounts", "create_project"];
+const MEMORY_CREATE_SCOPE: &str = "ADE_MEMORY_CREATE_TEST_SCOPE";
 
 /// How a scratch core is set up.
 #[derive(Default, Clone)]
@@ -58,6 +60,10 @@ struct Client {
 
 impl Client {
     fn connect(platform: &Platform) -> Self {
+        Self::connect_with(platform, CREATE_FEATURES)
+    }
+
+    fn connect_with(platform: &Platform, features: &[&str]) -> Self {
         let runtime = Builder::new_current_thread().enable_all().build().unwrap();
         let stream = runtime
             .block_on(platform.ipc.connect(BOUND))
@@ -68,17 +74,14 @@ impl Client {
             .exchange(&json!({
                 "t": "hello", "protocol": {"versions": [1]},
                 "client": {"name": "create-test", "version": "1"},
-                "features": ["agents", "accounts", "create_project"]
+                "features": features
             }))
             .expect("welcome");
         assert_eq!(welcome["t"], "welcome", "{welcome}");
-        assert!(
-            welcome["features"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("create_project")),
-            "{welcome}"
-        );
+        let offered = welcome["features"].as_array().unwrap();
+        for feature in features {
+            assert!(offered.contains(&json!(feature)), "{welcome}");
+        }
         client
     }
 
@@ -348,9 +351,13 @@ impl Core {
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_RUNTIME_DIR", xdg)
-            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("ADE_TEST_CREATE_FAULT")
             .stdin(Stdio::null());
+        // The memory cases run in a delegated scope. The native core needs
+        // its user bus address to verify delegation and offer control.
+        if std::env::var_os(MEMORY_CREATE_SCOPE).is_none() {
+            command.env_remove("DBUS_SESSION_BUS_ADDRESS");
+        }
         if let Some(fault) = fault {
             command.env("ADE_TEST_CREATE_FAULT", fault);
         }
@@ -719,7 +726,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 38;
+    const CURRENT: u32 = 51;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
@@ -2779,6 +2786,1410 @@ fn a_removal_before_the_final_write_leaves_the_creation_failed() {
         "{creations:?}"
     );
     assert!(core.projects().is_empty());
+}
+
+/// Event: a new person connects one subscription, answers nothing about extra charges, and makes a
+/// project whose first agent starts at once. The project works on all subscriptions.
+#[test]
+fn the_wizards_first_agent_starts_on_the_only_unchecked_subscription() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let overage: String = core
+        .database()
+        .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(overage, "unknown");
+
+    let response = core.create(&team("first", None));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let (all, listed): (i64, i64) = core
+        .database()
+        .query_row(
+            "SELECT all_accounts, (SELECT count(*) FROM project_accounts WHERE project_id = ?1)
+             FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((all, listed), (1, 0));
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
+
+/// Event: the same with a paid key as the program's default. No launch goes to the key.
+#[test]
+fn the_wizards_first_agent_never_starts_on_a_paid_default_beside_a_subscription() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let home = core.home.join("paid-home");
+    fs::create_dir_all(&home).unwrap();
+    let key = core.mutate(
+        "account.register",
+        json!({"client": "claude_code", "kind": "api_key", "path": home, "label": "Paid"}),
+    );
+    assert_eq!(key["ok"], true, "{key}");
+    let key = key["result"]["account"]["id"].as_str().unwrap().to_owned();
+    let default = core.call("account.set_default", json!({"account_id": key}));
+    assert_eq!(default["ok"], true, "{default}");
+
+    let response = core.create(&team("paid", None));
+    assert_eq!(response["ok"], true, "{response}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
+
+/// Event: the same person has chosen all accounts for new projects themselves.
+#[test]
+fn the_wizards_first_agent_starts_by_a_template_of_all_accounts() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let overage: String = writer
+        .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(overage, "unknown");
+    let all = json!({"accounts": "all", "auto_move": true, "allowed": [], "overflow": []});
+    writer
+        .execute(
+            "UPDATE account_plan_default SET plan = ?1, revision = revision + 1",
+            [all.to_string()],
+        )
+        .unwrap();
+    drop(writer);
+
+    let response = core.create(&team("first", None));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let all: i64 = core
+        .database()
+        .query_row(
+            "SELECT all_accounts FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(all, 1);
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
+
+/// What is stored of the account: extra charges, the way of signing in, and how many accounts have
+/// given a number.
+fn stands(core: &Core, account: &str) -> (String, String, i64) {
+    let row = "SELECT overage, json_extract(sign_in, '$.method'),
+                      (SELECT count(*) FROM account_readings
+                       WHERE json_extract(reading, '$.numbered') = 1
+                          OR json_array_length(reading, '$.windows') > 0)
+               FROM accounts WHERE id = ?1";
+    (core.database())
+        .query_row(row, [account], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+}
+
+/// Event: a new person connects one subscription on its plan's own sign-in and says that it has no
+/// extra charges, and the service has given no number of its limits yet. Nothing stands in the way of
+/// their first project: its plan names the account by itself, and the PM starts there.
+#[test]
+fn the_wizards_first_agent_starts_on_the_only_subscription_without_a_number() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let none = json!({"account_id": account, "overage": "none"});
+    let updated = core.call("account.update", none);
+    assert_eq!(updated["ok"], true, "{updated}");
+    // The fixture gives numbers to the first question alone, which was the check of the account.
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    writer.execute(forget, [&account]).unwrap();
+    drop(writer);
+    let unread = ("none".to_owned(), "claude.ai".to_owned(), 0);
+    assert_eq!(stands(&core, &account), unread);
+
+    let first = team("unread", None);
+    let (plan, _) = core.plan(&first);
+    println!("the plan of the first project: {plan}");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_eq!(plan["roles"][0]["account_id"], json!(account), "{plan}");
+
+    let response = core.create(&first);
+    println!("the first project: {response}");
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+    assert_eq!(stands(&core, &account), unread);
+}
+
+/// Event: the only subscription is signed in with a token, which adehq takes only when the person
+/// names the account. The plan of the first project says which one that is.
+#[test]
+fn the_wizard_names_the_account_that_only_the_person_starts() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let token = "UPDATE accounts SET overage = 'none', sign_in = json_patch(sign_in,
+                 json_object('state', 'signed_in', 'method', 'oauth_token')) WHERE id = ?1";
+    assert_eq!(writer.execute(token, [&account]).unwrap(), 1);
+    // The check of the account got the numbers that the fixture gives to the first question.
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    writer.execute(forget, [&account]).unwrap();
+    drop(writer);
+    let unread = ("none".to_owned(), "oauth_token".to_owned(), 0);
+    assert_eq!(stands(&core, &account), unread);
+
+    let (plan, _) = core.plan(&team("token", None));
+    let problems = plan["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{plan}");
+    assert_eq!(problems[0]["code"], "no_account", "{plan}");
+    assert_eq!(problems[0]["details"]["by_hand"], json!(account), "{plan}");
+
+    let (named, _) = core.plan(&team("token", Some(&account)));
+    assert_eq!(named["problems"], json!([]), "{named}");
+    assert_eq!(stands(&core, &account), unread);
+}
+
+fn in_memory_create_scope(test: &str) -> bool {
+    if std::env::consts::OS != "linux" {
+        return false;
+    }
+    if std::env::var_os(MEMORY_CREATE_SCOPE).is_some() {
+        return true;
+    }
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success(), "could not read runner uid");
+    let runtime = format!("/run/user/{}", String::from_utf8_lossy(&uid.stdout).trim());
+    let status = Command::new("systemd-run")
+        .args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "-p",
+            "Delegate=yes",
+            "--",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={runtime}/bus"),
+        )
+        .env(MEMORY_CREATE_SCOPE, "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "delegated memory creation case: {status}");
+    false
+}
+
+fn memory_creation_client(platform: &Platform) -> Client {
+    let mut features = CREATE_FEATURES.to_vec();
+    features.extend(["control", "project_memory_discovery"]);
+    Client::connect_with(platform, &features)
+}
+
+fn interrupted_memory_creation(core: &mut Core, args: &Value) -> (Value, String) {
+    core.main = memory_creation_client(&core.platform);
+    let (plan, hash) = core.plan(args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert!(!plan["memory_files"].as_array().unwrap().is_empty());
+    let lost = core.main.try_call(
+        "project.create",
+        json!({"args": args, "plan_hash": hash}),
+        Some(Uuid::now_v7()),
+    );
+    assert!(lost.is_err(), "the core answered before interruption");
+    core.wait_for_crash_and_restart(None);
+    core.main = memory_creation_client(&core.platform);
+    let failed = failed_creation(core);
+    assert_eq!(failed["failure"]["error"]["code"], "interrupted");
+    (plan, failed["id"].as_str().unwrap().to_owned())
+}
+
+fn memory_journal(core: &Core, id: &str) -> Value {
+    let steps: String = core
+        .database()
+        .query_row(
+            "SELECT steps FROM project_creations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&steps).unwrap()
+}
+
+#[test]
+fn creation_approves_memory_contents_and_connects_only_supported_roles_before_launch() {
+    if !in_memory_create_scope(
+        "creation_approves_memory_contents_and_connects_only_supported_roles_before_launch",
+    ) {
+        return;
+    }
+    let mut core = Core::start().unwrap();
+    let mut without_memory =
+        std::mem::replace(&mut core.main, memory_creation_client(&core.platform));
+    let account = core.account("Memory fixture");
+    let mut args = team("memory-new", Some(&account));
+    args["set_up_memory"] = json!(true);
+    args["roles"][1]["client"] = json!("codex");
+    args["roles"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("account_id");
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]));
+    let expected = [
+        (
+            "team/TEAM.md",
+            "# Team rules\n\nRecord project-wide working agreements here.\n",
+            "rules",
+            None,
+        ),
+        (
+            "team/pm/CORRECTIONS.md",
+            "# Corrections\n\nAppend the owner's corrections and the rule to follow next time.\n",
+            "corrections",
+            Some("pm"),
+        ),
+        (
+            "team/pm/SESSION-STATE.md",
+            "# Current work\n\n## Done\n\n## In progress\n\n## Next\n",
+            "restart",
+            Some("pm"),
+        ),
+    ];
+    let files = plan["memory_files"].as_array().unwrap();
+    assert_eq!(files.len(), expected.len());
+    for (file, (path, contents, kind, role)) in files.iter().zip(expected) {
+        assert_eq!(file["path"], path);
+        assert_eq!(file["contents"], contents);
+        assert_eq!(file["kind"], kind);
+        assert_eq!(file["role_key"].as_str(), role);
+    }
+    let target = core.projects.join("memory-new");
+    assert!(!target.exists(), "plan must be read-only");
+    for (op, response) in [
+        (
+            "project.plan",
+            without_memory.call("project.plan", json!({"args": args}), None),
+        ),
+        (
+            "project.create",
+            without_memory.mutate("project.create", json!({"args": args, "plan_hash": hash})),
+        ),
+    ] {
+        assert_eq!(
+            (
+                &response["error"]["code"],
+                &response["error"]["details"]["pointer"]
+            ),
+            (
+                &json!("invalid_argument"),
+                &json!("/args/args/set_up_memory")
+            ),
+            "{op}: {response}"
+        );
+    }
+    assert!(
+        !target.exists(),
+        "unnegotiated setup must have no side effect"
+    );
+    let mut declined = args.clone();
+    declined["set_up_memory"] = json!(false);
+    let (off, off_hash) = core.plan(&declined);
+    assert!(off.get("memory_files").is_none());
+    assert_ne!(off_hash, hash);
+    let refused = core.mutate(
+        "project.create",
+        json!({"args": declined, "plan_hash": hash}),
+    );
+    assert_eq!(refused["error"]["code"], "plan_changed");
+    assert!(!target.exists(), "a changed consent has no side effect");
+
+    let created = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(created["ok"], true, "creation failed");
+    let project = created["result"]["project"]["id"].as_str().unwrap();
+    for (path, contents, _, _) in expected {
+        assert_eq!(fs::read_to_string(target.join(path)).unwrap(), contents);
+    }
+    assert_eq!(commit_count(&target), 1);
+    assert!(git(&target, &["ls-files"]).is_empty());
+    assert_eq!(
+        git(
+            &target,
+            &["status", "--porcelain=v1", "--untracked-files=all"]
+        )
+        .lines()
+        .collect::<Vec<_>>(),
+        [
+            "?? team/TEAM.md",
+            "?? team/pm/CORRECTIONS.md",
+            "?? team/pm/SESSION-STATE.md"
+        ]
+    );
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    let lead = roles.iter().find(|role| role["key"] == "lead").unwrap();
+    assert_eq!(pm["control"]["idle_compaction"], true);
+    assert_eq!(pm["control"]["corrections_path"], "team/pm/CORRECTIONS.md");
+    assert_eq!(pm["control"]["restart_path"], "team/pm/SESSION-STATE.md");
+    assert_eq!(lead["control"]["idle_compaction"], Value::Null);
+    assert_eq!(lead["control"]["restart_path"], Value::Null);
+    assert_eq!(lead["control"]["corrections_path"], Value::Null);
+    until_launches(&mut core, 1);
+    let arguments = fs::read_to_string(core.base.join("claude-state/arguments")).unwrap();
+    assert!(arguments.contains("Append the owner's corrections to "));
+    assert!(arguments.contains(&*target.join("team/pm/CORRECTIONS.md").to_string_lossy()));
+    assert!(arguments.contains(&*target.join("team/pm/SESSION-STATE.md").to_string_lossy()));
+}
+
+#[test]
+fn existing_checkout_reports_memory_without_creating_or_connecting_it() {
+    if !in_memory_create_scope("existing_checkout_reports_memory_without_creating_or_connecting_it")
+    {
+        return;
+    }
+    let mut core = Core::start().unwrap();
+    core.main = memory_creation_client(&core.platform);
+    let root = core.projects.join("memory-existing");
+    fs::create_dir_all(root.join("team")).unwrap();
+    git(&root, &["init", "--initial-branch=main"]);
+    fs::write(root.join("team/TEAM.md"), "Synthetic team policy\n").unwrap();
+    let before = git(
+        &root,
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+    );
+    let mut args = single_later("memory-existing");
+    args["code"] = json!({"kind":"folder","path":root});
+    args["set_up_memory"] = json!(true);
+    let (plan, _) = core.plan(&args);
+    assert!(plan.get("memory_files").is_none());
+    let result = core.create(&args);
+    assert_eq!(result["ok"], true);
+    assert_eq!(
+        git(
+            &root,
+            &["status", "--porcelain=v1", "--untracked-files=all"]
+        ),
+        before
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("team/TEAM.md")).unwrap(),
+        "Synthetic team policy\n"
+    );
+    assert!(!root.join("team/agent").exists());
+    let project = &result["result"]["project"]["id"];
+    let roles = core.roles(project.as_str().unwrap());
+    assert_eq!(roles[0]["control"]["idle_compaction"], Value::Null);
+    assert_eq!(roles[0]["control"]["corrections_path"], Value::Null);
+    assert_eq!(roles[0]["control"]["restart_path"], Value::Null);
+}
+
+#[test]
+fn retry_keeps_an_edited_memory_file_and_accepts_the_original_bytes() {
+    if !in_memory_create_scope("retry_keeps_an_edited_memory_file_and_accepts_the_original_bytes") {
+        return;
+    }
+    let mut core = Core::start_with(&Setup::default(), Some("memory_file_written=crash")).unwrap();
+    let mut args = single_later("memory-retry");
+    args["set_up_memory"] = json!(true);
+    let (approved, id) = interrupted_memory_creation(&mut core, &args);
+    let file = &approved["memory_files"][0];
+    let path = file["path"].as_str().unwrap();
+    let contents = file["contents"].as_str().unwrap();
+    let local = core.projects.join("memory-retry").join(path);
+    assert_eq!(fs::read_to_string(&local).unwrap(), contents);
+    let substep = format!("memory:{path}");
+    assert_eq!(
+        memory_journal(&core, &id)["substeps"][substep.as_str()],
+        "entered"
+    );
+
+    let edited = "The owner edited this file before retry.";
+    fs::write(&local, edited).unwrap();
+    let refused = core.continue_creation(&id);
+    assert_eq!(error_code(&refused), "os_error", "{refused}");
+    assert_eq!(refused["error"]["details"]["path"], path);
+    assert_eq!(core.creation(&id).unwrap()["state"], "failed");
+    assert!(
+        memory_journal(&core, &id)["substeps"]
+            .get("memory:connected")
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(&local).unwrap(), edited);
+
+    fs::write(&local, contents).unwrap();
+    let resumed = core.continue_creation(&id);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["result"]["creation"]["state"], "done");
+    assert_eq!(
+        memory_journal(&core, &id)["substeps"]["memory:connected"],
+        "done"
+    );
+    assert_eq!(fs::read_to_string(&local).unwrap(), contents);
+}
+
+#[test]
+fn preexisting_empty_target_and_clone_get_no_memory_files() {
+    if !in_memory_create_scope("preexisting_empty_target_and_clone_get_no_memory_files") {
+        return;
+    }
+    let (_scratch, server, commit) = https_git();
+    let mut core = Core::start_with(&clone_setup(&server, None), None).unwrap();
+    core.main = memory_creation_client(&core.platform);
+    let empty = core.projects.join("memory-empty");
+    fs::create_dir_all(&empty).unwrap();
+    let mut args = single_later("memory-empty");
+    args["set_up_memory"] = json!(true);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["found"], "empty_dir");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert!(plan.get("memory_files").is_none());
+    let created = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(entries(&empty), [".git"]);
+
+    let mut args = clone_args("memory-clone", &server.url("sample.git"));
+    args["set_up_memory"] = json!(true);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["kind"], "clone");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert!(plan.get("memory_files").is_none());
+    let cloned = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(cloned["ok"], true, "{cloned}");
+    let target = core.projects.join("memory-clone");
+    assert_eq!(git(&target, &["rev-parse", "HEAD"]).trim(), commit);
+    assert_eq!(entries(&target), [".git", "readme.txt"]);
+}
+
+#[test]
+fn memory_connection_preserves_owner_settings_and_removed_roles_after_restart() {
+    if !in_memory_create_scope(
+        "memory_connection_preserves_owner_settings_and_removed_roles_after_restart",
+    ) {
+        return;
+    }
+    let mut core =
+        Core::start_with(&Setup::default(), Some("before_memory_connect=crash")).unwrap();
+    let mut args = team("memory-owner", None);
+    args["roles"][0]["start"] = json!("later");
+    args["set_up_memory"] = json!(true);
+    let (approved, id) = interrupted_memory_creation(&mut core, &args);
+    let root = core.projects.join("memory-owner");
+    for file in approved["memory_files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(path)).unwrap(),
+            file["contents"].as_str().unwrap()
+        );
+    }
+    assert!(
+        memory_journal(&core, &id)["substeps"]
+            .get("memory:connected")
+            .is_none()
+    );
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let roles = core.roles(&project);
+    let pm = &roles.iter().find(|role| role["key"] == "pm").unwrap()["id"];
+    let lead = &roles.iter().find(|role| role["key"] == "lead").unwrap()["id"];
+    let owner_rule = "OWNER-RULE.md";
+    let owner_decisions = "OWNER-DECISIONS.md";
+    let owner_corrections = "OWNER-CORRECTIONS.md";
+    for path in [owner_rule, owner_decisions, owner_corrections] {
+        fs::write(root.join(path), "Owner settings fixture").unwrap();
+    }
+    for (setting, value) in [
+        ("compaction_rule_paths", json!([owner_rule])),
+        ("compaction_decisions_path", json!(owner_decisions)),
+    ] {
+        let saved = core.call(
+            "settings.set",
+            json!({"project_id": project, "id": setting, "value": value}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+    }
+    let saved = core.call(
+        "role.set_control",
+        json!({"role_id": pm, "corrections_path": owner_corrections}),
+    );
+    assert_eq!(saved["ok"], true, "{saved}");
+    let removed = core.mutate("role.remove", json!({"role_id": lead}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    core.crash_and_restart(None);
+    core.main = memory_creation_client(&core.platform);
+
+    let resumed = core.continue_creation(&id);
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["result"]["creation"]["state"], "done");
+    assert_eq!(
+        memory_journal(&core, &id)["substeps"]["memory:connected"],
+        "done"
+    );
+    for (setting, value) in [
+        ("compaction_rule_paths", json!([owner_rule, "team/TEAM.md"])),
+        ("compaction_decisions_path", json!(owner_decisions)),
+    ] {
+        let saved = core.call(
+            "settings.get",
+            json!({"project_id": project, "id": setting}),
+        );
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert_eq!(saved["result"]["value"], value);
+    }
+    let live = core.roles(&project);
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0]["id"], *pm);
+    assert_eq!(live[0]["control"]["corrections_path"], owner_corrections);
+    assert_eq!(live[0]["control"]["restart_path"], Value::Null);
+    assert_eq!(live[0]["control"]["idle_compaction"], Value::Null);
+    let sources: i64 = core.database().query_row(
+        "SELECT count(*) FROM project_memory_sources WHERE project_id = ?1 AND role_id IS NOT NULL",
+        [&project],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(sources, 0, "no generated provenance for skipped roles");
+}
+
+#[test]
+fn continue_without_memory_feature_uses_the_stored_paths_and_contents() {
+    if !in_memory_create_scope("continue_without_memory_feature_uses_the_stored_paths_and_contents")
+    {
+        return;
+    }
+    let mut core = Core::start_with(&Setup::default(), Some("after_register=crash")).unwrap();
+    let mut args = single_later("memory-continue");
+    args["set_up_memory"] = json!(true);
+    let (approved, id) = interrupted_memory_creation(&mut core, &args);
+    let target = core.projects.join("memory-continue");
+    assert!(!target.join("team").exists());
+
+    // Model approval by an earlier version with a different path and template.
+    let mut files = approved["memory_files"].clone();
+    files[0]["path"] = json!("team/APPROVED-RULES.md");
+    files[0]["contents"] = json!("# Approved rules\n\nAn earlier template.\n");
+    core.kill();
+    Connection::open(core.state.join("ade.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE project_creations SET plan = json_set(plan, '$.memory_files', json(?2))
+             WHERE id = ?1",
+            (&id, files.to_string()),
+        )
+        .unwrap();
+    core.restart(None);
+    let mut without_memory =
+        std::mem::replace(&mut core.main, memory_creation_client(&core.platform));
+    let (full, hash) = core.plan_continue(&id);
+    assert_eq!(full["memory_files"], files);
+    let shown = without_memory.call("project.plan", json!({"continue": id}), None);
+    assert_eq!(shown["ok"], true, "{shown}");
+    assert!(shown["result"]["plan"].get("memory_files").is_none());
+    assert_eq!(shown["result"]["plan_hash"], hash);
+
+    let changed = without_memory.mutate(
+        "project.create",
+        json!({"continue": id, "plan_hash": "0".repeat(64)}),
+    );
+    assert_eq!(error_code(&changed), "plan_changed", "{changed}");
+    assert!(changed["error"]["details"]["plan"].is_object());
+    assert!(
+        changed["error"]["details"]["plan"]
+            .get("memory_files")
+            .is_none()
+    );
+    assert_eq!(changed["error"]["details"]["plan_hash"], hash);
+    assert!(!target.join("team").exists());
+
+    let resumed =
+        without_memory.mutate("project.create", json!({"continue": id, "plan_hash": hash}));
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["result"]["creation"]["state"], "done");
+    assert!(!resumed.to_string().contains("memory_files"));
+    for file in files.as_array().unwrap() {
+        assert_eq!(
+            fs::read_to_string(target.join(file["path"].as_str().unwrap())).unwrap(),
+            file["contents"].as_str().unwrap()
+        );
+    }
+    assert!(!target.join("team/TEAM.md").exists());
+}
+
+#[test]
+fn a_moved_registration_rolls_back_memory_connection_and_fails_the_creation() {
+    if !in_memory_create_scope(
+        "a_moved_registration_rolls_back_memory_connection_and_fails_the_creation",
+    ) {
+        return;
+    }
+    let pause = tempfile::tempdir().unwrap();
+    let fault = format!("before_memory_connect=pause:{}", pause.path().display());
+    let mut core = Core::start_with(&Setup::default(), Some(&fault)).unwrap();
+    core.main = memory_creation_client(&core.platform);
+    let mut args = single_later("memory-moved");
+    args["set_up_memory"] = json!(true);
+    let (_, hash) = core.plan(&args);
+    let mut creator = memory_creation_client(&core.platform);
+    let create = thread::spawn(move || {
+        creator.mutate("project.create", json!({"args": args, "plan_hash": hash}))
+    });
+    core.until("the memory files to be written", |_| {
+        pause.path().join("before_memory_connect.reached").exists()
+    });
+    let running = &core.creations()[0];
+    assert_eq!(running["state"], "running");
+    let id = running["id"].as_str().unwrap();
+    let project_id = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let moved = core.projects.join("different-registration");
+    fs::create_dir(&moved).unwrap();
+    // Change the registered identity while keeping the originally opened folder in place.
+    let changed = Connection::open(core.state.join("ade.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE projects SET canonical_path = ?2 WHERE id = ?1",
+            (&project_id, moved.to_str().unwrap()),
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    fs::write(pause.path().join("before_memory_connect.go"), b"").unwrap();
+    let refused = create.join().unwrap();
+    assert_eq!(error_code(&refused), "conflict", "{refused}");
+    assert_eq!(refused["error"]["details"]["project_id"], project_id);
+    core.crash_and_restart(None);
+    let failed = core.creation(id).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["step"], "roles");
+    assert!(
+        memory_journal(&core, id)["substeps"]
+            .get("memory:connected")
+            .is_none()
+    );
+    let sources: i64 = core
+        .database()
+        .query_row(
+            "SELECT count(*) FROM project_memory_sources WHERE project_id = ?1",
+            [&project_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sources, 0);
+}
+
+// A Start now role that the person removes before its first launch (ADE-1191).
+
+const REMOVED_PM_PROMPT: &str = "The brief of the PM that the creation saved.";
+const WAITING_LEAD_PROMPT: &str = "The brief of the lead that waits.";
+const OTHER_NOW_PROMPT: &str = "The brief of the second role that starts now.";
+const PERSONS_PM_PROMPT: &str = "The brief the person gave their own PM.";
+
+/// A team creation with every role saved and no start admitted.
+struct BeforeFirstLaunch {
+    core: Core,
+    account: String,
+    creation: String,
+    project: String,
+    pm: String,
+    lead: String,
+    qa: String,
+}
+
+/// The account signs out after the approval, so the start of the PM is refused. The core then stops
+/// and starts again, and the account signs in again: a continue has nothing else in its way.
+fn stopped_before_the_first_launch(key: &str) -> Option<BeforeFirstLaunch> {
+    let (mut core, pause) = start_pausing_after_register()?;
+    let account = core.account("Main");
+    let mut args = team(key, Some(&account));
+    args["roles"][0]["prompt"] = json!(REMOVED_PM_PROMPT);
+    args["roles"][1]["prompt"] = json!(WAITING_LEAD_PROMPT);
+    let mut qa = role("qa", "now", Some(&account));
+    qa["prompt"] = json!(OTHER_NOW_PROMPT);
+    args["roles"].as_array_mut().unwrap().push(qa);
+    let (plan, hash) = core.plan(&args);
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the registration to end", |_| {
+        pause.path().join("after_register.reached").exists()
+    });
+    core.sign_out(&account);
+    let _ = core.call("account.check_sign_in", json!({"account_id": account}));
+    fs::write(pause.path().join("after_register.go"), b"").unwrap();
+    let response = create.join().unwrap();
+    assert_eq!(error_code(&response), "account_unusable", "{response}");
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["step"], "start", "{failed}");
+    let creation = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+
+    // The state under test: three saved roles, none with a tab, a generation or a launch.
+    let roles = core.roles(&project);
+    assert_eq!(roles.len(), 3, "{roles:?}");
+    for saved in &roles {
+        assert_eq!(saved["state"], "never_started", "{saved}");
+        assert_eq!(saved["terminal_id"], Value::Null, "{saved}");
+    }
+    let id_of = |key: &str| {
+        roles.iter().find(|saved| saved["key"] == key).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (pm, lead, qa) = (id_of("pm"), id_of("lead"), id_of("qa"));
+    assert!(launched_roles(&core).is_empty());
+    assert_eq!(core.launches(), 0);
+
+    core.crash_and_restart(None);
+    core.sign_in(&account);
+    Some(BeforeFirstLaunch {
+        core,
+        account,
+        creation,
+        project,
+        pm,
+        lead,
+        qa,
+    })
+}
+
+impl BeforeFirstLaunch {
+    fn remove_pm(&mut self) {
+        let removed = self.core.mutate("role.remove", json!({"role_id": self.pm}));
+        assert_eq!(removed["ok"], true, "{removed}");
+        assert_eq!(
+            saved_roles(&self.core, "pm"),
+            [(self.pm.clone(), true, None)]
+        );
+    }
+
+    /// The person's own role under the removed key. Returns its id once its one launch is counted.
+    fn person_starts_a_pm(&mut self) -> String {
+        let started = self.core.mutate(
+            "agent.start",
+            json!({
+                "project_id": self.project, "role": {"key": "pm", "title": "My own PM"},
+                "client": "claude_code", "account_id": self.account,
+                "prompt": PERSONS_PM_PROMPT
+            }),
+        );
+        assert_eq!(started["ok"], true, "{started}");
+        let mine = started["result"]["role"]["id"].as_str().unwrap().to_owned();
+        assert_ne!(mine, self.pm);
+        until_launches(&mut self.core, 1);
+        mine
+    }
+}
+
+impl Core {
+    /// Undo `sign_out`.
+    fn sign_in(&mut self, account: &str) {
+        let state = self.base.join("claude-state");
+        for name in entries(&state) {
+            if name.starts_with("signedout-") {
+                fs::remove_file(state.join(name)).unwrap();
+            }
+        }
+        self.check_sign_in(account);
+    }
+}
+
+/// Key and role id of every launch the store admitted.
+fn launched_roles(core: &Core) -> Vec<(String, String)> {
+    core.database()
+        .prepare(
+            "SELECT r.key, r.id FROM generations g JOIN terminals t ON t.id = g.terminal_id
+             JOIN roles r ON r.id = t.role_id ORDER BY r.key, r.id, g.n",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn launch_of(key: &str, id: &str) -> (String, String) {
+    (key.to_owned(), id.to_owned())
+}
+
+/// Every role ever saved under the key, oldest first: id, whether removed, and the stored prompt.
+fn saved_roles(core: &Core, key: &str) -> Vec<(String, bool, Option<String>)> {
+    core.database()
+        .prepare(
+            "SELECT id, removed_at IS NOT NULL, first_prompt FROM roles WHERE key = ?1 ORDER BY id",
+        )
+        .unwrap()
+        .query_map([key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// What the person set on a role, as the client sees it.
+fn as_the_person_made_it(core: &mut Core, project: &str, id: &str) -> Value {
+    let roles = core.roles(project);
+    let found = roles.iter().find(|role| role["id"] == id).unwrap();
+    json!([
+        found["key"],
+        found["title"],
+        found["client"],
+        found["model"],
+        found["effort"],
+        found["terminal_id"]
+    ])
+}
+
+/// How often each brief reached a client: the removed PM's, the person's PM's, qa's and the lead's.
+fn briefs_sent(core: &Core) -> [usize; 4] {
+    let arguments =
+        fs::read_to_string(core.base.join("claude-state/arguments")).unwrap_or_default();
+    [
+        REMOVED_PM_PROMPT,
+        PERSONS_PM_PROMPT,
+        OTHER_NOW_PROMPT,
+        WAITING_LEAD_PROMPT,
+    ]
+    .map(|brief| arguments.matches(brief).count())
+}
+
+fn assert_the_lead_waits(core: &mut Core, project: &str, lead: &str) {
+    assert_eq!(
+        saved_roles(core, "lead"),
+        [(lead.to_owned(), false, Some(WAITING_LEAD_PROMPT.to_owned()))]
+    );
+    let roles = core.roles(project);
+    let waiting = roles.iter().find(|role| role["id"] == lead).unwrap();
+    assert_eq!(waiting["state"], "never_started", "{waiting}");
+}
+
+/// The creation's page must not say that the removed role was started. The wire has no item state
+/// for a removed role yet, so the positive report is not asserted here.
+fn assert_the_removed_pm_is_not_reported_started(creation: &Value) {
+    let items = start_items(creation);
+    assert!(
+        items.contains(&("qa".to_owned(), "started".to_owned())),
+        "{creation}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|(key, state)| key == "pm" && state.starts_with("started")),
+        "{creation}"
+    );
+}
+
+#[test]
+fn a_removed_start_now_role_stays_removed_when_the_creation_continues() {
+    let Some(mut stopped) = stopped_before_the_first_launch("removed-pm") else {
+        return;
+    };
+    stopped.remove_pm();
+    let response = stopped.core.continue_creation(&stopped.creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let BeforeFirstLaunch {
+        core,
+        project,
+        pm,
+        lead,
+        qa,
+        ..
+    } = &mut stopped;
+    assert_eq!(
+        saved_roles(core, "pm"),
+        [(pm.clone(), true, None)],
+        "a continue must not make the removed role again"
+    );
+    assert_eq!(launched_roles(core), [launch_of("qa", qa)]);
+    until_launches(core, 1);
+    assert_eq!(briefs_sent(core), [0, 0, 1, 0]);
+    assert_eq!(core.role_account(pm), None);
+    assert_eq!(core.terminals(project).len(), 1);
+    assert_the_lead_waits(core, project, lead);
+    assert_the_removed_pm_is_not_reported_started(creation);
+}
+
+#[test]
+fn an_interrupted_start_now_role_starts_with_its_prompt_when_the_creation_continues() {
+    let Some(mut stopped) = stopped_before_the_first_launch("kept-pm") else {
+        return;
+    };
+    let response = stopped.core.continue_creation(&stopped.creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let BeforeFirstLaunch {
+        core,
+        account,
+        project,
+        pm,
+        lead,
+        qa,
+        ..
+    } = &mut stopped;
+    assert_eq!(
+        saved_roles(core, "pm"),
+        [(pm.clone(), false, Some(REMOVED_PM_PROMPT.to_owned()))]
+    );
+    assert_eq!(
+        launched_roles(core),
+        [launch_of("pm", pm), launch_of("qa", qa)]
+    );
+    until_launches(core, 2);
+    assert_eq!(briefs_sent(core), [1, 0, 1, 0]);
+    assert_eq!(core.role_account(pm).as_deref(), Some(account.as_str()));
+    assert_eq!(core.terminals(project).len(), 2);
+    assert_the_lead_waits(core, project, lead);
+    assert_eq!(
+        start_items(creation),
+        [
+            ("pm".to_owned(), "started".to_owned()),
+            ("qa".to_owned(), "started".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_persons_running_role_with_a_removed_key_is_left_as_it_is_by_a_continue() {
+    let Some(mut stopped) = stopped_before_the_first_launch("own-running-pm") else {
+        return;
+    };
+    stopped.remove_pm();
+    let mine = stopped.person_starts_a_pm();
+    let before = as_the_person_made_it(&mut stopped.core, &stopped.project, &mine);
+    let saved_before = saved_roles(&stopped.core, "pm");
+    let response = stopped.core.continue_creation(&stopped.creation);
+    let BeforeFirstLaunch {
+        core,
+        project,
+        pm,
+        lead,
+        qa,
+        ..
+    } = &mut stopped;
+    // The person's role first, then the outcome of the creation.
+    assert_eq!(as_the_person_made_it(core, project, &mine), before);
+    assert_eq!(saved_roles(core, "pm"), saved_before);
+    assert_eq!(
+        launched_roles(core)
+            .into_iter()
+            .filter(|(key, _)| key == "pm")
+            .collect::<Vec<_>>(),
+        [launch_of("pm", &mine)]
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    assert_eq!(
+        launched_roles(core),
+        [launch_of("pm", &mine), launch_of("qa", qa)]
+    );
+    until_launches(core, 2);
+    assert_eq!(briefs_sent(core), [0, 1, 1, 0]);
+    assert_eq!(core.role_account(pm), None);
+    assert_eq!(core.terminals(project).len(), 2);
+    assert_the_lead_waits(core, project, lead);
+    assert_the_removed_pm_is_not_reported_started(creation);
+}
+
+#[test]
+fn a_persons_stopped_role_with_a_removed_key_is_not_started_by_a_continue() {
+    let Some(mut stopped) = stopped_before_the_first_launch("own-stopped-pm") else {
+        return;
+    };
+    stopped.remove_pm();
+    let mine = stopped.person_starts_a_pm();
+    let halted = stopped.core.mutate(
+        "agent.stop",
+        json!({"role_id": mine, "expect_generation": 1, "stop_now": true}),
+    );
+    assert_eq!(halted["ok"], true, "{halted}");
+    let project = stopped.project.clone();
+    stopped.core.until("the person's role to end", |core| {
+        core.roles(&project)
+            .iter()
+            .any(|role| role["id"] == mine.as_str() && role["state"] == "ended")
+    });
+    let before = as_the_person_made_it(&mut stopped.core, &project, &mine);
+    let saved_before = saved_roles(&stopped.core, "pm");
+    let response = stopped.core.continue_creation(&stopped.creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    let BeforeFirstLaunch {
+        core, pm, lead, qa, ..
+    } = &mut stopped;
+    assert_eq!(
+        launched_roles(core),
+        [launch_of("pm", &mine), launch_of("qa", qa)],
+        "a continue must not start the person's role"
+    );
+    until_launches(core, 2);
+    assert_eq!(briefs_sent(core), [0, 1, 1, 0]);
+    assert_eq!(as_the_person_made_it(core, &project, &mine), before);
+    assert_eq!(saved_roles(core, "pm"), saved_before);
+    let roles = core.roles(&project);
+    let own = roles
+        .iter()
+        .find(|role| role["id"] == mine.as_str())
+        .unwrap();
+    assert_eq!(own["state"], "ended", "{own}");
+    assert_eq!(core.role_account(pm), None);
+    assert_the_lead_waits(core, &project, lead);
+    assert_the_removed_pm_is_not_reported_started(creation);
+}
+
+#[test]
+fn removing_the_role_of_a_refused_start_offers_retry_and_the_creation_completes() {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("refused-removed", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let mut creator = core.another();
+    let create = thread::spawn(move || {
+        creator.call(
+            "project.create",
+            json!({"args": args, "plan_hash": hash}),
+            Some(Uuid::now_v7()),
+        )
+    });
+    core.until("the registration to end", |_| {
+        pause.path().join("after_register.reached").exists()
+    });
+    // The account's folder goes after the approval: the refusal offers only another account.
+    let folder: String = core
+        .database()
+        .query_row(
+            "SELECT home_path FROM accounts WHERE id = ?1",
+            [&account],
+            |row| row.get(0),
+        )
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    fs::write(pause.path().join("after_register.go"), b"").unwrap();
+    let response = create.join().unwrap();
+    assert_eq!(error_code(&response), "account_unusable", "{response}");
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["step"], "start", "{failed}");
+    assert_eq!(
+        failed["failure"]["next"],
+        json!(["choose_account"]),
+        "{failed}"
+    );
+    let creation = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let id_of = |roles: &[Value], key: &str| {
+        roles.iter().find(|role| role["key"] == key).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let roles = core.roles(&project);
+    let (pm, lead) = (id_of(&roles, "pm"), id_of(&roles, "lead"));
+
+    let removed = core.mutate("role.remove", json!({"role_id": pm}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    let failed = core.creation(&creation).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+
+    // The continue asks nothing of the removed role's unusable account.
+    let response = core.continue_creation(&creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let done = &response["result"]["creation"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(start_items(done).is_empty(), "{done}");
+    assert_eq!(saved_roles(&core, "pm"), [(pm, true, None)]);
+    assert!(launched_roles(&core).is_empty());
+    assert_eq!(core.launches(), 0);
+    assert_eq!(
+        saved_roles(&core, "lead"),
+        [(lead, false, None)],
+        "the lead still waits"
+    );
+}
+
+#[test]
+fn a_saved_role_the_person_started_is_not_launched_again_by_a_continue() {
+    for (key, stop) in [("hand-running", false), ("hand-stopped", true)] {
+        let Some(mut stopped) = stopped_before_the_first_launch(key) else {
+            return;
+        };
+        let started = stopped.core.mutate(
+            "agent.start",
+            json!({
+                "project_id": stopped.project, "role": {"key": "pm", "title": "pm"},
+                "client": "claude_code", "account_id": stopped.account
+            }),
+        );
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(started["result"]["role"]["id"], stopped.pm.as_str());
+        until_launches(&mut stopped.core, 1);
+        let project = stopped.project.clone();
+        if stop {
+            let halted = stopped.core.mutate(
+                "agent.stop",
+                json!({"role_id": stopped.pm, "expect_generation": 1, "stop_now": true}),
+            );
+            assert_eq!(halted["ok"], true, "{halted}");
+            let pm = stopped.pm.clone();
+            stopped.core.until("the saved role to end", |core| {
+                core.roles(&project)
+                    .iter()
+                    .any(|role| role["id"] == pm.as_str() && role["state"] == "ended")
+            });
+        }
+        let response = stopped.core.continue_creation(&stopped.creation);
+        assert_eq!(response["ok"], true, "{response}");
+        let creation = &response["result"]["creation"];
+        assert_eq!(creation["state"], "done", "{creation}");
+        let BeforeFirstLaunch {
+            core, pm, lead, qa, ..
+        } = &mut stopped;
+        // One generation of the saved role: the person's.
+        assert_eq!(
+            launched_roles(core),
+            [launch_of("pm", pm), launch_of("qa", qa)],
+            "{key}"
+        );
+        until_launches(core, 2);
+        assert_eq!(briefs_sent(core), [1, 0, 1, 0], "{key}");
+        assert_eq!(
+            start_items(creation),
+            [
+                ("pm".to_owned(), "started".to_owned()),
+                ("qa".to_owned(), "started".to_owned())
+            ]
+        );
+        let roles = core.roles(&project);
+        let own = roles.iter().find(|role| role["id"] == pm.as_str()).unwrap();
+        assert_eq!(own["state"] == "ended", stop, "{own}");
+        assert_the_lead_waits(core, &project, lead);
+    }
+}
+
+#[test]
+fn starting_the_role_of_a_refused_start_offers_retry_and_the_creation_completes() {
+    let Some((mut core, pause)) = start_pausing_after_register() else {
+        return;
+    };
+    let (creation, account, _) = failed_at_start(&mut core, pause.path(), "refused-started");
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let roles = core.roles(&project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    core.sign_in(&account);
+
+    let started = core.mutate(
+        "agent.start",
+        json!({
+            "project_id": project, "role": {"key": "pm", "title": "pm"},
+            "client": "claude_code", "account_id": account
+        }),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["result"]["role"]["id"], pm.as_str());
+    let failed = core.creation(&creation).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+    until_launches(&mut core, 1);
+
+    let response = core.continue_creation(&creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let done = &response["result"]["creation"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(start_items(done), [("pm".to_owned(), "started".to_owned())]);
+    assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
+    assert_eq!(core.launches(), 1);
+}
+
+#[test]
+fn removing_the_role_of_a_failed_spawn_offers_retry_and_no_role_is_made() {
+    let Some(mut core) = Core::start_with(&Setup::default(), Some("spawn=fail")) else {
+        return;
+    };
+    let account = core.account("Main");
+    let args = team("spawn-removed", Some(&account));
+    let (_, hash) = core.plan(&args);
+    let response = core.mutate("project.create", json!({"args": args, "plan_hash": hash}));
+    assert_eq!(error_code(&response), "spawn_failed", "{response}");
+    let failed = failed_creation(&mut core);
+    assert_eq!(failed["failure"]["next"], json!(["restart"]), "{failed}");
+    let creation = failed["id"].as_str().unwrap().to_owned();
+    let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+    let roles = core.roles(&project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let removed = core.mutate("role.remove", json!({"role_id": pm}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    let failed = core.creation(&creation).unwrap();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+
+    let response = core.continue_creation(&creation);
+    assert_eq!(response["ok"], true, "{response}");
+    let done = &response["result"]["creation"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(start_items(done).is_empty(), "{done}");
+    let saved = saved_roles(&core, "pm");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!((&saved[0].0, saved[0].1), (&pm, true));
+    // The one generation is the failed spawn's.
+    assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
+    assert_eq!(core.launches(), 0);
+}
+
+#[test]
+fn a_choice_waiting_for_admission_writes_nothing_for_a_role_the_person_started_or_removed() {
+    for (key, remove) in [("choice-started", false), ("choice-removed", true)] {
+        let Some((mut core, pause)) = start_pausing(&["before_admit"]) else {
+            return;
+        };
+        let (id, first, _) = failed_at_start(&mut core, pause.path(), key);
+        let second = core.account("Second");
+        let project = core.projects()[0]["id"].as_str().unwrap().to_owned();
+        let roles = core.roles(&project);
+        let pm = roles.iter().find(|role| role["key"] == "pm").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let planned = core.call(
+            "project.plan",
+            json!({"continue": id, "choose": {"key": "pm", "account_id": second}}),
+        );
+        assert_eq!(planned["ok"], true, "{planned}");
+        let hash = planned["result"]["plan_hash"].as_str().unwrap().to_owned();
+        let mut chooser = core.another();
+        let choose =
+            json!({"creation_id": id, "key": "pm", "account_id": second, "plan_hash": hash});
+        let choice = thread::spawn(move || {
+            chooser.call(
+                "project.create_choose_account",
+                choose,
+                Some(Uuid::now_v7()),
+            )
+        });
+        core.until("the choice to wait for its admission", |_| {
+            pause.path().join("before_admit.reached").exists()
+        });
+
+        // The person acts on the saved role between the plan and the admission.
+        core.sign_in(&first);
+        if remove {
+            let removed = core.mutate("role.remove", json!({"role_id": pm}));
+            assert_eq!(removed["ok"], true, "{removed}");
+        } else {
+            let started = core.mutate(
+                "agent.start",
+                json!({
+                    "project_id": project, "role": {"key": "pm", "title": "pm"},
+                    "client": "claude_code", "account_id": first
+                }),
+            );
+            assert_eq!(started["ok"], true, "{started}");
+            assert_eq!(started["result"]["role"]["id"], pm.as_str());
+            until_launches(&mut core, 1);
+        }
+        // The creation with its journal, the payer and the role, as the person's action left them.
+        let written = |core: &Core| {
+            let creation: (String, String, String, i64) = core
+                .database()
+                .query_row(
+                    "SELECT op_id, steps, failure, updated_at FROM project_creations WHERE id = ?1",
+                    [&id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            (creation, core.role_account(&pm), saved_roles(core, "pm"))
+        };
+        let before = written(&core);
+        assert_eq!(before.1, (!remove).then(|| first.clone()), "{key}");
+
+        fs::write(pause.path().join("before_admit.go"), b"").unwrap();
+        let refused = choice.join().unwrap();
+        assert_eq!(error_code(&refused), "invalid_argument", "{refused}");
+        assert_eq!(refused["error"]["details"]["pointer"], "/choose/key");
+        assert_eq!(refused["error"]["details"]["reason"], "no_such_start");
+        assert_eq!(refused["error"]["admitted"], false);
+        assert_eq!(written(&core), before, "{key}");
+
+        let failed = core.creation(&id).unwrap();
+        assert_eq!(failed["failure"]["next"], json!(["retry"]), "{failed}");
+        let response = core.continue_creation(&id);
+        assert_eq!(response["ok"], true, "{response}");
+        let done = &response["result"]["creation"];
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(core.role_account(&pm), before.1, "{key}");
+        assert_eq!(saved_roles(&core, "pm"), [(pm.clone(), remove, None)]);
+        if remove {
+            assert!(start_items(done).is_empty(), "{done}");
+            assert!(launched_roles(&core).is_empty());
+            assert_eq!(core.launches(), 0);
+        } else {
+            assert_eq!(start_items(done), [("pm".to_owned(), "started".to_owned())]);
+            assert_eq!(launched_roles(&core), [launch_of("pm", &pm)]);
+            assert_eq!(core.launches(), 1);
+        }
+    }
 }
 
 fn windows_askpass(directory: &Path, marker: &Path) -> PathBuf {

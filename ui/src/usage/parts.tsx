@@ -11,12 +11,10 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Bar, usageTone } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
-import { resourceParts, usageHref, type ResourcePart } from "./address";
-import { Forecast } from "./Forecast";
+import { usageHref, type ResourcePart, type UsagePlace } from "./address";
 import {
   coverageTexts,
   missingLaunches,
@@ -25,9 +23,7 @@ import {
   priceText,
   rateTexts,
   sharedStarts,
-  windowView,
   type Equivalent,
-  type LimitWindow,
   type Reading,
   type Tokens,
 } from "./texts";
@@ -120,7 +116,10 @@ export function ResourceChoice(props: {
   return (
     <Choice
       label={text.partsLabel}
-      options={resourceParts.map((id) => ({ id, label: text.parts[id] }))}
+      options={(["models", "load"] as const).map((id) => ({
+        id,
+        label: text.parts[id],
+      }))}
       value={props.value}
       onChange={props.onChange}
       scroll
@@ -132,9 +131,15 @@ export function ResourceChoice(props: {
 export function ScopeBar(props: {
   section: "limits" | "resources";
   part?: ResourcePart;
+  place?: UsagePlace;
   name: string;
 }) {
-  const href = () => usageHref(props.section, { part: props.part ?? "spend" });
+  const href = () =>
+    usageHref(props.section, {
+      ...props.place,
+      part: props.part ?? props.place?.part ?? "spend",
+      scope: null,
+    });
   return (
     <p class="usage-scope">
       <span class="muted">{text.scope}</span>{" "}
@@ -324,60 +329,6 @@ export function Legend(props: { text: string }) {
     <p class="usage-legend muted" aria-hidden="true">
       {props.text}
     </p>
-  );
-}
-
-/** One window: a bar only with the vendor's percent, else what is known. */
-export function WindowValue(props: {
-  window: LimitWindow;
-  muted?: boolean;
-  detail?: boolean;
-  /** Another line of the detail says when this window runs out. */
-  paced?: boolean;
-  /** What new agents have left in it. */
-  room?: string | null;
-}) {
-  const view = () => windowView(props.window);
-  const forecast = () =>
-    props.detail && !props.paced ? props.window.forecast : undefined;
-  const unreportedPercent = () =>
-    forecast()?.verdict === "not_enough_data" &&
-    props.window.used_percent === null &&
-    props.window.state === "current" &&
-    !props.window.reached;
-  const said = () =>
-    [unreportedPercent() ? null : view().note, view().end].filter(
-      (part) => part !== null,
-    );
-  return (
-    <span class="usage-window" data-muted={props.muted ? "" : undefined}>
-      <Show when={view().percent !== null}>
-        <span class="usage-window-value">
-          <Bar
-            value={view().percent ?? 0}
-            tone={usageTone(view().percent ?? 0)}
-          />
-          <span class="usage-percent">
-            {strings.percentOf(view().percent ?? 0)}
-          </span>
-        </span>
-      </Show>
-      <Show when={said().length > 0}>
-        <span class="usage-window-text">{text.list(said())}</span>
-      </Show>
-      <Show when={props.room}>
-        {(said) => (
-          <span class="usage-window-room" data-room>
-            {said()}
-          </span>
-        )}
-      </Show>
-      <Forecast
-        forecast={forecast()}
-        resetsAt={props.window.resets_at}
-        unreportedPercent={unreportedPercent()}
-      />
-    </span>
   );
 }
 

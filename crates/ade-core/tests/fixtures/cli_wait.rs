@@ -102,6 +102,284 @@ fn terminal_wait_cli_deadline_and_ended_result() {
 }
 
 #[test]
+fn terminal_wait_reports_an_ended_generation_before_the_requested_condition() {
+    if !in_delegated_scope(
+        "waiting::terminal_wait_reports_an_ended_generation_before_the_requested_condition",
+    ) {
+        return;
+    }
+    let root = Root::new();
+    let executable = Path::new(CORE);
+    let core = root.core(executable);
+    let mut owner = core.owner();
+    let project = project(&mut owner, &root);
+    let finished = shell(&mut owner, &project, "exit 37", 80, 24);
+    let ended = owner.call(
+        "terminal.wait",
+        json!({"watch": [{"terminal_id": finished}], "until": ["ended"], "wait_ms": 5000}),
+        None,
+    );
+    assert_eq!(ended["met"][0]["condition"], "ended");
+    for condition in ["brief_running", "turn_ended", "at_rest", "needs_owner"] {
+        // A genuine deadline would return 4. The ended generation must return 1.
+        let args = [
+            "--project",
+            "wait",
+            "--json",
+            "terminal",
+            "wait",
+            &finished,
+            "--until",
+            condition,
+            "--timeout",
+            "0",
+        ];
+        let output = result(&mut root.cli(executable, &args), 1);
+        let reply = read_json(&output.stdout);
+        let event = &reply["met"][0];
+        assert_eq!(reply["met"].as_array().unwrap().len(), 1);
+        assert_eq!(event["terminal_id"], finished);
+        assert_eq!(event["generation"], ended["met"][0]["generation"]);
+        assert_eq!(event["condition"], "ended");
+        assert_eq!(event["exit_status"]["code"], 37);
+    }
+    let args = [
+        "--project",
+        "wait",
+        "terminal",
+        "wait",
+        &finished,
+        "--until",
+        "brief_running",
+        "--timeout",
+        "0",
+    ];
+    let output = result(&mut root.cli(executable, &args), 1);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Agent ended before this happened: brief_running (exit code 37)\n"
+    );
+}
+
+#[test]
+fn terminal_wait_reports_a_generation_that_ends_during_the_wait() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let root = Root::new();
+    let runtime = runtime();
+    let guard = root.platform.lifetime.acquire_instance().unwrap();
+    let mut listener = {
+        let _enter = runtime.enter();
+        root.platform.ipc.bind(&guard).unwrap()
+    };
+    let terminal = Uuid::now_v7().to_string();
+    let args = [
+        "--project",
+        "wait",
+        "--json",
+        "terminal",
+        "wait",
+        &terminal,
+        "--until",
+        "brief_running",
+        "--timeout",
+        "60",
+    ];
+    let mut child = root
+        .cli(Path::new(CORE), &args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stream = runtime
+        .block_on(async { timeout(BOUND, listener.accept()).await })
+        .unwrap()
+        .unwrap()
+        .stream;
+    let mut server = Owner {
+        stream,
+        runtime,
+        id: 0,
+    };
+    let at = "2026-12-31T00:00:00Z";
+    assert_eq!(server.receive()["t"], "hello");
+    server.send(&json!({
+        "t":"welcome","protocol":1,
+        "core":{"version":"1","instance_id":Uuid::now_v7(),"boot":"fixture",
+            "state":"ready","started_at":at},
+        "features":["control"],"limits":ade_core::ipc::default_limits(),
+        "principal":{"kind":"cli","via":"cli-approval"},"grants":[],
+    }));
+    let running = json!({"id":terminal,"generation":1,"state":"running"});
+    let no_event = json!({"as_of":at,"met":[],"tabs":[{
+        "terminal_id":terminal,"generation":1,"state":"running"
+    }]});
+    for (op, reply) in [
+        (
+            "project.list",
+            json!({"projects":[{"id":Uuid::now_v7(),"key":"wait"}]}),
+        ),
+        ("terminal.list", json!({"terminals":[running]})),
+        ("terminal.wait", no_event),
+    ] {
+        let request = server.receive();
+        assert_eq!(request["op"], op);
+        if op == "terminal.wait" {
+            assert_eq!(request["args"]["wait_ms"], 0);
+        }
+        server.send(&json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":reply}));
+    }
+
+    // Deliver the end only after the CLI has opened a blocking wait on the running generation.
+    let request = server.receive();
+    assert_eq!(request["op"], "terminal.wait");
+    assert!(request["args"]["wait_ms"].as_u64().unwrap() > 0);
+    assert_eq!(request["args"]["watch"][0]["terminal_id"], terminal);
+    assert_eq!(request["args"]["watch"][0]["generation"], 1);
+    assert_eq!(request["args"]["until"], json!(["brief_running", "ended"]));
+    assert!(child.try_wait().unwrap().is_none());
+    let ended = json!({"terminal_id":terminal,"generation":1,"condition":"ended","at":at});
+    server.send(&json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":{
+        "as_of":at,"met":[ended],"tabs":[{"terminal_id":terminal,"generation":1,"state":"exited"}]
+    }}));
+    let request = server.receive();
+    assert_eq!(request["op"], "terminal.list");
+    let status = json!({"kind":"unix_code","code":37});
+    server.send(
+        &json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":{
+            "terminals":[{"id":terminal,"generation":1,"state":"exited","exit":{"status":status}}]
+        }}),
+    );
+    drop(server);
+
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut ended = ended;
+    ended["exit_status"] = status;
+    assert_eq!(read_json(&output.stdout)["met"], json!([ended]));
+}
+
+#[test]
+fn terminal_wait_cli_limit_reset_output() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let [past, future, unknown] = std::array::from_fn(|_| Uuid::now_v7().to_string());
+    let ids = [past.as_str(), future.as_str(), unknown.as_str()];
+    let as_of = "2026-12-27T20:00:00Z";
+    let offset = "+07:00";
+    let snapshot = json!({
+        "as_of": as_of,
+        "met": ids.map(|id| json!({
+            "terminal_id": id, "generation": 1, "condition": "needs_owner", "at": as_of,
+        })),
+        "tabs": [
+            {"terminal_id":past,"agent_state":"at_limit","limit":{"resets_at":"2026-12-27T16:59:00Z"}},
+            {"terminal_id":future,"agent_state":"at_limit","limit":{"resets_at":"2026-12-27T23:00:00Z"}},
+            {"terminal_id":unknown,"agent_state":"at_limit","limit":{"resets_at":null}},
+        ],
+    });
+    let output = cli_wait_output(&ids, "needs_owner", snapshot);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "{past} generation 1: needs_owner at {as_of}\n  The limit reset time has passed (2026-12-27 23:59:00 {offset})\n\
+             {future} generation 1: needs_owner at {as_of}\n  Limit resets at 06:00:00 {offset}\n\
+             {unknown} generation 1: needs_owner at {as_of}\n  The limit reset time is unknown\n"
+        )
+    );
+}
+
+#[test]
+fn terminal_wait_cli_an_ended_agent_has_no_limit_reset_advice() {
+    if host_os() != HostOs::Linux {
+        return;
+    }
+    let terminal = Uuid::now_v7().to_string();
+    let as_of = "2026-12-27T20:00:00Z";
+    let snapshot = json!({
+        "as_of": as_of,
+        "met": [{"terminal_id":terminal,"generation":1,"condition":"ended","at":as_of}],
+        "tabs": [{"terminal_id":terminal,"state":"exited","agent_state":"at_limit",
+            "limit":{"resets_at":null}}],
+    });
+    let output = cli_wait_output(&[&terminal], "ended,needs_owner", snapshot);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("{terminal} generation 1: ended at {as_of}\n")
+    );
+}
+
+fn cli_wait_output(ids: &[&str], until: &str, snapshot: Value) -> Vec<u8> {
+    let root = Root::new();
+    let runtime = runtime();
+    let guard = root.platform.lifetime.acquire_instance().unwrap();
+    let mut listener = {
+        let _enter = runtime.enter();
+        root.platform.ipc.bind(&guard).unwrap()
+    };
+    let mut args = vec!["--project", "wait", "terminal", "wait"];
+    args.extend_from_slice(ids);
+    args.extend(["--until", until, "--timeout", "0"]);
+    let child = root
+        .cli(Path::new(CORE), &args)
+        .env("TZ", "Asia/Bangkok")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let stream = runtime
+        .block_on(async { timeout(BOUND, listener.accept()).await })
+        .unwrap()
+        .unwrap()
+        .stream;
+    let mut server = Owner {
+        stream,
+        runtime,
+        id: 0,
+    };
+    assert_eq!(server.receive()["t"], "hello");
+    server.send(&json!({
+        "t":"welcome","protocol":1,
+        "core":{"version":"1","instance_id":Uuid::now_v7(),"boot":"fixture",
+            "state":"ready","started_at":snapshot["as_of"]},
+        "features":["control"],"limits":ade_core::ipc::default_limits(),
+        "principal":{"kind":"cli","via":"cli-approval"},"grants":[],
+    }));
+    for (op, reply) in [
+        (
+            "project.list",
+            json!({"projects":[{"id":Uuid::now_v7(),"key":"wait"}]}),
+        ),
+        (
+            "terminal.list",
+            json!({"terminals":ids.iter().map(|id| json!({"id":id,"generation":1})).collect::<Vec<_>>()}),
+        ),
+        ("terminal.wait", snapshot),
+    ] {
+        let request = server.receive();
+        assert_eq!(request["op"], op);
+        server.send(&json!({"t":"res","id":request["id"],"ev":0,"ok":true,"result":reply}));
+    }
+    drop(server);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
 fn all_256_waits_release_the_dispatcher_and_receive_ordered_stop() {
     if !in_delegated_scope("waiting::all_256_waits_release_the_dispatcher_and_receive_ordered_stop")
     {

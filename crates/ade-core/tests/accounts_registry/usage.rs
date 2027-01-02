@@ -210,6 +210,7 @@ fn idle_claude_reports_control_fallback_and_unavailable_reasons() {
                     ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
                         .unwrap();
                 }
+                ["mcp", "serve"] => crate::claude_answers::answer(&ctx),
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);
                     let plan = if name == "team" { "team" } else { "pro" };

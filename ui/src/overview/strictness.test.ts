@@ -52,12 +52,13 @@ describe("the list of steps", () => {
 
   // Event: a person with two accounts of one provider chooses Careful, and no
   // merge passes any more.
-  test("with models of one provider Careful is closed and says why", () => {
+  test("with models of one provider Careful and Maximum are closed and say why", () => {
     expect(open(stepOptions("usual", two))).toEqual([
       "draft",
       "fast",
       "usual",
       "careful",
+      "maximum",
     ]);
     const options = stepOptions("usual", one);
     expect(open(options)).toEqual(["draft", "fast", "usual"]);
@@ -65,8 +66,8 @@ describe("the list of steps", () => {
       options.find(({ value }) => value === step)?.hint;
     expect(hint("careful")).toContain(strings.core.oneMaker.refused);
     expect(hint("careful")).toContain(text.onlyMaker("Anthropic"));
-    // An account does not open Maximum, so it says only that it comes later.
-    expect(hint("maximum")).toBe(`${text.short.maximum}\n${text.soon}`);
+    expect(hint("maximum")).toContain(strings.core.oneMaker.refused);
+    expect(hint("maximum")).toContain(text.onlyMaker("Anthropic"));
     expect(hint("usual")).toBe(text.short.usualOneMaker);
   });
 
@@ -103,16 +104,23 @@ describe("the closed row", () => {
     const lost = place("try", "careful", "owner", true);
     const project = place(null, "usual", "core");
     expect(strictnessSummary(read([project, lost], ["a"]))).toBe(
-      text.lostShort,
+      `${text.lostShort} · ${text.branchScope(1)} · ${text.fromStartShort}`,
     );
     expect(
       strictnessSummary(read([project, place("try", "draft")], ["a", "b"])),
-    ).toBe(text.unreadShort(2));
+    ).toBe(`${text.branchScope(1)} · ${text.fromStartShort}`);
     expect(strictnessSummary(read([project, place("try", "draft")]))).toBe(
-      text.ownBranches(1),
+      `${text.branchScope(1)} · ${text.fromStartShort}`,
     );
-    expect(strictnessSummary(read([project]))).toBe(text.fromStartShort);
-    expect(strictnessSummary(read([]))).toBe(text.notChosenText);
+    expect(strictnessSummary(read([project]))).toBe(
+      `${text.branchScope(0)} · ${text.fromStartShort}`,
+    );
+    expect(strictnessSummary(read([]))).toBe(
+      `${text.branchScope(0)} · ${text.notChosenText}`,
+    );
+    expect(
+      strictnessSummary(read([project, place("try", "draft")]), false, false),
+    ).toBe(text.fromStartShort);
   });
 });
 
@@ -133,7 +141,10 @@ describe("a place whose second provider is gone", () => {
     ]);
     // Nothing is reviewed or merged there, so nothing has stopped.
     expect(lostPlaces(read, true)).toEqual([]);
-    expect(strictnessSummary(read, true)).toBe(text.ownBranches(2));
+    const project = read.places[0]!;
+    expect(strictnessSummary(read, true)).toBe(
+      text.chosenShort(project.strictness.at),
+    );
   });
 });
 
@@ -147,9 +158,11 @@ describe("who has not heard of a change", () => {
 
   test("three roles are named and the others counted", () => {
     expect(unreadLine([], team, false)).toBeNull();
-    expect(unreadLine(["a"], team, false)).toBe(text.unread("Lead", 1));
+    expect(unreadLine(["a"], team, false)).toBe(
+      text.changeWhenWorking("Lead", 1),
+    );
     expect(unreadLine(["a", "b", "c", "gone"], team, false)).toBe(
-      text.unread(text.unreadMore("Lead, Dev, Review", 1), 4),
+      text.changeWhenWorking("Lead, Dev, Review", 3),
     );
   });
 
@@ -158,12 +171,16 @@ describe("who has not heard of a change", () => {
   test("the one agent of a client that is told nothing is the person's to tell", () => {
     for (const client of ["qwen_code", "open_code2", "antigravity"] as const) {
       const agent = [role("a", "Agent", client)];
-      expect(unreadLine(["a"], agent, true)).toBe(text.unreadAgent);
+      expect(unreadLine(["a"], agent, true)).toBe(
+        text.changeAfterRestart("Agent"),
+      );
       // In a team it hears after its turn.
-      expect(unreadLine(["a"], agent, false)).toBe(text.unread("Agent", 1));
+      expect(unreadLine(["a"], agent, false)).toBe(
+        text.changeWhenWorking("Agent", 1),
+      );
     }
     expect(unreadLine(["a"], [role("a", "Agent", "codex")], true)).toBe(
-      text.unread("Agent", 1),
+      text.changeWhenWorking("Agent", 1),
     );
   });
 });

@@ -55,6 +55,7 @@ button.primary .icon {
   max-inline-size: 42rem;
   min-inline-size: 0;
   margin-inline-start: var(--space-2);
+  container-type: inline-size;
 }
 
 .topbar-search-field > .icon {
@@ -106,6 +107,18 @@ button.primary .icon {
   pointer-events: none;
 }
 
+/* Too narrow for the words and the shortcut's hint together, as beside the
+   window's own buttons at 800 px: the words stay, and the keys still work. */
+@container (width < 20rem) {
+  .topbar-search-field {
+    padding: 0 0.5rem 0 2.5rem;
+  }
+
+  .topbar-kbd {
+    display: none;
+  }
+}
+
 .topbar-demo {
   display: flex;
   flex-wrap: wrap;
@@ -119,9 +132,13 @@ button.primary .icon {
   display: none;
 }
 
-/* Why there is no core takes a row of its own below the whole first one, and so
-   does the line that another window has the connection. */
-.topbar-demo:has([data-core="failed"], [data-core="elsewhere"]) {
+/* These messages take a whole row below the header controls. */
+.topbar-demo:has(
+  [data-core="failed"],
+  [data-core="elsewhere"],
+  [data-core="waiting-for-previous"],
+  [data-core="restarting"]
+) {
   order: 2;
   flex-basis: 100%;
 }
@@ -1163,7 +1180,10 @@ article.project-page:has(> .project-head[data-compact]) {
     color: var(--text);
   }
 
-  button.primary:not(:disabled):hover {
+  button.primary:not(
+      :disabled,
+      :where(.roster-start [aria-disabled="true"])
+    ):hover {
     background: var(--accent-gradient);
     filter: brightness(1.1);
   }

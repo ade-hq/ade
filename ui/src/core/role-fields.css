@@ -1,0 +1,91 @@
+.role-field-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+  min-inline-size: 0;
+}
+
+.role-fields {
+  container-type: inline-size;
+}
+
+@container (min-width: 24rem) {
+  .role-field-row:not(.role-profile-row) {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+
+  .role-field-row:has(> .client-stays) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row;
+  }
+
+  .role-field-row:where(:not(.role-profile-row)):has(> .model-effort-field) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row;
+  }
+
+  /* The hint follows the program on a phone and spans both fields in wide forms. */
+  .role-field-row > .client-stays {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+@container (min-width: 28rem) {
+  .role-profile-row {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+}
+
+@container (28rem <= width < 37rem) {
+  .role-profile-row > .single-agent-field > label {
+    min-block-size: 2lh;
+  }
+}
+
+.role-field-row > .single-agent-field {
+  align-content: start;
+}
+
+.core-role-form .role-permission-warning {
+  scroll-margin-block: var(--space-2);
+}
+
+.role-checkout-field {
+  grid-column: 1 / -1;
+}
+
+.role-field-row :is(.dropdown-button, input.role-input),
+.role-fields .local-server-fields :is(button, input.role-input) {
+  min-block-size: var(--touch-target);
+}
+
+.role-field-row .client-select > .dropdown {
+  display: flex;
+}
+
+/* Two lines fit the same touch target as Effort. Longer names can still grow. */
+.core-role-form .model-choice .dropdown-button {
+  padding-block: 0;
+}
+
+.role-field-row .dropdown[data-has-footer]:not(.model-choice) .dropdown-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role-fields > .role-model-server {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  min-block-size: var(--touch-target);
+  gap: var(--space-2);
+  padding: 0;
+  margin: 0;
+}

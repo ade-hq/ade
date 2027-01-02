@@ -1,23 +1,33 @@
-//! One-shot Codex app-server reads for an account's home, and for the folder a role resumes in.
+//! Codex account storage and one-shot app-server reads.
 
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
-    path::Path,
-    sync::mpsc,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-use ade_platform::{LaunchSpec, PipedStdio, Platform, Signal};
+use ade_platform::{
+    ExitStatus, LaunchSpec, Paths, PipedStdio, Platform, PlatformError, Signal, Stage, is_link,
+};
 use chrono::{DateTime, Datelike};
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
 
-use super::{detection, home_binding, launch::apply_environment, probe::STOP_GRACE};
+use super::{
+    Result, detection, extra_usage::STOP_LOOK, home_binding, launch::apply_environment,
+    probe::STOP_GRACE,
+};
+pub(crate) mod reset;
 use crate::{
+    pty::Manager,
     store::AccountRecord,
-    supervisor::timestamp,
+    supervisor::{Service, now, timestamp},
     wire::accounts::{
         AccountClient, AccountLimitWindow, AccountSignIn, CodexCredits, CodexResetGrants,
         SignInSource, SignInState,
@@ -34,6 +44,38 @@ const ACCOUNT_READ: &str =
     "{\"id\":1,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n";
 const LIMITS_READ: &str = "{\"id\":1,\"method\":\"account/rateLimits/read\"}\n";
 const OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// Resolves a storage link to the same-named directory directly in the default home.
+pub(crate) fn linked_directory(paths: &dyn Paths, home: &Path, name: &str) -> io::Result<PathBuf> {
+    let link = home.join(name);
+    if !is_link(&link.symlink_metadata()?) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Platform canonicalization can accept missing path components.
+    link.metadata()?;
+    let target = paths.canonicalize(&link).map_err(storage_path_error)?;
+    let owner = paths
+        .canonicalize(paths.home())
+        .map_err(storage_path_error)?;
+    let target = target.as_path();
+    if target != owner.as_path().join(".codex").join(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let metadata = target.symlink_metadata()?;
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(target.to_owned())
+}
+
+fn storage_path_error(error: PlatformError) -> io::Error {
+    match error {
+        PlatformError::Io { source, .. } => source,
+        PlatformError::NotFound { .. } => io::ErrorKind::NotFound.into(),
+        PlatformError::PermissionDenied { .. } => io::ErrorKind::PermissionDenied.into(),
+        error => io::Error::new(io::ErrorKind::InvalidInput, error),
+    }
+}
 
 #[cfg(test)]
 #[path = "codex_kept_home.rs"]
@@ -70,6 +112,8 @@ struct Identity {
 struct RateLimits {
     rate_limits: Bucket,
     rate_limits_by_limit_id: Option<BTreeMap<String, Bucket>>,
+    account_id: Option<Value>,
+    ordinary_usage_allowed: Option<Value>,
     rate_limit_reset_credits: Option<Value>,
 }
 
@@ -81,6 +125,7 @@ struct Bucket {
     secondary: Option<Window>,
     rate_limit_reached_type: Option<String>,
     credits: Option<Value>,
+    plan_type: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -97,10 +142,11 @@ pub(super) fn sign_in(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
-    status_at(platform, row, row.canonical.as_path(), timeout, at)
+    sign_in_at(platform, row, row.canonical.as_path(), timeout, at)
 }
 
-/// A move needs a definite sign-in or sign-out to go by.
+/// The same for a start in `cwd`. `None`: Codex said nothing. `Unknown` is an answer: another provider
+/// works there without an account.
 pub(super) fn sign_in_at(
     platform: &Platform,
     row: &AccountRecord,
@@ -108,18 +154,28 @@ pub(super) fn sign_in_at(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
-    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)
+    read_sign_in(platform, row, cwd, ProbeWait::Vendor(timeout), at)
 }
 
-fn status_at(
+pub(super) fn sign_in_until(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
-    timeout: Duration,
+    until: Instant,
     at: i64,
 ) -> Option<AccountSignIn> {
-    let status: AccountStatus =
-        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
+    read_sign_in(platform, row, cwd, ProbeWait::Press(until), at)
+}
+
+fn read_sign_in(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    wait: ProbeWait<'_>,
+    at: i64,
+) -> Option<AccountSignIn> {
+    let answer = probe_waiting(platform, row, cwd, wait, ACCOUNT_READ, None)?;
+    let status: AccountStatus = serde_json::from_value(answer).ok()?;
     let checked_at = Some(timestamp(at));
     if status.account.is_null() {
         // Another provider can work without an OpenAI account. This is an answer even
@@ -153,6 +209,10 @@ pub(super) struct Reading {
     pub windows: Vec<AccountLimitWindow>,
     pub credits: Option<CodexCredits>,
     pub reset_grants: Option<CodexResetGrants>,
+    pub reset_inventory: Option<reset::Inventory>,
+    pub usage_account_id: Option<String>,
+    pub ordinary_usage_allowed: Option<bool>,
+    pub plan_type: Option<String>,
 }
 
 /// Read what Codex reports. The caller owns caching and the room verdict.
@@ -161,30 +221,73 @@ pub fn read_limits(
     row: &AccountRecord,
     timeout: Duration,
 ) -> Option<Vec<AccountLimitWindow>> {
-    read_report(platform, row, timeout).map(|report| report.windows)
-}
-
-pub(super) fn read_report(
-    platform: &Platform,
-    row: &AccountRecord,
-    timeout: Duration,
-) -> Option<Reading> {
-    parse_limits(probe(
+    probe(
         platform,
         row,
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
-    )?)
+        None,
+    )
+    .and_then(parse_limits)
+    .map(|report| report.windows)
+}
+
+/// Whether the question was sent and brought no result. A result can arrive but fail to parse.
+pub(super) fn read_report(
+    service: &Service,
+    row: &AccountRecord,
+    sent: Option<&AtomicBool>,
+) -> Result<(Option<Reading>, bool)> {
+    service.pty.check_stopping()?;
+    let local = AtomicBool::new(false);
+    let sent = sent.unwrap_or(&local);
+    let answer = probe_waiting(
+        &service.platform,
+        row,
+        row.canonical.as_path(),
+        ProbeWait::Quota(service.accounts.vendor_timeout, &service.pty),
+        LIMITS_READ,
+        Some(SendMark::Flushed(sent)),
+    );
+    // A cut question is neither a quota answer nor a failed question recorded for this account.
+    service.pty.check_stopping()?;
+    let unanswered = answer.is_none() && sent.load(Ordering::Relaxed);
+    Ok((answer.and_then(parse_limits), unanswered))
 }
 
 fn parse_limits(value: Value) -> Option<Reading> {
     let result: RateLimits = serde_json::from_value(value).ok()?;
+    let usage_account_id = result
+        .account_id
+        .as_ref()
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned);
+    let ordinary_usage_allowed = result
+        .ordinary_usage_allowed
+        .as_ref()
+        .and_then(Value::as_bool);
+    let plan_type = result
+        .rate_limits_by_limit_id
+        .as_ref()
+        .and_then(|buckets| buckets.get("codex"))
+        .and_then(|bucket| bucket.plan_type.as_ref())
+        .or(result.rate_limits.plan_type.as_ref())
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let credits = result.rate_limits.credits.as_ref().and_then(credits);
     let reset_grants = result
         .rate_limit_reset_credits
         .as_ref()
         .and_then(reset_grants);
+    let reset_inventory = result
+        .rate_limit_reset_credits
+        .as_ref()
+        .zip(reset_grants.as_ref())
+        .map(|(value, summary)| {
+            reset::Inventory::read(value, summary.available_count, now().div_euclid(1000))
+        });
     let mut buckets = result.rate_limits_by_limit_id.unwrap_or_default();
     buckets
         .entry(result.rate_limits.limit_id.clone())
@@ -221,6 +324,10 @@ fn parse_limits(value: Value) -> Option<Reading> {
         windows,
         credits,
         reset_grants,
+        reset_inventory,
+        usage_account_id,
+        ordinary_usage_allowed,
+        plan_type,
     })
 }
 
@@ -230,7 +337,12 @@ fn credits(value: &Value) -> Option<CodexCredits> {
         .cloned()
         .or_else(|| value["balance"].as_str()?.parse::<Number>().ok());
     let unlimited = value["unlimited"].as_bool();
-    (balance.is_some() || unlimited.is_some()).then_some(CodexCredits { balance, unlimited })
+    let has_credits = value["hasCredits"].as_bool();
+    (balance.is_some() || unlimited.is_some() || has_credits.is_some()).then_some(CodexCredits {
+        has_credits,
+        balance,
+        unlimited,
+    })
 }
 
 fn reset_grants(value: &Value) -> Option<CodexResetGrants> {
@@ -251,13 +363,50 @@ fn reset_grants(value: &Value) -> Option<CodexResetGrants> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum SendMark<'a> {
+    Begun(&'a AtomicBool),
+    Flushed(&'a AtomicBool),
+}
+
+#[derive(Clone, Copy)]
+enum ProbeWait<'a> {
+    Vendor(Duration),
+    Press(Instant),
+    Quota(Duration, &'a Manager),
+}
+
 fn probe(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
     timeout: Duration,
-    request: &'static str,
+    request: &str,
+    sent: Option<SendMark<'_>>,
 ) -> Option<Value> {
+    probe_waiting(
+        platform,
+        row,
+        cwd,
+        ProbeWait::Vendor(timeout),
+        request,
+        sent,
+    )
+}
+
+fn probe_waiting(
+    platform: &Platform,
+    row: &AccountRecord,
+    cwd: &Path,
+    wait: ProbeWait<'_>,
+    request: &str,
+    sent: Option<SendMark<'_>>,
+) -> Option<Value> {
+    if let ProbeWait::Press(until) = wait
+        && Instant::now() >= until
+    {
+        return None;
+    }
     if row.account.client != AccountClient::Codex {
         return None;
     }
@@ -273,9 +422,25 @@ fn probe(
         tag: format!("account.codex_probe:{}", uuid::Uuid::now_v7()),
         sandbox: None,
     };
-    let until = Instant::now() + timeout;
+    let (until, stopping) = match wait {
+        ProbeWait::Vendor(timeout) => (Instant::now() + timeout, None),
+        ProbeWait::Press(until) => (until, None),
+        ProbeWait::Quota(timeout, pty) => (Instant::now() + timeout, Some(pty)),
+    };
     home_binding::check(platform.paths.as_ref(), row).ok()?;
-    let result = ask(platform, &spec, request, until);
+    let bound_cleanup = matches!(wait, ProbeWait::Press(_));
+    let result = ask(
+        platform,
+        &spec,
+        request,
+        until,
+        sent,
+        bound_cleanup,
+        stopping,
+    );
+    if quota_stopped(stopping) {
+        return None;
+    }
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
@@ -296,15 +461,50 @@ pub(crate) fn read_settings(
         &spec,
         &format!("{request}\n"),
         Instant::now() + timeout,
+        None,
+        false,
+        None,
     )?
     .as_object_mut()?
     .remove("config")
     .filter(Value::is_object)
 }
 
+/// List only the definitions in the disposable ADE home constructed by the hook proof.
+pub(crate) fn list_hooks_in_probe_home(
+    platform: &Platform,
+    mut spec: LaunchSpec,
+    timeout: Duration,
+) -> Option<Vec<crate::homes::codex_hooks::HookRecord>> {
+    spec.args.push("app-server".into());
+    let params = json!({"cwds": [spec.cwd.to_str()?]});
+    let request = json!({"id": 1, "method": "hooks/list", "params": params});
+    let result = ask(
+        platform,
+        &spec,
+        &format!("{request}\n"),
+        Instant::now() + timeout,
+        None,
+        false,
+        None,
+    )?;
+    crate::homes::codex_trust::listed_records(&result)
+}
+
 /// Start the app-server of `spec` for one question and stop it again.
-fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) -> Option<Value> {
+fn ask(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    request: &str,
+    until: Instant,
+    sent: Option<SendMark<'_>>,
+    bound_cleanup: bool,
+    stopping: Option<&Manager>,
+) -> Option<Value> {
     let spec = crate::clients::start::expand(platform, spec).ok()?;
+    if quota_stopped(stopping) || bound_cleanup && Instant::now() >= until {
+        return None;
+    }
     let mut child = platform
         .processes
         .spawn_piped(
@@ -320,16 +520,49 @@ fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) ->
         .stdin
         .take()
         .zip(child.stdout.take())
-        .and_then(|(input, output)| exchange(input, output, request, until));
-    let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+        .and_then(|(input, output)| {
+            exchange_recording(input, output, request, until, sent, stopping)
+        });
+    let cancelled = quota_stopped(stopping);
+    let grace = if cancelled {
+        Duration::ZERO
+    } else if bound_cleanup {
+        STOP_GRACE.min(until.saturating_duration_since(Instant::now()))
+    } else {
+        STOP_GRACE
+    };
+    let stopped = child.tree.stop(Signal::Terminate, grace);
+    if cancelled && !stopped.is_ok_and(|report| report.root != ExitStatus::Unknown) {
+        platform.trace.emit(
+            &spec.tag,
+            None,
+            Stage::Core("account.codex_quota_stop_unconfirmed"),
+        );
+    }
     result
 }
 
+fn quota_stopped(stopping: Option<&Manager>) -> bool {
+    stopping.is_some_and(|pty| pty.check_stopping().is_err())
+}
+
+#[cfg(test)]
 fn exchange(
+    input: Box<dyn Write + Send>,
+    output: Box<dyn Read + Send>,
+    request: &str,
+    until: Instant,
+) -> Option<Value> {
+    exchange_recording(input, output, request, until, None, None)
+}
+
+fn exchange_recording(
     mut input: Box<dyn Write + Send>,
     output: Box<dyn Read + Send>,
     request: &str,
     until: Instant,
+    sent: Option<SendMark<'_>>,
+    stopping: Option<&Manager>,
 ) -> Option<Value> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -347,21 +580,40 @@ fn exchange(
             }
         })
         .ok()?;
-    let receive = || {
-        let result = rx
-            .recv_timeout(until.checked_duration_since(Instant::now())?)
-            .ok()?;
-        (Instant::now() < until).then_some(result)
+    let receive = || loop {
+        if quota_stopped(stopping) {
+            return None;
+        }
+        let left = until.checked_duration_since(Instant::now())?;
+        let wait = if stopping.is_some() {
+            left.min(STOP_LOOK)
+        } else {
+            left
+        };
+        match rx.recv_timeout(wait) {
+            Ok(result) => return (Instant::now() < until).then_some(result),
+            Err(mpsc::RecvTimeoutError::Timeout) if wait < left => {}
+            Err(_) => return None,
+        }
     };
-    if Instant::now() >= until {
+    if quota_stopped(stopping) || Instant::now() >= until {
         return None;
     }
     input.write_all(INITIALIZE.as_bytes()).ok()?;
     input.flush().ok()?;
     receive()?;
+    if quota_stopped(stopping) {
+        return None;
+    }
     input.write_all(INITIALIZED.as_bytes()).ok()?;
+    if let Some(SendMark::Begun(sent)) = sent {
+        sent.store(true, Ordering::Relaxed);
+    }
     input.write_all(request.as_bytes()).ok()?;
     input.flush().ok()?;
+    if let Some(SendMark::Flushed(sent)) = sent {
+        sent.store(true, Ordering::Relaxed);
+    }
     receive()
 }
 

@@ -36,6 +36,12 @@ pub(super) fn program(
     find(platform, client, env).ok()
 }
 
+/// No file of the program is in any place where it is looked for. One that is there and cannot
+/// start is not missing.
+pub(super) fn missing(platform: &Platform, client: AccountClient, env: &Environment) -> bool {
+    matches!(find(platform, client, env), Err(None))
+}
+
 /// `Err` holds the file that was found but cannot start, if there is one.
 fn find(
     platform: &Platform,

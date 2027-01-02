@@ -8,7 +8,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import { modelIdAttributes, modelName } from "../clients/model-name";
-import type { AccountActions } from "../data/projects-source";
+import type { AccountActions, CoreActions } from "../data/projects-source";
 import { languageName } from "../core/answer-language";
 import { createAnswerView } from "../core/parts";
 import { permissionName } from "../core/role-permission";
@@ -28,9 +28,11 @@ import type {
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { language, strings } from "../strings";
 import { PercentField } from "./AccountPlanEditor";
+import { DefaultAccountOffer } from "./DefaultAccountOffer";
 import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
 import { leftOutNote, rowNote, unmeasured } from "./unmeasured";
 import { pickJsonFile } from "./folderPicker";
+import { paidDefault } from "./paid-billing";
 
 const text = strings.accounts.importRouter;
 const kinds: Common_AccountKind[] = ["subscription", "api_key", "prepaid"];
@@ -507,8 +509,8 @@ function ruleWords(row: Rule): {
     case "account_reserve":
       return {
         title: words.accountReserve(row.label),
-        now: strings.percentOf(row.current),
-        router: strings.percentOf(row.router),
+        now: words.reserveAmount(row.current),
+        router: words.reserveAmount(row.router),
         help: row.router > 0 ? [words.accountReserveHelp(row.router)] : [],
       };
     case "project_pause": {
@@ -750,7 +752,11 @@ function ImportReread(props: {
     );
   const file = (key: "corrections" | "restart") => (
     <ImportChoice
-      label={words[key]}
+      label={
+        key === "corrections"
+          ? strings.control.role.correctionsPath
+          : strings.control.role.restartPath
+      }
       value={chosen()[key]}
       open={words.notChosen}
       options={props.reread.files
@@ -764,7 +770,15 @@ function ImportReread(props: {
   );
   return (
     <>
-      <h5>{words.title}</h5>
+      <h5>{strings.control.role.compactionSettings}</h5>
+      <Show
+        when={
+          props.reread.status !== "client_unavailable" &&
+          props.reread.status !== "seat_unavailable"
+        }
+      >
+        <p class="muted">{strings.control.projectCompaction.intro}</p>
+      </Show>
       <Switch>
         <Match when={props.reread.status === "client_unavailable"}>
           <p class="muted">
@@ -797,7 +811,7 @@ function ImportReread(props: {
             {props.reread.limit != null
               ? words.tooLong(props.reread.limit)
               : chosen().corrections && chosen().restart
-                ? words.enabled(strings.control.role.rereadAfterCompaction)
+                ? words.enabled(strings.control.role.compactionSettings)
                 : words.incomplete}
           </p>
           <Show when={left().length > 0}>
@@ -866,7 +880,7 @@ function ImportProjectFiles(props: {
       <Show when={rereadAsked(props.row)}>
         <p class="muted">{words.whole}</p>
         <p class="muted">
-          {words.projectHelp(strings.control.role.rereadAfterCompaction)}
+          {words.projectHelp(strings.control.role.compactionSettings)}
         </p>
         <ImportAnswer
           legend={words.project(props.row.name)}
@@ -1120,7 +1134,10 @@ function SavedRules(props: {
   );
 }
 
-export function AccountImport(props: { actions: AccountActions }) {
+export function AccountImport(props: {
+  core: CoreActions;
+  actions: AccountActions;
+}) {
   const title = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
   const [paths, setPaths] = createSignal({ accounts: "", compact: "" });
@@ -1164,6 +1181,9 @@ export function AccountImport(props: { actions: AccountActions }) {
     return (roles?.length ?? 0) + (rules?.length ?? 0) + (rereads?.length ?? 0);
   });
   const [receipt, setReceipt] = createSignal<Receipt>();
+  const [defaultOffers, setDefaultOffers] = createSignal<Preview["accounts"]>(
+    [],
+  );
   const [failure, setFailure] = createSignal<Problem>();
   const [busy, setBusy] = createSignal(false);
   const answer = createAnswerView(failure, busy);
@@ -1268,6 +1288,7 @@ export function AccountImport(props: { actions: AccountActions }) {
     resetChoices();
     setPaths({ accounts: "", compact: "" });
     setReceipt(undefined);
+    setDefaultOffers([]);
     setFailure(undefined);
   }
   async function pick(name: "accounts" | "compact") {
@@ -1390,12 +1411,23 @@ export function AccountImport(props: { actions: AccountActions }) {
   async function confirm() {
     const current = preview();
     if (!current?.ready || dirty() || unanswered()) return;
+    const accounts = props.actions.list();
+    const candidates = current.accounts.filter(
+      (row) =>
+        row.disposition === "new" &&
+        row.kind === "subscription" &&
+        row.home &&
+        row.client &&
+        paidDefault(accounts, row.client),
+    );
     setBusy(true);
     setFailure(undefined);
     try {
-      settle(
-        await props.actions.importConfirm({ preview_id: current.preview_id }),
-      );
+      const result = await props.actions.importConfirm({
+        preview_id: current.preview_id,
+      });
+      if (result.accounts > 0) setDefaultOffers(candidates);
+      settle(result);
     } catch (cause) {
       const error = problem(cause);
       if (
@@ -2226,7 +2258,10 @@ export function AccountImport(props: { actions: AccountActions }) {
                         }}
                       </For>
                       <Show when={result().rereads?.length}>
-                        <h3>{text.reread.title}</h3>
+                        <h3>{strings.control.role.compactionSettings}</h3>
+                        <p class="muted">
+                          {strings.control.projectCompaction.intro}
+                        </p>
                       </Show>
                       <For each={result().rereads}>
                         {(row) => (
@@ -2305,6 +2340,33 @@ export function AccountImport(props: { actions: AccountActions }) {
                     {text.receipt(done().accounts, done().pins, done().roles)}
                   </p>
                 </Show>
+                <For each={defaultOffers()}>
+                  {(row) => (
+                    <Show
+                      when={props.actions
+                        .list()
+                        .find(
+                          (account) =>
+                            account.client === row.client &&
+                            account.home.canonical_path === row.home &&
+                            account.kind === "subscription",
+                        )}
+                    >
+                      {(account) => (
+                        <DefaultAccountOffer
+                          core={props.core}
+                          actions={props.actions}
+                          account={account()}
+                          onDone={() =>
+                            setDefaultOffers((offers) =>
+                              offers.filter((offer) => offer !== row),
+                            )
+                          }
+                        />
+                      )}
+                    </Show>
+                  )}
+                </For>
                 <Show when={done().rules}>
                   {(rules) => (
                     <SavedRules

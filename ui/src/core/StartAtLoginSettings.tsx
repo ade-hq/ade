@@ -3,6 +3,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import { settingText } from "./settings-registry";
 import { useCore } from "./parts";
 
@@ -65,17 +66,21 @@ function StartAtLoginSwitch(props: {
 
   onSettled(() => {
     void update();
-    const timer = setInterval(() => {
+    return pollRead(3000, (signal) => {
       if (busy() || state() === undefined || state() === "unavailable") return;
       const started = revision;
-      void props.client.request("core.autostart", {}).then(
-        (status) => {
-          if (started === revision) setState(status.state);
-        },
-        () => undefined,
-      );
-    }, 3000);
-    return () => clearInterval(timer);
+      return props.client
+        .request("core.autostart", {}, undefined, {
+          background: true,
+          signal,
+        })
+        .then(
+          (status) => {
+            if (!signal.aborted && started === revision) setState(status.state);
+          },
+          () => undefined,
+        );
+    });
   });
 
   return (

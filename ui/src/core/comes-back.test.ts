@@ -13,6 +13,7 @@ import {
   comesBackLabel,
   comesBackNote,
   comesBackShort,
+  freshRecoveryNote,
   nameAccounts,
   recoveryWaitsFor,
 } from "./comes-back";
@@ -83,6 +84,23 @@ const shown = (own: Common_RoleRecovery, terminal = stopped) => {
 
 /** Every sentence that promises a start by adehq itself. */
 const promises = [text.next(at(5)), text.later];
+
+test("silence about extra charges names the program without promising a timed start", () => {
+  const pending = waits("extra_charges_unanswered");
+  const back = comesBack(stopped, pending)!;
+  expect(comesBackLabel(back)).toBe(words.states.waiting);
+  expect(comesBackNote(back, "claude_code")).toBe(
+    text.waitingForCharges("Claude Code"),
+  );
+  expect(recoveryStatus(pending, "codex")).toBe(
+    text.waitingForCharges("Codex"),
+  );
+});
+
+test("when the program cannot be asked the tab says what the person can do", () => {
+  const reason = ended("failed", "extra_charges_unchecked");
+  expect(shown(reason).note).toBe(text.chargesUnchecked);
+});
 
 describe("the core tries again by itself", () => {
   test.each([
@@ -160,6 +178,109 @@ describe("the core tries again by itself", () => {
   test("just stopped, before the first look", () => {
     expect(shown(waits(null, at(0))).state).toBe(text.starting);
   });
+});
+
+describe("a timed reset on another account", () => {
+  const next = at(43);
+  const reset = at(27);
+  const onSpare = (when = reset) => ({
+    ...waits("limit", next),
+    waiting_reset_account_id: "spare",
+    waiting_reset_at: when,
+  });
+  beforeEach(() =>
+    nameAccounts((id) => (id === "spare" ? "Spare" : undefined)),
+  );
+  afterEach(() => nameAccounts(() => undefined));
+
+  test("the tab and roster name the spare's reset, while the projects rail stays short", () => {
+    const recovery = onSpare();
+    const back = comesBack(stopped, recovery)!;
+    expect(shown(recovery).state).toBe(text.nextOn("Spare", reset));
+    expect(comesBackLabel(back)).toBe(text.nextOn("Spare", reset));
+    expect(comesBackShort(back)).toBe(text.short);
+  });
+
+  test("a wait on the agent's own account uses the existing line", () => {
+    const own = { ...waits("limit", next), cause: "reset" as const };
+    expect(shown(own).state).toBe(text.next(next));
+  });
+
+  test("when the reset passes the visible line falls back until there is a new reset", () => {
+    const expiring = at(28);
+    const seen: string[] = [];
+    const dispose = createRoot((end) => {
+      createEffect(
+        () => shown(onSpare(expiring)).state,
+        (state) => {
+          seen.push(state);
+        },
+      );
+      return end;
+    });
+    flush();
+    vi.advanceTimersByTime(28 * 60_000);
+    flush();
+    expect(seen).toEqual([text.nextOn("Spare", expiring), text.next(next)]);
+    dispose();
+    expect(shown(onSpare(at(87))).state).toBe(text.nextOn("Spare", at(87)));
+  });
+
+  test("tomorrow's reset includes the day in both languages", () => {
+    const tomorrow = at(24 * 60 + 27);
+    expect(shown(onSpare(tomorrow)).state).toBe(text.nextOn("Spare", tomorrow));
+    expect(
+      catalogs.en.control.recovery.comesBack.nextOn("Spare", tomorrow),
+    ).toBe(
+      `adehq will start the agent again, next attempt on “Spare”: ${catalogs.en.usage.moment(tomorrow)}`,
+    );
+    expect(
+      catalogs.ru.control.recovery.comesBack.nextOn("Резерв", tomorrow),
+    ).toBe(
+      `adehq запустит агента снова, следующая попытка на «Резерв»: ${catalogs.ru.usage.moment(tomorrow)}`,
+    );
+    for (const language of ["en", "ru"] as const) {
+      expect(catalogs[language].usage.moment(tomorrow)).not.toBe(
+        catalogs[language].usage.moment(reset),
+      );
+    }
+  });
+
+  test("an older core without either field keeps its ordinary untimed line", () => {
+    expect(shown(waits("limit", null)).state).toBe(text.later);
+  });
+});
+
+test("a copy needs permission and never promises an automatic return", () => {
+  nameAccounts((id) => (id === "second" ? "Work" : undefined));
+  try {
+    for (const id of ["second", "missing"]) {
+      const own = { ...waits("claude_copy_approval"), waiting_account_id: id };
+      const back = comesBack(stopped, own)!;
+      const name = id === "second" ? "Work" : undefined;
+      expect(back.kind).toBe("held");
+      expect(comesBackLabel(back)).toBe(words.waitingCopyApproval(name));
+      expect(recoveryStatus(own)).toBe(words.waitingCopyApproval(name));
+      expect(comesBackNote(back)).toBe(strings.overview.limits.projectAccounts);
+      expect(comesBackShort(back)).toBeUndefined();
+    }
+    const ru = catalogs.ru.control.recovery.waitingCopyApproval;
+    const en = catalogs.en.control.recovery.waitingCopyApproval;
+    expect(ru("Work")).toBe(
+      "Ждёт вашего разрешения перенести разговор на «Work»",
+    );
+    expect(ru()).toBe(
+      "Ждёт вашего разрешения перенести разговор на другой аккаунт",
+    );
+    expect(en("Work")).toBe(
+      "Waiting for your permission to copy the conversation to Work",
+    );
+    expect(en()).toBe(
+      "Waiting for your permission to copy the conversation to another account",
+    );
+  } finally {
+    nameAccounts(() => undefined);
+  }
 });
 
 describe("a wait for a sign-in", () => {
@@ -357,3 +478,114 @@ test.each(["ru", "en"] as const)(
     );
   },
 );
+
+test("a missing agent program tells the person to install it before starting", async () => {
+  const { language, setLanguage } = await import("../strings");
+  const previous = language();
+  const back = comesBack(stopped, ended("failed", "client_not_installed"))!;
+  try {
+    setLanguage("en");
+    flush();
+    expect(comesBackNote(back, "claude_code")).toBe(
+      "Claude Code was not found on the computer. Install it, then press Start.",
+    );
+    expect(comesBackNote(back)).toBe(
+      "The agent program was not found on the computer. Install it, then press Start.",
+    );
+    setLanguage("ru");
+    flush();
+    expect(comesBackNote(back, "claude_code")).toBe(
+      "Claude Code не найден на компьютере. Установите его и нажмите «Запустить».",
+    );
+    expect(comesBackNote(back)).toBe(
+      "Программа агента не найдена на компьютере. Установите её и нажмите «Запустить».",
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});
+
+test("recovery settings name the wait for Antigravity subscription proof", () => {
+  const own = waits("antigravity_subscription_unverified");
+  const expected = words.waiting.antigravity_subscription_unverified!;
+  expect(recoveryWaitsFor(own)).toBe(words.waitingFor(expected));
+  expect(expected).toContain("Antigravity");
+});
+
+test("fresh recovery explains the verified handover in the tab and settings", async () => {
+  const { language, setLanguage } = await import("../strings");
+  const previous = language();
+  const old = ended("recovered", null);
+  const last = old.last!;
+  const words = (switched_to: "codex" | null, expected: string) => {
+    const replacement = {
+      ...last,
+      replacement_generation: 2,
+      fresh_session: { switched_to },
+    };
+    expect(freshRecoveryNote(replacement)).toBe(expected);
+    expect(recoveryStatus({ ...old, last: replacement })).toBe(expected);
+  };
+  try {
+    setLanguage("en");
+    flush();
+    expect(freshRecoveryNote(last)).toBeUndefined();
+    expect(recoveryStatus(old)).toBe(
+      strings.control.recovery.last(
+        strings.control.recovery.outcomes.recovered,
+        strings.control.recovery.causes.crash,
+        null,
+        last.at,
+      ),
+    );
+    words(
+      null,
+      "The previous conversation could not be continued. A new session was started and given the context. The previous one is kept.",
+    );
+    words(
+      "codex",
+      "The previous conversation was not continued when the agent switched to Codex. A new session was started and given the context. The previous one is kept.",
+    );
+    setLanguage("ru");
+    flush();
+    words(
+      null,
+      "Прежний разговор не удалось продолжить. Начата новая сессия, контекст ей передан. Прежний сохранён.",
+    );
+    words(
+      "codex",
+      "При переходе на Codex прежний разговор не продолжен. Начата новая сессия, контекст ей передан. Прежний сохранён.",
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});
+
+test("the stopped tab and recovery settings name the unreadable conversation", async () => {
+  const { language, setLanguage } = await import("../strings");
+  const previous = language();
+  const own = ended("failed", "handover_transcript_unavailable");
+  try {
+    for (const [locale, expected] of [
+      [
+        "en",
+        "Not recovered: the previous conversation could not be read. Restart the agent with a new session.",
+      ],
+      [
+        "ru",
+        "Не восстановлен: прежний разговор не удалось прочитать. Перезапустите агента с новой сессией.",
+      ],
+    ] as const) {
+      setLanguage(locale);
+      flush();
+      const back = comesBack(stopped, own)!;
+      expect(comesBackNote(back)).toBe(expected);
+      expect(recoveryStatus(own)).toBe(expected);
+    }
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});

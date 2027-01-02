@@ -347,6 +347,7 @@ test("the line of the waiting window, on a phone and on a wide screen", async ({
     );
     // Each reload takes the connection, so the other window's comes last.
     await first.reload();
+    await expect(first.locator("[data-ui-ready]")).toBeVisible();
     await works(first);
     await expect(first.locator("html")).toHaveAttribute(
       "lang",

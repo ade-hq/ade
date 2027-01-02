@@ -2,22 +2,33 @@
 //! (docs/contracts/waiting.md 2). The rule itself is in `agents/waits.rs`; here is what only the
 //! running process knows of it, and when its notice is due.
 
-use super::{Manager, Running, Session, mail_wake, open_wait::managed};
+use super::{
+    Manager, Result, Running, Session,
+    brought_back::{self, LetterWay, keeps_letters, waits_for_an_answer},
+    mail_wake,
+    open_wait::managed,
+    rest, store_failure,
+};
 use crate::{
     agents::{
         open_wait,
         turn_end::ToldUnread,
-        waits::{oldest_unread, told_letters},
+        waits::{Reading, told_letters, unread_letters},
     },
     claude::Generation,
-    store::Store,
+    ipc::control::grants,
+    store::{Store, TerminalRecord},
     supervisor::Service,
+    tasks::mail::{self, UnreadRecipient},
     wire::{
         accounts::parse_limit_timestamp,
-        agents::{AccountClient, AdapterSessionMode, AdapterState, AdapterVerification},
+        agents::{
+            AccountClient, AdapterRole, AdapterSession, AdapterSessionMode, AdapterState,
+            AdapterVerification,
+        },
+        common::{Principal, PrincipalKind},
         control::ControlApprovalLetter,
-        tasks::{TaskMail, TaskRaisedTo},
-        terminals::Waits,
+        tasks::{TaskMail, TaskMailKept, TaskRaisedTo, TaskUnreadDispatch},
     },
 };
 
@@ -95,6 +106,122 @@ fn idle_since(process: &Running, adapter: &Generation) -> Option<i64> {
         .flatten()
 }
 
+fn reads_now(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+    task: Option<&str>,
+) -> bool {
+    if keeps_letters(service, store, terminal, process, adapter).is_some() {
+        // An open wait hands nothing over there either.
+        return false;
+    }
+    service.mail.waits.takes_notice_now(
+        &adapter.binding.role_id,
+        terminal,
+        process.generation,
+        task,
+    ) || match waker(adapter) {
+        // A running turn ends with a Stop that asks for the wait.
+        Waker::ItsWait => adapter.binding.state == AdapterState::Running,
+        Waker::Core => managed(adapter) || mail_wake::wakes_now(process, adapter),
+        Waker::Nobody => false,
+    }
+}
+
+pub(crate) struct DispatchIdle {
+    pub(crate) position: u64,
+    pub(crate) binding: AdapterSession,
+    pub(crate) last_write: Option<i64>,
+}
+
+pub(crate) enum DispatchReadiness {
+    Mail,
+    Unread(TaskUnreadDispatch),
+    Resume(DispatchIdle),
+}
+
+impl DispatchReadiness {
+    pub(crate) fn idle(self) -> Option<DispatchIdle> {
+        match self {
+            Self::Resume(idle) => Some(idle),
+            _ => None,
+        }
+    }
+}
+
+fn no_first_turn(adapter: &Generation) -> bool {
+    !adapter.prompt_passed()
+        && adapter.last_input().is_none()
+        && !adapter.began_turn()
+        && adapter.turn.end.is_none()
+}
+
+fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
+    no_first_turn(adapter) && no_dispatch_input(process)
+}
+
+fn no_dispatch_input(process: &Running) -> bool {
+    process.writer.owner_input().position == 0 && process.writer.resting_since(None)
+}
+
+pub(super) fn verified_resume_source(adapter: &Generation) -> Option<&AdapterSession> {
+    if adapter.binding.session_mode != AdapterSessionMode::Resume {
+        return None;
+    }
+    let session = &adapter.binding.session;
+    adapter.previous.as_ref().filter(|prior| {
+        prior.verification == AdapterVerification::Verified
+            && prior.client == session.client
+            && prior.id.is_some()
+            && prior.id == session.id
+    })
+}
+
+fn pristine_binding(adapter: &Generation) -> Option<&AdapterSession> {
+    if adapter.binding.session.verification != AdapterVerification::Pending
+        || !no_first_turn(adapter)
+    {
+        return None;
+    }
+    verified_resume_source(adapter)
+}
+
+pub(super) fn pristine(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
+    let prior = pristine_binding(adapter)?;
+    if (idle_since(process, adapter).is_none() && adapter.carried().is_none())
+        || !no_dispatch_input(process)
+    {
+        return None;
+    }
+    Some(DispatchIdle {
+        position: 0,
+        binding: prior.clone(),
+        last_write: None,
+    })
+}
+
+/// Codex mail checks the narrower person mark under the writer lock. Terminal reports can
+/// advance the dispatch position without a person touching the resumed generation.
+pub(super) fn pristine_codex_mail<'a>(
+    process: &Running,
+    adapter: &'a Generation,
+    at: i64,
+) -> Option<&'a AdapterSession> {
+    if adapter.binding.client != AccountClient::Codex
+        || adapter.binding.session.verification != AdapterVerification::Pending
+        || !idle_since(process, adapter).is_some_and(|since| at.saturating_sub(since) >= BOUND_MS)
+        || adapter.prompt_passed()
+        || adapter.began_turn()
+        || adapter.turn.end.is_some()
+    {
+        return None;
+    }
+    verified_resume_source(adapter)
+}
+
 impl Unwoken {
     /// The start of the state in which nothing wakes the agent.
     pub(super) fn idle(&self) -> Option<i64> {
@@ -119,13 +246,24 @@ impl Unwoken {
             else {
                 return known;
             };
-            let sent = letters
-                .iter()
-                .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
-                .min()?;
-            let Ok(Some(oldest)) = oldest_unread(store, &adapter.binding.role_id) else {
+            let Ok(queued) = unread_letters(store, &adapter.binding.role_id) else {
                 return known;
             };
+            let oldest = queued.first()?;
+            let sent = letters
+                .iter()
+                .filter(|letter| {
+                    queued
+                        .binary_search_by(|unread| unread.id.cmp(&letter.id))
+                        .is_ok()
+                })
+                .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
+                .min()?;
+            if matches!(waker(adapter), Waker::Core)
+                && waits_for_an_answer(service, store, &session.id, process, adapter)
+            {
+                return None;
+            }
             // The row stays when another letter comes to carry it, and its five minutes begin anew.
             let known = known.map(|standing| {
                 if standing.letter == oldest.id {
@@ -154,7 +292,7 @@ impl Unwoken {
                 due().then_some(Standing {
                     idle,
                     row: at,
-                    letter: oldest.id,
+                    letter: oldest.id.clone(),
                 })
             })
         });
@@ -163,6 +301,224 @@ impl Unwoken {
 }
 
 impl Manager {
+    pub(crate) fn pristine_resume(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        role: &AdapterRole,
+    ) -> Result<Option<DispatchIdle>> {
+        let Some(session) = self.get(&row.id) else {
+            return Ok(None);
+        };
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == row.generation)
+        else {
+            return Ok(None);
+        };
+        let Some(adapter) = store
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(None);
+        };
+        if self.about_to_end(service, &session, &process)
+            || process.keeps_stop()
+            || process.writer.line_stands()
+            || process.writer.message_queued()
+            || process.writer.handover_held()
+            || service.mail.waits.open_for_role(&role.id)
+            || adapter.turn.has_wake_up()
+            || store
+                .role_waits_for_answer(&role.id)
+                .map_err(store_failure)?
+            || process.work_since(service, &adapter, &row.id).is_some()
+        {
+            return Ok(None);
+        }
+        Ok(pristine(&process, &adapter))
+    }
+
+    /// Read the wake and idle evidence before a dispatch writes its journal entry.
+    pub(crate) fn dispatch_idle(
+        &self,
+        service: &Service,
+        store: &Store,
+        principal: &Principal,
+        row: &TerminalRecord,
+        role: &AdapterRole,
+        task: &str,
+    ) -> Result<DispatchReadiness> {
+        self.dispatch_idle_with_refusal(service, store, principal, (row, role), task, None)
+    }
+
+    /// Recheck the source of a queued dispatch whose billing read has already refused it.
+    pub(in crate::pty) fn dispatch_idle_with_refusal(
+        &self,
+        service: &Service,
+        store: &Store,
+        principal: &Principal,
+        (row, role): (&TerminalRecord, &AdapterRole),
+        task: &str,
+        metered: Option<&str>,
+    ) -> Result<DispatchReadiness> {
+        let Some(session) = self.get(&row.id) else {
+            return Ok(DispatchReadiness::Mail);
+        };
+        let Some(process) = session
+            .running()
+            .filter(|process| process.generation == row.generation)
+        else {
+            return Ok(DispatchReadiness::Mail);
+        };
+        let unread = |resume, resume_by_owner, kept| {
+            DispatchReadiness::Unread(TaskUnreadDispatch {
+                role: role.key.clone(),
+                title: role.shown_title().into(),
+                resume,
+                resume_by_owner,
+                kept,
+            })
+        };
+        if process.ownership_waits() {
+            return Ok(unread(false, false, None));
+        }
+        let Some(adapter) = store
+            .claude_generation(&row.id, row.generation)
+            .map_err(store_failure)?
+        else {
+            return Ok(DispatchReadiness::Mail);
+        };
+        let state = adapter.binding.state;
+        if state == AdapterState::Running {
+            return Ok(DispatchReadiness::Mail);
+        }
+        let kept = brought_back::kept(service, store, &row.id, &process, &adapter);
+        let unread = |resume, resume_by_owner| unread(resume, resume_by_owner, kept);
+        // In a dialogue a task is a letter like any other. A person's own task puts the agent to work.
+        let person = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+        if kept.is_some() && managed(&adapter) && !person {
+            return Ok(unread(false, false));
+        }
+        if reads_now(service, store, &row.id, &process, &adapter, Some(task)) {
+            return Ok(DispatchReadiness::Mail);
+        }
+        if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
+            return Ok(unread(false, false));
+        }
+        if idle_since(&process, &adapter).is_none() {
+            return Ok(DispatchReadiness::Mail);
+        }
+        if process.writer.line_stands()
+            || process.writer.message_queued()
+            || self.about_to_end(service, &session, &process)
+            || process.keeps_stop()
+            || process.writer.handover_held()
+            || service.mail.waits.open_for_role(&role.id)
+            || adapter.turn.has_wake_up()
+            || store
+                .role_waits_for_answer(&role.id)
+                .map_err(store_failure)?
+            || process.work_since(service, &adapter, &row.id).is_some()
+        {
+            return Ok(unread(false, false));
+        }
+        let position = process.writer.owner_input().position;
+        let binding = &adapter.binding.session;
+        if !self.idle_dispatch_account_allowed(
+            service,
+            store,
+            principal,
+            (row, role),
+            binding,
+            metered,
+        )? {
+            return Ok(unread(false, false));
+        }
+        if binding.client == AccountClient::ClaudeCode
+            && binding.verification == AdapterVerification::Verified
+        {
+            let rest = match self.role_rest(&row.id, &adapter) {
+                rest::Rest::Ready { last_write, .. } => Some(last_write),
+                // A bare resume, including a silent move, may report nothing more before its
+                // first turn. Fresh dispatch and queued work use the same evidence.
+                _ if verified_resume_source(&adapter).is_some()
+                    && before_first_turn(&process, &adapter)
+                    && session.moving().is_none() =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            };
+            // The adapter can confirm idle before the usage pass marks its transcript resumable.
+            if let Some(last_write) = rest
+                && (binding.resumable
+                    || adapter
+                        .transcript()
+                        .is_ok_and(|found| found.is_some_and(|main| adapter.resumes_from(&main))))
+            {
+                return Ok(DispatchReadiness::Resume(DispatchIdle {
+                    position,
+                    binding: binding.clone(),
+                    last_write,
+                }));
+            }
+        }
+        if let Some(idle) = pristine(&process, &adapter) {
+            return Ok(DispatchReadiness::Resume(idle));
+        }
+        let resumable = binding.verification == AdapterVerification::Verified
+            && binding.resumable
+            && binding.client != AccountClient::OpenCode2;
+        let can_resume = resumable
+            && grants::check_role_mutation(store, principal, "agent.relaunch", &role.id).is_ok();
+        Ok(unread(can_resume, resumable && !can_resume))
+    }
+
+    /// What keeps the letters from this role's agent.
+    pub(crate) fn letter_kept(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &str,
+    ) -> Option<TaskMailKept> {
+        match self.letter_way(service, store, role) {
+            LetterWay::Kept(kept) => Some(kept),
+            LetterWay::Open | LetterWay::Asks => None,
+        }
+    }
+
+    /// Whether the letters of this role's agent wait. A turn that runs can still read them, and where
+    /// nothing would bring them by itself nobody asks who pays.
+    pub(crate) fn letter_way(&self, service: &Service, store: &Store, role: &str) -> LetterWay {
+        self.way_now(service, store, role)
+            .unwrap_or(LetterWay::Open)
+    }
+
+    fn way_now(&self, service: &Service, store: &Store, role: &str) -> Option<LetterWay> {
+        let (terminal, generation) = store.live_generation(role).ok().flatten()?;
+        let process = self.get(&terminal)?.running()?;
+        if process.generation != generation || self.turn_runs(store, (&terminal, generation)) {
+            return None;
+        }
+        let adapter = store.claude_generation(&terminal, generation).ok()??;
+        if let Some(kept) = brought_back::kept(service, store, &terminal, &process, &adapter) {
+            return Some(LetterWay::Kept(kept));
+        }
+        let waits = &service.mail.waits;
+        let begins = match process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+        {
+            Some(runtime) => runtime.stands(),
+            None => waits.takes_mail_now(role, &terminal, generation),
+        };
+        begins.then(|| brought_back::asks_first(service, store, &terminal, &process, &adapter))
+    }
+
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the
     /// letter stands in the mailbox, since an open wait takes it at once.
     pub(crate) fn letter_reader(
@@ -191,37 +547,25 @@ impl Manager {
         if matches!(state, AdapterState::WaitingApproval | AdapterState::AtLimit) {
             return Reader::Later;
         }
-        let woken = match waker(&adapter) {
-            // A running turn ends with a `Stop`, which asks for the wait.
-            Waker::ItsWait => {
-                state == AdapterState::Running
-                    || service
-                        .mail
-                        .waits
-                        .takes_mail_now(role, &terminal, process.generation)
-            }
-            Waker::Core => managed(&adapter) || mail_wake::wakes_now(&process, &adapter),
-            Waker::Nobody => false,
-        };
-        if woken {
+        if reads_now(service, store, &terminal, &process, &adapter, None) {
             Reader::Woken
         } else {
             Reader::Unwoken
         }
     }
 
-    /// Whether the person is to be told of this wait now: five minutes after its row, and once. It
-    /// is noted with the stored turn first, so nobody is told again after a restart. Not at all while
-    /// each unread letter has gone up to the person already or they were told of it this way: that
-    /// was the same matter.
+    /// Tell the resolved recipient, or return whether to tell the person. Both share the
+    /// five-minute wait and remember which letters they have told.
     pub(crate) fn tells_unread(
         &self,
+        service: &Service,
         store: &mut Store,
-        terminal: &str,
-        generation: u64,
-        wait: &Waits,
+        (terminal, adapter): (&str, &Generation),
+        reading: &Reading,
+        recipient: UnreadRecipient,
         at: i64,
     ) -> bool {
+        let generation = adapter.generation;
         let row = self
             .get(terminal)
             .and_then(|session| session.running())
@@ -233,44 +577,65 @@ impl Manager {
         if row.is_none_or(|row| at.saturating_sub(row) < NOTICE_MS) {
             return false;
         }
-        let Ok(Some(mut adapter)) = store.claude_generation(terminal, generation) else {
+        let role = &adapter.binding.role_id;
+        let queued = &reading.queued;
+        let Some(letter) = queued.first() else {
             return false;
         };
-        let role = adapter.binding.role_id.clone();
-        let Ok(Some(letter)) = oldest_unread(store, &role) else {
-            return false;
-        };
-        let told = adapter.turn.told_unread.as_ref();
-        if told.is_some_and(|told| told.letter == letter.id) {
+        let for_person = matches!(recipient, UnreadRecipient::Owner);
+        let prior = adapter
+            .turn
+            .told_unread
+            .as_ref()
+            .filter(|told| told.letter == letter.id);
+        if prior.is_some_and(|told| !for_person || !told.role_mail) {
             return false;
         }
-        let Ok(queued) = store.role_queued_mail(&role) else {
-            return false;
-        };
         let sent = queued
             .iter()
             .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
             .min()
             .unwrap_or_default();
-        let Ok(known) = told_letters(store, &role, sent) else {
+        let Ok(known) = told_letters(store, role, sent, !for_person) else {
             return false;
         };
         let news = queued
             .iter()
-            .any(|letter| !went_up(letter) && !known.contains(&letter.id));
+            .any(|letter| !known.contains(&letter.id) && (!for_person || !went_up(letter)));
         if !news {
             return false;
         }
+        let notice = match recipient {
+            UnreadRecipient::Owner => None,
+            UnreadRecipient::RoleMail { to, work } => {
+                let Ok(Some((_, title, _))) = store.mail_role(role) else {
+                    return false;
+                };
+                let notice =
+                    mail::unread_notice(to.clone(), work, &title, letter, queued.len(), at);
+                Some((to, notice))
+            }
+        };
+        let mut adapter = adapter.clone();
         adapter.turn.told_unread = Some(ToldUnread {
-            letter: letter.id,
-            generation,
-            since: parse_limit_timestamp(&wait.since).unwrap_or(at),
+            letter: letter.id.clone(),
+            generation: prior.map_or(generation, |told| told.generation),
+            since: parse_limit_timestamp(&reading.wait.since).unwrap_or(at),
+            role_mail: !for_person,
         });
-        // The notice says that the agent does not read, so it tells of all that lies there.
-        adapter
-            .turn
-            .told_letters
-            .extend(queued.into_iter().map(|letter| letter.id));
+        let letters = queued.iter().map(|letter| letter.id.clone());
+        if let Some((to, notice)) = notice {
+            adapter
+                .turn
+                .told_roles
+                .extend(letters.map(|letter| (letter, to.clone())));
+            match store.save_claude_with_unread_notice(terminal, &adapter, &notice) {
+                Ok(()) => mail::flush(service, store),
+                Err(_) => service.trace("mail.unread_notice_failed"),
+            }
+            return false;
+        }
+        adapter.turn.told_letters.extend(letters);
         store.save_claude(terminal, &adapter).is_ok()
     }
 }

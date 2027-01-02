@@ -35,7 +35,9 @@ const option = (name) => {
   const at = args.indexOf(name);
   return at < 0 ? undefined : args[at + 1];
 };
-const { hooks } = JSON.parse(readFileSync(option("--settings"), "utf8"));
+const { hooks, statusLine } = JSON.parse(
+  readFileSync(option("--settings"), "utf8"),
+);
 const resume = option("--resume");
 const session = resume ?? option("--session-id");
 const home = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -128,6 +130,29 @@ function runAde(line) {
 }
 lines.on("line", (line) => {
   if (runAde(line)) return;
+  if (overviewTrust && line === "ade1145-report-overview-model") {
+    const model = option("--model");
+    const forward = statusLine?.command;
+    if (
+      model !== "claude-opus-4-8" ||
+      typeof forward !== "string" ||
+      !forward.endsWith("--ade-hook claude_statusline")
+    )
+      throw new Error(
+        "The Overview PM needs its model and status-line command",
+      );
+    execSync(forward, {
+      input: JSON.stringify({
+        session_id: session,
+        transcript_path: transcript,
+        cwd: process.cwd(),
+        model: { id: model },
+      }),
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    process.stdout.write("ADE1145 status line sent\r\n");
+    return;
+  }
   if (line === "ade279-full-screen") {
     process.stdout.write(
       "ADE279 scrollback\r\n" +
