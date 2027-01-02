@@ -576,7 +576,7 @@ export function Engines(props: {
             )}
           </For>
         </ul>
-        <Show when={props.devices}>
+        <Show when={props.devices ?? []}>
           {(devices) => (
             <section
               class="engines-devices"
@@ -590,7 +590,7 @@ export function Engines(props: {
                     (device) =>
                       `${device.name} ${device.total_bytes} ${device.unified}`,
                   )}
-                  fallback={<li class="muted">{text.noDevices}</li>}
+                  fallback={<li class="muted">{text.devices}</li>}
                 >
                   {(group) => (
                     <li data-device={group.map(({ id }) => id).join(" ")}>

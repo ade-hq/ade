@@ -147,7 +147,8 @@ export function countedName(name: string, count: number) {
 /** A card without a total reading shows its name alone (local-engines.md 2.2). */
 export function deviceText(group: readonly [Device, ...Device[]]) {
   const name = countedName(group[0].name, group.length);
-  return group[0].total_bytes > 0
+  if (group.length > 1) return name;
+  return group[0].total_bytes <= 0
     ? strings.localModels.engines.device(
         name,
         formatVramSize(group[0].total_bytes, language()),
