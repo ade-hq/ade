@@ -4,9 +4,6 @@
 # failures.txt in the run's artifact has the names of that run in this form.
 
 # Until ADE-473: Claude Code's limits cannot be read on Windows, so the role has no account to move to.
-# Until ADE-863: ADE treats every Claude Code account on Windows as organization-managed and hides its default model.
-ade-core --test claude_adapter: role_tabs::model_options_follows_account_selection_without_starting_an_agent
-ade-core --test conformance: accounts_registry::catalogue_sources::an_unusable_claude_home_supplies_neither_default_nor_catalogue
 
 # Timeouts that are red in one run and green in the next. They are never news.
 [comes and goes]
