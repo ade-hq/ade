@@ -292,6 +292,23 @@ test("a phone holds Try again until the reconnect is ready", async ({
     page.locator(".project-terminals .terminal-screen"),
   ).toHaveAttribute("data-attachment", "attached", { timeout: 20_000 });
   await expect(retry).toBeEnabled();
+  // The client serializes every request it sends: count the uploads it starts.
+  await page.evaluate(() => {
+    Reflect.set(window, "attachmentBegins", 0);
+    JSON.stringify = new Proxy(JSON.stringify, {
+      apply(write, self, input: unknown[]) {
+        const frame = input[0] as
+          { op?: unknown; args?: { action?: unknown } } | undefined;
+        if (frame?.op === "attachment.put" && frame.args?.action === "begin")
+          Reflect.set(
+            window,
+            "attachmentBegins",
+            Number(Reflect.get(window, "attachmentBegins")) + 1,
+          );
+        return Reflect.apply(write, self, input);
+      },
+    });
+  });
   await retry.click();
   await expect.poll(async () => (await capture(request)).pastes.length).toBe(2);
   const sent = await capture(request);
@@ -304,6 +321,9 @@ test("a phone holds Try again until the reconnect is ready", async ({
   await expect(
     row.getByRole("button", { name: "Remove attachment" }),
   ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "attachmentBegins")),
+  ).toBe(1);
   await row.screenshot({ path: test.info().outputPath("retry-sent.png") });
 });
 
