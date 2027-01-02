@@ -1516,6 +1516,7 @@ impl Manager {
         if end_reserved(&session, row.generation)
             || self.about_to_end(service, &session, &process)
             || process.keeps_stop()
+            || self.linked_key_holds(store, (&row.id, row.generation))
             || super::managed_plan::check_pause(service, store, &entry.principal, &role.project_id)
                 .is_err()
             || store
@@ -1534,7 +1535,7 @@ impl Manager {
                 &entry.view.task_id,
                 None,
             )?
-            .idle();
+            .idle()?;
         Ok(idle.is_none_or(|idle| idle.position != position))
     }
 
