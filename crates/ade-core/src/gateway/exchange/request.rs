@@ -6,6 +6,8 @@ use crate::gateway::{
     stream::{CacheLifetime, Provider},
 };
 
+const MAX_CLIENT_METADATA_BYTES: usize = 16 * 1024;
+
 pub(super) struct Prepared {
     pub(super) body: Value,
     pub(super) count: Value,
@@ -16,11 +18,31 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn new(body: Value, model: &Model<'_>) -> Result<Self, Failure> {
-        let fields = body.as_object().ok_or(Failure::UnsupportedInput)?;
+    pub(super) fn new(mut body: Value, model: &Model<'_>) -> Result<Self, Failure> {
+        let fields = body.as_object_mut().ok_or(Failure::UnsupportedInput)?;
         if fields.get("model").and_then(Value::as_str) != Some(model.id) {
             return Err(Failure::UnknownPrice);
         }
+        if matches!(model.provider, Provider::Anthropic)
+            && fields.contains_key("context_management")
+        {
+            return Err(Failure::ClaudeContextManagement);
+        }
+        if fields.contains_key("compaction")
+            || fields
+                .get("context_management")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "compaction"))
+        {
+            return Err(Failure::VendorSummary);
+        }
+        if matches!(model.provider, Provider::OpenAi)
+            && let Some(metadata) = fields.remove("client_metadata")
+            && !valid_client_metadata(&metadata)
+        {
+            return Err(Failure::UnsupportedOption);
+        }
+        let fields = body.as_object().ok_or(Failure::UnsupportedInput)?;
         if !allowed_options(&body, model.provider) {
             return Err(Failure::UnsupportedOption);
         }
@@ -134,12 +156,68 @@ fn unset_or(value: &Value, allowed: &str) -> bool {
     value.is_null() || value.as_str() == Some(allowed)
 }
 
+fn valid_client_metadata(metadata: &Value) -> bool {
+    let Some(fields) = metadata.as_object() else {
+        return false;
+    };
+    // Bound the strings first so a large value doesn't allocate a second large buffer.
+    let fits = fields
+        .iter()
+        .try_fold(MAX_CLIENT_METADATA_BYTES, |left, (name, value)| {
+            left.checked_sub(name.len())?
+                .checked_sub(value.as_str()?.len())
+        });
+    fits.is_some()
+        && serde_json::to_vec(metadata).is_ok_and(|json| json.len() <= MAX_CLIENT_METADATA_BYTES)
+}
+
 fn local_tool(tool: &Value, provider: Provider) -> bool {
     let kind = tool["type"].as_str();
     match provider {
         Provider::Anthropic => kind.is_none() || kind == Some("custom"),
-        Provider::OpenAi => matches!(kind, Some("function" | "custom")),
+        Provider::OpenAi => match kind {
+            Some("function" | "custom") => true,
+            Some("namespace") => local_namespace(tool),
+            _ => false,
+        },
     }
+}
+
+fn local_namespace(tool: &Value) -> bool {
+    let Some(fields) = tool.as_object() else {
+        return false;
+    };
+    fields
+        .keys()
+        .all(|name| matches!(name.as_str(), "type" | "name" | "description" | "tools"))
+        && nonempty_name(tool)
+        && tool["description"].is_string()
+        && tool["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty() && tools.iter().all(local_namespace_member))
+}
+
+fn local_namespace_member(tool: &Value) -> bool {
+    let Some(fields) = tool.as_object() else {
+        return false;
+    };
+    let options: &[&str] = match tool["type"].as_str() {
+        Some("function") => &["parameters", "strict"],
+        Some("custom") => &["format"],
+        _ => return false,
+    };
+    nonempty_name(tool)
+        && (tool["defer_loading"].is_null() || tool["defer_loading"] == false)
+        && fields.keys().all(|name| {
+            matches!(
+                name.as_str(),
+                "type" | "name" | "description" | "defer_loading"
+            ) || options.contains(&name.as_str())
+        })
+}
+
+fn nonempty_name(tool: &Value) -> bool {
+    tool["name"].as_str().is_some_and(|name| !name.is_empty())
 }
 
 fn modeled_field(name: &str, provider: Provider) -> bool {

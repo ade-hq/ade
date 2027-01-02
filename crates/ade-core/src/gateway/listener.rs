@@ -14,7 +14,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::Passes;
+use super::{Failure, Passes};
 
 #[cfg(test)]
 mod tests;
@@ -213,22 +213,43 @@ fn dynamic_ports() -> RangeInclusive<u16> {
 
 async fn respond(mut stream: TcpStream, passes: &Passes) -> io::Result<()> {
     let mut head = Vec::new();
-    let response = loop {
+    let (status, body) = loop {
         // Reading only the head leaves the body untouched before authentication.
         head.push(stream.read_u8().await?);
         if head.ends_with(b"\r\n\r\n") {
-            let status = match read_pass(&head) {
-                Ok(Some(pass)) if passes.authenticate(pass).is_some() => "503 Service Unavailable",
-                Ok(_) => "401 Unauthorized",
-                Err(()) => "400 Bad Request",
+            break match request_head(&head) {
+                Ok((Some(pass), refusal)) if passes.authenticate(pass).is_some() => {
+                    if let Some(message) = refusal {
+                        let body = serde_json::json!({
+                            "type": "error",
+                            "error": {
+                                "type": "invalid_request_error",
+                                "message": message,
+                            }
+                        });
+                        ("400 Bad Request", Some(body.to_string()))
+                    } else {
+                        ("503 Service Unavailable", None)
+                    }
+                }
+                Ok(_) => ("401 Unauthorized", None),
+                Err(()) => ("400 Bad Request", None),
             };
-            break status;
         }
         if head.len() == HEAD_LIMIT {
-            break "431 Request Header Fields Too Large";
+            break ("431 Request Header Fields Too Large", None);
         }
     };
-    let response = format!("HTTP/1.1 {response}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let content_type = if body.is_some() {
+        "Content-Type: application/json\r\n"
+    } else {
+        ""
+    };
+    let body = body.as_deref().unwrap_or_default();
+    let response = format!(
+        "HTTP/1.1 {status}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
     stream.write_all(response.as_bytes()).await?;
     // Send the final status before discarding incoming bytes. Closing with a
     // small request still in flight can otherwise reset the connection.
@@ -242,7 +263,7 @@ async fn respond(mut stream: TcpStream, passes: &Passes) -> io::Result<()> {
     stream.shutdown().await
 }
 
-fn read_pass(head: &[u8]) -> Result<Option<&[u8]>, ()> {
+fn request_head(head: &[u8]) -> Result<(Option<&[u8]>, Option<&'static str>), ()> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut request = httparse::Request::new(&mut headers);
     if !request.parse(head).map_err(|_| ())?.is_complete() {
@@ -250,7 +271,7 @@ fn read_pass(head: &[u8]) -> Result<Option<&[u8]>, ()> {
     }
     let mut bearer = None;
     let mut api_key = None;
-    for header in request.headers {
+    for header in request.headers.iter() {
         let (slot, value) = if header.name.eq_ignore_ascii_case("x-api-key") {
             (&mut api_key, header.value)
         } else if header.name.eq_ignore_ascii_case("authorization") {
@@ -277,5 +298,37 @@ fn read_pass(head: &[u8]) -> Result<Option<&[u8]>, ()> {
     {
         return Err(());
     }
-    Ok(bearer.or(api_key))
+    let refusal = request_refusal(&request).and_then(Failure::explanation);
+    Ok((bearer.or(api_key), refusal))
+}
+
+fn request_refusal(request: &httparse::Request<'_, '_>) -> Option<Failure> {
+    if request.method != Some("POST") {
+        return None;
+    }
+    match request.path.and_then(|path| path.split('?').next()) {
+        Some("/v1/responses/compact") => Some(Failure::VendorSummary),
+        Some("/v1/responses") => request
+            .headers
+            .iter()
+            .any(|header| {
+                // Both pinned Codex clients identify local compaction on the ordinary route.
+                header.name.eq_ignore_ascii_case("x-codex-turn-metadata")
+                    && serde_json::from_slice::<serde_json::Value>(header.value)
+                        .is_ok_and(|metadata| metadata["request_kind"] == "compaction")
+            })
+            .then_some(Failure::VendorSummary),
+        Some("/v1/messages") => request
+            .headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case("anthropic-beta"))
+            .filter_map(|header| std::str::from_utf8(header.value).ok())
+            .flat_map(|header| header.split(','))
+            .find_map(|beta| match beta.trim() {
+                "context-management-2025-06-27" => Some(Failure::ClaudeContextManagement),
+                "compact-2026-01-12" | "compact-2026-09-04" => Some(Failure::VendorSummary),
+                _ => None,
+            }),
+        _ => None,
+    }
 }

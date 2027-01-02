@@ -133,6 +133,8 @@ pub enum Failure {
     TooLarge,
     UnsupportedOption,
     UnsupportedInput,
+    ClaudeContextManagement,
+    VendorSummary,
     PaidTool,
     UnknownPrice,
     CountUnavailable,
@@ -144,6 +146,20 @@ pub enum Failure {
     TooSmall,
     ModelStopped,
     Storage,
+}
+
+impl Failure {
+    pub fn explanation(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeContextManagement => Some(
+                "The Claude settings on this computer enable context management. Linked-key sessions cannot use it.",
+            ),
+            Self::VendorSummary => {
+                Some("Vendor-written summaries are disabled for linked-key starts.")
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
