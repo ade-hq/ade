@@ -116,6 +116,14 @@ function countedName(name: string, count: number) {
   return count > 1 ? text.cards(count, name) : name;
 }
 
+/** A card without a total reading shows its name alone (local-engines.md 2.2). */
+function deviceText(group: readonly [Device, ...Device[]]) {
+  const name = countedName(group[0].name, group.length);
+  return group[0].total_bytes > 0
+    ? text.device(name, formatVramSize(group[0].total_bytes, language()))
+    : name;
+}
+
 function placementText(placement: Placement, devices: readonly Device[]) {
   const cards = grouped(
     placement.devices.map(
@@ -597,12 +605,7 @@ export function Engines(props: {
                 >
                   {(group) => (
                     <li data-device={group.map(({ id }) => id).join(" ")}>
-                      <span>
-                        {text.device(
-                          countedName(group[0].name, group.length),
-                          formatVramSize(group[0].total_bytes, language()),
-                        )}
-                      </span>
+                      <span>{deviceText(group)}</span>
                       <Show when={group[0].unified}>
                         <span class="muted">{text.unified}</span>
                       </Show>
