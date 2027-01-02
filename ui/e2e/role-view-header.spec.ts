@@ -484,28 +484,10 @@ test(
             reference[control],
             width + " Dialogue has " + control,
           ).not.toBeNull();
-          if (runningBoxes) {
-            if (width === 390 && control === "switch") {
-              expect(reference.switch!.x, "390 stopped switch x").toBe(
-                runningBoxes.switch!.x,
-              );
-              expect(reference.switch!.width, "390 stopped switch width").toBe(
-                runningBoxes.switch!.width,
-              );
-              expect(
-                reference.switch!.height,
-                "390 stopped switch height",
-              ).toBe(runningBoxes.switch!.height);
-              expect(
-                reference.switch!.y,
-                "390 stopped switch sits below the ended state chip",
-              ).toBeGreaterThan(runningBoxes.switch!.y);
-            } else {
-              expect(reference[control], width + " stopped " + control).toEqual(
-                runningBoxes[control],
-              );
-            }
-          }
+          if (runningBoxes)
+            expect(reference[control], width + " stopped " + control).toEqual(
+              runningBoxes[control],
+            );
         }
         if (state === running) {
           expect(reference.lead, width + " Dialogue has Stop").not.toBeNull();

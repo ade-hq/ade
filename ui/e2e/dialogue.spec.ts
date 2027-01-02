@@ -2044,7 +2044,9 @@ for (const locale of ["ru", "en"] as const) {
         "data-attachment",
         "attached",
       );
-      await terminal.getByRole("button", { name: labels.actions }).click();
+      await (phone ? page.locator(".terminal-head[data-compact]") : terminal)
+        .getByRole("button", { name: labels.actions })
+        .click();
       const actions = terminal.getByRole("region", { name: labels.actions });
       const guide = actions
         .locator(".output-row")

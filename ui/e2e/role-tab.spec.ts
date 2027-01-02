@@ -1332,17 +1332,20 @@ for (const width of [390, 1024, 1200, 1440]) {
         const actionRow = header.locator(
           ".role-tab-actions, .role-tab-header > .terminals-bar, .role-tab-header > .role-views",
         );
+        const detach = ru ? "Отключить" : "Detach";
+        const outputActions = ru ? "Действия с выводом" : "Output actions";
         const expectedOrder =
           width === 390
             ? kind === "role"
-              ? [
-                  ru ? "Отключить" : "Detach",
-                  ru ? "Действия с выводом" : "Output actions",
-                  ...order,
-                ]
+              ? [detach, outputActions, ...order]
               : kind === "detected"
-                ? [close, ru ? "Ещё действия" : "More actions", ...launchers]
-                : order
+                ? [
+                    close,
+                    ru ? "Ещё действия" : "More actions",
+                    detach,
+                    ...launchers,
+                  ]
+                : [close, detach, ...launchers]
             : order;
         const buttons = expectedOrder.map((label) =>
           actionRow.getByRole("button", { name: label, exact: true }),
@@ -1386,11 +1389,18 @@ for (const width of [390, 1024, 1200, 1440]) {
             await expect(
               buttons[0]!.locator("svg.role-action-short-icon:visible"),
             ).toHaveCount(1);
+            const detachIndex = kind === "detected" ? 2 : 1;
             if (kind === "detected") {
               await expect(buttons[1]!).toHaveClass(
                 "icon-button more-menu-toggle",
               );
             }
+            await expect(buttons[detachIndex]!).toHaveClass(
+              "quiet icon-button terminal-attach",
+            );
+            await expect(
+              buttons[detachIndex]!.locator("svg:visible"),
+            ).toHaveCount(1);
           }
         } else {
           await expect(buttons[0]!).toHaveClass("quiet");
@@ -1427,9 +1437,9 @@ for (const width of [390, 1024, 1200, 1440]) {
             }
           }
         } else if (width === 390) {
-          const firstLauncher = bounds.length - 2;
-          const topRow = bounds.slice(0, firstLauncher);
-          const launcherRow = bounds.slice(firstLauncher);
+          const firstBar = bounds.length - 3;
+          const topRow = bounds.slice(0, firstBar);
+          const barRow = bounds.slice(firstBar);
           for (let index = 1; index < topRow.length; index++) {
             const earlier = topRow[index - 1]!;
             const next = topRow[index]!;
@@ -1438,11 +1448,13 @@ for (const width of [390, 1024, 1200, 1440]) {
           const topBottom = Math.max(
             ...topRow.map((box) => box!.y + box!.height),
           );
-          expect(topBottom).toBeLessThanOrEqual(launcherRow[0]!.y);
-          expect(launcherRow[0]!.x + launcherRow[0]!.width).toBeLessThanOrEqual(
-            launcherRow[1]!.x,
-          );
-          const positionsOfLaunchers = launcherRow.map((box) => box!.x);
+          expect(topBottom).toBeLessThanOrEqual(barRow[0]!.y);
+          for (let index = 1; index < barRow.length; index++) {
+            const earlier = barRow[index - 1]!;
+            const next = barRow[index]!;
+            expect(earlier.x + earlier.width).toBeLessThanOrEqual(next.x);
+          }
+          const positionsOfLaunchers = barRow.slice(-2).map((box) => box!.x);
           if (standaloneLauncherPositions)
             expect(positionsOfLaunchers).toEqual(standaloneLauncherPositions);
           else standaloneLauncherPositions = positionsOfLaunchers;
@@ -2737,10 +2749,32 @@ test.describe("role menu during a state change", () => {
             () => Reflect.get(window, "ADE_ROLE_REQUESTS") as unknown,
           );
 
-        await expect(header.locator(".role-tab-state")).toHaveAttribute(
-          "data-state",
-          "running",
-        );
+        if (width === 390 && terminals) {
+          const detailsToggle = header.locator(
+            ".role-details > .more-menu-toggle",
+          );
+          await expect(detailsToggle).toBeVisible();
+          await expect(detailsToggle).toHaveAccessibleName(
+            "Об агенте, Работает",
+          );
+          await expect(
+            detailsToggle.locator(".role-details-state-dot"),
+          ).toHaveAttribute("data-state", "running");
+          await expect(
+            header.locator(".role-details .more-menu-list"),
+          ).toHaveAttribute("hidden", "");
+          const visibleState = header.locator(".role-tab-state:visible");
+          await expect(visibleState).toHaveCount(0);
+          await detailsToggle.click();
+          await expect(visibleState).toHaveCount(1);
+          await expect(visibleState).toHaveAttribute("data-state", "running");
+          await detailsToggle.click();
+        } else {
+          await expect(header.locator(".role-tab-state")).toHaveAttribute(
+            "data-state",
+            "running",
+          );
+        }
         await page.evaluate(() => document.fonts.ready);
         await more.click();
         if (scenario.before === working) {
