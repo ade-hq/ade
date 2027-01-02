@@ -36,8 +36,9 @@
 //
 // --history checks the commits reachable from HEAD: the history starts at the
 // public first commit, every author and committer e-mail is a GitHub noreply
-// address, and the messages pass the rules. Names are not checked: a
-// fingerprint of a name is confirmed by guessing it.
+// address, and the messages and every revision of the speech notices and their
+// source copies pass the rules. Names are not checked: a fingerprint of a name
+// is confirmed by guessing it.
 //
 // --push is what .githooks/pre-push runs before a push to the public
 // repository; pushes elsewhere pass. For each pushed commit: its history
@@ -259,6 +260,137 @@ function trackedFiles(root) {
     .filter(Boolean);
 }
 
+// Each exception names an unchanged upstream file and only the rules it trips.
+const upstreamTextRules = new Map([
+  // https://raw.githubusercontent.com/gcc-mirror/gcc/ff4bf326d03e750a8d4905ea49425fe7d15a04b8/COPYING3
+  [
+    "third-party/notices/speech-runtime/gcc-gpl-v3.txt",
+    {
+      sha256:
+        "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/gcc-mirror/gcc/ff4bf326d03e750a8d4905ea49425fe7d15a04b8/COPYING.RUNTIME
+  [
+    "third-party/notices/speech-runtime/gcc-runtime-exception.txt",
+    {
+      sha256:
+        "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/csukuangfj/hclust-cpp/db76039198979ce8d03632ab6ef14fe6accb127c/LICENSE
+  [
+    "third-party/notices/speech-runtime/hclust-cpp.txt",
+    {
+      sha256:
+        "e361d842da1d290351860ad6dcce2673a1e42e4f873a3ae1ff4eb92c6adaa882",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/k2-fsa/kaldi-decoder/46383a7c3ec8eccd20b0946dd0828416d4d8ee3f/LICENSE
+  [
+    "third-party/notices/speech-runtime/kaldi-decoder.txt",
+    {
+      sha256:
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/csukuangfj/kaldi-hmm-gmm/e554201b055e3ca0d51d5bdad0c2c1e555046852/LICENSE
+  [
+    "third-party/notices/speech-runtime/kaldi-hmm-gmm.txt",
+    {
+      sha256:
+        "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/csukuangfj/kaldi-native-fbank/24133e7a70326de71c07de2bee68c28e249d53be/LICENSE
+  [
+    "third-party/notices/speech-runtime/kaldi-native-fbank.txt",
+    {
+      sha256:
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/csukuangfj/kaldi_native_io/af5bc7e794e3d238ccfce4946511fc88bed56dc2/LICENSE
+  [
+    "third-party/notices/speech-runtime/kaldi-native-io.txt",
+    {
+      sha256:
+        "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/k2-fsa/kaldifst/d9e9e9b9af671ac0010c8fd6068f53641dbf57b6/LICENSE
+  [
+    "third-party/notices/speech-runtime/kaldifst.txt",
+    {
+      sha256:
+        "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/LICENSES/BSD-3-Clause
+  [
+    "third-party/notices/speech-runtime/kissfft-bsd-3-clause.txt",
+    {
+      sha256:
+        "4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/microsoft/onnxruntime/33ca9628233dc8f002435e868d4c2e9f82766ca1/ThirdPartyNotices.txt
+  [
+    "third-party/notices/speech-runtime/onnxruntime-third-party.txt",
+    {
+      sha256:
+        "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+      email: true,
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/csukuangfj/openfst/619a3c47e0208c918aa193874bb9fb2db0c59de2/COPYING
+  [
+    "third-party/notices/speech-runtime/openfst.txt",
+    {
+      sha256:
+        "4300529197035fd3452350718a0b8cee984e9412c9932d7f35fcde849fc97a4b",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/4d40f91e0ddedf4bc7937aee5a2ca5862785a745/LICENSE
+  [
+    "third-party/notices/speech-runtime/sherpa-onnx.txt",
+    {
+      sha256:
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/pkufool/simple-sentencepiece/62dd423df1d51da5ea06f1c3a046fc04f01b4f39/LICENSE
+  [
+    "third-party/notices/speech-runtime/simple-sentencepiece.txt",
+    {
+      sha256:
+        "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      prose: true,
+    },
+  ],
+  // https://raw.githubusercontent.com/microsoft/onnxruntime/33ca9628233dc8f002435e868d4c2e9f82766ca1/cmake/patches/eigen/s390x-build.patch
+  [
+    "third-party/sources/speech/s390x-build.patch",
+    {
+      sha256:
+        "6d41f4504f665bc591336c668a1aa16ffc5e0f02fe9c2f9c46c6f5660b54c849",
+      email: true,
+    },
+  ],
+]);
+
 function walk(root, directory = root, out = []) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
@@ -270,9 +402,9 @@ function walk(root, directory = root, out = []) {
   return out;
 }
 
-// Text files of the tree; a file with a NUL byte is binary and skipped, as
-// the publish script scans binaries on its own.
-export function treeTexts(root, listed) {
+// The publish script checks binaries. A change to a pinned text still gets
+// scanned as text if the change introduces a NUL byte.
+export function treeTexts(root, listed, keepBytes = false) {
   const texts = [];
   for (const file of listed ?? trackedFiles(root)) {
     let contents;
@@ -283,8 +415,8 @@ export function treeTexts(root, listed) {
       if (error.code === "ENOENT") continue; // an unstaged deletion
       throw error;
     }
-    if (contents.includes(0)) continue;
-    texts.push([file, contents.toString("utf8")]);
+    if (contents.includes(0) && !upstreamTextRules.has(file)) continue;
+    texts.push([file, keepBytes ? contents : contents.toString("utf8")]);
   }
   return texts;
 }
@@ -298,14 +430,25 @@ function excerpt(text) {
   return flat.length > 80 ? `${flat.slice(0, 77)}...` : flat;
 }
 
-// texts: [name, text] pairs; a name is a file path or "commit <id> message".
+// texts: [name, string or raw bytes] pairs. Only raw bytes can match a pin.
+// A name is a file path or "commit <id> message".
 // sets: the private rules, or null. known: the public commits, or null where
 // they cannot be known (a shallow clone), which skips the commit id rule.
 export function checkTree(texts, sets, known) {
   const findings = [];
   const report = (where, line, rule, text) =>
     findings.push({ where, line, rule, text });
-  for (const [file, text] of texts) {
+  for (const [file, contents] of texts) {
+    const pin = upstreamTextRules.get(file);
+    const exception =
+      pin &&
+      Buffer.isBuffer(contents) &&
+      createHash("sha256").update(contents).digest("hex") === pin.sha256
+        ? pin
+        : undefined;
+    const text = Buffer.isBuffer(contents)
+      ? contents.toString("utf8")
+      : contents;
     const prose = /\.md$/i.test(file) || file.startsWith("commit ");
     text.split("\n").forEach((line, index) => {
       const at = index + 1;
@@ -316,11 +459,12 @@ export function checkTree(texts, sets, known) {
         const match = line.match(pattern);
         if (match) report(file, at, rule, match[0]);
       }
-      for (const address of line.match(
-        /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
-      ) ?? [])
-        if (!reserved.test(address))
-          report(file, at, "an e-mail address", address);
+      if (!exception?.email)
+        for (const address of line.match(
+          /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+        ) ?? [])
+          if (!reserved.test(address))
+            report(file, at, "an e-mail address", address);
       for (const match of privateAddresses(line))
         report(file, at, "an address in a private range", match[0]);
       for (const match of line.matchAll(
@@ -400,6 +544,7 @@ export function checkTree(texts, sets, known) {
         );
       }
       if (
+        !exception?.prose &&
         i + proseWords <= list.length &&
         i > lastProse &&
         has(sets.prose, hash("prose", list.slice(i, i + proseWords).join(" ")))
@@ -495,8 +640,8 @@ function checkCommits(git, revs, sets, known) {
   return findings;
 }
 
-// Commits reachable from HEAD: where the history starts, who wrote each
-// commit, and what its message says.
+// Commits reachable from HEAD and every historical version of the speech
+// notices and sources, including the notice template.
 export function checkHistory(sets, root = process.cwd(), roots = publicRoots) {
   const { git, read } = gitIn(root);
   if (read("rev-parse", "--is-shallow-repository") !== "false")
@@ -509,9 +654,70 @@ export function checkHistory(sets, root = process.cwd(), roots = publicRoots) {
         line: 0,
         rule: "history from outside the public repository",
       });
+  const known = publicCommits(root, "HEAD", roots);
+  findings.push(...checkCommits(git, ["HEAD"], sets, known));
   findings.push(
-    ...checkCommits(git, ["HEAD"], sets, publicCommits(root, "HEAD", roots)),
+    ...checkChangedFiles(root, git, ["HEAD"], sets, known, [
+      "third-party/notices/speech-runtime.txt",
+      "third-party/notices/speech-runtime/",
+      "third-party/sources/speech/",
+    ]),
   );
+  return findings;
+}
+
+// Git publishes each commit. A blob is read once, but each path carrying it
+// is checked, since the same bytes under a new path may no longer match a pin.
+function checkChangedFiles(root, git, revs, sets, known, paths = []) {
+  const findings = [];
+  const blobs = new Map();
+  const commits = paths.length
+    ? git(
+        "log",
+        "--full-history",
+        "--reverse",
+        "--format=%H %P",
+        ...revs,
+        "--",
+        ...paths,
+      )
+    : git("rev-list", "--reverse", "--parents", ...revs, "--");
+  for (const line of commits.split("\n")) {
+    const [id, parent] = line.trim().split(" ");
+    if (!id) continue;
+    const texts = [];
+    const changes = git(
+      "diff-tree",
+      "-r",
+      "-z",
+      "--no-renames",
+      "--diff-filter=d",
+      ...(parent ? [parent, id] : ["--root", "--no-commit-id", id]),
+      "--",
+      ...paths,
+    ).split("\0");
+    for (let index = 0; index + 1 < changes.length; index += 2) {
+      const [, mode, , blob] = changes[index].split(" ");
+      const file = changes[index + 1];
+      if (mode === "160000") continue;
+      if (!blobs.has(blob)) {
+        const bytes = execFileSync("git", ["cat-file", "blob", blob], {
+          cwd: root,
+          maxBuffer: 1 << 30,
+        });
+        blobs.set(blob, { bytes, binary: bytes.includes(0) });
+      }
+      const { bytes, binary } = blobs.get(blob);
+      // The path of a binary file is still scanned.
+      texts.push([file, binary && !upstreamTextRules.has(file) ? "" : bytes]);
+    }
+    findings.push(
+      ...checkTree(texts, sets, known).map((finding) => ({
+        ...finding,
+        where: `commit ${id.slice(0, 12)}: ${finding.where}`,
+      })),
+    );
+  }
   return findings;
 }
 
@@ -592,53 +798,9 @@ export function checkPush(sets, root, remote, url, input, roots = publicRoots) {
     )
       revs.push(`^${remoteSha}`);
     findings.push(...scoped(where, checkCommits(git, revs, sets, known)));
-    // Every file each new commit adds or changes, against its first parent:
-    // Git publishes each commit, so text added in one and removed in a later
-    // one still leaves this machine. A blob is read once, but every path that
-    // carries it is checked: a rename publishes the same bytes under a new
-    // name. A binary file's bytes are not text; its path still is.
-    const blobs = new Map();
-    for (const line of git(
-      "rev-list",
-      "--reverse",
-      "--parents",
-      ...revs,
-      "--",
-    ).split("\n")) {
-      const [id, parent] = line.split(" ");
-      if (!id) continue;
-      const texts = [];
-      const changes = git(
-        "diff-tree",
-        "-r",
-        "-z",
-        "--no-renames",
-        "--diff-filter=d",
-        ...(parent ? [parent, id] : ["--root", "--no-commit-id", id]),
-      ).split("\0");
-      for (let index = 0; index + 1 < changes.length; index += 2) {
-        const [, mode, , blob] = changes[index].split(" ");
-        const file = changes[index + 1];
-        if (mode === "160000") continue;
-        if (!blobs.has(blob)) {
-          const contents = execFileSync("git", ["cat-file", "blob", blob], {
-            cwd: root,
-            maxBuffer: 1 << 30,
-          });
-          blobs.set(
-            blob,
-            contents.includes(0) ? "" : contents.toString("utf8"),
-          );
-        }
-        texts.push([file, blobs.get(blob)]);
-      }
-      findings.push(
-        ...scoped(
-          `${where}: commit ${id.slice(0, 12)}`,
-          checkTree(texts, sets, known),
-        ),
-      );
-    }
+    findings.push(
+      ...scoped(where, checkChangedFiles(root, git, revs, sets, known)),
+    );
   }
   return findings;
 }
@@ -681,7 +843,7 @@ function main() {
   } else if (args.includes("--history")) findings = checkHistory(sets, root);
   else
     findings = checkTree(
-      treeTexts(root, tree ? walk(root) : undefined),
+      treeTexts(root, tree ? walk(root) : undefined, true),
       sets,
       !tree && read("rev-parse", "--git-dir") ? publicCommits(root) : null,
     );

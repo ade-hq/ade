@@ -48,8 +48,14 @@ pub struct Preview {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Speak {
-    Reply { reply: Reply },
-    Preview { preview: Preview },
+    Reply {
+        reply: Reply,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        language: Option<Language>,
+    },
+    Preview {
+        preview: Preview,
+    },
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]

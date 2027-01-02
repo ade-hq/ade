@@ -217,7 +217,7 @@ fn scoped_op<'a>(op: &'a str, request: &Request) -> &'a str {
     }
 }
 
-pub(in crate::ipc) fn coarse(
+pub(crate) fn coarse(
     caller: &Caller,
     principal: &Principal,
     op: &str,
@@ -226,6 +226,12 @@ pub(in crate::ipc) fn coarse(
 ) -> Result<(), Error<ErrorCode>> {
     if matches!(request, Request::TerminalSend(_)) {
         return Err(super::super::dispatch::unsupported(op));
+    }
+    if matches!(request, Request::SpeechSpeak(call)
+        if matches!(call.args, crate::wire::speech::Speak::Preview { .. }))
+        && (!matches!(caller, Caller::Owner) || principal.kind != PrincipalKind::Owner)
+    {
+        return Err(denied(caller.seat(), op, "owner_only"));
     }
     if matches!(request, Request::AgentRelaunch(relaunch) if relaunch.args.read_mail.is_some())
         && (!matches!(caller, Caller::Owner)

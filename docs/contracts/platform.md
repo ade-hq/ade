@@ -1768,6 +1768,9 @@ Versions, dates and licences checked against the package registry. Cards may use
 | objc2 | 0.6.5 | 2026-10-05 | MIT | Non-interactive LocalAuthentication context |
 | objc2-foundation | 0.3.2 | 2025-10-04 | MIT | LaunchAgent plist name passed to `SMAppService` |
 | objc2-service-management | 0.3.2 | 2025-10-04 | Zlib OR Apache-2.0 OR MIT | `SMAppService` |
+| libloading | 0.9.1 | 2026-11-13 | ISC | Loads the pinned sherpa-onnx C API in the local speech helper. |
+
+The core downloads the Supertonic model and the sherpa-onnx 2.0.4 CPU runtime after explicit assent. The pinned runtime covers Linux x64 and arm64, macOS universal2, and Windows x64 and arm64. The helper loads the installed runtime with a Linux-only `LD_LIBRARY_PATH` pointing at the pack's library directory. The pack carries `THIRD-PARTY-NOTICES.txt`, including the ONNX Runtime dependency notices. [Pins and upstream sources](../../third-party/notices/speech.md).
 
 Considered and not used: portable-pty 0.9.0 (MIT; reasons in 1.4.2); keyring 4.2.0 (MIT OR Apache-2.0), because ADE needs the `Interaction` flag, the explicit login keychain and its own error mapping, which a thin layer per OS gives directly (my judgement; L2, W3 and M3 may raise it with the lead); rustix 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT), kept out so the Unix code has one system-call crate; libsecret (see 6.3).
 

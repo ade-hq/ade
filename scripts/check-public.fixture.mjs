@@ -10,14 +10,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   checkHistory,
   checkPush,
   checkTree,
+  hash,
   loadFingerprints,
+  proseWords,
+  treeTexts,
+  words,
 } from "./check-public.mjs";
 
 // Synthetic private material only. The public rules must pass ordinary text
@@ -444,6 +448,97 @@ test("check-public on synthetic public and private material", async (t) => {
         git(publicRepo, "update-ref", "refs/remotes/origin/main", publicRoot);
       }
     },
+  );
+
+  const upstreamPath =
+    "third-party/notices/speech-runtime/onnxruntime-third-party.txt";
+  const upstream = readFileSync(join(scripts, "..", upstreamPath));
+  const upstreamRules = {
+    ...sets,
+    prose: hash(
+      "prose",
+      words(upstream.toString("utf8")).slice(0, proseWords).join(" "),
+    ),
+  };
+  const expectUpstreamRules = (path, bytes, fingerprints, expected) => {
+    const file = join(publicRepo, path);
+    git(publicRepo, "checkout", "--quiet", "--detach", publicRoot);
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, bytes);
+      const tree = checkTree(
+        treeTexts(publicRepo, [path], true),
+        fingerprints,
+        new Set([publicRoot]),
+      );
+      git(publicRepo, "add", path);
+      gitAs(
+        publicRepo,
+        noreply,
+        "commit",
+        "--quiet",
+        "-m",
+        "Add upstream fixture",
+      );
+      const sha = git(publicRepo, "rev-parse", "HEAD");
+      const history = checkHistory(fingerprints, publicRepo, roots);
+      const outgoing = checkPush(
+        fingerprints,
+        publicRepo,
+        "origin",
+        publicUrl,
+        `refs/heads/x ${sha} refs/heads/x ${zero}\n`,
+        roots,
+      );
+      for (const [mode, findings] of [
+        ["tree", tree],
+        ["history", history],
+        ["push", outgoing],
+      ]) {
+        assert.deepEqual(
+          new Set(findings.map(({ rule }) => rule)),
+          new Set(expected),
+          mode,
+        );
+      }
+    } finally {
+      git(publicRepo, "checkout", "--quiet", "--detach", publicRoot);
+    }
+  };
+  const flaggedUpstreamRules = [
+    "an e-mail address",
+    "prose of the private skills or design notes",
+  ];
+
+  await t.test("exact upstream notice passes at its pinned path", () =>
+    expectUpstreamRules(upstreamPath, upstream, upstreamRules, []),
+  );
+
+  await t.test("the upstream notice with one byte changed is refused", () =>
+    expectUpstreamRules(
+      upstreamPath,
+      Buffer.concat([upstream, Buffer.of(0)]),
+      upstreamRules,
+      flaggedUpstreamRules,
+    ),
+  );
+
+  await t.test("the same upstream bytes under another path are refused", () =>
+    expectUpstreamRules(
+      join(dirname(upstreamPath), "unregistered.txt").replaceAll("\\", "/"),
+      upstream,
+      upstreamRules,
+      flaggedUpstreamRules,
+    ),
+  );
+
+  await t.test("a private term inside the exact upstream file is refused", () =>
+    expectUpstreamRules(
+      upstreamPath,
+      upstream,
+      { ...upstreamRules, terms: hash("terms", "microsoft") },
+      ["a private term"],
+    ),
   );
 
   await t.test(

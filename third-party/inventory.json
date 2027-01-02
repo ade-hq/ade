@@ -601,7 +601,10 @@
         "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c",
         "d8d86685fdc42ee5b335d7bf1192b17d07a40bb53171d4dd9422b121befabce5",
         "02b6a651f12fbddab0264a5cacc91a99507e591e0407de3c3a136495797bb838",
-        "3409100eb859c33ffb6922ccf274b312ba5b94621ffff09665776932a0dfb0a6"
+        "3409100eb859c33ffb6922ccf274b312ba5b94621ffff09665776932a0dfb0a6",
+        "THIRD-PARTY-NOTICES.txt",
+        "speech-runtime.txt",
+        "OpenFst v1.8.5-2026-11-21"
       ],
       "pins": [
         {
@@ -646,7 +649,9 @@
       "notice": "third-party/notices/speech.md",
       "noticeContains": [
         "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
-        "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+        "aafc6e32416a594460b32413efc49d7fe4ce6d46",
+        "4686984523cdc7c9d27a4a2146a1d5cfbcbb4656090d51c7d2f5a73e9c5e8b96",
+        "8be6cd708cbd9831e13cb354d6f76690ea06e5f744a3b81989f49cded8efa4bd"
       ],
       "pins": [
         {
@@ -658,8 +663,80 @@
           "file": "crates/ade-core/src/speech/pack.rs",
           "pattern": "LICENCE_REVISION: &str = \"([0-9a-f]{40})\"",
           "value": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+        },
+        {
+          "file": "crates/ade-core/src/speech/mod.rs",
+          "pattern": "\"en\",\\s*12_293,\\s*\"([0-9a-f]{64})\"",
+          "value": "4686984523cdc7c9d27a4a2146a1d5cfbcbb4656090d51c7d2f5a73e9c5e8b96"
+        },
+        {
+          "file": "crates/ade-core/src/speech/mod.rs",
+          "pattern": "\"ru\",\\s*12_505,\\s*\"([0-9a-f]{64})\"",
+          "value": "8be6cd708cbd9831e13cb354d6f76690ea06e5f744a3b81989f49cded8efa4bd"
         }
       ]
+    },
+    {
+      "id": "speech-onnxruntime",
+      "name": "ONNX Runtime",
+      "version": "1.28.2",
+      "licence": "MIT",
+      "delivery": "fetched",
+      "mention": "ONNX Runtime 1.28.2",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": [
+        "33ca9628233dc8f002435e868d4c2e9f82766ca1",
+        "c4f8994d56191d9d2c92a961b39fe790459f2c5d155f912b239506ea31359534",
+        "28083273643f40fa6477ef9d53986fe216304710c4b1c743b217a4effd016339",
+        "b5033fb68b907fb31b80f9735f4d97270de5a1958f3234f5ffd09ee6ae0d0191",
+        "cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58",
+        "82b68e70358030dcbe0901d3435db3398a6e34ef46e45f071088f94104062ef1"
+      ]
+    },
+    {
+      "id": "speech-eigen",
+      "name": "Eigen",
+      "version": "1d8b82b0740839c0de7f1242a3585e3390ff5f33",
+      "licence": "MPL-2.0",
+      "delivery": "fetched",
+      "mention": "Eigen [`1d8b82b0740839c0de7f1242a3585e3390ff5f33`](https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33)",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": [
+        "EIGEN_MPL2_ONLY",
+        "6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0",
+        "6d41f4504f665bc591336c668a1aa16ffc5e0f02fe9c2f9c46c6f5660b54c849",
+        "a1a7b0ca8382cb00542587b6bc725f59abd59ad5bb491825f7876ad6e344ef0b"
+      ]
+    },
+    {
+      "id": "speech-boost-mp11",
+      "name": "Boost.MP11",
+      "version": "1.82.0",
+      "licence": "BSL-1.0",
+      "delivery": "fetched",
+      "mention": "Boost.MP11 1.82.0",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": ["9BC9E01DFFB64D9E0773B2E44D2F22C51AACE063"]
+    },
+    {
+      "id": "speech-g3log",
+      "name": "G3log",
+      "version": "",
+      "licence": "Unlicense",
+      "delivery": "fetched",
+      "mention": "| G3log |",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": ["ThirdPartyNotices"]
+    },
+    {
+      "id": "speech-gcc-runtimes",
+      "name": "GCC libstdc++, libgcc and libgomp",
+      "version": "11.4.0",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "delivery": "fetched",
+      "mention": "GCC runtimes libstdc++, libgcc and libgomp",
+      "notice": "third-party/notices/speech.md",
+      "noticeContains": ["Runtime Library Exception 3.1"]
     }
   ],
   "skills": [

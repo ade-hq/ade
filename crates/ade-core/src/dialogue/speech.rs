@@ -284,7 +284,7 @@ struct Claude {
 
 impl Claude {
     fn row(&mut self, row: &Value, offset: u64, session: &str) {
-        if row["sessionId"] != session || row["isSidechain"] != false || row["isMeta"] == true {
+        if row["sessionId"] != session || row["isSidechain"] == true {
             return;
         }
         let parse = |key: &str| {
@@ -295,6 +295,12 @@ impl Claude {
         let Some(id) = parse("uuid") else { return };
         let message = &row["message"];
         let parent = parse("parentUuid").and_then(|parent| self.turns.get(&parent).copied());
+        if let Some(turn) = parent {
+            self.turns.insert(id, turn);
+        }
+        if row["isSidechain"] != false || row["isMeta"] == true {
+            return;
+        }
         match row["type"].as_str() {
             Some("user")
                 if (message["content"].is_string()
@@ -310,7 +316,6 @@ impl Claude {
             }
             Some("assistant" | "user") => {
                 let Some(turn) = parent else { return };
-                self.turns.insert(id, turn);
                 let text = (row["type"] == "assistant"
                     && row["isApiErrorMessage"] != true
                     && message["model"] != "<synthetic>"

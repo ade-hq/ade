@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Seek},
+    io::{self, Seek, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -20,6 +20,8 @@ pub(super) const LICENCE: &str = "BigScience Open RAIL-M";
 pub(super) const LICENCE_REVISION: &str = "aafc6e32416a594460b32413efc49d7fe4ce6d46";
 pub(super) const LICENCE_URL: &str = "https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE";
 const PACK: &str = "m1-int8-2026-05-11-sherpa-2.0.4";
+const NOTICE_FILE: &str = "THIRD-PARTY-NOTICES.txt";
+const NOTICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/speech-runtime.txt"));
 const MODEL: Asset = Asset {
     release: "tts-models",
     archive: "sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
@@ -116,15 +118,23 @@ impl Pack {
     }
 
     pub(super) fn ready(&self) -> Option<Installed> {
-        runtime()?;
         let path = self.root.join(PACK);
+        let notice = ade_platform::open_regular_nofollow(&path.join(NOTICE_FILE)).ok()?;
+        if notice.metadata().ok()?.len() != NOTICE.len() as u64 {
+            return None;
+        }
+        self.accepted_pack(&path)
+    }
+
+    fn accepted_pack(&self, path: &Path) -> Option<Installed> {
+        runtime()?;
         let accepted = ade_platform::open_regular_nofollow(&path.join("licence-revision")).ok()?;
         if accepted.metadata().ok()?.len() != LICENCE_REVISION.len() as u64
             || std::io::read_to_string(accepted).ok()? != LICENCE_REVISION
         {
             return None;
         }
-        inspect(&path)
+        inspect(path)
     }
 
     pub(super) fn progress(&self) -> Option<InstallProgress> {
@@ -140,11 +150,27 @@ impl Pack {
             return Err(Failure::InvalidPin);
         }
         let runtime = runtime().ok_or(Failure::Unqualified)?;
+        self.download_pins(handle, [MODEL.pin(), runtime.pin()])
+    }
+
+    pub(super) fn download_pins(
+        &self,
+        handle: &Handle,
+        pins: [ModelFile; 2],
+    ) -> Result<(), Failure> {
         let mut slot = self.job.lock().expect("speech install");
         if self.ready().is_some() || slot.as_ref().is_some_and(InstallJob::running) {
             return Ok(());
         }
-        let job = InstallJob::new(MODEL.bytes + runtime.bytes);
+        let installed = self.root.join(PACK);
+        if self.accepted_pack(&installed).is_some() && !installed.join(NOTICE_FILE).exists() {
+            let staged_notice = installed.join(".THIRD-PARTY-NOTICES.tmp");
+            let _ = fs::remove_file(&staged_notice);
+            write_pack_file(self.paths.as_ref(), &staged_notice, NOTICE)?;
+            fs::rename(&staged_notice, installed.join(NOTICE_FILE))?;
+            return Ok(());
+        }
+        let job = InstallJob::new(pins.iter().map(|pin| pin.bytes).sum());
         *slot = Some(job.clone());
         let paths = self.paths.clone();
         let root = self.root.clone();
@@ -159,7 +185,7 @@ impl Pack {
                 &root,
                 &stage,
                 &extract,
-                runtime,
+                pins,
             );
             if job.progress().phase == InstallPhase::Cancelling
                 || !matches!(result, Err(Failure::Download | Failure::Storage))
@@ -205,7 +231,7 @@ fn install(
     root: &Path,
     stage: &Path,
     extract: &Path,
-    runtime: Asset,
+    pins: [ModelFile; 2],
 ) -> Result<(), Failure> {
     paths
         .ensure_private_dir(root)
@@ -218,9 +244,8 @@ fn install(
         .ensure_private_dir(extract)
         .map_err(|_| Failure::Storage)?;
     let mut completed = 0;
-    for (asset, name) in [(MODEL, "model"), (runtime, "runtime")] {
-        let pin = asset.pin();
-        let mut archive = open_stage(paths, &stage.join(asset.archive))?;
+    for (pin, name) in pins.into_iter().zip(["model", "runtime"]) {
+        let mut archive = open_stage(paths, &stage.join(&pin.name))?;
         handle.block_on(job.resume_asset(&pin, &mut archive, completed))?;
         completed += pin.bytes;
         job.phase(InstallPhase::Extracting)?;
@@ -241,16 +266,34 @@ fn install(
             total_limit: 640 * 1024 * 1024,
             stream_limit: 650 * 1024 * 1024,
         };
-        extract_tar_stream(bzip2_rs::DecoderReader::new(archive), &dest, &rule)
-            .map_err(|_| Failure::InvalidArchive)?;
+        let unpacked = extract_tar_stream(
+            bzip2_rs::DecoderReader::new(job.cancellable(archive)),
+            &dest,
+            &rule,
+        );
+        job.phase(InstallPhase::Extracting)?;
+        unpacked.map_err(|_| Failure::InvalidArchive)?;
     }
     inspect(extract).ok_or(Failure::InvalidArchive)?;
-    fs::write(extract.join("licence-revision"), LICENCE_REVISION)?;
+    write_pack_file(
+        paths,
+        &extract.join("licence-revision"),
+        LICENCE_REVISION.as_bytes(),
+    )?;
+    write_pack_file(paths, &extract.join(NOTICE_FILE), NOTICE)?;
     job.phase(InstallPhase::Publishing)?;
     let destination = root.join(PACK);
     remove_dir(&destination)?;
     fs::rename(extract, destination)?;
     Ok(())
+}
+
+fn write_pack_file(paths: &dyn Paths, path: &Path, contents: &[u8]) -> Result<(), Failure> {
+    let mut file = paths
+        .create_private_file(path)
+        .map_err(|_| Failure::Storage)?;
+    file.write_all(contents)?;
+    paths.sync_file(&file).map_err(|_| Failure::Storage)
 }
 
 fn inspect(path: &Path) -> Option<Installed> {

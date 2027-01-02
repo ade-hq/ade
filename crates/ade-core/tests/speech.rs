@@ -7,7 +7,7 @@ mod service_helpers;
 use std::{
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -40,6 +40,7 @@ const VOICE: &str = "supertonic-3-m1";
 const PACK: &str = "m1-int8-2026-05-11-sherpa-2.0.4";
 const LICENCE: &str = "aafc6e32416a594460b32413efc49d7fe4ce6d46";
 const BOUND: Duration = Duration::from_secs(5);
+const NOTICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/speech-runtime.txt"));
 
 fn greet(core: &Core, connection: &mut dyn IpcStream) {
     let mut hello = service_helpers::hello();
@@ -80,9 +81,19 @@ fn seed_pack(pack: &Path) {
     }
     fs::write(pack.join("runtime/lib").join(library_name()), b"fixture").unwrap();
     fs::write(pack.join("licence-revision"), LICENCE).unwrap();
+    fs::write(pack.join("THIRD-PARTY-NOTICES.txt"), NOTICE).unwrap();
 }
 
 fn seed_reply(platform: &Platform, vendor: &Path, text: &str) -> String {
+    seed_reply_with_completion(platform, vendor, text, true).0
+}
+
+fn seed_reply_with_completion(
+    platform: &Platform,
+    vendor: &Path,
+    text: &str,
+    complete: bool,
+) -> (String, PathBuf, Value) {
     let terminal_id = Uuid::now_v7().to_string();
     let role = Uuid::now_v7().to_string();
     let session = Uuid::now_v7().to_string();
@@ -94,11 +105,14 @@ fn seed_reply(platform: &Platform, vendor: &Path, text: &str) -> String {
         json!({"type":"session_meta","payload":{"id":session}}),
         json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"root","root_turn_id":"root"}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":text}]}}),
-        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"root","root_turn_id":"root","last_agent_message":text}}),
     ];
+    let completion = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"root","root_turn_id":"root","last_agent_message":text}});
     let mut transcript = fs::File::create(&file).unwrap();
     for row in rows {
         writeln!(transcript, "{row}").unwrap();
+    }
+    if complete {
+        writeln!(transcript, "{completion}").unwrap();
     }
     let cwd = platform.paths.canonicalize(&vendor).unwrap();
     let terminal = TerminalRecord {
@@ -175,7 +189,7 @@ fn seed_reply(platform: &Platform, vendor: &Path, text: &str) -> String {
         generation: 1,
         source: StartSource::Startup,
         session_id: session,
-        transcript_path: Some(file),
+        transcript_path: Some(file.clone()),
     }));
     let guard = platform.lifetime.acquire_instance().unwrap();
     let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
@@ -186,13 +200,22 @@ fn seed_reply(platform: &Platform, vendor: &Path, text: &str) -> String {
         ])
         .unwrap();
     store.put_claude_plan(&terminal_id, &plan).unwrap();
-    terminal_id
+    (terminal_id, file, completion)
 }
 
 fn read_frame(core: &Core, connection: &mut dyn IpcStream) -> (u8, Vec<u8>) {
+    read_frame_with_bound(core, connection, BOUND)
+}
+
+fn read_frame_with_bound(
+    core: &Core,
+    connection: &mut dyn IpcStream,
+    bound: Duration,
+) -> (u8, Vec<u8>) {
     core.runtime.block_on(async {
-        tokio::time::timeout(BOUND, async {
+        tokio::time::timeout(bound, async {
             let bytes = connection.read_u32().await.unwrap() as usize;
+            assert!((1..=4_194_305).contains(&bytes));
             let tag = connection.read_u8().await.unwrap();
             let mut payload = vec![0; bytes - 1];
             connection.read_exact(&mut payload).await.unwrap();
@@ -399,33 +422,293 @@ fn speech_streams_first_sentence_and_keeps_the_input_out_of_core_data() {
 }
 
 #[test]
+fn speech_reference_arrives_with_the_recorded_completion_and_is_bound_to_its_reply() {
+    let temp = tempfile::tempdir().unwrap();
+    let (platform, machine) = fake::platform(FakeConfig::new(temp.path().join("core"))).unwrap();
+    let vendor = temp.path().join("vendor");
+    let (terminal, file, completion) =
+        seed_reply_with_completion(&platform, &vendor, "The build passed.", false);
+    let foreign = seed_reply(&platform, &vendor, "The build passed.");
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut connection = core.connect();
+    greet(&core, &mut *connection);
+
+    let page = core.request(
+        &mut *connection,
+        2,
+        "dialogue.read",
+        json!({"terminal_id":terminal}),
+    );
+    assert_eq!(page["result"]["items"].as_array().unwrap().len(), 1);
+    assert!(page["result"]["speech_replies"].is_null());
+    writeln!(
+        fs::OpenOptions::new().append(true).open(file).unwrap(),
+        "{completion}"
+    )
+    .unwrap();
+
+    let delta = core.request(
+        &mut *connection,
+        3,
+        "dialogue.read",
+        json!({"terminal_id":terminal, "after": page["result"]["end"]}),
+    );
+    let mut reply = delta["result"]["speech_replies"][0].clone();
+    assert_eq!(reply["terminal_id"], terminal);
+    reply["terminal_id"] = json!(foreign);
+    let refused = core.request(&mut *connection, 4, "speech.speak", json!({"reply":reply}));
+    assert_eq!(refused["error"]["details"]["reason"], "reply_unavailable");
+    core.stop(&mut *connection);
+}
+
+#[test]
+fn speech_stop_and_replacement_end_the_previous_helper() {
+    use std::{sync::mpsc, time::Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let (platform, machine) = fake::platform(FakeConfig::new(temp.path().join("core"))).unwrap();
+    seed_pack(&platform.paths.dirs().data.join("runtime/speech").join(PACK));
+    let terminal = seed_reply(&platform, &temp.path().join("vendor"), "The build passed.");
+    let (started, helpers) = mpsc::channel();
+    machine.register_program(
+        ade_platform::own_exe().unwrap(),
+        Arc::new(move |process, args| {
+            assert_eq!(args[0], "--speech-helper");
+            if matches!(process.next_event(true, BOUND), Ok(Event::Input(_))) {
+                let _ = started.send(process.pid());
+                // Keep the render blocked until Stop or replacement kills the process.
+                let _ = process.next_event(false, Duration::from_secs(30));
+            }
+        }),
+    );
+    let mut core = Core::start(platform, machine.another_instance());
+    let mut connection = core.connect();
+    greet(&core, &mut *connection);
+    let page = core.request(
+        &mut *connection,
+        2,
+        "dialogue.read",
+        json!({"terminal_id":terminal}),
+    );
+    let args = json!({"reply":page["result"]["speech_replies"][0]});
+    let first = core.request(&mut *connection, 3, "speech.speak", args.clone());
+    assert_eq!(first["ok"], true, "{first}");
+    let first = &first["result"];
+
+    let request_sentence = |connection: &mut dyn IpcStream, request: u32, job: &Value| {
+        core.write(
+            connection,
+            &json!({"t":"req","id":request,"op":"speech.next","args":{"job_id":job["job_id"]}}),
+        );
+        let mut prepared = false;
+        let mut accepted = false;
+        for _ in 0..2 {
+            let frame = core.read(connection);
+            if frame["id"] == request {
+                assert_eq!(frame["ok"], true, "{frame}");
+                accepted = true;
+            } else {
+                assert_eq!(frame["name"], "speech.job", "{frame}");
+                assert_eq!(frame["data"]["job_id"], job["job_id"], "{frame}");
+                assert_eq!(frame["data"]["state"], "preparing", "{frame}");
+                prepared = true;
+            }
+        }
+        assert!(prepared && accepted);
+        let pid = helpers.recv_timeout(BOUND).unwrap();
+        assert!(machine.identity_of(pid).is_some());
+        pid
+    };
+    let wait_exit = |pid| {
+        let deadline = Instant::now() + BOUND;
+        while machine.identity_of(pid).is_some() {
+            assert!(Instant::now() < deadline, "speech helper {pid} still lives");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let first_pid = request_sentence(&mut *connection, 4, first);
+    let second = cancel_transition(&core, &mut *connection, 5, "speech.speak", args, first);
+    wait_exit(first_pid);
+    let second_pid = request_sentence(&mut *connection, 6, &second);
+    assert_ne!(first_pid, second_pid);
+    cancel_transition(
+        &core,
+        &mut *connection,
+        7,
+        "speech.stop",
+        json!({"job_id":second["job_id"]}),
+        &second,
+    );
+    wait_exit(second_pid);
+    core.stop(&mut *connection);
+}
+
+#[cfg(feature = "test-loopback")]
+fn native_sentence(
+    core: &Core,
+    connection: &mut dyn IpcStream,
+    job: &Value,
+    request: u32,
+) -> Vec<u8> {
+    use std::time::Instant;
+
+    core.write(
+        connection,
+        &json!({"t":"req","id":request,"op":"speech.next","args":{"job_id":job["job_id"]}}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut sentence = Vec::new();
+    let mut expected = None;
+    let mut accepted = false;
+    while !accepted || expected != Some(sentence.len()) {
+        let (tag, payload) = read_frame_with_bound(
+            core,
+            connection,
+            deadline
+                .checked_duration_since(Instant::now())
+                .expect("sentence deadline"),
+        );
+        if tag == 1 {
+            assert!(payload.len() > 16);
+            assert_eq!(
+                u32::from_be_bytes(payload[4..8].try_into().unwrap()),
+                job["stream_id"].as_u64().unwrap() as u32
+            );
+            sentence.extend_from_slice(&payload[16..]);
+            assert!(sentence.len() <= expected.expect("binary frames follow the byte count"));
+        } else {
+            assert_eq!(tag, 0);
+            let event: Value = serde_json::from_slice(&payload).unwrap();
+            if event["id"] == request {
+                assert_eq!(event["ok"], true, "{event}");
+                accepted = true;
+            } else if event["name"] == "speech.job" {
+                assert_eq!(event["data"]["job_id"], job["job_id"]);
+                match event["data"]["state"].as_str() {
+                    Some("preparing") => {}
+                    Some("streaming") => {
+                        let bytes = event["data"]["bytes"].as_u64().unwrap() as usize;
+                        assert!((45..=2_097_152).contains(&bytes));
+                        assert!(expected.replace(bytes).is_none());
+                    }
+                    _ => panic!("expected speech audio: {event}"),
+                }
+            }
+        }
+    }
+    assert_eq!(&sentence[..4], b"RIFF");
+    assert_eq!(&sentence[36..40], b"data");
+    assert!(sentence[44..].iter().any(|byte| *byte != 0));
+    sentence
+}
+
+#[cfg(feature = "test-loopback")]
+fn native_terminal_event(core: &Core, connection: &mut dyn IpcStream, job: &Value, state: &str) {
+    let event = core.read_with_timeout(connection, Duration::from_secs(40));
+    assert_eq!(event["name"], "speech.job", "{event}");
+    assert_eq!(event["data"]["job_id"], job["job_id"], "{event}");
+    assert_eq!(event["data"]["state"], state, "{event}");
+}
+
+fn cancel_transition(
+    core: &Core,
+    connection: &mut dyn IpcStream,
+    request: u32,
+    op: &str,
+    args: Value,
+    previous: &Value,
+) -> Value {
+    core.write(
+        connection,
+        &json!({"t":"req","id":request,"op":op,"args":args}),
+    );
+    let mut response = None;
+    let mut cancellations = 0;
+    for _ in 0..2 {
+        let frame = core.read(connection);
+        if frame["id"] == request {
+            assert_eq!(frame["ok"], true, "{frame}");
+            assert!(response.replace(frame["result"].clone()).is_none());
+        } else {
+            assert_eq!(frame["name"], "speech.job", "{frame}");
+            assert_eq!(frame["data"]["job_id"], previous["job_id"], "{frame}");
+            assert_eq!(frame["data"]["state"], "cancelled", "{frame}");
+            cancellations += 1;
+        }
+    }
+    assert_eq!(cancellations, 1);
+    response.unwrap()
+}
+
+#[cfg(feature = "test-loopback")]
+#[test]
 #[ignore = "hosted ADE-1269 vendor pack and WAV artifact probe"]
 fn hosted_m1_download_and_samples() {
-    use std::process::{Command, Stdio};
-    use std::time::Instant;
+    use std::{process::Command, time::Instant};
 
     let artifacts = std::env::var_os("ADE_SPEECH_WAV_DIR").expect("hosted WAV artifact directory");
     let artifacts = Path::new(&artifacts);
     fs::create_dir_all(artifacts).unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let (platform, machine) = fake::platform(FakeConfig::new(temp.path())).unwrap();
+    let root = temp.path().join("core");
+    let instance = "speechproof";
+    let config = ade_platform::PlatformConfig {
+        root_override: Some(root.clone()),
+        instance_suffix: Some(instance.into()),
+        ..Default::default()
+    };
+    let platform = ade_platform::native(config.clone()).unwrap();
+    let config_dir = platform.paths.dirs().config.clone();
+    let projects = temp.path().join("projects");
+    for path in [&root, &config_dir, &projects] {
+        platform.paths.ensure_private_dir(path).unwrap();
+    }
+    fs::write(
+        config_dir.join("config.toml"),
+        format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
+    )
+    .unwrap();
     let pack = platform.paths.dirs().data.join("runtime/speech").join(PACK);
-    let mut core = Core::start(platform, machine.another_instance());
-    let mut connection = core.connect();
-    greet(&core, &mut *connection);
+    let vendor = temp.path().join("vendor");
+    let replies = [
+        ("m1-en", "en", "The build passed. Version 2.4 is ready."),
+        ("m1-ru", "ru", "Сборка завершена в 14:30. Готово 87 %"),
+        (
+            "m1-mixed",
+            "ru",
+            "Проверь файл README.md. The release is ready.",
+        ),
+    ]
+    .map(|(name, language, text)| (name, language, seed_reply(&platform, &vendor, text)));
+
+    let mut core = Core::start_with(platform, ade_platform::native(config).unwrap(), move |_| {
+        let status = Command::new(env!("CARGO_BIN_EXE_ade-core"))
+            .args(["--service", "--test-loopback"])
+            .arg(root.join("port.json"))
+            .args(["--test-origin", "http://127.0.0.1", "--test-root"])
+            .arg(root)
+            .args(["--test-instance", instance])
+            .status()
+            .unwrap();
+        assert!(status.success(), "native speech service: {status}");
+        Ok(())
+    });
+    let mut control = core.connect();
+    greet(&core, &mut *control);
 
     let admit = core.request(
-        &mut *connection,
+        &mut *control,
         2,
         "speech.download",
         json!({"voice":VOICE, "licence_revision":LICENCE}),
     );
-    assert_eq!(admit["ok"], true);
-    let deadline = Instant::now() + Duration::from_secs(180);
+    assert_eq!(admit["ok"], true, "{admit}");
+    let deadline = Instant::now() + Duration::from_secs(240);
     let mut request = 2;
     loop {
         request += 1;
-        let state = core.request(&mut *connection, request, "speech.state", json!({}));
+        let state = core.request(&mut *control, request, "speech.state", json!({}));
         let rows = state["result"]["rows"].as_array().unwrap();
         assert_eq!(rows[0]["status"], rows[1]["status"]);
         match rows[0]["status"].as_str() {
@@ -436,90 +719,122 @@ fn hosted_m1_download_and_samples() {
             _ => panic!("voice install reached {}", rows[0]["status"]),
         }
     }
-    let library = ["lib", "bin", ""]
-        .into_iter()
-        .map(|dir| pack.join("runtime").join(dir).join(library_name()))
-        .find(|candidate| candidate.is_file())
-        .unwrap();
-    let mut helper = Command::new(env!("CARGO_BIN_EXE_ade-core"));
-    helper
-        .arg("--speech-helper")
-        .arg(&library)
-        .current_dir(pack.join("model"))
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if ade_platform::host_os() == ade_platform::HostOs::Linux {
-        helper.env("LD_LIBRARY_PATH", library.parent().unwrap());
-    }
-    let mut child = helper.spawn().unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = child.stdout.take().unwrap();
+    assert_eq!(
+        fs::read(pack.join("THIRD-PARTY-NOTICES.txt")).unwrap(),
+        NOTICE
+    );
 
-    // These are the text module's prepared sentences for the three approved samples.
-    for (name, sentences) in [
-        (
-            "m1-en",
-            [
-                (0, "The build passed."),
-                (0, "Version two point four is ready."),
-            ],
-        ),
-        (
-            "m1-ru",
-            [
-                (1, "Сборка завершена в четырнадцать часов тридцать минут."),
-                (1, "Готово восемьдесят семь процентов."),
-            ],
-        ),
-        (
-            "m1-mixed",
-            [
-                (1, "Проверь файл ридми точка эм ди."),
-                (0, "The release is ready."),
-            ],
-        ),
-    ] {
-        let mut combined = Vec::new();
-        for (language, sentence) in sentences {
-            let length = u16::try_from(sentence.len()).unwrap().to_be_bytes();
-            input.write_all(&[language, length[0], length[1]]).unwrap();
-            input.write_all(sentence.as_bytes()).unwrap();
-            input.flush().unwrap();
-            let mut length = [0; 4];
-            output.read_exact(&mut length).unwrap();
-            let length = u32::from_be_bytes(length) as usize;
-            assert!((45..=2_097_152).contains(&length));
-            let mut data = vec![0; length];
-            output.read_exact(&mut data).unwrap();
-            assert_eq!(&data[..4], b"RIFF");
-            assert_eq!(&data[36..40], b"data");
-            assert!(
-                data[44..].iter().any(|byte| *byte != 0),
-                "{name} must contain non-silent audio"
-            );
-            if combined.is_empty() {
-                combined = data;
-            } else {
-                assert_eq!(&combined[8..36], &data[8..36]);
-                combined.extend_from_slice(&data[44..]);
-            }
-        }
+    let mut last_reply = Value::Null;
+    let mut playback = core.connect();
+    greet(&core, &mut *playback);
+    for (name, language, terminal) in replies {
+        request += 1;
+        let page = core.request(
+            &mut *control,
+            request,
+            "dialogue.read",
+            json!({"terminal_id":terminal}),
+        );
+        let reply = page["result"]["speech_replies"][0].clone();
+        assert!(reply.is_object(), "{page}");
+        request += 1;
+        let admitted = core.request(
+            &mut *playback,
+            request,
+            "speech.speak",
+            json!({"reply":reply, "language":language}),
+        );
+        assert_eq!(admitted["ok"], true, "{admitted}");
+        let job = &admitted["result"];
+        request += 1;
+        let mut combined = native_sentence(&core, &mut *playback, job, request);
+        request += 1;
+        let second = native_sentence(&core, &mut *playback, job, request);
+        assert_eq!(&combined[8..36], &second[8..36]);
+        combined.extend_from_slice(&second[44..]);
+        native_terminal_event(&core, &mut *playback, job, "done");
+
         let length = combined.len() as u32;
         combined[4..8].copy_from_slice(&(length - 8).to_le_bytes());
         combined[40..44].copy_from_slice(&(length - 44).to_le_bytes());
         fs::write(artifacts.join(format!("{name}.wav")), combined).unwrap();
+        println!("{name}: two speech.speak sentences, {length} WAV bytes");
+        last_reply = reply;
     }
-    drop(input);
-    assert!(child.wait().unwrap().success());
-    let deleted = core.request(
-        &mut *connection,
-        request + 1,
-        "speech.delete",
-        json!({"voice":VOICE}),
+
+    request += 1;
+    let admitted = core.request(
+        &mut *playback,
+        request,
+        "speech.speak",
+        json!({"reply":last_reply}),
     );
-    assert_eq!(deleted["result"]["rows"][0]["status"], "missing");
+    assert_eq!(admitted["ok"], true, "{admitted}");
+    let job = &admitted["result"];
+    request += 1;
+    native_sentence(&core, &mut *playback, job, request);
+
+    let mut other = core.connect();
+    greet(&core, &mut *other);
+    request += 1;
+    let concurrent = core.request(
+        &mut *other,
+        request,
+        "speech.speak",
+        json!({"reply":last_reply}),
+    );
+    assert_eq!(concurrent["ok"], true, "{concurrent}");
+    let concurrent = &concurrent["result"];
+    request += 1;
+    native_sentence(&core, &mut *other, concurrent, request);
+    request += 1;
+    cancel_transition(
+        &core,
+        &mut *other,
+        request,
+        "speech.stop",
+        json!({"job_id":concurrent["job_id"]}),
+        concurrent,
+    );
+
+    request += 1;
+    let replacement = cancel_transition(
+        &core,
+        &mut *playback,
+        request,
+        "speech.speak",
+        json!({"reply":last_reply}),
+        job,
+    );
+    request += 1;
+    let stale = core.request(
+        &mut *playback,
+        request,
+        "speech.next",
+        json!({"job_id":job["job_id"]}),
+    );
+    assert_eq!(
+        stale["error"]["details"]["reason"], "job_unavailable",
+        "{stale}"
+    );
+    request += 1;
+    native_sentence(&core, &mut *playback, &replacement, request);
+    request += 1;
+    core.write(
+        &mut *control,
+        &json!({"t":"req","id":request,"op":"speech.delete","args":{"voice":VOICE}}),
+    );
+    let deleted = core.read_with_timeout(&mut *control, Duration::from_secs(40));
+    assert_eq!(deleted["id"], request, "{deleted}");
+    assert_eq!(
+        deleted["result"]["rows"][0]["status"], "missing",
+        "{deleted}"
+    );
+    assert_eq!(deleted["result"]["rows"][1]["status"], "missing");
     assert!(!pack.exists());
-    core.stop(&mut *connection);
+    native_terminal_event(&core, &mut *playback, &replacement, "cancelled");
+    println!(
+        "concurrent playback made progress, Stop and replacement cancelled their jobs, and delete drained the active helper and removed the pack"
+    );
+    core.stop(&mut *control);
 }

@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 use regex::Regex;
 
 use crate::wire::speech::Language;
@@ -29,6 +29,8 @@ static INLINE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[\p{L}_][\p{L}0-9_-]*(?:[./\\][\p{L}0-9_-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}|v?[0-9]+(?:\.[0-9]+)+)$")
         .unwrap()
 });
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+(?:(?:[./\\]|::)[\p{L}\p{N}_]+)*").unwrap());
 
 pub(super) struct Sentence {
     pub(super) language: Language,
@@ -51,17 +53,9 @@ pub(super) fn prepare(input: &str, default: Language) -> Result<Vec<Sentence>, R
     let mut previous = None;
     let mut sentences = Vec::new();
     let mut total = 0;
-    for (index, fragment) in fragments.iter().enumerate() {
-        let recognized = language(fragment);
-        let selected = recognized
-            .or(previous)
-            .or_else(|| {
-                fragments[index + 1..]
-                    .iter()
-                    .find_map(|part| language(part))
-            })
-            .unwrap_or(default);
-        previous = recognized.or(previous);
+    for fragment in fragments {
+        let selected = language(fragment).or(previous).unwrap_or(default);
+        previous = Some(selected);
         let text = normalize(fragment, selected);
         for text in chunks(&text)? {
             total += text.chars().count();
@@ -83,20 +77,29 @@ pub(super) fn prepare(input: &str, default: Language) -> Result<Vec<Sentence>, R
 fn prose(input: &str) -> String {
     let mut result = String::new();
     let mut skipping = 0;
+    let mut auto_link = false;
     for event in Parser::new(input) {
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => {
                 skipping += 1;
                 result.push('\n');
             }
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+            Event::Start(Tag::Image { .. }) => {
                 skipping += 1;
                 result.push(' ');
             }
-            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::Link | TagEnd::Image) => {
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink | LinkType::Email,
+                ..
+            }) => {
+                auto_link = true;
+                result.push(' ');
+            }
+            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::Image) => {
                 skipping -= 1;
             }
-            _ if skipping != 0 => {}
+            Event::End(TagEnd::Link) => auto_link = false,
+            _ if skipping != 0 || auto_link => {}
             Event::Text(text) => result.push_str(&text),
             Event::Code(name) if INLINE_NAME.is_match(&name) => result.push_str(&name),
             Event::Code(_) | Event::SoftBreak => result.push(' '),
@@ -137,10 +140,18 @@ fn push_part<'a>(parts: &mut Vec<&'a str>, text: &'a str) {
 
 fn language(text: &str) -> Option<Language> {
     let (mut russian, mut english) = (0, 0);
-    for ch in text.chars() {
-        if matches!(ch, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё') {
+    for word in WORD.find_iter(text).map(|word| word.as_str()) {
+        if !word.chars().all(char::is_alphabetic)
+            || word.chars().skip(1).any(char::is_uppercase) && word.chars().any(char::is_lowercase)
+        {
+            continue;
+        }
+        if word
+            .chars()
+            .any(|ch| matches!(ch, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
+        {
             russian += 1;
-        } else if ch.is_ascii_alphabetic() {
+        } else if word.chars().all(|ch| ch.is_ascii_alphabetic()) {
             english += 1;
         }
     }

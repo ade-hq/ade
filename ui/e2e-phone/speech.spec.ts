@@ -30,6 +30,15 @@ async function open(page: Page, scene: Scene) {
       const root = document.documentElement;
       const count = Number(root.getAttribute("data-speech-played") ?? 0);
       root.setAttribute("data-speech-played", String(count + 1));
+      const ended = this.onended;
+      if (root.hasAttribute("data-speech-hold-end") && ended) {
+        this.onended = null;
+        document.addEventListener(
+          "speech-fixture-end",
+          () => ended.call(this, new Event("ended")),
+          { once: true },
+        );
+      }
     };
   });
   try {
@@ -83,12 +92,20 @@ test("a paired phone stops a reply and loses playback after revoke", async ({
   });
   await stop.click();
   await expect(list.getByRole("status")).toHaveText("Playback stopped.");
+  const html = page.locator("html");
+  const prior = Number(await html.getAttribute("data-speech-played"));
+  await html.evaluate((root) => root.setAttribute("data-speech-hold-end", ""));
   await listen.click();
   await expect(stop).toBeVisible();
+  await expect(html).toHaveAttribute("data-speech-played", String(prior + 1));
   const revoked = await request.post(scenes.installed.revoke);
   expect(revoked.ok()).toBe(true);
   await expect(stop).toHaveCount(0);
   await expect(listen).toHaveCount(0);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("speech-fixture-end")),
+  );
+  await expect(html).toHaveAttribute("data-speech-played", String(prior + 1));
   await page.screenshot({
     path: info.outputPath("speech-phone-revoked.png"),
     animations: "disabled",

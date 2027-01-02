@@ -16,7 +16,6 @@ export function Listen(props: {
   client: CoreClient;
   identity: string;
   args: Args<"speech.speak">;
-  phone?: boolean;
 }) {
   createEffect(
     () => [props.client, props.identity] as const,
@@ -64,7 +63,10 @@ export function Listen(props: {
             {status().phase === "stopped" && text.stopped}
             {status().phase === "failed" && text.playFailed}
             <Show when={status().phase === "missing"}>
-              <Show when={!props.phone} fallback={text.downloadOnComputer}>
+              <Show
+                when={props.client.welcome.principal.kind !== "phone"}
+                fallback={text.downloadOnComputer}
+              >
                 <a
                   href={settings()}
                   onClick={(event) => followInApp(event, settings())}

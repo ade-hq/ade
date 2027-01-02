@@ -1937,6 +1937,7 @@ export type Wire = {
       args:
         | {
             reply: Speech_reply;
+            language?: Speech_language;
           }
         | {
             preview: {

@@ -524,7 +524,7 @@ fn stage_archive(
     #[cfg(test)]
     let extraction_started = std::time::Instant::now();
     let extracted = extract_archive(
-        CancellableReader(File::open(bundle)?, job),
+        job.cancellable(File::open(bundle)?),
         dest,
         source.format,
         source.directory,
@@ -887,7 +887,13 @@ impl PackagePin {
     }
 }
 
-struct CancellableReader<'a>(File, &'a InstallJob);
+pub(crate) struct CancellableReader<'a>(File, &'a InstallJob);
+
+impl InstallJob {
+    pub(crate) fn cancellable(&self, file: File) -> CancellableReader<'_> {
+        CancellableReader(file, self)
+    }
+}
 
 /// A zip is read from its end, so the reader seeks; the cancel check is on every read.
 impl Seek for CancellableReader<'_> {

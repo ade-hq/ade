@@ -1,0 +1,129 @@
+ADE Supertonic 3 M1 pack: third-party runtime notices
+
+These notices cover the five sherpa-onnx v2.0.4 CPU archives pinned by ADE.
+The ONNX Runtime 1.28.2 notice below applies to Linux x64, Linux AArch64,
+macOS universal2, Windows x64 MD Release and Windows ARM64 MD Release.
+See third-party/notices/speech.md in the ADE source for the exact build inputs.
+
+Eigen source: https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip
+ONNX Runtime patches:
+https://github.com/microsoft/onnxruntime/blob/33ca9628233dc8f002435e868d4c2e9f82766ca1/cmake/patches/eigen/s390x-build.patch
+https://github.com/microsoft/onnxruntime/blob/33ca9628233dc8f002435e868d4c2e9f82766ca1/cmake/patches/eigen/s390x-build-werror.patch
+ONNX Runtime applies both s390x-build.patch and s390x-build-werror.patch
+and defines EIGEN_MPL2_ONLY. ADE keeps the original archive and both patches
+in third-party/sources/speech/ in the ADE source.
+
+GCC libstdc++, libgcc and libgomp use GPLv3 with the GCC Runtime Library
+Exception 3.1 where that exception applies. The pinned Linux AArch64 ONNX
+Runtime recipe builds with GCC 11.4.0 and statically links libstdc++ and libgcc.
+
+Supertonic model terms and use restrictions:
+https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE
+
+==============================================================================
+sherpa-onnx
+https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/4d40f91e0ddedf4bc7937aee5a2ca5862785a745/LICENSE
+==============================================================================
+@include sherpa-onnx.txt
+
+==============================================================================
+ONNX Runtime 1.28.2
+https://raw.githubusercontent.com/microsoft/onnxruntime/33ca9628233dc8f002435e868d4c2e9f82766ca1/LICENSE
+==============================================================================
+@include onnxruntime.txt
+
+==============================================================================
+ONNX Runtime 1.28.2: third-party notices (including Eigen, Boost and G3log)
+https://raw.githubusercontent.com/microsoft/onnxruntime/33ca9628233dc8f002435e868d4c2e9f82766ca1/ThirdPartyNotices.txt
+==============================================================================
+@include onnxruntime-third-party.txt
+
+==============================================================================
+OpenFst
+https://raw.githubusercontent.com/csukuangfj/openfst/619a3c47e0208c918aa193874bb9fb2db0c59de2/COPYING
+==============================================================================
+@include openfst.txt
+
+==============================================================================
+kaldi-native-fbank
+https://raw.githubusercontent.com/csukuangfj/kaldi-native-fbank/24133e7a70326de71c07de2bee68c28e249d53be/LICENSE
+==============================================================================
+@include kaldi-native-fbank.txt
+
+==============================================================================
+kaldi-native-io
+https://raw.githubusercontent.com/csukuangfj/kaldi_native_io/af5bc7e794e3d238ccfce4946511fc88bed56dc2/LICENSE
+==============================================================================
+@include kaldi-native-io.txt
+
+==============================================================================
+kaldifst
+https://raw.githubusercontent.com/k2-fsa/kaldifst/d9e9e9b9af671ac0010c8fd6068f53641dbf57b6/LICENSE
+==============================================================================
+@include kaldifst.txt
+
+==============================================================================
+kaldi-decoder
+https://raw.githubusercontent.com/k2-fsa/kaldi-decoder/46383a7c3ec8eccd20b0946dd0828416d4d8ee3f/LICENSE
+==============================================================================
+@include kaldi-decoder.txt
+
+==============================================================================
+kaldi-hmm-gmm
+https://raw.githubusercontent.com/csukuangfj/kaldi-hmm-gmm/e554201b055e3ca0d51d5bdad0c2c1e555046852/LICENSE
+==============================================================================
+@include kaldi-hmm-gmm.txt
+
+==============================================================================
+KissFFT
+https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/COPYING
+==============================================================================
+@include kissfft-copying.txt
+
+==============================================================================
+KissFFT BSD-3-Clause text
+https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/LICENSES/BSD-3-Clause
+==============================================================================
+@include kissfft-bsd-3-clause.txt
+
+==============================================================================
+utf8proc
+https://raw.githubusercontent.com/JuliaStrings/utf8proc/79cdd5ab40c79afa559f689ffc13b76812dee1ac/LICENSE.md
+==============================================================================
+@include utf8proc.txt
+
+==============================================================================
+simple-sentencepiece
+https://raw.githubusercontent.com/pkufool/simple-sentencepiece/62dd423df1d51da5ea06f1c3a046fc04f01b4f39/LICENSE
+==============================================================================
+@include simple-sentencepiece.txt
+
+==============================================================================
+nlohmann/json
+https://raw.githubusercontent.com/nlohmann/json/55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT
+==============================================================================
+@include nlohmann-json.txt
+
+==============================================================================
+hclust-cpp
+https://raw.githubusercontent.com/csukuangfj/hclust-cpp/db76039198979ce8d03632ab6ef14fe6accb127c/LICENSE
+==============================================================================
+@include hclust-cpp.txt
+
+==============================================================================
+Boost Software License 1.0 (Boost 1.82.0, used by MP11)
+https://raw.githubusercontent.com/boostorg/boost/b6928ae5c92e21a04bbe17a558e6e066dbe632f6/LICENSE_1_0.txt
+==============================================================================
+@include boost-mp11.txt
+
+==============================================================================
+GCC 11.4.0 runtime libraries: GNU GPL version 3
+https://raw.githubusercontent.com/gcc-mirror/gcc/ff4bf326d03e750a8d4905ea49425fe7d15a04b8/COPYING3
+==============================================================================
+@include gcc-gpl-v3.txt
+
+==============================================================================
+GCC 11.4.0 runtime libraries: GCC Runtime Library Exception 3.1
+https://raw.githubusercontent.com/gcc-mirror/gcc/ff4bf326d03e750a8d4905ea49425fe7d15a04b8/COPYING.RUNTIME
+==============================================================================
+@include gcc-runtime-exception.txt

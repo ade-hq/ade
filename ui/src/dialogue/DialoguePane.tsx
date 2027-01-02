@@ -358,11 +358,10 @@ export function DialoguePane(props: {
                                   <Listen
                                     client={client}
                                     identity={reply().reply_id}
-                                    args={{ reply: reply() }}
-                                    phone={
-                                      phone() ||
-                                      client.welcome.principal.kind === "phone"
-                                    }
+                                    args={{
+                                      reply: reply(),
+                                      language: language(),
+                                    }}
                                   />
                                 )}
                               </Show>

@@ -354,6 +354,7 @@ impl Call {
         matches!(
             self.decoded,
             Ok(Request::CoreReloadEnvironment(_)
+                | Request::SpeechDelete(_)
                 | Request::CoreAutostart(_)
                 | Request::CoreSetAutostart(_)
                 | Request::AccountDetect(_)
@@ -1950,7 +1951,7 @@ impl Service {
                         &preview.voice,
                         preview.language,
                     )?,
-                    crate::wire::speech::Speak::Reply { reply } => {
+                    crate::wire::speech::Speak::Reply { reply, language } => {
                         let (generation, _) = self.dialogue_generation(
                             &reply.terminal_id,
                             matches!(caller, Caller::Owner),
@@ -1962,7 +1963,7 @@ impl Service {
                         )
                         .ok_or_else(|| crate::speech::conflict("reply_unavailable"))?;
                         self.speech
-                            .speak(self, connection, principal, reply, &text)?
+                            .speak(self, connection, principal, reply, &text, *language)?
                     }
                 };
                 object(job)

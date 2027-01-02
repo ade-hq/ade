@@ -17,7 +17,7 @@ use std::{
 use ade_platform::{Environment, LaunchSpec, Paths, PipedStdio, ProcessTree, Signal};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OwnedRwLockReadGuard, RwLock, mpsc};
 use uuid::Uuid;
 
 use crate::{
@@ -48,6 +48,8 @@ pub fn helper_main(args: impl Iterator<Item = std::ffi::OsString>) -> std::proce
 
 pub(crate) struct Speech {
     pack: Pack,
+    deleting: Mutex<()>,
+    pack_users: Arc<RwLock<()>>,
     jobs: Mutex<HashMap<ConnectionId, Arc<Playback>>>,
     cpu: Arc<tokio::sync::Semaphore>,
 }
@@ -56,6 +58,8 @@ impl Speech {
     pub(crate) fn new(paths: Arc<dyn Paths>) -> Self {
         Self {
             pack: Pack::new(paths),
+            deleting: Mutex::new(()),
+            pack_users: Arc::new(RwLock::new(())),
             jobs: Mutex::new(HashMap::new()),
             cpu: Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -102,6 +106,10 @@ impl Speech {
 
     pub(crate) fn download(&self, voice: &str, licence: &str) -> Result<Value, Refusal> {
         exact_voice(voice)?;
+        let _admission = self
+            .deleting
+            .try_lock()
+            .map_err(|_| install_error(Failure::Busy))?;
         self.pack
             .download(&tokio::runtime::Handle::current(), licence)
             .map_err(install_error)?;
@@ -116,14 +124,22 @@ impl Speech {
 
     pub(crate) fn delete(&self, service: &Service, voice: &str) -> Result<Value, Refusal> {
         exact_voice(voice)?;
-        let mut jobs = self.jobs.lock().expect("speech jobs");
-        jobs.retain(|connection, job| {
-            if job.reply.is_none() {
-                return true;
-            }
-            job.cancel(service, *connection);
-            false
-        });
+        let _admission = self.deleting.lock().expect("speech deletion");
+        {
+            let mut jobs = self.jobs.lock().expect("speech jobs");
+            jobs.retain(|connection, job| {
+                if job.reply.is_none() {
+                    return true;
+                }
+                job.cancel(service, *connection);
+                false
+            });
+        }
+        // Stopped and replaced jobs still own their pack lease while a blocking
+        // render or helper shutdown is in flight.
+        let _drained = tokio::runtime::Handle::current()
+            .block_on(async { tokio::time::timeout(SENTENCE_BOUND, self.pack_users.write()).await })
+            .map_err(|_| install_error(Failure::Busy))?;
         self.pack.delete().map_err(install_error)?;
         Ok(self.state())
     }
@@ -135,11 +151,19 @@ impl Speech {
         principal: &Principal,
         reply: &Reply,
         text: &str,
+        language: Option<Language>,
     ) -> Result<Job, Refusal> {
-        let sentences = text::prepare(text, Language::En).map_err(|rejection| match rejection {
-            text::Rejection::Empty => conflict("text_empty"),
-            text::Rejection::TooLong => conflict("reply_too_long"),
-        })?;
+        let sentences =
+            text::prepare(text, language.unwrap_or(Language::En)).map_err(|rejection| {
+                match rejection {
+                    text::Rejection::Empty => conflict("text_empty"),
+                    text::Rejection::TooLong => conflict("reply_too_long"),
+                }
+            })?;
+        let _admission = self
+            .deleting
+            .try_lock()
+            .map_err(|_| install_error(Failure::Busy))?;
         let jobs = self.jobs.lock().expect("speech jobs");
         let Some(pack) = self.pack.ready() else {
             return Err(error(
@@ -154,12 +178,17 @@ impl Speech {
                 }),
             ));
         };
+        let lease = self
+            .pack_users
+            .clone()
+            .try_read_owned()
+            .map_err(|_| install_error(Failure::Busy))?;
         self.begin(
             service,
             jobs,
             (connection, principal),
             Some(reply.clone()),
-            Source::Synthesis(pack, sentences),
+            Source::Synthesis(pack, sentences, lease),
         )
     }
 
@@ -263,7 +292,7 @@ impl Speech {
 
 enum Source {
     Preview(Language),
-    Synthesis(Installed, Vec<text::Sentence>),
+    Synthesis(Installed, Vec<text::Sentence>, OwnedRwLockReadGuard<()>),
 }
 
 struct Playback {
@@ -281,8 +310,10 @@ impl Playback {
     fn cancel(&self, service: &Service, connection: ConnectionId) {
         self.cancelled.store(true, Ordering::Release);
         self.changed.notify_one();
-        service.hub.discard_stream(connection, self.stream);
-        self.event(service, connection, JobState::Cancelled, None, None);
+        if !self.finished.swap(true, Ordering::AcqRel) {
+            service.hub.discard_stream(connection, self.stream);
+            self.event(service, connection, JobState::Cancelled, None, None);
+        }
     }
 
     fn event(
@@ -360,58 +391,82 @@ impl Playback {
                 };
                 self.send_audio(service, principal, connection, &mut sequence, &bytes)?;
             }
-            Source::Synthesis(pack, sentences) => {
+            Source::Synthesis(pack, sentences, _pack_lease) => {
                 let mut process = None;
-                let mut permit = None;
-                let mut pack = Some(pack);
-                for sentence in sentences {
-                    self.wait_next(&mut receiver).await?;
-                    if !self.active(service, principal) {
-                        return Err("reply_unavailable");
-                    }
-                    self.event(service, connection, JobState::Preparing, None, None);
-                    if let Some(pack) = pack.take() {
-                        permit = Some(tokio::select! {
-                            _ = self.changed.notified() => return Err("reply_unavailable"),
-                            result = tokio::time::timeout(SENTENCE_BOUND, cpu.clone().acquire_owned()) =>
-                                result.map_err(|_| "timeout")?.map_err(|_| "helper_unavailable")?,
-                        });
-                        let platform = service.platform.clone();
-                        process = Some(tokio::select! {
-                            _ = self.changed.notified() => return Err("reply_unavailable"),
-                            result = tokio::task::spawn_blocking(move || Process::spawn(&platform, pack)) =>
-                                result.map_err(|_| "helper_failed")??,
-                        });
-                    }
-                    let mut child = process.take().ok_or("helper_unavailable")?;
-                    let tree = child.tree.clone();
-                    let render = tokio::task::spawn_blocking(move || {
-                        let audio = child.render(sentence)?;
-                        Ok::<_, &'static str>((child, audio))
-                    });
-                    tokio::select! {
-                        _ = self.changed.notified() => {
-                            let _ = tree.signal(Signal::Kill);
+                let mut first_pack = Some(pack);
+                let result = async {
+                    for sentence in sentences {
+                        self.wait_next(&mut receiver).await?;
+                        if !self.active(service, principal) {
                             return Err("reply_unavailable");
                         }
-                        result = tokio::time::timeout(SENTENCE_BOUND, render) => {
-                            let (child, bytes) = match result {
-                                Ok(result) => result.map_err(|_| "helper_failed")??,
-                                Err(_) => {
-                                    let _ = tree.signal(Signal::Kill);
-                                    return Err("timeout");
-                                }
-                            };
-                            process = Some(child);
-                            self.send_audio(service, principal, connection, &mut sequence, &bytes)?;
+                        self.event(service, connection, JobState::Preparing, None, None);
+                        let permit = tokio::select! {
+                            biased;
+                            _ = self.changed.notified() => return Err("reply_unavailable"),
+                            result = tokio::time::timeout(SENTENCE_BOUND, cpu.acquire()) =>
+                                result.map_err(|_| "timeout")?.map_err(|_| "helper_unavailable")?,
+                        };
+                        if let Some(pack) = first_pack.take() {
+                            let platform = service.platform.clone();
+                            process = Some(
+                                tokio::task::spawn_blocking(move || {
+                                    Process::spawn(&platform, pack)
+                                })
+                                .await
+                                .map_err(|_| "helper_failed")??,
+                            );
                         }
+                        if !self.active(service, principal) {
+                            return Err("reply_unavailable");
+                        }
+                        let child = process.take().ok_or("helper_unavailable")?;
+                        let (child, bytes) = self.render(child, sentence).await?;
+                        process = Some(child);
+                        drop(permit);
+                        self.send_audio(service, principal, connection, &mut sequence, &bytes)?;
                     }
+                    Ok(())
                 }
-                drop(process);
-                drop(permit);
+                .await;
+                if let Some(child) = process {
+                    tokio::task::spawn_blocking(move || drop(child))
+                        .await
+                        .map_err(|_| "helper_failed")?;
+                }
+                result?;
             }
         }
         Ok(())
+    }
+
+    async fn render(
+        &self,
+        mut child: Process,
+        sentence: text::Sentence,
+    ) -> Result<(Process, Vec<u8>), &'static str> {
+        let tree = child.tree.clone();
+        let mut render = tokio::task::spawn_blocking(move || {
+            let audio = child.render(sentence)?;
+            Ok::<_, &'static str>((child, audio))
+        });
+        let reason = tokio::select! {
+            biased;
+            _ = self.changed.notified() => "reply_unavailable",
+            result = tokio::time::timeout(SENTENCE_BOUND, &mut render) => match result {
+                Ok(result) => return result.map_err(|_| "helper_failed")?,
+                Err(_) => "timeout",
+            },
+        };
+        let _ = tree.signal(Signal::Kill);
+        // Observe completion even on cancellation. Dropping a JoinHandle would
+        // leave the render running while deletion removes its working directory.
+        if let Ok(Ok((child, _))) = render.await {
+            tokio::task::spawn_blocking(move || drop(child))
+                .await
+                .map_err(|_| "helper_failed")?;
+        }
+        Err(reason)
     }
 
     async fn wait_next(&self, receiver: &mut mpsc::Receiver<()>) -> Result<(), &'static str> {
@@ -495,6 +550,7 @@ impl Process {
             .map_err(|_| "helper_unavailable")?;
         let (Some(input), Some(output)) = (child.stdin, child.stdout) else {
             let _ = child.tree.signal(Signal::Kill);
+            let _ = child.tree.wait(Duration::from_secs(2));
             return Err("helper_unavailable");
         };
         Ok(Self {

@@ -181,6 +181,9 @@
               "properties": {
                 "reply": {
                   "$ref": "#/$defs/reply"
+                },
+                "language": {
+                  "$ref": "#/$defs/language"
                 }
               },
               "additionalProperties": false

@@ -1,0 +1,3 @@
+# These upstream files are verified byte for byte, including their line endings.
+/notices/speech-runtime/*.txt -text
+/sources/speech/*.patch -text
