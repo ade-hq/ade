@@ -1,0 +1,152 @@
+{
+  "cases": [
+    {
+      "name": "Speech state refuses unexpected arguments",
+      "ref": "speech.schema.json#/$defs/state_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "speech.state",
+        "args": {
+          "voice": "supertonic-3-m1"
+        }
+      }
+    },
+    {
+      "name": "Voice download refuses an unknown argument",
+      "ref": "speech.schema.json#/$defs/download_request",
+      "message": {
+        "t": "req",
+        "id": 2,
+        "op": "speech.download",
+        "args": {
+          "voice": "supertonic-3-m1",
+          "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46",
+          "language": "ru"
+        }
+      }
+    },
+    {
+      "name": "Cancel download refuses an unknown argument",
+      "ref": "speech.schema.json#/$defs/cancel_download_request",
+      "message": {
+        "t": "req",
+        "id": 3,
+        "op": "speech.cancel_download",
+        "args": {
+          "voice": "supertonic-3-m1",
+          "job_id": "01a254bc-f780-7000-8000-830000000010"
+        }
+      }
+    },
+    {
+      "name": "Delete refuses an unknown argument",
+      "ref": "speech.schema.json#/$defs/delete_request",
+      "message": {
+        "t": "req",
+        "id": 4,
+        "op": "speech.delete",
+        "args": {
+          "voice": "supertonic-3-m1",
+          "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+        }
+      }
+    },
+    {
+      "name": "Speech reply refuses arbitrary text",
+      "ref": "speech.schema.json#/$defs/speak_request",
+      "message": {
+        "t": "req",
+        "id": 5,
+        "op": "speech.speak",
+        "args": {
+          "reply": {
+            "terminal_id": "01a254bc-f780-7000-8000-830000000011",
+            "generation": 2,
+            "session_id": "01a254bc-f780-7000-8000-830000000012",
+            "offset": 156,
+            "n": 0,
+            "reply_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "text": "Extra text"
+          }
+        }
+      }
+    },
+    {
+      "name": "Speech reply refuses an unsupported language",
+      "ref": "speech.schema.json#/$defs/speak_request",
+      "message": {
+        "t": "req",
+        "id": 6,
+        "op": "speech.speak",
+        "args": {
+          "reply": {
+            "terminal_id": "01a254bc-f780-7000-8000-830000000011",
+            "generation": 2,
+            "session_id": "01a254bc-f780-7000-8000-830000000012",
+            "offset": 156,
+            "n": 0,
+            "reply_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "language": "de"
+        }
+      }
+    },
+    {
+      "name": "Voice preview refuses an unsupported language",
+      "ref": "speech.schema.json#/$defs/speak_request",
+      "message": {
+        "t": "req",
+        "id": 7,
+        "op": "speech.speak",
+        "args": {
+          "preview": {
+            "voice": "supertonic-3-m1",
+            "language": "de"
+          }
+        }
+      }
+    },
+    {
+      "name": "Next sentence refuses an unknown argument",
+      "ref": "speech.schema.json#/$defs/next_request",
+      "message": {
+        "t": "req",
+        "id": 8,
+        "op": "speech.next",
+        "args": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "language": "ru"
+        }
+      }
+    },
+    {
+      "name": "Stop refuses an unknown argument",
+      "ref": "speech.schema.json#/$defs/stop_request",
+      "message": {
+        "t": "req",
+        "id": 9,
+        "op": "speech.stop",
+        "args": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "voice": "supertonic-3-m1"
+        }
+      }
+    },
+    {
+      "name": "Speech job answer refuses an unknown field",
+      "ref": "speech.schema.json#/$defs/speak_response",
+      "message": {
+        "t": "res",
+        "id": 10,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "stream_id": 14,
+          "voice": "supertonic-3-m1"
+        }
+      }
+    }
+  ]
+}

@@ -1850,6 +1850,10 @@ pub(super) mod tests {
                 .collect::<BTreeSet<_>>(),
             phone_extension
         );
+        let phone_speech = ["speech.state", "speech.speak", "speech.next", "speech.stop"];
+        for op in ["speech.download", "speech.cancel_download", "speech.delete"] {
+            assert!(!crate::ipc::granted(&phone, op), "{op}");
+        }
         for line in include_str!("../../wire/requests.rs").lines() {
             let Some((_, operation)) = line.split_once(" => \"") else {
                 continue;
@@ -1870,6 +1874,7 @@ pub(super) mod tests {
                 || op == crate::wire::accounts::PACE_SET // Negotiated phone grant, core IPC §14.4.
                 || op == "account.model_options_refresh" // Negotiated phone grant, core IPC §14.3.
                 || op == "attachment.put" // Paired phone grant, control.md § attachments.
+                || phone_speech.contains(&op)
                 || crate::wire::projects::CREATE_OPS.contains(&op)
                 || crate::wire::usage::OPS.contains(&op)
                 || crate::wire::tasks::OPS.contains(&op));

@@ -9,6 +9,7 @@ type Run = {
   client: CoreClient;
   key: string;
   context: AudioContext;
+  nextRequest: AbortController;
   job?: Speech_job;
   source?: AudioBufferSourceNode;
   buffer?: Uint8Array<ArrayBuffer>;
@@ -28,9 +29,10 @@ const [status, setStatus] = createSignal<{
 }>();
 const [speed, setSpeed] = createSignal(1);
 
-function finish(run: Run, phase: Phase, bytes?: number) {
+function finish(run: Run, phase: Phase, bytes?: number, background = true) {
   if (current !== run) return;
   current = undefined;
+  run.nextRequest.abort();
   run.dispose?.();
   run.source?.stop();
   run.buffer = undefined;
@@ -38,7 +40,9 @@ function finish(run: Run, phase: Phase, bytes?: number) {
   void run.context.close().catch(() => undefined);
   if (run.job) {
     void run.client
-      .request("speech.stop", { job_id: run.job.job_id })
+      .request("speech.stop", { job_id: run.job.job_id }, undefined, {
+        background,
+      })
       .catch(() => undefined);
   }
   setStatus({ key: run.key, phase, bytes });
@@ -72,7 +76,10 @@ function settle(run: Run) {
 function next(run: Run) {
   if (run.job) {
     void run.client
-      .request("speech.next", { job_id: run.job.job_id })
+      .request("speech.next", { job_id: run.job.job_id }, undefined, {
+        background: true,
+        signal: run.nextRequest.signal,
+      })
       .catch(() => finish(run, "failed"));
   }
 }
@@ -82,7 +89,7 @@ async function play(
   key: string,
   args: Args<"speech.speak">,
 ) {
-  if (current) finish(current, "stopped");
+  if (current) finish(current, "stopped", undefined, false);
   let context: AudioContext;
   try {
     context = new AudioContext();
@@ -94,6 +101,7 @@ async function play(
     client,
     key,
     context,
+    nextRequest: new AbortController(),
     filled: 0,
     offset: 0,
     decoding: false,
@@ -108,7 +116,9 @@ async function play(
     const job = await client.request("speech.speak", args);
     if (current !== run) {
       void client
-        .request("speech.stop", { job_id: job.job_id })
+        .request("speech.stop", { job_id: job.job_id }, undefined, {
+          background: true,
+        })
         .catch(() => undefined);
       return;
     }
@@ -203,6 +213,6 @@ export const speechPlayer = {
     if (current?.source) current.source.playbackRate.value = value;
   },
   stop(key: string) {
-    if (current?.key === key) finish(current, "stopped");
+    if (current?.key === key) finish(current, "stopped", undefined, false);
   },
 };

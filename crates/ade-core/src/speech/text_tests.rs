@@ -83,7 +83,7 @@ fn route_each_sentence_and_skip_code_and_link_targets() {
 
 #[test]
 fn a_reply_past_the_dialogue_display_limit_keeps_its_last_words() {
-    let plain = format!("{} Final words here.", "The build passed ".repeat(500));
+    let plain = format!("{}Final words here.", "The build passed ".repeat(500));
     let prepared = prepare(&plain, Language::En).unwrap();
     assert!(plain.len() > 8_000);
     assert_eq!(

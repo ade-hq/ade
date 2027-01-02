@@ -1,0 +1,337 @@
+{
+  "cases": [
+    {
+      "name": "Read speech model state",
+      "ref": "speech.schema.json#/$defs/state_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "speech.state",
+        "args": {}
+      }
+    },
+    {
+      "name": "Model is installed for both languages",
+      "ref": "speech.schema.json#/$defs/state_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "rows": [
+            {
+              "language": "ru",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 139578208,
+              "status": "installed",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            },
+            {
+              "language": "en",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 139578208,
+              "status": "installed",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Download the pinned voice after licence acceptance",
+      "ref": "speech.schema.json#/$defs/download_request",
+      "message": {
+        "t": "req",
+        "id": 2,
+        "op": "speech.download",
+        "args": {
+          "voice": "supertonic-3-m1",
+          "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+        }
+      }
+    },
+    {
+      "name": "Voice download in progress",
+      "ref": "speech.schema.json#/$defs/download_response",
+      "message": {
+        "t": "res",
+        "id": 2,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "rows": [
+            {
+              "language": "ru",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 4096,
+              "status": "downloading",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            },
+            {
+              "language": "en",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 4096,
+              "status": "downloading",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Cancel a voice download",
+      "ref": "speech.schema.json#/$defs/cancel_download_request",
+      "message": {
+        "t": "req",
+        "id": 3,
+        "op": "speech.cancel_download",
+        "args": {
+          "voice": "supertonic-3-m1"
+        }
+      }
+    },
+    {
+      "name": "Voice download is cancelling",
+      "ref": "speech.schema.json#/$defs/cancel_download_response",
+      "message": {
+        "t": "res",
+        "id": 3,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "rows": [
+            {
+              "language": "ru",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 4096,
+              "status": "cancelling",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            },
+            {
+              "language": "en",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 4096,
+              "status": "cancelling",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Delete the installed voice",
+      "ref": "speech.schema.json#/$defs/delete_request",
+      "message": {
+        "t": "req",
+        "id": 4,
+        "op": "speech.delete",
+        "args": {
+          "voice": "supertonic-3-m1"
+        }
+      }
+    },
+    {
+      "name": "Voice is missing after deletion",
+      "ref": "speech.schema.json#/$defs/delete_response",
+      "message": {
+        "t": "res",
+        "id": 4,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "rows": [
+            {
+              "language": "ru",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 0,
+              "status": "missing",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            },
+            {
+              "language": "en",
+              "voice": "supertonic-3-m1",
+              "download_bytes": 139578208,
+              "downloaded_bytes": 0,
+              "status": "missing",
+              "licence": "BigScience Open RAIL-M",
+              "licence_url": "https://example.invalid/voice-licence",
+              "licence_revision": "aafc6e32416a594460b32413efc49d7fe4ce6d46"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Speak a verified final reply",
+      "ref": "speech.schema.json#/$defs/speak_request",
+      "message": {
+        "t": "req",
+        "id": 5,
+        "op": "speech.speak",
+        "args": {
+          "reply": {
+            "terminal_id": "01a254bc-f780-7000-8000-830000000011",
+            "generation": 2,
+            "session_id": "01a254bc-f780-7000-8000-830000000012",
+            "offset": 156,
+            "n": 0,
+            "reply_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "language": "ru"
+        }
+      }
+    },
+    {
+      "name": "Reply playback job",
+      "ref": "speech.schema.json#/$defs/speak_response",
+      "message": {
+        "t": "res",
+        "id": 5,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "stream_id": 14
+        }
+      }
+    },
+    {
+      "name": "Speak a fixed voice preview",
+      "ref": "speech.schema.json#/$defs/speak_request",
+      "message": {
+        "t": "req",
+        "id": 6,
+        "op": "speech.speak",
+        "args": {
+          "preview": {
+            "voice": "supertonic-3-m1",
+            "language": "en"
+          }
+        }
+      }
+    },
+    {
+      "name": "Preview playback job",
+      "ref": "speech.schema.json#/$defs/speak_response",
+      "message": {
+        "t": "res",
+        "id": 6,
+        "ok": true,
+        "ev": 8,
+        "result": {
+          "job_id": "01a254bc-f780-7000-8000-830000000013",
+          "stream_id": 15
+        }
+      }
+    },
+    {
+      "name": "Ask for the next sentence",
+      "ref": "speech.schema.json#/$defs/next_request",
+      "message": {
+        "t": "req",
+        "id": 7,
+        "op": "speech.next",
+        "args": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010"
+        }
+      }
+    },
+    {
+      "name": "Next sentence request accepted",
+      "ref": "speech.schema.json#/$defs/next_response",
+      "message": {
+        "t": "res",
+        "id": 7,
+        "ok": true,
+        "ev": 8,
+        "result": {}
+      }
+    },
+    {
+      "name": "Stop playback",
+      "ref": "speech.schema.json#/$defs/stop_request",
+      "message": {
+        "t": "req",
+        "id": 8,
+        "op": "speech.stop",
+        "args": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010"
+        }
+      }
+    },
+    {
+      "name": "Stop acknowledged",
+      "ref": "speech.schema.json#/$defs/stop_response",
+      "message": {
+        "t": "res",
+        "id": 8,
+        "ok": true,
+        "ev": 8,
+        "result": {}
+      }
+    },
+    {
+      "name": "Speech sentence is streaming",
+      "ref": "events.schema.json#/$defs/speech_job",
+      "message": {
+        "t": "evt",
+        "stream": 14,
+        "name": "speech.job",
+        "data": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "state": "streaming",
+          "bytes": 4096
+        }
+      }
+    },
+    {
+      "name": "Speech job finished",
+      "ref": "events.schema.json#/$defs/speech_job",
+      "message": {
+        "t": "evt",
+        "stream": 14,
+        "name": "speech.job",
+        "data": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "state": "done"
+        }
+      }
+    },
+    {
+      "name": "Speech synthesis failed",
+      "ref": "events.schema.json#/$defs/speech_job",
+      "message": {
+        "t": "evt",
+        "stream": 14,
+        "name": "speech.job",
+        "data": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "state": "failed",
+          "reason": "helper_failed"
+        }
+      }
+    }
+  ]
+}

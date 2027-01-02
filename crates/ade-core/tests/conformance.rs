@@ -183,6 +183,21 @@ fn round_trip<T: DeserializeOwned + Serialize>(example: &Example) -> Value {
 
 fn response(example: &Example) -> Value {
     match example.reference.as_str() {
+        "speech.schema.json#/$defs/state_response"
+        | "speech.schema.json#/$defs/download_response"
+        | "speech.schema.json#/$defs/cancel_download_response"
+        | "speech.schema.json#/$defs/delete_response" => round_trip::<Success<Value>>(example),
+        "speech.schema.json#/$defs/speak_response" => {
+            #[derive(Deserialize, Serialize)]
+            struct Job {
+                job_id: uuid::Uuid,
+                stream_id: u32,
+            }
+            round_trip::<Success<Job>>(example)
+        }
+        "speech.schema.json#/$defs/next_response" | "speech.schema.json#/$defs/stop_response" => {
+            round_trip::<Success<EmptyArgs>>(example)
+        }
         "agents.schema.json#/$defs/codex_task_starts_response" => {
             #[derive(Deserialize, Serialize)]
             struct Result {
@@ -958,8 +973,8 @@ fn core_ipc_conformance() {
         }
     }
     examples.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(schemas.len(), 19);
-    assert_eq!(examples.len(), 32);
+    assert_eq!(schemas.len(), 20);
+    assert_eq!(examples.len(), 34);
 
     let mut open_registry = SchemaRegistry::new(&schemas);
     let mut strict_registry = SchemaRegistry::new(&strict_output_schemas(&schemas));
