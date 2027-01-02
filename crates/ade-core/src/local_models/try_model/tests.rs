@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -296,23 +296,24 @@ fn is_terminal(state: &str) -> bool {
     )
 }
 
-fn dir_contains_bytes(root: &Path, needle: &[u8]) -> bool {
-    let Ok(entries) = fs::read_dir(root) else {
-        return false;
+fn find_bytes_in_dir(base: &Path, dir: &Path, needle: &[u8]) -> Option<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return None;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
         if path.is_dir() {
-            if dir_contains_bytes(&path, needle) {
-                return true;
+            if let Some(found) = find_bytes_in_dir(base, &path, needle) {
+                return Some(found);
             }
         } else if let Ok(bytes) = fs::read(&path)
             && bytes.windows(needle.len()).any(|window| window == needle)
         {
-            return true;
+            return Some(path.strip_prefix(base).unwrap_or(&path).to_path_buf());
         }
     }
-    false
+    None
 }
 
 #[test]
@@ -1114,8 +1115,9 @@ async fn ade_789_engine_error_body_is_never_shown_raw() {
 
 #[tokio::test]
 async fn ade_789_try_stores_nothing_in_store_and_keeps_ollama_unchanged() {
-    const QUESTION_SENTINEL: &str = "ADE_789_VOLATILE_QUESTION_SENTINEL_112233";
-    const ANSWER_SENTINEL: &str = "ADE_789_VOLATILE_ANSWER_SENTINEL_445566";
+    let question_sentinel = format!("ADE_789_VOLATILE_QUESTION_{}", Uuid::now_v7());
+    let answer_sentinel = format!("ADE_789_VOLATILE_ANSWER_{}", Uuid::now_v7());
+    let server_answer = answer_sentinel.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1124,7 +1126,7 @@ async fn ade_789_try_stores_nothing_in_store_and_keeps_ollama_unchanged() {
         let _ = read_http_request(&mut stream).await;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
-             data: {{\"choices\":[{{\"delta\":{{\"content\":\"{ANSWER_SENTINEL}\"}}}}]}}\n\n\
+             data: {{\"choices\":[{{\"delta\":{{\"content\":\"{server_answer}\"}}}}]}}\n\n\
              data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
              data: [DONE]\n\n"
         );
@@ -1148,7 +1150,7 @@ async fn ade_789_try_stores_nothing_in_store_and_keeps_ollama_unchanged() {
         &mut *owner,
         4,
         "local_models.try_start",
-        json!({"target_id": target_id, "question": QUESTION_SENTINEL}),
+        json!({"target_id": target_id, "question": question_sentinel}),
     )
     .await;
     let try_id = started["result"]["try_id"].as_str().unwrap().to_owned();
@@ -1159,16 +1161,22 @@ async fn ade_789_try_stores_nothing_in_store_and_keeps_ollama_unchanged() {
     })
     .await;
     assert_eq!(final_reply["result"]["state"], "finished", "{final_reply}");
-    assert_eq!(text, ANSWER_SENTINEL);
+    assert_eq!(text, answer_sentinel);
     timeout(IO_BOUND, server).await.unwrap().unwrap();
 
     // Neither question nor answer may be written to any file under the core's temp/state root.
-    assert!(
-        !dir_contains_bytes(core.root.path(), QUESTION_SENTINEL.as_bytes()),
-        "question sentinel was persisted to disk"
-    );
-    assert!(
-        !dir_contains_bytes(core.root.path(), ANSWER_SENTINEL.as_bytes()),
-        "answer sentinel was persisted to disk"
-    );
+    if let Some(found) = find_bytes_in_dir(
+        core.root.path(),
+        core.root.path(),
+        question_sentinel.as_bytes(),
+    ) {
+        panic!("question sentinel was persisted at {}", found.display());
+    }
+    if let Some(found) = find_bytes_in_dir(
+        core.root.path(),
+        core.root.path(),
+        answer_sentinel.as_bytes(),
+    ) {
+        panic!("answer sentinel was persisted at {}", found.display());
+    }
 }
