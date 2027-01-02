@@ -130,3 +130,8 @@
     min-inline-size: 0;
   }
 }
+
+/* The memory kept free at the start, under the cards (local-engines.md 11.6). */
+.engines-kept-free {
+  margin-block-start: var(--space-2);
+}
