@@ -2284,6 +2284,37 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     gap: var(--space-1);
   }
 
+  .terminal-head[data-compact] .terminal-tabs {
+    --terminal-tab-fade: 1.75rem;
+    scroll-padding-inline: var(--terminal-tab-fade);
+  }
+
+  .terminal-head[data-compact] .terminal-tabs[data-more-start] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--text) var(--terminal-tab-fade)
+    );
+  }
+
+  .terminal-head[data-compact] .terminal-tabs[data-more-end] {
+    mask-image: linear-gradient(
+      to left,
+      transparent,
+      var(--text) var(--terminal-tab-fade)
+    );
+  }
+
+  .terminal-head[data-compact] .terminal-tabs[data-more-start][data-more-end] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--text) var(--terminal-tab-fade),
+      var(--text) calc(100% - var(--terminal-tab-fade)),
+      transparent
+    );
+  }
+
   .terminal-head[data-compact] .role-warning {
     min-block-size: var(--touch-target);
     padding: var(--space-1) var(--space-2);
