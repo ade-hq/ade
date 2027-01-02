@@ -1068,6 +1068,17 @@ impl Manager {
                         }),
                         _ => false,
                     };
+                    let removal_idle = if !turn_ended
+                        && removed
+                        && check.is_none()
+                        && target.client == AccountClient::ClaudeCode
+                        && let Some(adapter) = adapter.as_ref()
+                    {
+                        self.removal_idle(service, &store, session, &process, adapter)?
+                    } else {
+                        None
+                    };
+                    let turn_ended = turn_ended || removal_idle.is_some();
                     // A turn that runs keeps the tab busy: the stop waits until
                     // it has had neither input nor output for the quiet period.
                     let quiet_at = last_write
@@ -1104,6 +1115,14 @@ impl Manager {
                                     .is_some_and(|check| check.kind == LimitGateKind::VendorLimit)
                         })
                         .and_then(|adapter| vendor_prompt_at_stop(adapter, &process, last_write));
+                    let reserve = || match removal_idle {
+                        Some(idle) => process
+                            .writer
+                            .stop_for_dispatch(idle.position, idle.last_write),
+                        None => process.writer.stop_if_unchanged(last_write),
+                    };
+                    #[cfg(test)]
+                    crate::pty::tests_hook::passes("before gate input fence", &session.id);
                     if !turn_ended {
                         Decision::Pending(reason)
                     } else if let Some(quiet_at) = quiet_at {
@@ -1112,7 +1131,7 @@ impl Manager {
                     } else if let Some(until) = held {
                         self.gates_due(&target.account, until);
                         Decision::Pending(reason)
-                    } else if !process.writer.stop_if_unchanged(last_write) {
+                    } else if !reserve() {
                         // Input that reached the tab since the check starts a new turn.
                         Decision::Pending(reason)
                     } else {

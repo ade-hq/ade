@@ -125,11 +125,25 @@ pub(crate) fn person_stop_notice(
     key: &str,
     event_index: usize,
 ) -> Option<Notice> {
-    Some(Notice {
-        to: Some(dispatcher_holder(&dispatch.dispatcher)?),
-        text: format!(
+    stop_notice(
+        dispatch,
+        event_index,
+        "stopped_by_person",
+        format!(
             "{key} is waiting: a person stopped the agent. You can give the work to another agent."
         ),
+    )
+}
+
+fn stop_notice(
+    dispatch: &TaskQueuedDispatch,
+    event_index: usize,
+    result: &str,
+    text: String,
+) -> Option<Notice> {
+    Some(Notice {
+        to: Some(dispatcher_holder(&dispatch.dispatcher)?),
+        text,
         event_index,
         data: TaskNotice {
             event: TaskNoticeEvent::WorkerStopped,
@@ -140,10 +154,60 @@ pub(crate) fn person_stop_notice(
             n: None,
             assignment_id: None,
             receipt_id: None,
-            result: Some("stopped_by_person".into()),
+            result: Some(result.into()),
             run: None,
         },
     })
+}
+
+/// The move has settled without a running agent. Persist the hold and tell its dispatcher
+/// together. A second look finds no author_running entry to tell again.
+pub(crate) fn hold_after_removal(
+    service: &crate::supervisor::Service,
+    store: &mut Store,
+    terminal: &str,
+    role: &str,
+    generation: u64,
+) -> Result<(), TaskFault> {
+    let Some(mut entry) = store
+        .dispatch_at_first_turn(role, generation)
+        .map_err(|_| internal())?
+    else {
+        return Ok(());
+    };
+    let Some(moved) = store
+        .removed_after_move(terminal, generation)
+        .map_err(|_| internal())?
+    else {
+        return Ok(());
+    };
+    entry.view.reason = None;
+    entry.view.error = Some(crate::ipc::error(
+        crate::wire::common::ErrorCode::AccountUnusable,
+        "The selected account cannot start",
+        false,
+        serde_json::json!({"account_id": moved.to_account_id, "reason": "outside_plan"}),
+    ));
+    let mut task = chain::find(store, &Caller::Owner, "task.dispatch", &entry.view.task_id)?;
+    let mut mutation = TaskMutation::default();
+    update(&mut task, &mut mutation, entry.view.clone(), now());
+    if let Some(notice) = stop_notice(
+        &entry.view,
+        mutation.events.len() - 1,
+        "account_removed",
+        format!(
+            "{} is waiting: the agent stopped because its account left the plan.",
+            task.summary.key
+        ),
+    ) {
+        mutation.notices.push(notice);
+    }
+    let since = store.task_max_event().map_err(|_| internal())?;
+    store
+        .apply(&[crate::store::Change::MutateTask(&task, &mutation)])
+        .map_err(|_| internal())?;
+    super::publish(service, store, since);
+    Ok(())
 }
 
 pub(crate) fn update(

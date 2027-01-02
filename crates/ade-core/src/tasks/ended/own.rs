@@ -226,6 +226,15 @@ pub(crate) fn own_stop(
     let Some(own) = OwnStop::of(service, store, terminal, moved).map_err(|_| internal())? else {
         return Ok(());
     };
+    if own.reason == Reason::AccountRemoved && !service.pty.on_its_way(terminal) {
+        crate::tasks::dispatch_queue::hold_after_removal(
+            service,
+            store,
+            terminal,
+            &own.role,
+            own.ended.n,
+        )?;
+    }
     for id in store
         .task_open_for_role(&own.role)
         .map_err(|_| internal())?

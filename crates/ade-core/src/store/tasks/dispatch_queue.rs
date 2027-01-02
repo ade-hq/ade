@@ -136,6 +136,23 @@ impl Store {
         query.query([id])?.next()?.map(queued).transpose()
     }
 
+    pub(crate) fn dispatch_at_first_turn(
+        &self,
+        role: &str,
+        generation: u64,
+    ) -> Result<Option<QueuedDispatch>, StoreError> {
+        let mut query = self.connection.prepare(
+            "SELECT * FROM task_dispatch_queue
+             WHERE target_role_id = ?1 AND target_generation = ?2 AND state = 'queued'
+                 AND idle_input = 0 AND reason = 'author_running'",
+        )?;
+        query
+            .query(params![role, integer(generation)?])?
+            .next()?
+            .map(queued)
+            .transpose()
+    }
+
     /// The first letter for this generation that waits for room where adehq cannot ask for it and
     /// no reset is known, so only a person ends the wait: its id and its time.
     pub(crate) fn letter_left_to_a_person(

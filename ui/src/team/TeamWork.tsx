@@ -274,6 +274,7 @@ function TabArea(props: {
           <TaskPlacesContext value={props.places}>
             <TaskDetail
               session={props.session}
+              projectId={props.projectId}
               taskId={id}
               message={message()}
               active={props.open}
