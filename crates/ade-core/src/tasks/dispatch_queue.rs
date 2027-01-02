@@ -445,7 +445,7 @@ pub(crate) fn caller(
         } => {
             if !store
                 .role(role_id)
-                .map_err(|_| internal())?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .is_some_and(|role| role.removed_at.is_none() && role.project_id == project)
             {
                 return Err(revoked());
@@ -454,7 +454,7 @@ pub(crate) fn caller(
                 Some(origin) => origin,
                 None => store
                     .live_generation(role_id)
-                    .map_err(|_| internal())?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .ok_or_else(|| {
                         crate::ipc::error(
                             crate::wire::common::ErrorCode::NotReady,
@@ -475,7 +475,7 @@ pub(crate) fn caller(
         TaskActor::Cli { session } => {
             let seat = store
                 .task_session_seat(project, session, now())
-                .map_err(|_| internal())?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(revoked)?;
             Caller::Cli {
                 project_id: Some(project.to_owned()),

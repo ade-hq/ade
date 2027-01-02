@@ -54,7 +54,10 @@ pub(crate) fn generation_changes(
     cause: TaskEventDataCause,
 ) -> Result<chain::Changes, TaskFault> {
     let mut changes = Vec::new();
-    for id in store.task_open_for_role(&role.id).map_err(|_| internal())? {
+    for id in store
+        .task_open_for_role(&role.id)
+        .map_err(crate::store::dispatch_journal::at!())?
+    {
         let mut task = chain::find(store, &Caller::Owner, "agent.relaunch", &id)?;
         let mut mutation = TaskMutation::default();
         let assignments = chain::assignments(store, &task)?;

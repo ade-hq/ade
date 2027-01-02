@@ -18,6 +18,8 @@ pub(crate) mod roles;
 mod worktree_sandbox;
 pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
+#[cfg(test)]
+pub(crate) use queued_dispatch::fail_dispatch_launch;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(super) use roles::First;
 pub(crate) use roles::codex_task_start::{
@@ -889,7 +891,7 @@ impl Manager {
                             note,
                         ),
                     };
-                    noted.map_err(store_failure)?;
+                    noted.map_err(crate::store::dispatch_journal::at!())?;
                 }
                 plan.write_settings(&service.platform, &directory)
                     .map_err(|_| {
@@ -952,7 +954,7 @@ impl Manager {
                         .lock()
                         .expect("store poisoned")
                         .launch_profile(plan)
-                        .map_err(store_failure)?
+                        .map_err(crate::store::dispatch_journal::at!())?
                 } else {
                     crate::claude::ProfileScope::Unscoped
                 };
@@ -1168,12 +1170,12 @@ impl Manager {
                 let mut store = store.lock().expect("store poisoned");
                 if let Some(mut adapter) = store
                     .claude_generation(&row.id, row.generation)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                 {
                     adapter.end_unstarted(at);
                     store
                         .save_claude(&row.id, &adapter)
-                        .map_err(store_failure)?;
+                        .map_err(crate::store::dispatch_journal::at!())?;
                     if gone {
                         store.clean_claude_directory(
                             &service.platform.paths.dirs().state,
@@ -1188,7 +1190,9 @@ impl Manager {
                         &adapter.binding.role_id,
                     );
                 }
-                let since = store.task_max_event().map_err(store_failure)?;
+                let since = store
+                    .task_max_event()
+                    .map_err(crate::store::dispatch_journal::at!())?;
                 let mut changes = vec![
                     Change::PutTerminal(&row),
                     Change::PutGeneration(&generation),
@@ -1220,7 +1224,9 @@ impl Manager {
                         &changes,
                     )?;
                 } else {
-                    store.apply(&changes).map_err(store_failure)?;
+                    store
+                        .apply(&changes)
+                        .map_err(crate::store::dispatch_journal::at!())?;
                 }
                 if let Some(commit) = &handover {
                     publish_role(
@@ -1395,7 +1401,7 @@ impl Manager {
                 {
                     let mut role = store
                         .role(&agent.role_id)
-                        .map_err(store_failure)?
+                        .map_err(crate::store::dispatch_journal::at!())?
                         .ok_or_else(internal)?;
                     if let Some(preference) = &save_sandbox {
                         role.sandbox = Some(preference.mode);
@@ -1441,7 +1447,9 @@ impl Manager {
                         &Completion::Succeeded(result.clone()),
                         &changes,
                     ),
-                    None => store.apply(&changes).map_err(store_failure),
+                    None => store
+                        .apply(&changes)
+                        .map_err(crate::store::dispatch_journal::at!()),
                 }
                 .map(|()| result)
             };
@@ -2019,14 +2027,17 @@ impl Manager {
         let mut row = terminal(&store, &session.id)?;
         let mut generation = store
             .generation(&row.id, process.generation)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .ok_or_else(internal)?;
         if generation.ended_at.is_some() {
             return Ok(None);
         }
         let at = ending.at;
-        let record_drain =
-            ending.record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
+        let record_drain = ending.record_drain
+            && store
+                .role_id(&row.id)
+                .map_err(crate::store::dispatch_journal::at!())?
+                .is_some();
         let mut drain_at_limit = false;
         let continue_gate = ending.continue_gate;
         let mut stopped_adapter = None;
@@ -2035,7 +2046,7 @@ impl Manager {
         let mut limited = ending.limited;
         if let Some(mut adapter) = store
             .claude_generation(&row.id, process.generation)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
         {
             drain_at_limit = crate::store::held_limit(&adapter).is_some();
             let previous_stop =
@@ -2073,7 +2084,7 @@ impl Manager {
                 adapter = before_drain;
                 store
                     .finalize_claude_usage(&row.id, &mut adapter, at)
-                    .map_err(store_failure)?;
+                    .map_err(crate::store::dispatch_journal::at!())?;
             }
             if ending.captured.is_none() {
                 ending.captured = Some(handovers::capture(service, &store, &row, &adapter)?);
@@ -2089,7 +2100,7 @@ impl Manager {
                 if record_drain || ending.limited.is_none() {
                     limited = store
                         .limit_at_end(&row.id, &adapter)
-                        .map_err(store_failure)?;
+                        .map_err(crate::store::dispatch_journal::at!())?;
                     ending.limited = limited;
                 }
                 if adapter.binding.client == AccountClient::Codex {
@@ -2122,13 +2133,13 @@ impl Manager {
             if !(record_drain || continue_gate || mail_stop) {
                 store
                     .save_claude(&row.id, &adapter)
-                    .map_err(store_failure)?;
+                    .map_err(crate::store::dispatch_journal::at!())?;
             }
             // The drained batch moves the project's share (accounts.md 4.4).
             if adapter.profile.current()
                 && let Some(binding) = store
                     .claude_account(&row.id, process.generation)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
             {
                 self.usage_committed(&binding.account_id);
             }
@@ -2136,7 +2147,9 @@ impl Manager {
                 stopped_adapter = Some(adapter);
             }
         }
-        let since = store.task_max_event().map_err(store_failure)?;
+        let since = store
+            .task_max_event()
+            .map_err(crate::store::dispatch_journal::at!())?;
         apply_end(&mut generation, &ending.end, reason, final_seq, at);
         let after = crate::supervisor::duty::after_exit(
             &store,
@@ -2144,7 +2157,7 @@ impl Manager {
             &std::collections::HashMap::new(),
             limited.is_some(),
         )
-        .map_err(store_failure)?;
+        .map_err(crate::store::dispatch_journal::at!())?;
         row.state = if reason == EndReason::CoreStop {
             State::Lost
         } else {
@@ -2193,7 +2206,7 @@ impl Manager {
             let agent = view.agent.as_ref().ok_or_else(internal)?;
             let mut role = store
                 .role(&agent.role_id)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(internal)?;
             role.session = Some(agent.session.clone());
             if let Some(control) = &mut role.control {
@@ -2229,7 +2242,7 @@ impl Manager {
                         service.trace("recovery.drain_commit_failed");
                     }
                 })
-                .map_err(store_failure)?;
+                .map_err(crate::store::dispatch_journal::at!())?;
             None
         };
         // A retry has no live gate to continue the stop. A window close that
@@ -2294,11 +2307,13 @@ impl Manager {
         row: TerminalRecord,
         generation: &GenerationRecord,
     ) -> Result<crate::wire::terminals::Terminal> {
-        let mut generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+        let mut generations = store
+            .generations(Some(&row.id))
+            .map_err(crate::store::dispatch_journal::at!())?;
         let current = generations.last_mut().ok_or_else(internal)?;
         *current = generation.clone();
         self.view(service, store, row, &generations)
-            .map_err(store_failure)
+            .map_err(crate::store::dispatch_journal::at!())
     }
 
     pub(crate) fn stop_all(&self, service: &Service) -> bool {
@@ -2632,17 +2647,17 @@ impl SandboxTarget {
     fn read(db: &Store, row: &TerminalRecord, plan: &LaunchPlan) -> Result<Self> {
         let tree = db
             .worktree(row.worktree_id.as_deref().ok_or_else(internal)?)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .ok_or_else(internal)?;
         let project = db
             .project(&tree.project_id)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .ok_or_else(internal)?;
         let account = plan.recorded["account_id"]
             .as_str()
             .map(|id| {
                 db.account(id)
-                    .map_err(store_failure)?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .ok_or_else(|| sandbox_error("The selected account is missing"))
             })
             .transpose()?;
@@ -3695,13 +3710,13 @@ fn settle(
             now(),
             changes,
         )
-        .map_err(store_failure)
+        .map_err(crate::store::dispatch_journal::at!())
 }
 
 fn publish_receipt(service: &Service, store: &Store, receipt: &Receipt) -> Result<()> {
     if let OperationLookup::Found(record) = store
         .operation(receipt.request.op_id, now())
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         && let Some(operation) = operation_view(*record)
     {
         service
@@ -3731,7 +3746,7 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
         Cwd::Worktree { worktree_id } => Some(
             store
                 .worktree(worktree_id)
-                .map_err(store_failure)?
+                .map_err(crate::store::dispatch_journal::at!())?
                 .ok_or_else(|| not_found("worktree", worktree_id))?,
         ),
         _ => None,
@@ -3746,7 +3761,7 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
         }
         Cwd::Project { project_id } => store
             .project(project_id)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .filter(|project| project.removed_at.is_none())
             .ok_or_else(|| not_found("project", project_id))?
             .canonical_path
@@ -3781,7 +3796,10 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
         common_dir: None,
     };
     let mut specificity = 0;
-    for project in store.projects(false).map_err(store_failure)? {
+    for project in store
+        .projects(false)
+        .map_err(crate::store::dispatch_journal::at!())?
+    {
         if specific
             .as_ref()
             .is_some_and(|tree| tree.project_id != project.id)
@@ -3794,7 +3812,10 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
             location.project = Some(project.id.clone());
             location.common_dir = Some(project.common_dir.clone());
         }
-        for tree in store.worktrees(&project.id).map_err(store_failure)? {
+        for tree in store
+            .worktrees(&project.id)
+            .map_err(crate::store::dispatch_journal::at!())?
+        {
             if specific
                 .as_ref()
                 .is_some_and(|selected| selected.id != tree.id)
@@ -3823,7 +3844,7 @@ fn resolve_location(service: &Service, store: &Store, cwd: &Cwd) -> Result<Locat
     if let Some(id) = &location.worktree
         && store
             .worktree(id)
-            .map_err(store_failure)?
+            .map_err(crate::store::dispatch_journal::at!())?
             .is_none_or(|tree| tree.state != worktrees::State::Ready)
     {
         return Err(error(

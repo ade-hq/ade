@@ -3229,3 +3229,62 @@ async fn a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_
         "the brief went out as a letter too: {letters:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_good_follow_restores_the_queued_limit_hold_after_an_internal_failure() {
+    let mut queued = QueuedTask::given(false, 98).await;
+    queued.waits_at(98).await;
+
+    let service = queued.scene.core.service();
+    let op = queued.op.as_str().unwrap().to_owned();
+    let task = queued.task.as_str().unwrap();
+    let next_try = ReleaseOnDrop(service.pty.park_before_dispatch_pass(task));
+    assert!(
+        next_try.0.parks_within(BOUND),
+        "the queue never retried the limit hold"
+    );
+    let second_hold = ReleaseOnDrop(service.pty.park_after_dispatch_pass(&op));
+    drop(next_try);
+    assert!(
+        second_hold.0.parks_within(BOUND),
+        "the second limit hold was not saved"
+    );
+    let held = queued.entry().await;
+    queued.holds(&held, 98);
+
+    let fault = ReleaseOnDrop(service.pty.fail_dispatch_follow(&op));
+    drop(second_hold);
+    assert!(
+        fault.0.parks_within(BOUND),
+        "the queue never tried to follow the held task"
+    );
+    let failed = ReleaseOnDrop(service.pty.park_after_dispatch_pass(&op));
+    drop(fault);
+    assert!(
+        failed.0.parks_within(BOUND),
+        "the internal failure was not settled"
+    );
+    let waiting = queued.entry().await;
+    assert_eq!(waiting["state"], "queued", "{waiting}");
+    assert_eq!(waiting["error"]["code"], "internal", "{waiting}");
+    assert_eq!(waiting["error"]["details"]["internal_failures"], 1);
+    assert_eq!(
+        waiting["error"]["details"]["before_internal"],
+        held["error"]
+    );
+
+    let recovered = ReleaseOnDrop(service.pty.park_after_held_follow(&op));
+    drop(failed);
+    assert!(
+        recovered.0.parks_within(BOUND),
+        "no good follow during the limit hold"
+    );
+    let waiting = queued.entry().await;
+    assert_eq!(waiting["state"], "queued", "{waiting}");
+    assert_eq!(
+        waiting["error"], held["error"],
+        "the limit hold must replace the internal streak"
+    );
+    queued.holds(&waiting, 98);
+    assert_no_launch(&queued.scene.core);
+}

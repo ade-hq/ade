@@ -2880,9 +2880,11 @@ impl Manager {
         store: &Store,
         row: TerminalRecord,
     ) -> Result<Terminal> {
-        let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
+        let generations = store
+            .generations(Some(&row.id))
+            .map_err(crate::store::dispatch_journal::at!())?;
         self.view(service, store, row, &generations)
-            .map_err(store_failure)
+            .map_err(crate::store::dispatch_journal::at!())
     }
 
     fn stopped_limit_view(
@@ -3272,7 +3274,7 @@ fn message_limit_question(
 fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {
     store
         .terminal(id)
-        .map_err(store_failure)?
+        .map_err(crate::store::dispatch_journal::at!())?
         .ok_or_else(|| not_found("terminal", id))
 }
 
@@ -3369,8 +3371,9 @@ fn invalid(pointer: &str) -> Failure {
     )
 }
 
-fn store_failure(_: StoreError) -> Failure {
-    internal()
+#[track_caller]
+fn store_failure(error: StoreError) -> Failure {
+    crate::store::dispatch_journal::internal(error)
 }
 
 pub(crate) fn wire_failure(failure: Failure) -> Error {

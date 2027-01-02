@@ -18,7 +18,7 @@ use std::sync::Mutex;
 pub(super) fn require_project(store: &Store, project: &str) -> Result<(), Error<ErrorCode>> {
     if !store
         .project(project)
-        .map_err(|_| internal())?
+        .map_err(crate::store::dispatch_journal::at!())?
         .is_some_and(|row| row.removed_at.is_none())
     {
         return Err(not_found("project", project));
@@ -113,7 +113,8 @@ pub(crate) fn launch_reasons(
     }
     let mut reasons = Vec::new();
     if account.may_charge(now())
-        && !in_force(store, project, &account.account.id).map_err(|_| internal())?
+        && !in_force(store, project, &account.account.id)
+            .map_err(crate::store::dispatch_journal::at!())?
     {
         reasons.push(ControlApprovalReason::OverageAccount);
     }
@@ -122,7 +123,7 @@ pub(crate) fn launch_reasons(
     // card: the consent to overage takes one away and leaves the other as the person saw it.
     if gate::unmeasured(&account.account)
         && gate::project_limit(store, account, project)
-            .map_err(|_| internal())?
+            .map_err(crate::store::dispatch_journal::at!())?
             .is_some()
     {
         reasons.push(ControlApprovalReason::UnmeasuredLimit);

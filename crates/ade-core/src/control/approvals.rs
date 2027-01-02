@@ -394,7 +394,7 @@ impl Approvals {
             ControlReceiptRequester::Role { role_id } => {
                 let role = store
                     .role(role_id)
-                    .map_err(|_| internal())?
+                    .map_err(crate::store::dispatch_journal::at!())?
                     .filter(|role| role.removed_at.is_none())
                     .ok_or_else(|| Fault::CapabilityRevoked.into_error())?;
                 ControlRequester::Role {

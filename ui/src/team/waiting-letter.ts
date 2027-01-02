@@ -25,10 +25,17 @@ export function waitingLetter(
   dispatch: Dispatch,
   autoMove?: boolean,
 ): string | undefined {
-  if (dispatch.state !== "queued" || dispatch.reason || !dispatch.error)
-    return undefined;
-  const { reason, account_id, resets_at, unaskable } = dispatch.error.details;
+  if (dispatch.state !== "queued" || !dispatch.error) return undefined;
+  const { reason, account_id, resets_at, unaskable, internal_failures } =
+    dispatch.error.details;
   const words = strings.waiting.letter;
+  if (
+    dispatch.reason !== "stopped_by_person" &&
+    dispatch.error.code === "internal" &&
+    (internal_failures === 1 || internal_failures === 2)
+  )
+    return words.internal;
+  if (dispatch.reason) return undefined;
   if (waitingForPlan(dispatch) && autoMove !== undefined)
     return autoMove ? words.planMoves : words.planWaits;
   // Work that no person gave waits below the vendor's stop as well: at the

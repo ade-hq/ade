@@ -69,7 +69,10 @@ pub(in crate::pty::lifecycle) fn check_release(
     role: &AdapterRole,
     release: Option<&str>,
 ) -> Result<Option<String>> {
-    let Some((operation, _)) = store.person_stop(&role.id).map_err(store_failure)? else {
+    let Some((operation, _)) = store
+        .person_stop(&role.id)
+        .map_err(crate::store::dispatch_journal::at!())?
+    else {
         return Ok(None);
     };
     if release != Some(operation.as_str()) {
