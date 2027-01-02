@@ -555,8 +555,6 @@ impl Manager {
             (gated, read)
         };
         if read {
-            #[cfg(test)]
-            crate::pty::tests_hook::passes("before periodic gate usage read", account);
             let _ = service.read_account_limits(account);
             self.check_stopping().ok()?;
         }

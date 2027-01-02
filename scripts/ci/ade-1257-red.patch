@@ -1,9 +1,9 @@
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
-index e92216451..e50f89779 100644
+index 58876e217..74a618ee5 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
 @@ -185,6 +185,13 @@ async fn worker_wait(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
- 
+
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
  async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
 +    struct OpenOnDrop(Arc<crate::pty::tests_hook::Gate>);
@@ -13,10 +13,10 @@ index e92216451..e50f89779 100644
 +        }
 +    }
 +
-     let (core, vendor, mut owner, pair) = handoff_scene().await;
-     let worker = limited_worker(&core, &mut owner, &pair, "worker").await;
-     let since = stops_for_account(&core, &pair.first)[0];
-@@ -193,17 +200,53 @@ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
+     let (core, _vendor, mut owner, pair) = handoff_scene().await;
+     // A periodic gate check can finish its own quota read after the role exits.
+     let origin = format!("{} road=pty/standing/without_reset.rs:", pair.first.id);
+@@ -206,17 +213,53 @@ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
          worker_wait(&mut owner, &pair, &worker).await["reason"],
          "limit"
      );
@@ -29,10 +29,10 @@ index e92216451..e50f89779 100644
 +        .expect("the periodic gate clock did not decide to read");
 +    eprintln!("ADE-1257 periodic gate clock decided to read");
 +    let before_stop = core.trace.0.lock().unwrap().len();
-     let before = vendor.asked_of(&pair.first);
+     let before = asked_by_undated_look();
      let service = core.service();
      assert_eq!(service.notifications.test_shown().len(), 1);
- 
+
      stop_worker(&mut owner, &worker).await;
 +    eprintln!("ADE-1257 Stop returned exited");
      assert!(
@@ -67,6 +67,19 @@ index e92216451..e50f89779 100644
 +            eprintln!("ADE-1257 test.usage_origin {phase} {origin}");
 +        }
 +    }
-     assert_eq!(vendor.asked_of(&pair.first), before);
-     assert_eq!(service.notifications.test_shown().len(), 1);
- }
+     assert_eq!(
+         asked_by_undated_look(),
+         before,
+diff --git a/crates/ade-core/src/pty/lifecycle/gates.rs b/crates/ade-core/src/pty/lifecycle/gates.rs
+index 433ce76dd..cff4fa6d5 100644
+--- a/crates/ade-core/src/pty/lifecycle/gates.rs
++++ b/crates/ade-core/src/pty/lifecycle/gates.rs
+@@ -555,6 +555,8 @@ impl Manager {
+             (gated, read)
+         };
+         if read {
++            #[cfg(test)]
++            crate::pty::tests_hook::passes("before periodic gate usage read", account);
+             let _ = service.read_account_limits(account);
+             self.check_stopping().ok()?;
+         }

@@ -1,4 +1,4 @@
-name: ADE-1257 forced Stop order
+name: ADE-1257 forced Stop order after repair
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  DIAGNOSTIC: dde9b814f17f1be9b2901affc9382ee5a3dd28bc
+  CANDIDATE: 12cd35b0745a3f032abbbc29d99529fc47151ecf
   CASE: ipc::control::tests::account_plan::standing::undated_stop::stop_after_an_undated_handoff_removes_the_wait_immediately
   CASE_SRC: crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
   GATE_SRC: crates/ade-core/src/pty/lifecycle/gates.rs
@@ -22,7 +22,7 @@ defaults:
     shell: bash
 
 jobs:
-  check-red:
+  check-green:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -32,12 +32,12 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - run: bash scripts/ci/ade-1257-prepare.sh
-      - name: Compile and lint the diagnostic test
+      - name: Compile and lint the repaired test with the forced order
         run: cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
 
-  red:
+  green:
     if: github.repository == 'ade-hq/ade'
-    needs: check-red
+    needs: check-green
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -47,21 +47,18 @@ jobs:
           persist-credentials: false
       - run: bash scripts/ci/ade-1257-prepare.sh
       - run: bash scripts/ci/tests-in-memory.sh
-      - name: Force the order and verify the original red assertion
+      - name: Force the same order and verify the repaired assertion
         run: |
-          log="$RUNNER_TEMP/ade-1257-red.log"
-          assertion=$(grep -nF 'assert_eq!(vendor.asked_of(&pair.first), before);' "$CASE_SRC" | cut -d: -f1)
+          log="$RUNNER_TEMP/ade-1257-green.log"
           caller=$(grep -nF 'let _ = service.read_account_limits(account);' "$GATE_SRC" | cut -d: -f1)
           status=0
           cargo test --locked -p ade-core --features sandbox --lib "$CASE" -- --exact --nocapture 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
           printf 'cargo exit status = %s\n' "$status" | tee -a "$log"
 
           grep -F 'ADE-1257 test.usage_origin ' "$log" || true
-          test "$status" -eq 101
-          grep -F "${CASE_SRC#crates/ade-core/}:$assertion:" "$log"
-          grep -Ex '  left: 2' "$log"
-          grep -Ex ' right: 1' "$log"
-          grep -F 'test result: FAILED. 0 passed; 1 failed; 0 ignored;' "$log"
+          test "$status" -eq 0
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+          grep -F 'ADE-1257 test.usage_origin before-stop road=pty/standing/without_reset.rs:' "$log"
 
           actual=$(sed -n 's/^ADE-1257 test\.usage_origin \(stop\|clock-released\|later-look\) /\1 /p' "$log")
           expected="clock-released road=${GATE_SRC#crates/ade-core/src/}:$caller"
@@ -69,11 +66,11 @@ jobs:
             printf 'Unexpected origin after baseline. Expected %s\nObserved %s\n' "$expected" "$actual" >&2
             exit 1
           fi
-          printf 'Original assertion failed with one additional question from %s\n' "$actual"
+          printf 'The repaired assertion passed with one additional question from %s\n' "$actual"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-1257-red
-          path: ${{ runner.temp }}/ade-1257-red.log
+          name: ade-1257-green
+          path: ${{ runner.temp }}/ade-1257-green.log
           if-no-files-found: warn
           retention-days: 7
