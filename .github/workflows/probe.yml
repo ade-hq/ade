@@ -194,7 +194,7 @@ jobs:
                 scan_strings "$object" l
                 ;;
               *ar\ archive*|*archive\ random\ library*)
-                record "$out" llvm-ar-18 tv "$object"
+                record "$out" llvm-ar-18 t "$object"
                 record "$out" llvm-nm-18 --print-file-name --demangle "$object"
                 if [[ $platform == win-* ]]; then
                   # COFF import records expose their DLL target. Regular object members
@@ -275,7 +275,7 @@ jobs:
                 ;;
               macos:libsherpa-onnx-c-api*.dylib)
                 if [[ $kind == 'Mach-O universal binary'* ]] &&
-                  llvm-lipo-18 -verify_arch x86_64 arm64 "$member"; then
+                  llvm-lipo-18 "$member" -verify_arch x86_64 arm64; then
                   c_api=1
                 fi
                 ;;
