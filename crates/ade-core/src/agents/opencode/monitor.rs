@@ -443,10 +443,12 @@ impl Monitor {
         let _ = self.first.send(message);
     }
 
-    /// When OpenCode took the first message, once.
+    /// Keep the first answer available if the store refuses the settlement.
     pub(crate) fn took_first(&self) -> Option<i64> {
-        let mut snapshot = self.snapshot.lock().expect("OpenCode reports poisoned");
-        snapshot.taken.take()
+        self.snapshot
+            .lock()
+            .expect("OpenCode reports poisoned")
+            .taken
     }
 
     /// The last look at the session once its tab has ended, for the caller to wait for without the

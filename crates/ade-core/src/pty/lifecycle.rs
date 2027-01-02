@@ -1095,6 +1095,11 @@ impl Manager {
                         if admitted_prompt && let Some(id) = initial {
                             runtime.admit_initial(id);
                         }
+                        if assignment_id.is_some()
+                            && let Some(id) = initial
+                        {
+                            runtime.watch_initial(id);
+                        }
                         runtime.hold(limit_left);
                         managed_runtime = Some(runtime);
                         return Ok(child);
@@ -1237,9 +1242,7 @@ impl Manager {
                     );
                 }
                 crate::tasks::publish(service, &store, since);
-                if run.is_some() {
-                    crate::tasks::mail::flush(service, &store);
-                }
+                crate::tasks::mail::flush(service, &store);
                 self.publish_updated(service, &store, row)?;
                 if let Some(receipt) = receipt {
                     publish_receipt(service, &store, receipt)?;
@@ -1277,13 +1280,17 @@ impl Manager {
         let spawned_at = now();
         let launch = role.as_ref().map(|plan| {
             generation.started_at = spawned_at;
-            super::launch_state::Launch::new(
+            let mut launch = super::launch_state::Launch::new(
                 generation.n,
                 plan.generation.binding.client,
                 plan.generation.prompt_passed(),
                 spawned_at,
                 Instant::now(),
-            )
+            );
+            if assignment_id.is_some() && plan.generation.prompt_passed() {
+                launch.watch_dispatch();
+            }
+            launch
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
         // From the launch, since a handover stores the account of its new session only later. Before the
@@ -2033,6 +2040,11 @@ impl Manager {
             return Ok(None);
         }
         let at = ending.at;
+        if let (Some(taken), _) = process.first_message_delivery() {
+            process
+                .settle_dispatch(service, &mut store, &session.id, taken, at)
+                .map_err(store_failure)?;
+        }
         let record_drain = ending.record_drain
             && store
                 .role_id(&row.id)
@@ -2261,11 +2273,9 @@ impl Manager {
             }
         }
         crate::tasks::publish(service, &store, since);
+        crate::tasks::mail::flush(service, &store);
         for task in service.warnings.ended(&row.id, process.generation) {
             crate::tasks::ended::show(service, &store, &task);
-        }
-        if run.is_some() {
-            crate::tasks::mail::flush(service, &store);
         }
         service.attachments.ended(service, &row.id, generation.n);
         self.remember(session, &generation, process);
@@ -3232,12 +3242,7 @@ fn update_adapter(
     if reread_changed {
         service.trace("compaction.reread.missed");
     }
-    let taken = process
-        .opencode
-        .lock()
-        .expect("OpenCode monitor poisoned")
-        .as_ref()
-        .and_then(crate::agents::opencode::monitor::Monitor::took_first);
+    let (delivery, accepted) = process.first_message_delivery();
     let used_tokens = adapter.binding.usage.as_ref().is_some_and(|usage| {
         usage.input_tokens > 0
             || usage.cache_read_tokens > 0
@@ -3245,6 +3250,25 @@ fn update_adapter(
             || usage.output_tokens > 0
     });
     // The evidence comes before the bound: a report read at its end still counts.
+    let verified = adapter.profile.current()
+        && adapter.binding.session.verification == AdapterVerification::Verified
+        && !ownership_waiting
+        && !adapter.ownership_delivery_unconfirmed();
+    if let Some(taken) = delivery {
+        process
+            .settle_dispatch(
+                service,
+                &mut store,
+                &session.id,
+                taken,
+                accepted.unwrap_or_else(now),
+            )
+            .map_err(store_failure)?;
+    } else if verified && let Some(at) = turn_started {
+        process
+            .settle_dispatch(service, &mut store, &session.id, true, at)
+            .map_err(store_failure)?;
+    }
     let launch_changed = process
         .launch
         .lock()
@@ -3252,12 +3276,8 @@ fn update_adapter(
         .as_mut()
         .is_some_and(|launch| {
             let mut confirmed =
-                taken.is_some_and(|at| launch.message_taken(process.generation, at));
-            if adapter.profile.current()
-                && adapter.binding.session.verification == AdapterVerification::Verified
-                && !ownership_waiting
-                && !adapter.ownership_delivery_unconfirmed()
-            {
+                accepted.is_some_and(|at| launch.message_taken(process.generation, at));
+            if verified {
                 confirmed = confirmed
                     || turn_started.is_some_and(|at| {
                         launch.confirm_from(process.generation, "turn_start", at)

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    store::GenerationRecord,
+    store::{GenerationRecord, Store, StoreError},
     supervisor::timestamp,
     wire::{
         agents::{AccountClient, AdapterReportSource, ReportArgs},
@@ -17,6 +17,8 @@ pub(super) struct Launch {
     view: ControlLaunch,
     deadline: Option<Instant>,
     spawned_at: i64,
+    // This is separate from the launch display, which can also use account usage.
+    dispatch_pending: bool,
 }
 
 impl Launch {
@@ -43,6 +45,7 @@ impl Launch {
             },
             deadline: (has_prompt && !no_source).then_some(clock + REPORT_BOUND),
             spawned_at: at,
+            dispatch_pending: false,
         }
     }
 
@@ -70,12 +73,61 @@ impl Launch {
         true
     }
 
+    pub(super) fn watch_dispatch(&mut self) {
+        self.dispatch_pending = true;
+    }
+
+    pub(super) fn settle_dispatch(
+        &mut self,
+        store: &mut Store,
+        terminal: &str,
+        taken: bool,
+        at: i64,
+    ) -> Result<bool, StoreError> {
+        if !self.dispatch_pending {
+            return Ok(false);
+        }
+        let changed = store.settle_launch_notice(terminal, self.view.generation, taken, at)?;
+        self.dispatch_pending = false;
+        Ok(changed)
+    }
+
     // The caller has admitted the report for the active generation and adapter session.
     pub(super) fn observe(&mut self, report: &ReportArgs, at: i64) -> bool {
-        if report.truncated || !self.awaits(report.generation) {
+        if !self.awaits(report.generation) {
             return false;
         }
-        let evidence = match (report.source, report.event.as_deref()) {
+        let Some(evidence) = Self::evidence(report) else {
+            return false;
+        };
+        self.confirm(evidence, at);
+        true
+    }
+
+    pub(super) fn dispatch_evidence(&self, report: &ReportArgs) -> Option<bool> {
+        if !self.dispatch_pending || report.generation != self.view.generation {
+            return None;
+        }
+        if matches!(report.event.as_deref(), Some("Interrupt" | "StopFailure"))
+            || (report.source == AdapterReportSource::AntigravityHook
+                && report.event.as_deref() == Some("Stop"))
+            || (report.truncated && report.event.as_deref() == Some("Stop"))
+        {
+            return Some(false);
+        }
+        match Self::evidence(report)? {
+            // A Codex completion can belong to a turn before this binding.
+            // Only a later, verified rollout start proves this brief.
+            "SessionStart" | "agent-turn-complete" => None,
+            _ => Some(true),
+        }
+    }
+
+    fn evidence(report: &ReportArgs) -> Option<&str> {
+        if report.truncated {
+            return None;
+        }
+        Some(match (report.source, report.event.as_deref()) {
             (
                 AdapterReportSource::ClaudeHook | AdapterReportSource::QwenHook,
                 Some(
@@ -109,10 +161,8 @@ impl Launch {
             {
                 "agent-turn-complete"
             }
-            _ => return false,
-        };
-        self.confirm(evidence, at);
-        true
+            _ => return None,
+        })
     }
 
     /// OpenCode sends no report: its server's answer that it took the first message of this

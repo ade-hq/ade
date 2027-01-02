@@ -1958,6 +1958,232 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
     assert_no_launch(&queued.scene.core);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copied_claude_brief_is_taken_even_if_the_first_turn_fails_before_a_tool() {
+    use crate::wire::tasks::TaskMailDeliveryState;
+
+    let mut core = looks_often("recovery_retry_ms = 100\n");
+    let asks = AsksWhose::install(&mut core);
+    let mut scene = Scene::with_core(core).await;
+    scene.automatic(true);
+    let organization = Uuid::now_v7();
+    fs::write(
+        scene.pair.second.home.join(CLAUDE_ORGANIZATION_FIXTURE),
+        organization.to_string(),
+    )
+    .unwrap();
+    let (_, lead_launch) = scene
+        .core
+        .launch(
+            &mut scene.owner,
+            &scene.pair.project,
+            &scene.pair.second.id,
+            "lead",
+            "lead",
+        )
+        .await;
+    let (mut lead, welcome) = scene.core.capability(&lead_launch).await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+    let (mut worker, _) = scene.core.capability(&scene.role.launch).await;
+    scene
+        .role
+        .reports("UserPromptSubmit", json!({"prompt":"Count"}))
+        .await;
+    let created = lead
+        .mutation(
+            "task.create",
+            json!({"project_id":scene.pair.project,"kind":"research","title":"Count the rows"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = ok(&created)["task"]["id"].clone();
+    let to = json!({"kind":"role","role_id":scene.role.id});
+    let first = lead
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":task,"purpose":"work","to":to,"note":"First count"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert!(ok(&first)["assignment_id"].is_string(), "{first}");
+    let inbox = worker.req("mail.inbox", json!({"task_id":task})).await;
+    assert_eq!(ok(&inbox)["messages"][0]["notice"]["event"], "dispatched");
+    ok(&worker
+        .mutation(
+            "task.return",
+            json!({"task_id":task,"result":"ready","summary":"Ready","report":"First count"}),
+            Uuid::now_v7(),
+        )
+        .await);
+    scene
+        .role
+        .reports("Stop", json!({"background_tasks":[]}))
+        .await;
+    report_idle(
+        &mut scene.role.peer,
+        &scene.role.terminal,
+        &scene.role.launch,
+    )
+    .await;
+    let ended = scene
+        .owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":scene.id(),"generation":1}],"until":["ended"],"wait_ms":5000
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    assert!(
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .return_stop(scene.id(), 1)
+            .unwrap()
+            .is_some()
+    );
+
+    scene.pair.first.reading(&scene.core, 98, scene.reset);
+    scene.pair.second.reading(&scene.core, 20, scene.reset);
+    let id = Uuid::now_v7();
+    let sent = lead
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":task,"purpose":"work","to":to,"note":BOUND_BRIEF}),
+            id,
+        )
+        .await;
+    let op = ok(&sent)["queued_dispatch"]["op_id"].clone();
+    assert_eq!(op, id.to_string());
+    assert_eq!(ok(&sent)["queued_dispatch"]["attempt"], 2);
+    let stopped: bool = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT idle_input IS NULL FROM task_dispatch_queue WHERE op_id = ?1",
+            [op.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(stopped);
+    let mut queued = QueuedTask {
+        scene,
+        vendor: None,
+        task,
+        op,
+    };
+    let launch = queued.starts().await;
+    let detail = crate::ipc::control::tests::return_dispatch::settled(
+        &mut queued.scene.owner,
+        &queued.task,
+        id,
+        "admitted",
+    )
+    .await;
+    let entry = queued.entry().await;
+    assert_eq!(entry["state"], "admitted");
+    assert!(entry["error"].is_null(), "{entry}");
+    let assignments = detail["assignments"].as_array().unwrap();
+    let given = assignments
+        .iter()
+        .filter(|one| one["id"] == entry["assignment_id"]);
+    assert_eq!(given.count(), 1, "{detail}");
+    let work = assignments.iter().filter(|one| one["purpose"] == "work");
+    assert_eq!(work.count(), 2, "{detail}");
+    // The queue is looked through twice a second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_no_launch(&queued.scene.core);
+    let scene = &mut queued.scene;
+    assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+    let prompt = launch.args.last().unwrap();
+    assert!(prompt.contains(BOUND_BRIEF));
+    wait("both ownership questions answered", || {
+        (asks.copied.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    let terminal = json!({"id":scene.id(), "generation":2});
+    let mut peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    let notice: String = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT id FROM messages WHERE task_id = ?1 AND to_role_id = ?2
+         AND json_extract(notice, '$.event') = 'dispatched'
+         AND json_extract(notice, '$.assignment_id') = ?3",
+            params![
+                queued.task.as_str(),
+                scene.role_id(),
+                entry["assignment_id"].as_str()
+            ],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let shared = store(&scene.core);
+    let letter = || shared.lock().unwrap().mail(&notice).unwrap().unwrap();
+    assert_eq!(letter().delivery.state, TaskMailDeliveryState::Delivered);
+    assert_eq!(letter().delivery.deliveries, 0);
+
+    let copy = Uuid::now_v7().to_string();
+    let path = transcript(&launch).with_file_name(format!("{copy}.jsonl"));
+    let owner = json!({"type":"session-owner","organizationUuid":organization});
+    let parent = json!({"type":"derived-from","v":1,"sessions":{
+        "parent":{"type":"claude_code_session","id":launch.session,"via":"fork"}
+    }});
+    let user = json!({"type":"user","sessionId":copy,"uuid":Uuid::now_v7(),
+        "timestamp":timestamp(now()), "message":{"role":"user","content":prompt}});
+    fs::write(&path, format!("{owner}\n{parent}\n{user}\n")).unwrap();
+    hook(
+        &mut peer,
+        &terminal,
+        "SessionStart",
+        json!({
+            "hook_event_name":"SessionStart", "session_id":copy, "source":"resume",
+            "transcript_path":path
+        }),
+    )
+    .await;
+    let proof = wait_for_launch_evidence(&mut scene.owner, &terminal).await;
+    assert_eq!(proof["evidence"], "copied_transcript");
+    let copied = adapter(&scene.core, &terminal).unwrap();
+    assert_eq!(copied["binding"]["session"]["id"], copy);
+    assert_eq!(copied["binding"]["session"]["verification"], "verified");
+    hook(
+        &mut peer,
+        &terminal,
+        "StopFailure",
+        json!({
+            "hook_event_name":"StopFailure", "session_id":copy, "error":"server_error"
+        }),
+    )
+    .await;
+    wait("the failed turn of the copy", || {
+        let state = adapter(&scene.core, &terminal)?;
+        state["turn"]["end"]["at"].as_i64()
+    })
+    .await;
+    assert_eq!(letter().delivery.state, TaskMailDeliveryState::Acked);
+    assert_eq!(letter().delivery.deliveries, 1);
+    let result = scene
+        .owner
+        .mutation(
+            "agent.stop",
+            json!({
+                "role_id":scene.role.id, "expect_generation":2, "grace_ms":0
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&result)["terminal"]["state"], "exited");
+    assert_eq!(letter().delivery.state, TaskMailDeliveryState::Acked);
+    let mail = shared
+        .lock()
+        .unwrap()
+        .role_queued_mail(scene.role_id())
+        .unwrap();
+    assert!(mail.iter().all(|row| row.id != notice));
+}
+
 /// ADE-1143: the other account is of the conversation's own organization, which allows the copy
 /// there, but the project has not said yes to it. The task starts the worker there, and the
 /// client's question about the other login stays for a person: adehq types nothing into it.

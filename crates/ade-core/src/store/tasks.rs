@@ -1092,9 +1092,13 @@ impl Store {
     ) -> Result<u64, StoreError> {
         let (role, session) = holder_columns(Some(holder));
         unsigned(self.connection.query_row(
-            "SELECT count(*) FROM messages WHERE project_id = ?1
-             AND (to_role_id = ?2 OR to_session = ?3) AND state IN ('queued','delivered')
-             AND (?4 IS NULL OR task_id IN (SELECT value FROM json_each(?4)))",
+            &format!(
+                "SELECT count(*) FROM messages m WHERE project_id = ?1
+                 AND (to_role_id = ?2 OR to_session = ?3) AND state IN ('queued','delivered')
+                 AND NOT ({})
+                 AND (?4 IS NULL OR task_id IN (SELECT value FROM json_each(?4)))",
+                mail::LAUNCH_NOTICE
+            ),
             params![project, role, session, ids.map(to_json).transpose()?],
             |row| row.get::<_, i64>(0),
         )?)

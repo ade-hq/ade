@@ -933,15 +933,11 @@ impl Manager {
             checkout,
             (&role, &row),
         )?;
-        let brief = if entry.idle_input.is_some() || release.is_some() {
-            with_mail(
-                &shared.lock().expect("store poisoned"),
-                &role.id,
-                &start.prompt,
-            )?
-        } else {
-            start.prompt.clone()
-        };
+        let brief = with_mail(
+            &shared.lock().expect("store poisoned"),
+            &role.id,
+            &start.prompt,
+        )?;
         let gates = {
             let store = shared.lock().expect("store poisoned");
             let row = (account.as_deref().map(|id| store.account(id)))
