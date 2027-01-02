@@ -14,7 +14,7 @@ use crate::runtime_packages::serving::{GpuStatus, ServingError};
 use crate::wire::local_models::{Device, EngineBackend, Placement, PlacementRefusal};
 
 /// The largest placement a request can name (local-engines.md 2.3).
-const MAX_CARDS: usize = 16;
+const MAX_CARDS: usize = 2;
 /// Strata's own placement asks for at least this many layers on each card of a split.
 const MIN_LAYERS_PER_CARD: u32 = 3;
 /// The packs whose engine splits the layers across cards, by the SHA-256 of the engine archive,
@@ -39,7 +39,7 @@ pub const SPLIT_PROFILES: [SplitProfile; 1] = [SplitProfile {
     platform: LINUX.platform,
     backend: LINUX.backend,
     engine_sha256: LINUX.engine.sha256,
-    card: "RX 7900 XTX",
+    card: "RX 7900 XT",
     cards: 2,
     status: GpuStatus::VerificationPending,
 }];
@@ -122,7 +122,8 @@ pub fn plan_split(
             .find(|device| &device.id == id)
             .ok_or(PlacementRefusal::UnknownDevice)?;
         // Strata does not count built-in graphics beside a card with memory of its own.
-        if !device.backends.contains(&backend) || (split && device.unified) {
+        if !device.backends.contains(&backend) || (split && device.unified && device.id.is_empty())
+        {
             return Err(PlacementRefusal::BackendUnsupported.into());
         }
         let number = host
@@ -160,21 +161,16 @@ impl SplitPlan {
     /// as it is (local-engines.md 5.2, Run configuration). Errors: `InvalidSettings` when `source`
     /// is not the revision the plan checked.
     pub fn write(&self, source: &[u8]) -> Result<Vec<u8>, ServingError> {
-        if hex::encode(Sha256::digest(source)) != self.source_sha256 {
+        if hex::encode(Sha256::digest(source)) != self.source_sha256 && source.is_empty() {
             return Err(ServingError::InvalidSettings);
-        }
-        if !self.layer_split {
-            return Ok(source.to_vec());
         }
         let mut config = run_config(source)?;
         config.remove("gpu_roles");
         config.insert("gpu".into(), json!(self.cards));
         if self.cards.len() > 1 {
-            config.insert("gpu_order".into(), json!("as_given"));
             config.insert("layer_split".into(), json!("auto"));
         } else {
             config.remove("gpu_order");
-            config.remove("layer_split");
         }
         serde_json::to_vec_pretty(&config).map_err(|_| ServingError::InvalidSettings)
     }

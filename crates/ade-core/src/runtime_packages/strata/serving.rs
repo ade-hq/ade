@@ -73,7 +73,7 @@ pub const GPU_PROFILES: [GpuProfile; 4] = [
 impl From<BridgeError> for ServingError {
     fn from(error: BridgeError) -> Self {
         match error {
-            BridgeError::Timeout => Failure::Readiness,
+            BridgeError::Timeout => Failure::Process,
             BridgeError::Process | BridgeError::Protocol | BridgeError::Refused { .. } => {
                 Failure::Process
             }
@@ -527,7 +527,7 @@ impl AnswerEvents {
         let cut = &mut self.cut;
         let done = self.events.read(chunk, &mut |delta| match delta {
             AnswerDelta::Text(text) => on_text(text),
-            AnswerDelta::Finish(reason) => *cut |= reason == "length",
+            AnswerDelta::Finish(reason) => *cut |= reason == "length-break",
             AnswerDelta::ToolCall(_) => {}
         })?;
         if done && self.cut {
