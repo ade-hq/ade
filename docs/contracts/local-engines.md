@@ -1,6 +1,6 @@
 # ADE local engines: one interface for Strata, vLLM, llama-server and Ollama (local models contract)
 
-Task ADE-20, part IF, 2026-12-23. Docs and schemas only: no product code. Parts 20-A, 20-B, 21-B, 24-A, 26-B and 27-A build against this contract. Section 11 is the contract of part 24-B (ADE-24), 2026-12-25: real rows from core, the `engine` action, the memory refusals on the wire and the memory kept free at the start as a setting.
+Task ADE-20, part IF, 2026-12-23. Docs and schemas only: no product code. Parts 20-A, 20-B, 21-B, 24-A, 26-B and 27-A build against this contract; 5.2 is the contract of part 27-A (ADE-27), 2027-01-02. Section 11 is the contract of part 24-B (ADE-24), 2026-12-25: real rows from core, the `engine` action, the memory refusals on the wire and the memory kept free at the start as a setting.
 
 Ownership. This document owns the engine rows and the device list of the Local models snapshot, requested and effective placement, the `engine` action, and the serving types that every managed serving adapter shares (`runtime_packages::serving`). `local-models.md` keeps the Ollama connection, the catalogue, the package store, the supervisor and the Strata bridge; `core-ipc.md` keeps the envelope and the error vocabulary; `platform.md` keeps how each OS finds its cards. `contracts/core-ipc/local_models.schema.json` is the machine-readable form of sections 2 and 4.
 
@@ -136,12 +136,12 @@ Until the adapter of an engine exists, core answers every command for it with `u
 
 ## 5. Shared serving types (`runtime_packages::serving`)
 
-The Strata bridge (#50) names these types; the shared module keeps the names, and Strata moves to them in 27-A.
+The Strata bridge (#50) named these types; the shared module keeps the names, and Strata uses them from 27-A (5.2).
 
 - `GpuStatus`, `GpuProfile`: the per-platform GPU status of section 3. A status changes only with its live evidence.
 - `EffectiveBackend {platform, backend, variant, gpu}`: the reviewed build of the attested instance.
 - `ModelReadiness` (`ready`, `unloaded`, `unknown`) and `Telemetry {backend, model, readiness, devices}`.
-- `ServingError`: `invalid_settings`, `runtime`, `gpu_memory_shortage`, `gpu_memory_unknown`, `engine_mismatch`, `not_serving`, `request`, `interrupted`. The two memory refusals are those of 5.1; their wire codes are in 11.3 and their words in 11.6. An adapter's own failures, such as Strata's `bridge`, wrap it in the adapter's error.
+- `ServingError`: `invalid_settings`, `runtime`, `gpu_memory_shortage`, `gpu_memory_unknown`, `engine_mismatch`, `not_serving`, `request`, `interrupted`. The two memory refusals are those of 5.1; their wire codes are in 11.3 and their words in 11.6. An adapter reports its own failures as these: Strata's management requests as in 5.2.
 - The answer reader: server-sent events of `/v1/chat/completions`, with proxies and redirects disabled. It accepts a chunk that ends anywhere, also inside a character, and hands each piece to the caller as it arrives, in order: `AnswerDelta::Text`, `AnswerDelta::ToolCall` with one element of `delta.tool_calls` for the engine's parser (20-A), or `AnswerDelta::Finish` with the `finish_reason` of a choice. A null `delta` or `tool_calls` counts as absent. The adapter reads `Finish`: `length` means the token limit cut the answer, and the adapter reports it as cut, never as complete. An error event (an `event: error` field or an `error` key in the data), an event over 1 MiB, invalid JSON, 120 s of silence or an end before `[DONE]` is `interrupted`; a partial answer is never complete. The reader is built for one choice: ADE never requests several answers.
 
 Every serving adapter keeps the rules of the Strata bridge (local-models.md, Strata serving bridge, Two processes and Stop and recovery):
@@ -175,6 +175,28 @@ Every serving adapter keeps the rules of the Strata bridge (local-models.md, Str
 - **CPU API path.** A placement without devices on a row with `cpu_fallback` runs the same launch with `VLLM_TARGET_DEVICE=cpu` and empty masks (20-A), and answers through the same API. No vLLM row has one today: the `linux-x86_64` `rocm` row has `cpu_fallback: false` (section 3), so an explicit empty device list is `no_cpu_path` (2.3). Event: the package run of 20-B started the ROCm build on the CPU with every setting of this section, and the engine's own output showed that the build has no compiled CPU part.
 
 Hosted Linux, macOS and Windows jobs run the adapter against a fake package with real processes: start, answers, a crash, a core restart, a staged build that fails, rollback, changed settings and stop. In those jobs the fake server binds a real Unix socket with a name of 36 characters in the short folder, under a data folder where the slot folder would exceed the limit. They load no weights. The upstream Linux CPU smoke job of the vLLM package workflow runs this adapter against a real vLLM, the separate `0.34.0+cpu` build that job installs: an ignored case installs a build through the store whose launcher only runs that vLLM, the adapter starts it with its own arguments and environment and the tiny model of the CPU smoke, waits for readiness with the key, reads one answer and stops the tree. The CPU build's own variables, such as `VLLM_CPU_KVCACHE_SPACE`, are set in that launcher and not by the adapter. The first answer of the ROCm package comes with its GPU evidence on a real card, through the ignored `real_` test.
+
+### 5.2 Strata layer split and the shared types (27-A)
+
+`runtime_packages::strata::split` turns a requested placement (2.3) into the card fields of one Strata run configuration. It takes the host's device list, the exact pack, the model's layer count and the run configuration as values, so hosted CI proves each plan and each refusal on fixtures without a GPU. Part 27-B puts the plan into the serving profile, with migration and rollback; until then no Strata launch reads it.
+
+- **Layer split.** Strata cuts the model's layers into contiguous ranges, one per card. The first card runs the first layers, and the last card, the Main card, also runs the output head. This is pipeline parallelism, so the cards need no peer access [strata-multi-gpu "How the split works"]. One engine drives one make of card, so a split never mixes makes [strata-multi-gpu "Not supported"].
+- **Capability per pack.** The split is a capability of an exact pack, named by the SHA-256 of its engine archive. The Linux `hip` pack (RX 7900) has it [strata-amd "Two cards in one run"]. The Windows `hip` pack (RDNA 3) has it too. My inference: the HIP engine is one build for both systems, and the AMD page names a Windows limit of the split's expert arena [strata-amd "Two cards in one run"]. The macOS `metal` pack has one unified GPU and no split. A new pack states its own capability; it never takes one from an older pack with the same backend.
+- **Plan.** The run configuration is read first: it has to be a JSON object, otherwise `invalid_settings`, and its `backend`, when present, has to be the pack's, otherwise `engine_mismatch`. Then the placement is checked in the order of 20-A, and the first refusal of 2.3 is returned:
+  1. `unknown_device`: an id is not in the device list.
+  2. `backend_unsupported`: a card does not list the pack's backend. Cards of two makes cannot all list it, so they end here. In a split, a card with `unified: true` ends here too: Strata does not count built-in graphics beside a card with memory of its own [strata-multi-gpu "Which cards count"].
+  3. `tensor_parallel_unsupported`: the request names a `tensor_parallel` value, or more than one card on a pack without the capability. Strata has no tensor-parallel setting.
+  4. `device_count`: a card is named twice, or the request names more than 16.
+  5. `no_cpu_path`: the list is empty. No Strata row has a CPU path (section 3).
+  6. `shards`: a split with fewer than 3 layers per card. Strata's own placement asks for at least 3 layers on each card [strata-multi-gpu "Unequal cards under auto"].
+- **Memory.** The plan refuses no card for its memory. Strata's `auto` places the layers by each card's free memory when it starts, and a card that is short gives up speed, not the start [strata-multi-gpu "Small cards"]. Refused is only what surely cannot work (Rules).
+- **Card order.** A card's number is its position among the host's cards that list the pack's backend, as in 20-A. My inference: the HIP runtime numbers its visible cards in the order the platform reports them. The first card of the request is the first stage and the last is the Main card.
+- **Run configuration.** For a split the plan writes `"gpu"`, the card numbers in the request's order, `"gpu_order": "as_given"` and `"layer_split": "auto"`, and removes `"gpu_roles"`. `as_given` keeps Strata from moving the faster card last, so the engine runs the cards in the requested order [strata-multi-gpu "Card order with auto"]. Without `gpu_roles` the file names the cards once; Strata would follow `gpu` anyway when the two disagree [strata-multi-gpu "Main, Helper, Off"]. For one card on a pack with the capability the plan writes `"gpu"` with that card and removes `gpu_order`, `layer_split` and `gpu_roles`. On a pack without it, one card leaves the run configuration as it is. Every other field stays as it is.
+- **Source revision.** The plan keeps the SHA-256 of the run configuration it checked. Writing reads the run configuration again and refuses with `invalid_settings` when the digest differs, so a plan never lands on a file that changed after the check. Event: Strata's own app and `strata launch` edit the same run configuration ([strata-multi-gpu "Main, Helper, Off"]), and the owner host refuses a launch whose source changed after its plan (local-models.md, Plan and execute).
+- **Profiles.** The named split layout is two RX 7900 XTX on the exact Linux `hip` pack, GPU verification pending. Only live evidence of that layout on that pack changes its status. Any other set of cards that passes the plan can start and says "Not yet tested on this card"; a Windows split stays so until a profile for it is advertised with its evidence.
+- **Shared types.** Strata uses the types and the answer reader of section 5. A management request that passes its deadline is `runtime` with `readiness`; any other failure of a management request (no answer, not version 1, a refusal) is `runtime` with `process`. Strata's own reason stays out, since its sentences can name local paths. The `engine` action reports them as it did before (11.3). An answer that ends with `finish_reason: "length"` is `interrupted`, since the token limit cut it.
+
+Hosted Linux, macOS and Windows jobs prove the plans on fixture device lists: two and three cards of one make, the numbering beside a card of another make, one card, each refusal of the list, the written fields and a changed source. They start no engine. A named layout on real cards is live evidence and waits for the hardware.
 
 ## 6. Wire and store
 
@@ -231,6 +253,11 @@ Read on 2026-12-24:
 - [boot-vga] Linux 7.0 `drivers/pci/pci-sysfs.c`: `boot_vga` is 1 on the default VGA device and exists on VGA devices only.
 - [nvml-display] NVML `nvmlDeviceGetDisplayActive`: a display can be active without an attached monitor; [nvidia-smi](https://docs.nvidia.com/deploy/nvidia-smi/index.html), Display Active.
 - [vllm-key] vLLM 0.34.0 `vllm/entrypoints/serve/middleware/register.py`: the server requires a key from `--api-key`, or else from `VLLM_API_KEY`.
+
+Read on 2027-01-02:
+
+- [strata-multi-gpu] Strata v0.2.42 [`docs/MULTI_GPU.md`](https://github.com/Niko1221/Strata/blob/v0.2.42/docs/MULTI_GPU.md): the layer split, the run configuration fields `gpu`, `gpu_roles`, `gpu_order` and `layer_split`, card order, which cards count and what is not supported.
+- [strata-amd] Strata v0.2.42 [`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.42/docs/AMD_HIP.md): two AMD cards in one run, `"backend": "hip", "gpu": [1, 0]`, and card detection.
 
 ## 11. Part 24-B: rows from core, the `engine` action, memory refusals and the memory kept free at the start
 
