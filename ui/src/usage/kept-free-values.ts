@@ -50,6 +50,7 @@ export function createKeptFreeValues(core: CoreActions): KeptFreeValues {
           if (!active) return;
           // The values of the last reading are no longer what launches take.
           // An older core has no such settings: the section then shows nothing.
+          setValues({});
           setUnreadable(preferencesUnreadable(cause));
         },
       );
@@ -67,8 +68,11 @@ export function createKeptFreeValues(core: CoreActions): KeptFreeValues {
       try {
         await client.request("settings.set", { id, value });
       } catch (cause) {
+        if (!preferencesUnreadable(cause)) throw cause;
+        // The message stands for the whole section, not an error of the form.
         setValues({});
-        throw cause;
+        setUnreadable(true);
+        return;
       }
       setValues((before) => ({ ...before, [id]: value }));
     },
