@@ -8,6 +8,10 @@ mod ollama;
 mod reviewed;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod try_model {
+    mod tests;
+}
 
 use std::{
     fs, io,

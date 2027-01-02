@@ -515,6 +515,166 @@
         "engine": "vllm",
         "backend": "rocm"
       }
+    },
+    {
+      "name": "Try targets request includes an unexpected argument",
+      "ref": "local_models.schema.json#/$defs/try_targets_request",
+      "message": {
+        "t": "req",
+        "id": 820,
+        "op": "local_models.try_targets",
+        "args": {
+          "engine": "llama_server"
+        }
+      }
+    },
+    {
+      "name": "Try targets response names Ollama",
+      "ref": "local_models.schema.json#/$defs/try_targets_response",
+      "message": {
+        "t": "res",
+        "id": 820,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "targets": [
+            {
+              "target_id": "01a254bc-f780-7001-8000-5eed00000001",
+              "engine": "ollama",
+              "backend": "cpu",
+              "model": "smollm2:135m"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Try start request has an empty question",
+      "ref": "local_models.schema.json#/$defs/try_start_request",
+      "message": {
+        "t": "req",
+        "id": 821,
+        "op": "local_models.try_start",
+        "args": {
+          "target_id": "01a254bc-f780-7001-8000-5eed00000001",
+          "question": ""
+        }
+      }
+    },
+    {
+      "name": "Try start request passes an op_id",
+      "ref": "local_models.schema.json#/$defs/try_start_request",
+      "message": {
+        "t": "req",
+        "id": 821,
+        "op": "local_models.try_start",
+        "op_id": "01a254bc-f780-7099-8000-5eed00000099",
+        "args": {
+          "target_id": "01a254bc-f780-7001-8000-5eed00000001",
+          "question": "Hello"
+        }
+      }
+    },
+    {
+      "name": "Try read request cursor exceeds 64 KiB",
+      "ref": "local_models.schema.json#/$defs/try_read_request",
+      "message": {
+        "t": "req",
+        "id": 822,
+        "op": "local_models.try_read",
+        "args": {
+          "try_id": "01a254bc-f780-7010-8000-5eed00000010",
+          "after": 65537
+        }
+      }
+    },
+    {
+      "name": "Try read request has a negative cursor",
+      "ref": "local_models.schema.json#/$defs/try_read_request",
+      "message": {
+        "t": "req",
+        "id": 822,
+        "op": "local_models.try_read",
+        "args": {
+          "try_id": "01a254bc-f780-7010-8000-5eed00000010",
+          "after": -1
+        }
+      }
+    },
+    {
+      "name": "Try read response carries an unknown state",
+      "ref": "local_models.schema.json#/$defs/try_read_response",
+      "message": {
+        "t": "res",
+        "id": 822,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "next": 0,
+          "delta": "",
+          "state": "streaming"
+        }
+      }
+    },
+    {
+      "name": "Try read response carries raw text in failure",
+      "ref": "local_models.schema.json#/$defs/try_read_response",
+      "message": {
+        "t": "res",
+        "id": 822,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "next": 0,
+          "delta": "",
+          "state": "failed",
+          "failure": "HTTP 500: CUDA out of memory"
+        }
+      }
+    },
+    {
+      "name": "Try read response has negative first_word_ms",
+      "ref": "local_models.schema.json#/$defs/try_read_response",
+      "message": {
+        "t": "res",
+        "id": 822,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "next": 4,
+          "delta": "Four",
+          "state": "finished",
+          "measurements": {
+            "first_word_ms": -1,
+            "tokens_per_second": 42.5
+          }
+        }
+      }
+    },
+    {
+      "name": "Try cancel request has a malformed try_id",
+      "ref": "local_models.schema.json#/$defs/try_cancel_request",
+      "message": {
+        "t": "req",
+        "id": 826,
+        "op": "local_models.try_cancel",
+        "args": {
+          "try_id": "not-a-uuid"
+        }
+      }
+    },
+    {
+      "name": "Try cancel response has an unknown state",
+      "ref": "local_models.schema.json#/$defs/try_cancel_response",
+      "message": {
+        "t": "res",
+        "id": 826,
+        "ok": true,
+        "ev": 200,
+        "result": {
+          "state": "cancelled"
+        }
+      }
     }
   ]
 }

@@ -606,3 +606,6 @@ struct OllamaEvent {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod try_tests;
