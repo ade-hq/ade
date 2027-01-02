@@ -2,13 +2,27 @@
 //! organisation's settings (docs/contracts/accounts.md 5.3). Every run of it can cost a sign-in that
 //! is being renewed, so there is one at the stop and one more a minute later, which is six seconds
 //! here. The stored sign-in starts nobody in between.
+use chrono::{Local, TimeZone};
+
 use super::*;
 
 mod cut_off;
 
-const ASKS_AGAIN: &str = "Claude Code did not say who is signed in. adehq will ask again at ";
 /// Longer than until the one look, and than until a try after it.
 const PAST_THE_LOOK: Duration = Duration::from_secs(8);
+
+/// The desktop notice uses the short clock on the stop's local date.
+fn person_asks_again(record: &Value) -> String {
+    let stopped = Local.timestamp_millis_opt(millis(&record["at"])).unwrap();
+    let until = Local
+        .timestamp_millis_opt(millis(&record["until"]))
+        .unwrap();
+    if stopped.date_naive() == until.date_naive() {
+        format!("{ASKS_AGAIN}at {}.", until.format("%H:%M"))
+    } else {
+        format!("{ASKS_AGAIN}on {}.", until.format("%b %-d, %H:%M"))
+    }
+}
 
 /// How often the client of the second account was asked who is signed in.
 fn asked(team: &Team) -> usize {
@@ -55,8 +69,11 @@ async fn stopped_beside_a_silent_client(key: bool) -> (Team, Role, Work) {
         started.is_none(),
         "a session began on the account whose client said nothing, a key {key}"
     );
-    wait("the person's notice", || {
-        (person_reads(&team, ASKS_AGAIN) > 0).then_some(())
+    let rows = work.rows(&team.core);
+    let first_stop = &rows[0];
+    let asks = person_asks_again(first_stop);
+    wait(format!("the person's notice ({asks})"), || {
+        (person_reads(&team, &asks) > 0).then_some(())
     })
     .await;
     println!("at the stop, a key {key}: {}", work.ended(&team.core));
@@ -69,7 +86,10 @@ async fn stopped_beside_a_silent_client(key: bool) -> (Team, Role, Work) {
     assert_eq!(asked(&team), 1, "one question at the stop");
     let told = work.told(&team.core);
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].1.contains(ASKS_AGAIN), "{told:?}");
+    assert!(
+        told[0].1.contains(&giver_asks_again(first_stop)),
+        "{told:?}"
+    );
     assert_eq!(person_reads(&team, ASKS_AGAIN), 1);
     assert_eq!(person_reads(&team, STAYS), 0);
     (team, role, work)

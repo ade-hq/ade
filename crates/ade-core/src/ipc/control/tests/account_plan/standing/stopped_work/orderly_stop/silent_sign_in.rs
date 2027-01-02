@@ -12,12 +12,19 @@ mod one_time;
 mod under_way;
 
 const ASKED_LAST: &str = "notifications.sign_in_unanswered";
+const ASKS_AGAIN: &str = "Claude Code did not say who is signed in. adehq will ask again ";
 /// A try of the core that found no account.
 const TRIED: &str = "account.managed_successor_unavailable";
 const STAYS: &str = "The agent did not move to another account: Claude Code did not say who is \
                      signed in there. Start the agent yourself.";
 const HOUR: i64 = 60 * MINUTE;
 const LONG: Duration = Duration::from_secs(60);
+
+/// The task giver's notice keeps "at" even when the clock includes a date.
+fn giver_asks_again(record: &Value) -> String {
+    let until = crate::tasks::stop_text::clock(millis(&record["until"]), millis(&record["at"]));
+    format!("{ASKS_AGAIN}at {until}.")
+}
 
 fn client_says(account: &Account, method: &str) {
     fs::write(account.home.join("auth-method"), method).unwrap();
@@ -129,8 +136,8 @@ async fn an_answer_within_the_hour_starts_the_stopped_agent_once() {
     for restarts in [false, true] {
         let (mut team, role, work) = waits_for_the_client().await;
         let told = work.told(&team.core)[0].1.clone();
-        let asks = "Claude Code did not say who is signed in. adehq will ask again at ";
-        assert!(told.contains(asks), "{told}");
+        let asks = giver_asks_again(&work.rows(&team.core)[0]);
+        assert!(told.contains(&asks), "{told}");
         if restarts {
             team.restarts().await;
         }
