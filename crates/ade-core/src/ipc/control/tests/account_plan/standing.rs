@@ -862,9 +862,8 @@ async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
 
     const BRIEF: &str = "Count the rows again using the appendix";
     let (core, vendor, mut owner, pair) = fixture().await;
-    let dialogue = Dialogue::install(&core).await;
-    assert!(dialogue.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux);
-    let Some(dialogue) = dialogue else {
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        assert_ne!(ade_platform::host_os(), ade_platform::HostOs::Linux);
         return;
     };
     vendor.says(20, now() + 60 * MINUTE);
@@ -992,9 +991,8 @@ async fn interrupt_before_a_dialogue_replay_returns_the_queued_brief_on_exit() {
     use crate::wire::tasks::TaskMailDeliveryState;
 
     let (core, vendor, mut owner, pair) = fixture().await;
-    let dialogue = Dialogue::install(&core).await;
-    assert!(dialogue.is_some() || ade_platform::host_os() != ade_platform::HostOs::Linux);
-    let Some(dialogue) = dialogue else {
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        assert_ne!(ade_platform::host_os(), ade_platform::HostOs::Linux);
         return;
     };
     vendor.says(20, now() + 60 * MINUTE);
