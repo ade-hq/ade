@@ -8,8 +8,10 @@ import {
   addControlCore,
   ago,
   mainAccount,
+  roles,
   teamId,
   terminals,
+  workerRole,
   workerTerminal,
 } from "./support/control-core";
 import {
@@ -392,6 +394,11 @@ test("@webkit a running tab shows its reported model and effort on a phone", asy
     approvals: [],
     sessions: [],
     consents: [],
+    roles: roles.map((role) =>
+      role.id === workerRole && role.control
+        ? { ...role, control: { ...role.control, launch: null } }
+        : role,
+    ),
     terminals: [running],
   });
   await page.goto(
