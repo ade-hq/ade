@@ -1406,6 +1406,15 @@ async fn removed_confirmed_idle_at_a_limit_stops_for_removal_and_delivers_the_qu
     idle(&scene.core, &mut scene.peer, &scene.terminal, &scene.launch).await;
     let live = adapter(&scene.core, &scene.terminal).unwrap();
     assert!(live["binding"]["idle_confirmed_at"].is_string(), "{live}");
+    let db = store(&scene.core);
+    assert!(
+        scene
+            .core
+            .service()
+            .pty
+            .claude_account_idle(&db.lock().unwrap(), &scene.pair.second.id)
+            .unwrap()
+    );
     scene.check();
     assert!(
         ended_at(&scene.core, &scene.terminal).is_some(),
@@ -1431,6 +1440,15 @@ async fn removed_confirmed_idle_at_a_vendor_limit_records_removal_and_keeps_vend
     idle(&scene.core, &mut scene.peer, &scene.terminal, &scene.launch).await;
     let live = adapter(&scene.core, &scene.terminal).unwrap();
     assert!(live["binding"]["idle_confirmed_at"].is_string(), "{live}");
+    let db = store(&scene.core);
+    assert!(
+        scene
+            .core
+            .service()
+            .pty
+            .claude_account_idle(&db.lock().unwrap(), &scene.pair.second.id)
+            .unwrap()
+    );
     scene.check();
     assert!(
         ended_at(&scene.core, &scene.terminal).is_some(),
