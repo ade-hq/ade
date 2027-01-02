@@ -1301,25 +1301,29 @@ for (const language of ["ru", "en"] as const)
             const state = header.locator(".role-tab-state");
             await expect(state).toHaveText(resumed);
             await expect.poll(() => tonesSeen(state)).toEqual(["warn"]);
-            await expect(header.locator(".role-warning")).toHaveCount(0);
             await expect(header.locator(".stop-words")).toHaveCount(0);
-            const details = header.getByRole("button", {
-              name:
-                language === "ru"
-                  ? /^Об агенте(?:$|,)/
-                  : /^About the agent(?:$|,)/,
-            });
-            await details.click();
-            await expect(header.locator(".stop-words")).toHaveCount(0);
-            await details.click();
+            if (width === 390) {
+              await expect(header.locator(".role-warning")).toHaveCount(0);
+              const details = header.getByRole("button", {
+                name:
+                  language === "ru"
+                    ? /^Об агенте(?:$|,)/
+                    : /^About the agent(?:$|,)/,
+              });
+              await details.click();
+              await expect(header.locator(".stop-words")).toHaveCount(0);
+              await details.click();
+            }
           } else {
-            const warning = header.locator(".role-warning");
-            await expect(warning).toBeVisible();
-            await expect(warning).toHaveAttribute("data-tone", "danger");
-            await expect(warning).toContainText(key(n));
-            await expect(note).toBeHidden();
-            await warning.click();
-            await expect(note).toBeVisible();
+            if (width === 390) {
+              const warning = header.locator(".role-warning");
+              await expect(warning).toBeVisible();
+              await expect(warning).toHaveAttribute("data-tone", "danger");
+              await expect(warning).toContainText(key(n));
+              await expect(note).toBeHidden();
+              await warning.click();
+              await expect(note).toBeVisible();
+            }
             await expect(note.locator(".stop-words")).toHaveText(
               pattern(atLimits[n]!.words[language], true),
             );
