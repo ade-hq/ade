@@ -45,6 +45,10 @@ type DropProbe = {
   holdResize(): void;
   resizePending: boolean;
   releaseResize(): void;
+  holdFinish(): void;
+  releaseFinish(): void;
+  releaseSnapshot(): void;
+  loseSnapshot(): void;
   requests: Put[];
   moves: Common_task_update_args[];
   keys: string[];
@@ -69,6 +73,9 @@ function bridge(setup: Setup) {
   let stream = 0;
   let holdResize = false;
   let resize: { id: number; size: Args<"terminal.resize"> } | undefined;
+  let holdFinish = false;
+  let finish: (() => void) | undefined;
+  let snapshot: (() => void) | undefined;
   let ev = 1;
   let seq = 0;
   let taskSubs = 0;
@@ -171,12 +178,17 @@ function bridge(setup: Setup) {
       case "finish": {
         const file = files[args.index];
         if (!file) return refuse(id, "attachment_expired");
-        return reply(id, {
-          ...file,
-          file_id: fileId,
-          media_type: "image/png",
-          path: `/projects/payments/.adehq/attachments/attachment-${fileId}.png`,
-        });
+        const publishFile = () =>
+          reply(id, {
+            ...file,
+            file_id: fileId,
+            media_type: "image/png",
+            path: `/projects/payments/.adehq/attachments/attachment-${fileId}.png`,
+          });
+        if (!holdFinish) return publishFile();
+        holdFinish = false;
+        finish = publishFile;
+        return;
       }
       case "insert":
         return reply(id, { written: 98 });
@@ -234,6 +246,29 @@ function bridge(setup: Setup) {
     },
     get resizePending() {
       return resize !== undefined;
+    },
+    holdFinish() {
+      holdFinish = true;
+    },
+    releaseFinish() {
+      if (!finish) throw new Error("Expected a pending upload");
+      finish();
+      finish = undefined;
+    },
+    releaseSnapshot() {
+      if (!snapshot) throw new Error("Expected a pending replacement snapshot");
+      snapshot();
+      snapshot = undefined;
+    },
+    loseSnapshot() {
+      if (!snapshot) throw new Error("Expected a pending replacement snapshot");
+      snapshot = undefined;
+      send({
+        t: "evt",
+        name: "stream.ended",
+        stream,
+        data: { reason: "revoked", final_seq: 0 },
+      });
     },
     releaseResize() {
       if (!resize) throw new Error("Expected a terminal resize");
@@ -426,28 +461,32 @@ function bridge(setup: Setup) {
               output_epoch: setup.epoch,
               seq_head: screen.length,
             });
-            send({
-              t: "evt",
-              stream,
-              name: "stream.snapshot",
-              data: {
-                snap: 1,
-                seq: screen.length,
-                generation: attached.generation,
-                ...attached.size,
-                encoding: "vt-replay-1",
-                bytes: screen.length,
-              },
-            });
-            const message = new Uint8Array(17 + screen.length);
-            message[0] = 1;
-            const header = new DataView(message.buffer, 1);
-            header.setUint8(0, 2);
-            header.setUint8(1, 1);
-            header.setUint32(4, stream);
-            header.setBigUint64(8, BigInt(screen.length));
-            message.set(screen, 17);
-            channel?.({ index: index++, message });
+            const deliver = () => {
+              send({
+                t: "evt",
+                stream,
+                name: "stream.snapshot",
+                data: {
+                  snap: 1,
+                  seq: screen.length,
+                  generation: attached.generation,
+                  ...attached.size,
+                  encoding: "vt-replay-1",
+                  bytes: screen.length,
+                },
+              });
+              const message = new Uint8Array(17 + screen.length);
+              message[0] = 1;
+              const header = new DataView(message.buffer, 1);
+              header.setUint8(0, 2);
+              header.setUint8(1, 1);
+              header.setUint32(4, stream);
+              header.setBigUint64(8, BigInt(screen.length));
+              message.set(screen, 17);
+              channel?.({ index: index++, message });
+            };
+            if (finish) snapshot = deliver;
+            else deliver();
             return null;
           }
           case "terminal.input": {
@@ -1135,6 +1174,172 @@ test(
     await expect(
       page.locator(".project-terminals .xterm-helper-textarea"),
     ).toBeFocused();
+  },
+);
+
+async function uploadDuringRepair(
+  page: Page,
+  source: "paperclip" | "paste",
+  narrow = false,
+) {
+  await page.clock.install();
+  await open(page, narrow ? "ru" : "en");
+  if (narrow) await page.setViewportSize({ width: 390, height: 844 });
+  const screen = page.locator(".project-terminals .terminal-screen");
+  await screen.scrollIntoViewIfNeeded();
+  await expect(screen.getByText("Codex fixture")).toBeVisible();
+  const state = () =>
+    page.evaluate(() => {
+      const { stream, detached, resizePending } = (
+        window as unknown as WindowProbe
+      ).dropProbe;
+      return { stream, detached, resizePending };
+    });
+  const first = (await state()).stream;
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.holdFinish(),
+  );
+  const button = page.locator(".terminal-attach-file");
+  await expect(button).toBeEnabled();
+  if (source === "paperclip") {
+    const picker = page.waitForEvent("filechooser");
+    await button.click();
+    const chooser = await picker;
+    await chooser.setFiles({
+      name: "picked.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+  } else {
+    await pastePicture(page);
+  }
+  await sent(page, "finish", 1);
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.holdResize(),
+  );
+  await page.setViewportSize(
+    narrow ? { width: 400, height: 844 } : { width: 1360, height: 900 },
+  );
+  await expect.poll(async () => (await state()).resizePending).toBe(true);
+  await page.clock.fastForward(2500);
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.releaseResize(),
+  );
+  await page.clock.fastForward(600);
+  await expect
+    .poll(state)
+    .toEqual({ stream: first + 1, detached: [first], resizePending: false });
+  await expect(screen).toHaveAttribute("data-attachment", "attaching");
+  await page.evaluate(() =>
+    (window as unknown as WindowProbe).dropProbe.releaseFinish(),
+  );
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).locator("progress")).toHaveCount(0);
+  await expect(screen).toHaveAttribute("data-attachment", "attaching");
+  expect((await requests(page)).map(({ action }) => action)).toEqual([
+    "begin",
+    "part",
+    "finish",
+  ]);
+  expect(await typed(page)).toEqual([]);
+  return first + 1;
+}
+
+async function expectOneInsertion(
+  page: Page,
+  stream: number,
+  explicit: boolean,
+) {
+  const all = await requests(page);
+  expect(all.map(({ action }) => action)).toEqual([
+    "begin",
+    "part",
+    "finish",
+    "insert",
+  ]);
+  const [begin, part, finish, insert] = all;
+  expect(begin).toMatchObject({
+    terminal_id: terminals[0]!.id,
+    expect_generation: terminals[0]!.generation,
+  });
+  expect(part).toMatchObject({ data: png });
+  if (finish?.action !== "finish") throw new Error("Missing upload receipt");
+  expect(insert).toMatchObject({
+    upload_id: finish.upload_id,
+    stream,
+    expect_generation: terminals[0]!.generation,
+    index: 0,
+  });
+  if (explicit) expect(insert).toHaveProperty("explicit", true);
+  else expect(insert).not.toHaveProperty("explicit");
+  expect(await typed(page)).toEqual([]);
+  await expect(rows(page)).toHaveCount(0);
+}
+
+for (const source of ["paperclip", "paste"] as const) {
+  test(
+    `a ${source} picture published during repair waits for the replacement snapshot`,
+    { annotation: pasteEngines },
+    async ({ page }) => {
+      const stream = await uploadDuringRepair(page, source);
+      await page.evaluate(() =>
+        (window as unknown as WindowProbe).dropProbe.releaseSnapshot(),
+      );
+      await expect(
+        page.locator(".project-terminals .terminal-screen"),
+      ).toHaveAttribute("data-attachment", "attached");
+      await expect(
+        page
+          .locator(".owner-attachments")
+          .getByText(copy.en.inserted, { exact: true }),
+      ).toBeVisible();
+      await expectOneInsertion(page, stream, false);
+    },
+  );
+}
+
+test(
+  "losing the replacement during paste leaves a refusal and only the button inserts",
+  { annotation: pasteEngines },
+  async ({ page }, info) => {
+    const stream = await uploadDuringRepair(page, "paste", true);
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.loseSnapshot(),
+    );
+    const screen = page.locator(".project-terminals .terminal-screen");
+    await expect(screen).toHaveAttribute("data-attachment", "ended");
+    await page.locator(".terminal-attach").click();
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect((await requests(page)).map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+    ]);
+    expect(await typed(page)).toEqual([]);
+    const row = rows(page);
+    await expect(
+      row.getByText("Сейчас в этот терминал нельзя вставить вложение", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const button = row.getByRole("button", {
+      name: "Вставить в строку",
+      exact: true,
+    });
+    await expect(button).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(page, {
+      path: info.outputPath("ru-paste-repair-refusal-390.png"),
+      animations: "disabled",
+    });
+    await button.click();
+    await expect(
+      page
+        .locator(".owner-attachments")
+        .getByText(copy.ru.inserted, { exact: true }),
+    ).toBeVisible();
+    await expectOneInsertion(page, stream + 1, true);
   },
 );
 
