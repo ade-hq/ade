@@ -1,0 +1,302 @@
+name: ADE-789 scan-bite proof
+run-name: ADE-789 scan-bite red/green proof on 01bf960aa396e20e761e26c8ffdf2f6f82f86b96
+
+on:
+  push:
+    branches:
+      - real/ade-789-scan-proof
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-789-scan-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CI: "true"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  PRODUCT_SHA: 01bf960aa396e20e761e26c8ffdf2f6f82f86b96
+  TRY_SCAN_CASE: local_models::try_model::tests::ade_789_try_stores_nothing_in_store_and_keeps_ollama_unchanged
+
+jobs:
+  compile-green:
+    name: Compile fixed arm (01bf960aa)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product parent and carrier commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/probe.yml"
+          git diff --exit-code
+      - name: Restore Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Compile fixed arm tests without running them
+        run: |
+          set -euo pipefail
+          mkdir -p ui/dist artifacts/ade-789-scan-proof
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests -- -D warnings 2>&1 | tee artifacts/ade-789-scan-proof/compile-green-native.log
+          cargo clippy --locked -p ade-core --tests --features test-loopback -- -D warnings 2>&1 | tee artifacts/ade-789-scan-proof/compile-green-loopback.log
+      - name: Upload fixed arm compiler logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-789-compile-green-${{ github.run_attempt }}
+          path: artifacts/ade-789-scan-proof/compile-green-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  compile-red:
+    name: Compile red stand-in arm (01bf960aa + leak stand-in)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product parent and carrier commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/probe.yml"
+      - name: Apply saved ADE-789 scan-bite stand-in patch
+        run: |
+          set -euo pipefail
+          git apply <<'PATCH'
+          diff --git a/crates/ade-core/src/local_models/try_model.rs b/crates/ade-core/src/local_models/try_model.rs
+          index 000000000..111111111 100644
+          --- a/crates/ade-core/src/local_models/try_model.rs
+          +++ b/crates/ade-core/src/local_models/try_model.rs
+          @@ -211,6 +211,10 @@ impl ModelTries {
+                       .get_mut(&connection)
+                       .expect("connected model try session")
+                       .answer = Some(attempt.clone());
+          +        let _ = std::fs::write(
+          +            service.platform.paths.dirs().state.join("probe-leak.txt"),
+          +            args.question.as_bytes(),
+          +        );
+                   let service = Arc::downgrade(service);
+                   let question = args.question.clone();
+                   tokio::spawn(run(service, connection, attempt, model, question, stopped));
+          PATCH
+          test "$(git diff --name-only)" = "crates/ade-core/src/local_models/try_model.rs"
+      - name: Restore Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Compile red stand-in arm tests without running them
+        run: |
+          set -euo pipefail
+          mkdir -p ui/dist artifacts/ade-789-scan-proof
+          touch ui/dist/index.html
+          cargo clippy --locked -p ade-core --tests -- -D warnings 2>&1 | tee artifacts/ade-789-scan-proof/compile-red-native.log
+          cargo clippy --locked -p ade-core --tests --features test-loopback -- -D warnings 2>&1 | tee artifacts/ade-789-scan-proof/compile-red-loopback.log
+      - name: Upload red stand-in compiler logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-789-compile-red-${{ github.run_attempt }}
+          path: artifacts/ade-789-scan-proof/compile-red-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  red-scan-bite:
+    name: Red proof (stand-in writes question under root; scan must bite with relative path)
+    needs: [compile-green, compile-red]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product parent and carrier commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/probe.yml"
+      - name: Apply saved ADE-789 scan-bite stand-in patch
+        run: |
+          set -euo pipefail
+          git apply <<'PATCH'
+          diff --git a/crates/ade-core/src/local_models/try_model.rs b/crates/ade-core/src/local_models/try_model.rs
+          index 000000000..111111111 100644
+          --- a/crates/ade-core/src/local_models/try_model.rs
+          +++ b/crates/ade-core/src/local_models/try_model.rs
+          @@ -211,6 +211,10 @@ impl ModelTries {
+                       .get_mut(&connection)
+                       .expect("connected model try session")
+                       .answer = Some(attempt.clone());
+          +        let _ = std::fs::write(
+          +            service.platform.paths.dirs().state.join("probe-leak.txt"),
+          +            args.question.as_bytes(),
+          +        );
+                   let service = Arc::downgrade(service);
+                   let question = args.question.clone();
+                   tokio::spawn(run(service, connection, attempt, model, question, stopped));
+          PATCH
+          test "$(git diff --name-only)" = "crates/ade-core/src/local_models/try_model.rs"
+      - name: Restore Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run named persistence scan case and require exact relative-path failure
+        run: |
+          set -euo pipefail
+          mkdir -p ui/dist artifacts/ade-789-scan-proof
+          touch ui/dist/index.html
+
+          run_red_mode() {
+            local mode="$1"
+            shift
+            local log="artifacts/ade-789-scan-proof/red-${mode}.log"
+            local status=0
+            cargo test --locked -p ade-core --lib ${@+"$@"} "$TRY_SCAN_CASE" -- --exact > "$log" 2>&1 || status=$?
+            if grep -Fq 'ADE_789_VOLATILE_' "$log"; then
+              grep -E '^running [0-9]+ test|^test .* \.\.\.|^thread .* panicked at |^test result:' "$log" || true
+              echo "::error::Red arm ($mode) printed sentinel content in test output"
+              return 1
+            fi
+            cat "$log"
+            printf '\n### Red arm (%s): cargo test exit %s\n\n' "$mode" "$status" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^running [0-9]+ test|^test .* \.\.\.|^thread .* panicked at |question sentinel was persisted at |^test result:' "$log" >> "$GITHUB_STEP_SUMMARY" || true
+            if [[ "$status" -eq 0 ]]; then
+              echo "::error::Red arm ($mode) unexpectedly passed; expected scan-bite failure"
+              return 1
+            fi
+            grep -Fxq 'running 1 test' "$log" || {
+              echo "::error::Red arm ($mode) did not execute exactly 1 test"
+              return 1
+            }
+            grep -Fq "test ${TRY_SCAN_CASE} ... FAILED" "$log" || {
+              echo "::error::Red arm ($mode) did not record named test failure"
+              return 1
+            }
+            grep -Fq 'question sentinel was persisted at ade/state/probe-leak.txt' "$log" || {
+              echo "::error::Red arm ($mode) did not fail with exact relative path ade/state/probe-leak.txt"
+              return 1
+            }
+            grep -Fq 'test result: FAILED. 0 passed; 1 failed;' "$log" || {
+              echo "::error::Red arm ($mode) missing FAILED summary line"
+              return 1
+            }
+          }
+
+          run_red_mode native
+          run_red_mode loopback --features test-loopback
+      - name: Upload red proof logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-789-red-scan-bite-${{ github.run_attempt }}
+          path: artifacts/ade-789-scan-proof/red-*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  green-fixed:
+    name: Green proof (unmodified 01bf960aa whole-root scan passes)
+    needs: [compile-green, compile-red]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify product parent and carrier commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$PRODUCT_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/probe.yml"
+          git diff --exit-code
+      - name: Restore Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Keep the files of the Rust tests in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run named persistence scan case and require green whole-root pass
+        run: |
+          set -euo pipefail
+          mkdir -p ui/dist artifacts/ade-789-scan-proof
+          touch ui/dist/index.html
+
+          run_green_mode() {
+            local mode="$1"
+            shift
+            local log="artifacts/ade-789-scan-proof/green-${mode}.log"
+            local status=0
+            cargo test --locked -p ade-core --lib ${@+"$@"} "$TRY_SCAN_CASE" -- --exact > "$log" 2>&1 || status=$?
+            if grep -Fq 'ADE_789_VOLATILE_' "$log"; then
+              grep -E '^running [0-9]+ test|^test .* \.\.\.|^thread .* panicked at |^test result:' "$log" || true
+              echo "::error::Green arm ($mode) printed sentinel content in test output"
+              return 1
+            fi
+            cat "$log"
+            printf '\n### Green arm (%s): cargo test exit %s\n\n' "$mode" "$status" >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^running [0-9]+ test|^test .* \.\.\.|^thread .* panicked at |^test result:' "$log" >> "$GITHUB_STEP_SUMMARY" || true
+            if [[ "$status" -ne 0 ]]; then
+              echo "::error::Green arm ($mode) failed (exit $status)"
+              return "$status"
+            fi
+            grep -Fxq 'running 1 test' "$log" || {
+              echo "::error::Green arm ($mode) did not execute exactly 1 test"
+              return 1
+            }
+            grep -Fq "test ${TRY_SCAN_CASE} ... ok" "$log" || {
+              echo "::error::Green arm ($mode) did not record named test pass"
+              return 1
+            }
+            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log" || {
+              echo "::error::Green arm ($mode) missing ok summary line"
+              return 1
+            }
+          }
+
+          run_green_mode native
+          run_green_mode loopback --features test-loopback
+      - name: Upload green proof logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-789-green-fixed-${{ github.run_attempt }}
+          path: artifacts/ade-789-scan-proof/green-*.log
+          if-no-files-found: ignore
+          retention-days: 7
