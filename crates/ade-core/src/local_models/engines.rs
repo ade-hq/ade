@@ -24,10 +24,7 @@ use crate::{
         serving::ServingError,
         strata::{
             self, StrataPackages,
-            serving::{
-                BridgeError, GPU_PROFILES, ServingError as StrataError, ServingSettings,
-                StrataServing,
-            },
+            serving::{GPU_PROFILES, ServingSettings, StrataServing},
         },
         vllm::{
             HostPrerequisites, PrerequisiteFailure, RocmProfile,
@@ -1353,22 +1350,10 @@ fn strata_model(settings: &ServingSettings) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Strata errors on the wire (local-engines.md 11.3). The bridge's own reason stays out,
-/// since its sentences can name local paths.
-fn strata_failure(error: StrataError) -> EngineFailure {
-    EngineFailure::from(match error {
-        StrataError::Runtime { failure } => failure,
-        StrataError::Bridge {
-            error: BridgeError::Timeout,
-        }
-        | StrataError::NotServing => Failure::Readiness,
-        StrataError::Bridge { .. }
-        | StrataError::EngineMismatch
-        // Settings are checked before the launch; answers are not this action's.
-        | StrataError::InvalidSettings
-        | StrataError::Request
-        | StrataError::Interrupted => Failure::Process,
-    })
+/// The Strata errors on the wire (local-engines.md 11.3). Strata speaks the shared type, and a
+/// failed management request arrives as `runtime` without the bridge's own reason (5.2).
+fn strata_failure(error: ServingError) -> EngineFailure {
+    vllm_failure(error)
 }
 
 /// The vLLM errors on the wire, the two memory refusals with their fields (local-engines.md

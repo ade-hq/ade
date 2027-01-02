@@ -933,3 +933,37 @@ fn every_gpu_profile_waits_for_live_evidence() {
             .all(|profile| profile.status == GpuStatus::VerificationPending)
     );
 }
+
+#[test]
+fn an_answer_cut_by_the_token_limit_is_never_complete() {
+    let event = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "length" }] });
+    let stream = format!("{}data: {event}\n\ndata: [DONE]\n\n", text_event("partial"));
+    let mut answer = String::new();
+    let cut = AnswerEvents::default().read(stream.as_bytes(), &mut |piece: &str| {
+        answer.push_str(piece);
+    });
+    assert_eq!(cut, Err(ServingError::Interrupted));
+    assert_eq!(answer, "partial");
+
+    let event = json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }] });
+    let stream = format!("{}data: {event}\n\ndata: [DONE]\n\n", text_event("whole"));
+    let done = AnswerEvents::default().read(stream.as_bytes(), &mut |_: &str| {});
+    assert_eq!(done, Ok(true));
+}
+
+#[test]
+fn a_failed_management_request_reaches_the_shared_error_without_its_reason() {
+    assert_eq!(
+        ServingError::from(BridgeError::Timeout),
+        Failure::Readiness.into()
+    );
+    for error in [
+        BridgeError::Process,
+        BridgeError::Protocol,
+        BridgeError::Refused {
+            reason: Some("profile_locked".into()),
+        },
+    ] {
+        assert_eq!(ServingError::from(error), Failure::Process.into());
+    }
+}
