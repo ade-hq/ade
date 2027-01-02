@@ -47,6 +47,9 @@ async function open(page: Page, scene: Scene) {
     throw new Error("Could not open the hosted speech pairing offer");
   }
   await expect(page).toHaveURL(`${scene.origin}/`);
+  await expect(
+    page.locator(`#projects .project-item[data-project-id="${scene.project}"]`),
+  ).toBeVisible();
   await page.goto(
     `${scene.origin}/?project=${scene.project}&tab=terminals&terminal=${scene.terminal}`,
   );
