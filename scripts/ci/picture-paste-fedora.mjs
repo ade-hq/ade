@@ -111,6 +111,24 @@ let viewNumber = 0;`,
     `      attachment = next;
       record("view.stream", { stream: next.traceId });`,
   );
+  // Hold the first repair only. Its old writer finishes as usual.
+  source = substitute(
+    source,
+    "        void next.attach(props.client, handoff);",
+    `        if (repairing && repairRevision() === 1) {
+          const gap = new Promise<void>((resolve) => {
+            document.addEventListener("ade-gap-release", () => {
+              record("view.gapReleased");
+              resolve();
+            }, { once: true });
+          });
+          handoff = (handoff ?? Promise.resolve()).then(() => {
+            record("view.gapHeld");
+            return gap;
+          });
+        }
+        void next.attach(props.client, handoff);`,
+  );
   source = substitute(
     source,
     "          setStatus(state);",
@@ -430,8 +448,23 @@ function page(source) {
 
       const first = seen.length;
       try {
-        await pressKey("ctrl+v");
-        await until("the clipboard event", () => pastes.length);
+        try {
+          await until("the first repair with the old callback released", () => {
+            document.dispatchEvent(new Event("ade-paste-snapshot"));
+            const release = trace.findIndex(event => event.stage === "view.unregister" && event.repair === 1);
+            const held = trace.some(event => event.stage === "view.gapHeld");
+            const ready = trace.slice(release + 1).some(event =>
+              event.stage === "view.registration" && event.ready);
+            return held && release >= 0 && !ready &&
+              field.closest(".terminal-screen")?.dataset.attachment === "attaching" &&
+              document.activeElement === field &&
+              !terminalPanel()?.querySelector(".terminal-attach-file:enabled");
+          });
+          await pressKey("ctrl+v");
+          await until("the clipboard event", () => pastes.length);
+        } finally {
+          document.dispatchEvent(new Event("ade-gap-release"));
+        }
         const key = seen[first];
         const event = pastes[0];
         await log("ADE-1206 clipboard " + JSON.stringify(event));
@@ -657,14 +690,11 @@ function run() {
     copy(script, shell, harness(read(script), window));
     const result = spawnSync("bash", ["-n", shell], { stdio: "inherit" });
     requireProof(result.status === 0, "Invalid scratch shell");
-    let passed = 0;
-    for (let number = 1; number <= 20; number++) {
-      if (round(shell, number)) passed++;
-    }
+    const passed = round(shell, 1) ? 1 : 0;
     console.log(
-      "ADE-1206 rounds: " + passed + " passed, " + (20 - passed) + " failed",
+      "ADE-1206 rounds: " + passed + " passed, " + (1 - passed) + " failed",
     );
-    requireProof(passed === 20, "The Fedora picture paste scenario failed");
+    requireProof(passed === 1, "The Fedora picture paste scenario failed");
   } finally {
     try {
       rmSync(scratch, {

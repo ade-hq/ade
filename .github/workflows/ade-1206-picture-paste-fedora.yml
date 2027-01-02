@@ -28,7 +28,7 @@ jobs:
       - name: Confirm the product tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = 74b444ba12d882b5016861482683d65abdf33664
+          test "$(git rev-parse HEAD^)" = d686d4e86de5a625bfdf7a365c4ae13307a515f5
           git fetch --depth=1 origin 992f54bb7a064908f5965b7c9b138075ccbf62b7
           test "$(git rev-parse FETCH_HEAD)" = 992f54bb7a064908f5965b7c9b138075ccbf62b7
           test "$(git rev-parse "FETCH_HEAD^{tree}")" = e21c5dfd2d4177b380aaac88197cac221fc670dd
