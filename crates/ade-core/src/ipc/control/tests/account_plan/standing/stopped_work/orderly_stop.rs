@@ -1404,6 +1404,8 @@ async fn removed_confirmed_idle_at_a_limit_stops_for_removal_and_delivers_the_qu
     let queued = scene.dispatch(Some(&mut lead)).await;
     assert_eq!(queued["dispatcher"]["role_id"], lead_id, "{queued}");
     idle(&scene.core, &mut scene.peer, &scene.terminal, &scene.launch).await;
+    let live = adapter(&scene.core, &scene.terminal).unwrap();
+    assert!(live["binding"]["idle_confirmed_at"].is_string(), "{live}");
     scene.check();
     assert!(
         ended_at(&scene.core, &scene.terminal).is_some(),
@@ -1412,7 +1414,6 @@ async fn removed_confirmed_idle_at_a_limit_stops_for_removal_and_delivers_the_qu
     );
     let state = adapter(&scene.core, &scene.terminal).unwrap();
     assert_eq!(state["removed_from_plan"], true, "{state}");
-    assert!(state["binding"]["idle_confirmed_at"].is_string(), "{state}");
     assert!(state["binding"]["gate_stop"].is_null(), "{state}");
     assert!(state["failback_plan"].is_null(), "{state}");
     assert_removed_hold_and_delivery(&mut scene, &lead_id, &queued).await;
@@ -1428,6 +1429,8 @@ async fn removed_confirmed_idle_at_a_vendor_limit_records_removal_and_keeps_vend
     let queued = scene.dispatch(Some(&mut lead)).await;
     assert_eq!(queued["dispatcher"]["role_id"], lead_id, "{queued}");
     idle(&scene.core, &mut scene.peer, &scene.terminal, &scene.launch).await;
+    let live = adapter(&scene.core, &scene.terminal).unwrap();
+    assert!(live["binding"]["idle_confirmed_at"].is_string(), "{live}");
     scene.check();
     assert!(
         ended_at(&scene.core, &scene.terminal).is_some(),
@@ -1436,7 +1439,6 @@ async fn removed_confirmed_idle_at_a_vendor_limit_records_removal_and_keeps_vend
     );
     let state = adapter(&scene.core, &scene.terminal).unwrap();
     assert_eq!(state["removed_from_plan"], true, "{state}");
-    assert!(state["binding"]["idle_confirmed_at"].is_string(), "{state}");
     assert!(state["binding"]["gate_stop"].is_null(), "{state}");
     assert!(state["failback_plan"].is_null(), "{state}");
     let stop = store(&scene.core)
