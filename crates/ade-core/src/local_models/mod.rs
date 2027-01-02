@@ -59,6 +59,8 @@ pub(crate) struct Registry {
     /// The Strata and vLLM adapters; None in a registry built without a platform.
     engines: Option<Engines>,
     pub(crate) tries: try_model::ModelTries,
+    #[cfg(test)]
+    test_try_models: Mutex<Vec<try_model::LiveModel>>,
 }
 
 impl Default for Registry {
@@ -83,6 +85,8 @@ impl Default for Registry {
             llama: None,
             engines: None,
             tries: try_model::ModelTries::default(),
+            #[cfg(test)]
+            test_try_models: Mutex::default(),
         }
     }
 }
@@ -148,15 +152,36 @@ impl State {
 }
 
 impl Registry {
+    #[cfg(test)]
+    pub(crate) fn set_test_try_models(&self, models: Vec<try_model::LiveModel>) {
+        *self
+            .test_try_models
+            .lock()
+            .expect("test try models poisoned") = models;
+    }
+
     pub(crate) fn live_try_models(&self) -> Vec<try_model::LiveModel> {
-        [
+        let models: Vec<_> = [
             self.llama.as_ref().and_then(Llama::try_model),
             self.engines.as_ref().and_then(Engines::strata_try_model),
             self.engines.as_ref().and_then(Engines::vllm_try_model),
         ]
         .into_iter()
         .flatten()
-        .collect()
+        .collect();
+        #[cfg(test)]
+        let models = {
+            let mut models = models;
+            models.extend(
+                self.test_try_models
+                    .lock()
+                    .expect("test try models poisoned")
+                    .iter()
+                    .cloned(),
+            );
+            models
+        };
+        models
     }
 
     fn live_try_model(&self, launch: Uuid) -> Option<try_model::LiveModel> {

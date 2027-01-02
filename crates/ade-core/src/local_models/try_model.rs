@@ -277,6 +277,29 @@ impl ModelTries {
             .cloned()
             .ok_or_else(missing)
     }
+
+    #[cfg(test)]
+    pub(crate) fn has_any_stored_text(&self) -> bool {
+        self.sessions
+            .lock()
+            .expect("model try sessions")
+            .values()
+            .any(|session| {
+                session.answer.as_ref().is_some_and(|attempt| {
+                    !attempt
+                        .result
+                        .lock()
+                        .expect("model try result")
+                        .text
+                        .is_empty()
+                })
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions.lock().expect("model try sessions").len()
+    }
 }
 
 impl Session {
