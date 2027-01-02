@@ -255,6 +255,78 @@ test("a phone retries without choosing again and can cancel the next upload", as
   await expect.poll(() => capture(request)).toEqual(before);
 });
 
+test("a phone holds Try again until the reconnect is ready", async ({
+  page,
+  request,
+}) => {
+  await open(page, request, "relay");
+  const row = page.locator(".owner-attachments");
+  await holdPart(page);
+  await choose(page, "Files", [note, photo]);
+  await page.waitForFunction(
+    () => typeof Reflect.get(window, "releaseAttachmentPart") === "function",
+  );
+  // The page closes its connection and dials no other until it is shown again.
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pagehide")),
+  );
+  await releasePart(page);
+  await expect(row.getByText("Connection lost", { exact: true })).toHaveCount(
+    2,
+  );
+  const connection = page.locator(".core-status[data-core]");
+  await expect(connection).toHaveAttribute("data-core", "connecting");
+  const retry = row.getByRole("button", { name: "Try again", exact: true });
+  await expect(retry).toBeVisible();
+  // The page keeps the closed connection's values for 4 s, and the button with them.
+  await expect(retry).toBeDisabled({ timeout: 1_000 });
+  await row.screenshot({ path: test.info().outputPath("retry-held.png") });
+
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    ),
+  );
+  await expect(connection).toHaveCount(0, { timeout: 20_000 });
+  await expect(
+    page.locator(".project-terminals .terminal-screen"),
+  ).toHaveAttribute("data-attachment", "attached", { timeout: 20_000 });
+  await expect(retry).toBeEnabled();
+  // The client serializes every request it sends: count the uploads it starts.
+  await page.evaluate(() => {
+    Reflect.set(window, "attachmentBegins", 0);
+    JSON.stringify = new Proxy(JSON.stringify, {
+      apply(write, self, input: unknown[]) {
+        const frame = input[0] as
+          { op?: unknown; args?: { action?: unknown } } | undefined;
+        if (frame?.op === "attachment.put" && frame.args?.action === "begin")
+          Reflect.set(
+            window,
+            "attachmentBegins",
+            Number(Reflect.get(window, "attachmentBegins")) + 1,
+          );
+        return Reflect.apply(write, self, input);
+      },
+    });
+  });
+  await retry.click();
+  await expect.poll(async () => (await capture(request)).pastes.length).toBe(2);
+  const sent = await capture(request);
+  expect(sent.files.map(({ base64 }) => base64).sort()).toEqual(
+    [photo, note].map(({ buffer }) => buffer.toString("base64")).sort(),
+  );
+  expect(sent.files.every(({ ignored }) => ignored)).toBe(true);
+  expect(sent.draft).toBe(sent.pastes.join(""));
+  expect(sent.submissions).toEqual([]);
+  await expect(
+    row.getByRole("button", { name: "Remove attachment" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "attachmentBegins")),
+  ).toBe(1);
+  await row.screenshot({ path: test.info().outputPath("retry-sent.png") });
+});
+
 test("a phone resizes a large photo before uploading through the real core", async ({
   page,
   request,
