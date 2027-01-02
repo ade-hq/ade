@@ -1,7 +1,13 @@
 // ADE-1206, disposable Fedora 44 proof. Run only after desktop-e2e.sh scenarios prepare.
 // The window, loopback core, X11 key driver and Claude recorder all come from the product tree.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -268,6 +274,13 @@ READY
 }
 
 function harness(source, pagePath) {
+  // Each shell also creates a fresh core, home, project and Xvfb session.
+  const output = 'out="$repo/artifacts/desktop-e2e"';
+  point(source, output);
+  source = source.replace(
+    output,
+    'out="$repo/artifacts/desktop-e2e/$ADE_PROOF_ROUND"',
+  );
   const guard = 'bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh"';
   const start = point(source, guard);
   source =
@@ -341,6 +354,34 @@ function verify(project, notes) {
   console.log("ADE_E2E pass " + scenario);
 }
 
+function round(shell, number) {
+  const label = "round-" + String(number).padStart(2, "0");
+  console.log("ADE-1206 " + label + " start");
+  const session = spawnSync("bash", [shell, "scenarios", "run-prepared"], {
+    env: { ...process.env, ADE_PROOF_ROUND: label },
+    stdio: "inherit",
+  });
+  const path = join("artifacts", "desktop-e2e", label, "keys.log");
+  const lines = existsSync(path) ? read(path).split("\n") : [];
+  const passed =
+    session.status === 0 &&
+    lines.includes(
+      "ADE_E2E pass ADE-1206 clipboard picture in the attached Claude tab",
+    ) &&
+    lines.includes("ADE_E2E finished failures=0");
+  console.log(
+    "ADE-1206 " +
+      label +
+      " " +
+      (passed ? "pass" : "fail") +
+      " exit=" +
+      (session.status ?? session.signal ?? "no-start") +
+      " windowLog=" +
+      (lines.length > 0),
+  );
+  return passed;
+}
+
 function run() {
   const scratch = mkdtempSync(join(tmpdir(), "ade-1206-"));
   const script = "scripts/desktop-e2e.sh";
@@ -352,22 +393,14 @@ function run() {
     copy(script, shell, harness(read(script), window));
     const result = spawnSync("bash", ["-n", shell], { stdio: "inherit" });
     requireProof(result.status === 0, "Invalid scratch shell");
-    const session = spawnSync("bash", [shell, "scenarios", "run-prepared"], {
-      stdio: "inherit",
-    });
-    requireProof(
-      session.status === 0,
-      "The Fedora picture paste scenario failed",
+    let passed = 0;
+    for (let number = 1; number <= 20; number++) {
+      if (round(shell, number)) passed++;
+    }
+    console.log(
+      "ADE-1206 rounds: " + passed + " passed, " + (20 - passed) + " failed",
     );
-    const log = read("artifacts/desktop-e2e/keys.log");
-    requireProof(
-      log
-        .split("\n")
-        .includes(
-          "ADE_E2E pass ADE-1206 clipboard picture in the attached Claude tab",
-        ) && log.split("\n").includes("ADE_E2E finished failures=0"),
-      "The window did not report a successful paste",
-    );
+    requireProof(passed === 20, "The Fedora picture paste scenario failed");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
