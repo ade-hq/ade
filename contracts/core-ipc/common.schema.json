@@ -569,7 +569,7 @@
                   "step": { "$ref": "#/$defs/ProjectCreationStepName" },
                   "dependency": {
                     "description": "remote_endpoint: the remote endpoint of section 4.8 cannot start; failure says why. preferences: the preferences file cannot be read (local-engines.md 11.4).",
-                    "enum": ["git", "shell", "remote_endpoint", "github", "preferences"]
+                    "enum": ["git", "shell", "remote_endpoint", "github"]
                   },
                   "failure": {
                     "enum": ["key_unavailable", "os_error"]
