@@ -1667,3 +1667,209 @@ async fn a_move_by_hand_still_refuses_a_reported_api_key_as_metered() {
     let error = move_by_hand_with_status(Some("api_key")).await;
     assert_eq!(error["code"], "metered_target", "{error}");
 }
+
+struct MixedClientLimitScene {
+    core: Core,
+    _owner: Client,
+    pair: Pair,
+    codex: Account,
+    codex_launches: mpsc::Receiver<Launch>,
+    role: Role,
+}
+
+impl MixedClientLimitScene {
+    /// A resumable Claude worker with neither a saved model nor a chosen client, in a real
+    /// pack-capable project whose plan lists an eligible higher-ranked Codex account and an
+    /// eligible Claude spare, stopped at its account's usage limit.
+    async fn at_limit(legacy: bool) -> Self {
+        use crate::{
+            ipc::control::tests::account_plan::paid_sign_in::trust_hooks,
+            store::account_plan::AccountPlanSource,
+        };
+
+        let core = looks_often("");
+        let service = core.service();
+        service.pty.test_park_periodic_gate_checks();
+        service.pty.test_queue_turn_gates();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        approve_claude_copy(&core, &pair.project, &[&pair.first, &pair.second]);
+        pack_git(&core, true);
+
+        let codex_launches = fake_codex(&core);
+        let codex = Account::create_codex(&mut owner, "codex-spare").await;
+        codex.catalogue(&["gpt-6.2-sol"]);
+        trust_hooks(&core, &codex);
+        let reset = in_an_hour();
+        pair.first.reading(&core, 20, reset);
+        pair.second.reading(&core, 20, reset);
+        codex.reading(&core, 20, reset);
+        plan(
+            &core,
+            &pair.project,
+            &[(&pair.first, None), (&codex, None), (&pair.second, None)],
+            &[],
+            true,
+        );
+
+        let mut role = worker(&core, &mut owner, &pair, "worker").await;
+        {
+            let db = store(&core);
+            let db = db.lock().unwrap();
+            let role_row = db
+                .role(role.id.as_str().unwrap())
+                .unwrap()
+                .expect("worker role exists");
+            assert!(
+                role_row.model.is_none(),
+                "the fixture must leave the role without a saved model"
+            );
+            assert!(
+                db.chosen_client(role.terminal["id"].as_str().unwrap())
+                    .unwrap()
+                    .is_none(),
+                "the fixture must leave the choice of client to the plan"
+            );
+        }
+        if legacy {
+            under_lock(&core, || {
+                let sql = "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1";
+                assert_eq!(core.db().execute(sql, [&pair.project]).unwrap(), 1);
+            });
+        }
+        {
+            let db = store(&core);
+            let db = db.lock().unwrap();
+            let effective = db.effective_account_plan(&pair.project).unwrap();
+            let expected = if legacy {
+                AccountPlanSource::Legacy
+            } else {
+                AccountPlanSource::Project
+            };
+            assert_eq!(effective.source, expected);
+            assert!(effective.plan.auto_move);
+        }
+
+        idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
+        assert!(
+            codex_launches.try_recv().is_err(),
+            "Codex started before the limit"
+        );
+        pair.first.reading(&core, 100, reset);
+        check_gates(&core, &pair.project);
+
+        Self {
+            core,
+            _owner: owner,
+            pair,
+            codex,
+            codex_launches,
+            role,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_plan_moves_a_role_without_a_model_only_within_its_client() {
+    let scene = MixedClientLimitScene::at_limit(true).await;
+    let role_id = scene.role.id.as_str().unwrap();
+    let terminal_id = scene.role.terminal["id"].as_str().unwrap();
+    let next = wait("ADE-1251: Claude resume on spare under legacy plan", || {
+        if let Ok(other) = scene.codex_launches.try_recv() {
+            let handovers = store(&scene.core)
+                .lock()
+                .unwrap()
+                .handovers_of(role_id)
+                .unwrap();
+            panic!(
+                "ADE-1251: legacy plan launched Codex instead of resuming on Claude spare {}; \
+                 codex_home={:?}, args={:?}, handovers={:?}",
+                scene.pair.second.id,
+                other.env.get(OsStr::new("CODEX_HOME")),
+                other.args,
+                handovers,
+            );
+        }
+        scene.core.launches.try_recv().ok()
+    })
+    .await;
+
+    assert_resume(&next, &scene.pair.second, &scene.role.launch);
+    let _peer = arrives(&scene.core, &scene.role, &next).await;
+    let moves = store(&scene.core)
+        .lock()
+        .unwrap()
+        .moves_of(terminal_id)
+        .unwrap();
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert_eq!(moves[0].from_account_id, scene.pair.first.id);
+    assert_eq!(moves[0].to_account_id, scene.pair.second.id);
+    assert_eq!(moves[0].vendor_session_id, scene.role.launch.session);
+    assert!(
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .handovers_of(role_id)
+            .unwrap()
+            .is_empty(),
+        "legacy plan must not start a cross-client handover"
+    );
+    assert!(
+        scene.codex_launches.try_recv().is_err(),
+        "legacy plan must not launch Codex"
+    );
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_managed_plan_moves_a_role_without_a_model_to_another_client() {
+    use crate::wire::agents::{AdapterHandoverKind, AdapterHandoverPhase};
+
+    let scene = MixedClientLimitScene::at_limit(false).await;
+    let role_id = scene.role.id.as_str().unwrap();
+    let next = scene
+        .codex_launches
+        .recv_timeout(BOUND)
+        .expect("ADE-1251 guard: managed plan must launch the higher-ranked Codex account");
+    assert_eq!(
+        next.env.get(OsStr::new("CODEX_HOME")),
+        Some(scene.codex.home.as_os_str())
+    );
+    assert_model(&next, "gpt-6.2-sol");
+    assert_ne!(next.session, scene.role.launch.session);
+    assert!(
+        next.args
+            .iter()
+            .all(|arg| arg != "resume" && arg != "--resume")
+    );
+    let tab = json!({"id": scene.role.terminal["id"], "generation": 2});
+    prove_codex(&scene.core, &tab, &next, false).await;
+    let history = wait(
+        "ADE-1251 guard: one verified cross-client handover under managed plan",
+        || {
+            let rows = store(&scene.core)
+                .lock()
+                .unwrap()
+                .handovers_of(role_id)
+                .unwrap();
+            matches!(rows.as_slice(), [row] if row.phase == AdapterHandoverPhase::Done)
+                .then_some(rows)
+        },
+    )
+    .await;
+    let moved = &history[0];
+    assert_eq!(moved.kind, AdapterHandoverKind::OtherClient);
+    assert_eq!(moved.from_generation, 1);
+    assert_eq!(moved.to_generation, Some(2));
+    assert_eq!(
+        moved.request.to.account_id.as_deref(),
+        Some(scene.codex.id.as_str())
+    );
+    assert!(moved.pack_kept);
+    assert!(move_states(&scene.core, &scene.role.terminal).is_empty());
+    assert_no_launch(&scene.core);
+    assert!(
+        scene.codex_launches.try_recv().is_err(),
+        "Codex started twice"
+    );
+}
