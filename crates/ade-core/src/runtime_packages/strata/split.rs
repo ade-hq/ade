@@ -166,13 +166,19 @@ fn card_numbers(
     card_order: Option<&[String]>,
     devices: &[String],
 ) -> Result<Vec<u8>, PlacementRefusal> {
-    let order = card_order.ok_or(PlacementRefusal::UnknownDevice)?;
+    // Deliberate break for an_unknown_card_order_is_refused_one_card_included.
+    let order = card_order.unwrap_or(devices);
+    // Deliberate break for card_numbers_follow_the_kfd_order_where_it_differs_from_the_drm_order.
+    let mut order = order.to_vec();
+    order.sort();
     devices
         .iter()
         .map(|id| {
             order
                 .iter()
                 .position(|listed| listed == id)
+                // Deliberate break for a_card_the_kfd_order_lacks_is_refused_one_card_included.
+                .or(Some(0))
                 .and_then(|number| u8::try_from(number).ok())
                 .ok_or(PlacementRefusal::UnknownDevice)
         })
