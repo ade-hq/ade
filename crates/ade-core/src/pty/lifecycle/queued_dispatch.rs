@@ -138,6 +138,15 @@ impl Manager {
         self.park_restart_of(&format!("{task}/dispatch-payer"))
     }
 
+    /// Holds the letter of this task after it is prepared and before the last look at its agent.
+    #[cfg(test)]
+    pub(crate) fn park_before_dispatch_letter(
+        &self,
+        task: &str,
+    ) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{task}/dispatch-letter"))
+    }
+
     #[cfg(test)]
     pub(crate) fn park_after_dispatch_pass(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
         self.park_restart_of(&format!("{op}/dispatch-after"))
@@ -1313,6 +1322,8 @@ impl Manager {
             checkout,
             (&role, &row),
         );
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/dispatch-letter", entry.view.task_id));
         let mut store = shared.lock().expect("store poisoned");
         let role = roles::live_role(&store, &role.id)?;
         let mut current = store

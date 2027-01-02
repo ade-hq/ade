@@ -3089,3 +3089,83 @@ async fn a_queued_task_is_not_refused_when_its_worker_begins_a_turn_between_the_
     assert_eq!(briefs.count(), 1, "{inbox}");
     assert_eq!(queued.scene.generations(), [1]);
 }
+
+/// ADE-1256: the idle worker is in a turn, so the queue prepares a letter for it, and the gate
+/// stops that worker before the letter's last look. No letter goes to the ended agent and the
+/// task is not refused: it waits for room and starts the worker once, with the brief.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_look() {
+    let parked = |scene: &Scene, task: &Value| {
+        let service = scene.core.service();
+        ReleaseOnDrop(
+            service
+                .pty
+                .park_before_dispatch_pass(task.as_str().unwrap()),
+        )
+    };
+    let (mut queued, first) =
+        QueuedTask::prepared_by((false, 20, false), "", false, Gives::Work, |_| (), parked).await;
+    assert!(
+        first.0.parks_within(BOUND),
+        "the queue made no try for the idle worker"
+    );
+    let service = queued.scene.core.service();
+    let task = queued.task.as_str().unwrap().to_owned();
+    let letter = ReleaseOnDrop(service.pty.park_before_dispatch_letter(&task));
+    queued
+        .scene
+        .role
+        .reports("UserPromptSubmit", json!({"prompt":"Count on"}))
+        .await;
+    drop(first);
+    assert!(
+        letter.0.parks_within(BOUND),
+        "the queue prepared no letter for the worker in its turn"
+    );
+
+    // The turn ends and the gate stops the worker at the project's threshold, all of it while the
+    // prepared letter is held.
+    queued.scene.role.reports("Stop", json!({})).await;
+    let vendor = queued.vendor.as_ref().expect("a project that waits");
+    vendor.says(99, queued.scene.reset);
+    queued.scene.at_ceiling(99).await;
+    tokio::time::timeout(BOUND, queued.scene.enforce())
+        .await
+        .expect("the gate pass waits for the held letter")
+        .unwrap();
+    queued.scene.gate_ended_source("project_threshold");
+
+    // The letter's pass ends, and the next one is held before its try.
+    let next = ReleaseOnDrop(service.pty.park_before_dispatch_pass(&task));
+    drop(letter);
+    let began = Instant::now();
+    while !next.0.parks_within(Duration::from_millis(50)) {
+        if queued.entry().await["state"] != "queued" {
+            break;
+        }
+        assert!(began.elapsed() < BOUND, "the queue made no further try");
+    }
+    let entry = queued.entry().await;
+    assert_eq!(
+        entry["state"],
+        "queued",
+        "the letter's last look met a completed stop, stale looks {:?}: {entry}",
+        stale_looks(&queued.scene.core)
+    );
+    assert!(entry.get("assignment_id").is_none(), "{entry}");
+    assert_eq!(queued.scene.generations(), [1]);
+    assert_no_launch(&queued.scene.core);
+
+    drop(next);
+    queued.waits_at(99).await;
+    queued.goes_out_once_with_room().await;
+    let letters = store(&queued.scene.core)
+        .lock()
+        .unwrap()
+        .role_queued_mail(queued.scene.role_id())
+        .unwrap();
+    assert!(
+        letters.iter().all(|mail| !mail.text.contains(BOUND_BRIEF)),
+        "the brief went out as a letter too: {letters:?}"
+    );
+}
