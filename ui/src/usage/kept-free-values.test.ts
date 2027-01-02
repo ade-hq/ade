@@ -17,6 +17,7 @@ function refusal(code: string, details: object): Refusal {
     code,
     message: code,
     retryable: false,
+    admitted: true,
     details,
   } as Refusal;
 }
