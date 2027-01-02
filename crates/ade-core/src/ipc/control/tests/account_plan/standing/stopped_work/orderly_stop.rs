@@ -995,7 +995,50 @@ impl Removal {
         queued.clone()
     }
 
+    fn trace_dispatch(&self, task: &Value) {
+        let snapshot: String = self
+            .core
+            .db()
+            .query_row(
+                "SELECT json_object(
+                    'moves', (SELECT json_group_array(json_object(
+                        'source', generation, 'state', state, 'outcome', outcome,
+                        'failure', json_extract(failure, '$.code'),
+                        'step', json_extract(failure, '$.details.what'),
+                        'created_at', created_at, 'finished_at', finished_at))
+                        FROM account_moves WHERE terminal_id = ?1),
+                    'queue', (SELECT json_group_array(json_object(
+                        'state', state, 'reason', reason, 'target', target_generation,
+                        'idle_input', idle_input, 'launch_generation',
+                        (SELECT n FROM generations WHERE terminal_id = ?1 AND op_id = q.launch_op_id)))
+                        FROM task_dispatch_queue q WHERE task_id = ?2 AND target_role_id = ?3),
+                    'generations', (SELECT json_group_array(json_object(
+                        'n', n, 'state', state, 'started_at', started_at, 'ended_at', ended_at,
+                        'prompt', json_extract(launch, '$.adapter.prompt_passed'),
+                        'confirmed', json_type(launch, '$.adapter.confirmation.Confirmed') IS NOT NULL,
+                        'ended_unconfirmed', json_type(launch, '$.adapter.confirmation.Ended') IS NOT NULL))
+                        FROM generations WHERE terminal_id = ?1),
+                    'dispatched', (SELECT json_group_array(json_object(
+                        'assignment_generation', (SELECT min(generation) FROM assignment_generations
+                            WHERE assignment_id = json_extract(m.notice, '$.assignment_id')),
+                        'sent_at', m.sent_at, 'state', m.state, 'deliveries', m.deliveries,
+                        'delivered_generation', m.delivered_generation, 'delivered_at', m.delivered_at,
+                        'acked_at', m.acked_at, 'launch_mail_generation',
+                        (SELECT g.n FROM generations g, json_each(g.launch, '$.adapter.launch_mail') mail
+                         WHERE g.terminal_id = ?1 AND mail.value = m.id)))
+                        FROM messages m WHERE m.task_id = ?2 AND m.to_role_id = ?3
+                        AND json_extract(m.notice, '$.event') = 'dispatched'))",
+                params![self.id(), task.as_str(), self.worker["role"]["id"].as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        eprintln!("ADE-1250 {snapshot}");
+    }
+
+    #[track_caller]
     fn no_letter(&self, task: &Value) {
+        eprintln!("ADE-1250 no_letter at {}", std::panic::Location::caller());
+        self.trace_dispatch(task);
         let letters: i64 = self
             .core
             .db()
@@ -1007,8 +1050,10 @@ impl Removal {
             )
             .unwrap();
         assert_eq!(
-            letters, 0,
-            "a dispatch letter accompanied the queued request"
+            letters,
+            0,
+            "a dispatch letter accompanied the queued request at {}",
+            std::panic::Location::caller()
         );
     }
 
@@ -1082,21 +1127,25 @@ impl Removal {
             let launch = last_launch(&self.core);
             assert_resume(&launch, target, &self.launch);
             let terminal = json!({"id":self.id(),"generation":generation});
-            let peer = verified_claude(&self.core, &terminal, &launch, true).await;
-            peers.push(peer);
-            briefs += launch
+            let count = launch
                 .args
                 .iter()
                 .map(|arg| arg.matches(REMOVAL_BRIEF).count())
                 .sum::<usize>();
+            eprintln!("ADE-1250 launch generation={generation} briefs={count}");
+            let peer = verified_claude(&self.core, &terminal, &launch, true).await;
+            peers.push(peer);
+            briefs += count;
             if briefs > 0 {
                 break;
             }
         }
         assert_eq!(briefs, 1);
-        self.entry(queued, "admitted").await;
+        self.assignment(queued, "admitted").await;
+        self.no_letter(&queued["task_id"]);
         tokio::time::sleep(Duration::from_millis(1100)).await;
-        self.entry(queued, "admitted").await;
+        self.assignment(queued, "admitted").await;
+        self.no_letter(&queued["task_id"]);
         assert_no_launch(&self.core);
     }
 }
@@ -1110,6 +1159,8 @@ async fn removed_silent_resume_moves_the_queued_task_once() {
     let queued = scene.dispatch(None).await;
     assert_eq!(queued["dispatcher"]["kind"], "owner", "{queued}");
     scene.stopped();
+    eprintln!("ADE-1250 gate returned before fixture verification");
+    scene.trace_dispatch(&queued["task_id"]);
     scene.delivered(&queued, &other).await;
     assert_eq!(move_states(&scene.core, &scene.terminal), ["done", "done"]);
     assert!(scene.notices(&queued).is_empty());
