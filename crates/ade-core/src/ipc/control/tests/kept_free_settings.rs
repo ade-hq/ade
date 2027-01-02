@@ -1,7 +1,9 @@
 //! The two settings of the memory kept free at the start (local-engines.md 11.4) through core:
 //! read, saved and reset, and read by the next launch.
 use super::*;
-use crate::settings::{GPU_KEPT_FREE_WITH_SCREEN, GPU_KEPT_FREE_WITHOUT_SCREEN, gpu_kept_free};
+use crate::settings::{
+    GPU_KEPT_FREE_WITH_SCREEN, GPU_KEPT_FREE_WITHOUT_SCREEN, PREFERENCES_FILE, gpu_kept_free,
+};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -92,4 +94,62 @@ async fn a_value_outside_0_to_64_is_refused_and_the_next_launch_keeps_the_saved_
         );
     }
     assert_eq!(next_launch(&core), (6 * GIB, GIB));
+}
+
+/// Writes the preferences file of the core's state folder as another program could leave it.
+fn leave_preferences(core: &Core, body: &str) {
+    let state = core.service().platform.paths.dirs().state.clone();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join(PREFERENCES_FILE), body).unwrap();
+}
+
+/// Event: a saved 65 read as 65 while launches kept 4 GiB free (local-engines.md 11.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_value_that_a_launch_cannot_take_reads_as_the_default_the_launch_takes() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = owner(&core).await;
+    leave_preferences(
+        &core,
+        &json!({GPU_KEPT_FREE_WITH_SCREEN: 65, GPU_KEPT_FREE_WITHOUT_SCREEN: 2.5}).to_string(),
+    );
+
+    assert_eq!(
+        read(&mut owner, GPU_KEPT_FREE_WITH_SCREEN).await,
+        (json!(4), false)
+    );
+    assert_eq!(
+        read(&mut owner, GPU_KEPT_FREE_WITHOUT_SCREEN).await,
+        (json!(1), false)
+    );
+    assert_eq!(next_launch(&core), (4 * GIB, GIB));
+}
+
+/// Event: the section stayed empty when the preferences file could not be read
+/// (local-engines.md 11.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_preferences_file_answers_unavailable_and_keeps_the_file_and_the_defaults() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = owner(&core).await;
+    leave_preferences(&core, "{ not json");
+
+    for id in [GPU_KEPT_FREE_WITH_SCREEN, GPU_KEPT_FREE_WITHOUT_SCREEN] {
+        for (op, args) in [
+            ("settings.get", json!({"id": id})),
+            ("settings.set", json!({"id": id, "value": 8})),
+            ("settings.reset", json!({"id": id})),
+        ] {
+            let refused = owner.req(op, args).await;
+            assert_eq!(refused["error"]["code"], "unavailable", "{op} {refused}");
+            assert_eq!(
+                refused["error"]["details"]["dependency"], "preferences",
+                "{op} {refused}"
+            );
+        }
+    }
+    let state = core.service().platform.paths.dirs().state.clone();
+    assert_eq!(
+        std::fs::read_to_string(state.join(PREFERENCES_FILE)).unwrap(),
+        "{ not json"
+    );
+    assert_eq!(next_launch(&core), (4 * GIB, GIB));
 }

@@ -14,6 +14,8 @@ use crate::settings::{CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE};
 
 #[path = "document_language_phone.rs"]
 mod document_language_phone;
+#[path = "kept_free_refusals.rs"]
+mod kept_free_refusals;
 
 const FEATURE: &str = "worktree_cleanup";
 const LATER: &str = "Only on Linux for now.";

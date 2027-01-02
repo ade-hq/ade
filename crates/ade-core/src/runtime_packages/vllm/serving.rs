@@ -268,8 +268,7 @@ impl VllmServing {
         if self.store.inventory(RUNTIME)?.previous.is_none() {
             return Err(Failure::PackageMissing.into());
         }
-        // One reading for the whole command, so the check before the stop and the launch after it
-        // keep the same values (local-engines.md 11.4).
+        // One reading for the check before the stop and the launch after it (local-engines.md 11.4).
         let kept = (self.kept_free)();
         self.check_total_memory(settings, kept).await?;
         self.stop()?;
@@ -293,8 +292,7 @@ impl VllmServing {
         use_staged: bool,
     ) -> Result<(), ServingError> {
         settings.saved_profile()?;
-        // One reading for the whole command, so the check before the stop, the launch after it and
-        // the return of the previous settings keep the same values (local-engines.md 11.4).
+        // One reading for the check before the stop and the launch after it (local-engines.md 11.4).
         let kept = (self.kept_free)();
         self.check_total_memory(settings, kept).await?;
         // An unreadable profile has nothing to bring back.
@@ -309,6 +307,8 @@ impl VllmServing {
             let _ = self.stop();
             let _ = self.restore_profile(saved.as_ref());
             if let Some(previous) = previous {
+                // A separate launch, which reads the values anew (local-engines.md 11.4).
+                let kept = (self.kept_free)();
                 let _ = self.launch(&previous, StartPackage::Active, kept).await;
             }
         }
@@ -502,7 +502,9 @@ impl VllmServing {
     ) -> Result<(), ServingError> {
         let result = self.launch(settings, which, kept).await;
         if result.is_err() {
-            // The active build keeps serving; the caller gets the first failure.
+            // The active build keeps serving; the caller gets the first failure. Its start is a
+            // separate launch, which reads the values anew (local-engines.md 11.4).
+            let kept = (self.kept_free)();
             let _ = self.launch(settings, StartPackage::Active, kept).await;
         }
         result
