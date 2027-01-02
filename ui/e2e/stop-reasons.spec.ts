@@ -1381,12 +1381,19 @@ test(
     await frame(page, info, "754-board");
 
     await page.goto(`/?project=${teamId}&tab=terminals&terminal=${tabId(1)}`);
-    const note = page
-      .locator(".project-terminals .role-tab-header .role-tab-notice")
-      .filter({ hasText: key(1) });
-    await expect(note.locator(".stop-words")).toHaveText(
-      pattern(byPerson[1]!.words.ru, true),
+    const header = page.locator(".project-terminals .role-tab-header");
+    const note = header.locator(".role-tab-notice").filter({ hasText: key(1) });
+    const said = pattern(byPerson[1]!.words.ru, true);
+    const warning = header.locator(".role-warning");
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveAttribute("data-tone", "warn");
+    await expect(warning).toHaveText(
+      new RegExp(`^${key(1)} ${said.source.slice(1)}`),
     );
+    await expect(note).toBeHidden();
+    await warning.click();
+    await expect(note).toBeVisible();
+    await expect(note.locator(".stop-words")).toHaveText(said);
     await expectWholeWords(note);
     await note.scrollIntoViewIfNeeded();
     await frame(page, info, "754-tab");
