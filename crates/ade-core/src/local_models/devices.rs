@@ -23,7 +23,11 @@ pub(super) fn wire(devices: &[GpuDevice]) -> Vec<Device> {
         .map(|device| Device {
             id: device.id.clone(),
             backends: device.backends.iter().copied().map(backend).collect(),
-            name: device.name.clone(),
+            name: if device.total_bytes.is_some() {
+                device.name.clone()
+            } else {
+                device.id.clone()
+            },
             total_bytes: device.total_bytes.unwrap_or(0),
             available_bytes: device.available_bytes,
             unified: device.unified,

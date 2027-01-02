@@ -249,7 +249,7 @@ pub struct View {
     pub engines: Vec<Engine>,
     /// local-engines.md 2.2 and 11.1. None until core first reads the list, then always sent:
     /// an empty list means the platform read no card. Older cores omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "no_devices")]
     pub devices: Option<Vec<Device>>,
     /// local-engines.md 11.4. Older cores omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -492,4 +492,8 @@ pub enum EngineCommand {
     },
     Stop,
     Rollback,
+}
+
+fn no_devices(devices: &Option<Vec<Device>>) -> bool {
+    devices.as_ref().is_none_or(Vec::is_empty)
 }

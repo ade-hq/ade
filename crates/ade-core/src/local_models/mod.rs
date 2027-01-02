@@ -373,7 +373,9 @@ impl Registry {
                 let mut state = self.lock();
                 state.memory = memory;
                 state.cards = cards;
-                state.devices = Some(devices);
+                if state.devices.is_none() {
+                    state.devices = Some(devices);
+                }
                 state.rocm = rocm;
                 state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
