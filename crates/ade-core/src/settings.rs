@@ -50,7 +50,6 @@ pub(crate) fn gpu_kept_free(paths: &dyn Paths) -> KeptFree {
     let bytes = |id: &str, default: u64| {
         preferences
             .get(id)
-            .filter(|value| definition(id).is_some_and(|setting| setting.accepts(value)))
             .and_then(Value::as_u64)
             .map_or(default, |gib| gib * KeptFree::GIB)
     };

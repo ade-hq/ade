@@ -245,7 +245,7 @@ impl Registry {
                             ram_available_bytes,
                             &gpus,
                             vllm,
-                            kept.unwrap_or_default(),
+                            crate::runtime_packages::vllm::memory::KeptFree::default(),
                         ),
                     )
                 })
@@ -259,7 +259,7 @@ impl Registry {
             devices: Vec::new(),
             gpu_kept_free: kept.map(|kept| GpuKeptFree {
                 with_screen_bytes: kept.with_screen,
-                without_screen_bytes: kept.without_screen,
+                without_screen_bytes: kept.with_screen,
             }),
             using_managed: state.managed_api.is_some() && !lost,
             managed,

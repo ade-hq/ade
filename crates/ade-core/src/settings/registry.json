@@ -654,7 +654,7 @@
       "ru": "Действует со следующего запуска модели; запущенная модель продолжает работать."
     },
     "restart_required": false,
-    "guard": "owner_only"
+    "guard": "none"
   },
   {
     "id": "show_deploy",
