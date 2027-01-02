@@ -216,6 +216,16 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(crate) fn fail_dispatch_follow(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{op}/dispatch-follow-fault"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn park_after_held_follow(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
+        self.park_restart_of(&format!("{op}/dispatch-held-follow"))
+    }
+
+    #[cfg(test)]
     pub(crate) fn park_after_dispatch_pass(&self, op: &str) -> Arc<crate::pty::tests_hook::Gate> {
         self.park_restart_of(&format!("{op}/dispatch-after"))
     }
@@ -377,6 +387,11 @@ impl Manager {
                             Ok(false) => {}
                             Err(_) => service.trace("dispatch_queue.settlement_failed"),
                         }
+                        #[cfg(test)]
+                        {
+                            drop(store);
+                            self.pass_gate(&format!("{}/dispatch-after", entry.view.op_id));
+                        }
                         continue;
                     }
                 }
@@ -395,6 +410,8 @@ impl Manager {
                     .iter()
                     .any(|(id, at)| asked.room_at.get(id).is_none_or(|previous| at > previous))
             {
+                #[cfg(test)]
+                self.pass_gate(&format!("{id}/dispatch-held-follow"));
                 continue;
             }
             if !removal
@@ -404,6 +421,8 @@ impl Manager {
                     || !(limit_has_ended(service, &shared, &entry)
                         || asked.plan != plan_revision(&shared, &entry)))
             {
+                #[cfg(test)]
+                self.pass_gate(&format!("{id}/dispatch-held-follow"));
                 continue;
             }
             // A stop or a removal since the first pass wins over the next one. Not so while the task
@@ -474,6 +493,8 @@ impl Manager {
                         let agent = (entry.view.target_role_id.as_str(), entry.target_generation);
                         self.move_off_start_bound(service, &shared, agent);
                     }
+                    #[cfg(test)]
+                    self.pass_gate(&format!("{}/dispatch-after", entry.view.op_id));
                     continue;
                 }
                 let times = asked.map_or(1, |asked| asked.times + 1);
@@ -1385,6 +1406,11 @@ impl Manager {
         entry: &QueuedDispatch,
         told: &Told,
     ) -> Result<Follow> {
+        #[cfg(test)]
+        if self.pass_gate(&format!("{}/dispatch-follow-fault", entry.view.op_id)) {
+            return Err(launch_fault());
+        }
+
         let (role, row, caller, task, checkout) = {
             let mut store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;

@@ -4,10 +4,10 @@ use crate::pty::{lifecycle::fail_dispatch_launch, tests_hook::Gate};
 const BRIEF: &str = "Count the work again";
 const TWO_WAKES: Duration = Duration::from_millis(1_100);
 
-struct Parked(Arc<Gate>);
+pub(super) struct Parked(Arc<Gate>);
 
 impl Parked {
-    fn after(receive: mpsc::Receiver<Arc<Gate>>) -> Self {
+    pub(super) fn after(receive: mpsc::Receiver<Arc<Gate>>) -> Self {
         let parked = Self(receive.recv_timeout(BOUND).expect("launch fault reached"));
         assert!(parked.0.parks_within(BOUND), "queue pass did not finish");
         parked

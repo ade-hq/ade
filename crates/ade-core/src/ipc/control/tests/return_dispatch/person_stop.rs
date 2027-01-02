@@ -1394,3 +1394,56 @@ async fn a_dispatch_and_a_letter_after_stop_share_the_same_work_deadline() {
         Err(mpsc::TryRecvError::Empty)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_post_stop_approval_pauses_after_an_internal_failure_before_starting_once() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 500\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let mut planner = Planner::start(&core, &mut owner).await;
+    let (mut work, id) = queued_work(&core, &mut owner, &mut planner).await;
+    work.end_turn().await;
+    let approval = pending_dispatch(
+        &mut owner,
+        &planner.project,
+        &work.task,
+        &planner.lead["role"]["id"],
+    )
+    .await;
+    stop_now(&mut owner, &work.worker).await;
+    held(&mut owner, &work.task, id).await;
+    no_launch(&core);
+
+    let fault = crate::pty::lifecycle::fail_dispatch_launch(id, false);
+    let decision = decide_dispatch(&mut owner, &approval, "approve").await;
+    assert_eq!(decision["state"], "approved");
+    let failed = super::internal::Parked::after(fault);
+    let waiting = held(&mut owner, &work.task, id).await;
+    assert!(queue_entry(&waiting, id).get("error").is_none());
+    assert!(saved_stop(&core, &work).is_some());
+    drop(failed);
+
+    let two_wakes = Duration::from_millis(1_100);
+    assert!(
+        matches!(
+            core.launches.recv_timeout(two_wakes),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "the approved dispatch retried before its pause"
+    );
+    let next = core.launches.recv_timeout(BOUND).expect("the paused retry");
+    assert_resume(&work.launch, &next, BRIEF);
+    let task = settled(&mut owner, &work.task, id, "admitted").await;
+    assert_eq!(work_assignments(&task).len(), 2);
+    assert_eq!(
+        settlement_notice(&mut owner, &planner, id).await["result"],
+        "admitted"
+    );
+    assert!(matches!(
+        core.launches.recv_timeout(two_wakes),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+}
