@@ -3521,6 +3521,8 @@ export const ru: typeof en = {
       letterKept: (role: string) => `${role}: есть письмо`,
       letterByKey:
         "Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
+      silent: (program: string, account: string) =>
+        `${program} полчаса не отвечает, кто вошёл в «${account}». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента.`,
     },
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
@@ -5740,6 +5742,7 @@ export const ru: typeof en = {
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         payer_changed: "работа может идти не по подписке",
+        payer_unanswered: "неизвестно, кто вошёл в аккаунт",
         key_sign_in: "ключ API отклонён",
         unread: "есть непрочитанные письма",
       },

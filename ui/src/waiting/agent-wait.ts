@@ -8,7 +8,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
-import { accountNamed } from "../core/comes-back";
+import { accountNamed, knownAccountName } from "../core/comes-back";
 import { heldLine } from "../core/letters-held";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
@@ -31,6 +31,20 @@ export const accountOf = ({ accounts, agent }: Common_Terminal) =>
 /** A letter waits for room that adehq cannot ask about: the person starts the agent. */
 export const letterWait = (wait: Common_Waits | undefined) =>
   wait?.reason === "limit" && wait.id.startsWith("limit_letter:");
+
+/**
+ * The client has long not said who is signed in (waiting.md 2). A signed-out
+ * account has an answer of its own and is never called silent.
+ */
+export const silentPayerWait = (
+  terminal: Pick<Common_Terminal, "letters_held"> | undefined,
+  wait: Common_Waits | undefined,
+) =>
+  wait?.reason === "payer_changed" &&
+  !wait.paid_elsewhere &&
+  !terminal?.letters_held?.signed_out &&
+  !wait.id.endsWith(":nobody") &&
+  !wait.id.endsWith(":expired");
 
 export function letterLine(terminal: Common_Terminal) {
   const account = terminal.accounts?.find(
@@ -104,7 +118,8 @@ export const refusedAgain = (wait: Common_Waits) =>
 
 export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (wait.reason === "move_blocked") return moveBlockedText(terminal);
-  if (letterWait(wait)) return terminal.title;
+  if (letterWait(wait) || silentPayerWait(terminal, wait))
+    return terminal.title;
   if (terminal.agent?.notes.includes("ownership_question"))
     return `${terminal.title}: ${strings.terminal.role.copyQuestion}`;
   if (wait.reason === "key_sign_in")
@@ -155,6 +170,14 @@ export function waitReason(
 
 /** What stands under the title of a tab's row in a list. */
 export function rowReason(terminal: Common_Terminal, wait: Common_Waits) {
+  if (silentPayerWait(terminal, wait)) {
+    const name = knownAccountName(accountOf(terminal));
+    if (name) {
+      const program =
+        strings.accounts.clients[terminal.agent?.client ?? "claude_code"];
+      return strings.waiting.payer.silent(program, name);
+    }
+  }
   return waitReason(wait, terminal.agent?.client, terminal.letters_held);
 }
 
@@ -168,6 +191,8 @@ export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
         )
       : undatedTabLine(wait, client);
   }
+  if (silentPayerWait(terminal, wait))
+    return heldLine(terminal.letters_held ?? wait, terminal.agent?.client);
   const title = waitTitle(terminal, wait);
   if (letterWait(wait)) return `${title}. ${letterLine(terminal)}`;
   return keptLetter(wait) || wait.reason === "payer_changed"

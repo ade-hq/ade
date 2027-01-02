@@ -236,7 +236,10 @@ pub(crate) fn read_with_mail(
                 immediate_undated_notice: immediate.then_some((account, limit)),
             }));
         }
-        return Ok(None);
+        // Until the limit has a row of its own, a known other payer keeps the one it has: the person
+        // owes that decision. The silence of a client is no such decision.
+        let payer = payer_changed(tab).filter(|wait| wait.paid_elsewhere.is_some());
+        return Ok(payer.map(Reading::from));
     }
     match resumed_idle(store, tab)?.or(wait) {
         Some(wait) => Ok(Some(wait.into())),

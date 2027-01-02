@@ -9,6 +9,7 @@ use crate::{
     wire::{
         accounts::Account,
         agents::{AccountClient, RecoveryChargeGroup, RecoverySuccessorCharges},
+        terminals::SignedOut,
     },
 };
 
@@ -88,6 +89,68 @@ impl Notifications {
             (Language::Russian, false) => format!(
                 "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента."
             ),
+        };
+        self.recovery_waiting_for_account(service, (language, text), count, single, target);
+    }
+
+    /// Letters or events wait for a client that has long not said who is signed in, or has said
+    /// that nobody is signed in (accounts.md 1.7).
+    pub(crate) fn silent_about_payer(
+        &self,
+        service: &Arc<Service>,
+        account: &Account,
+        signed_out: Option<SignedOut>,
+        count: usize,
+        single: Option<(&str, &str)>,
+        target: (&str, &str),
+    ) {
+        let trace = match signed_out {
+            None => "notifications.silent_about_payer",
+            Some(_) => "notifications.signed_out_about_payer",
+        };
+        service.trace(trace);
+        let language = Language::chosen(service);
+        let program = client_name(account.client);
+        let label = &account.label;
+        let text = match (language, signed_out) {
+            (Language::English, None) => format!(
+                "{program} has not said for half an hour who is signed in to “{label}”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab."
+            ),
+            (Language::Russian, None) => format!(
+                "{program} полчаса не отвечает, кто вошёл в «{label}». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента."
+            ),
+            (Language::English, Some(SignedOut::Nobody)) => {
+                let agents = if count == 1 { "agent" } else { "agents" };
+                format!(
+                    "Nobody is signed in to “{label}”. Letters for the {agents} have waited for half an hour. Sign in, and adehq delivers them."
+                )
+            }
+            (Language::Russian, Some(SignedOut::Nobody)) => {
+                let agents = if count == 1 {
+                    "агента"
+                } else {
+                    "агентов"
+                };
+                format!(
+                    "В «{label}» никто не вошёл. Письма для {agents} ждут полчаса. Войдите в аккаунт, и adehq их передаст."
+                )
+            }
+            (Language::English, Some(SignedOut::Expired)) => {
+                let agents = if count == 1 { "agent" } else { "agents" };
+                format!(
+                    "The sign-in to “{label}” has expired. Letters for the {agents} have waited for half an hour. Sign in, and adehq delivers them."
+                )
+            }
+            (Language::Russian, Some(SignedOut::Expired)) => {
+                let agents = if count == 1 {
+                    "агента"
+                } else {
+                    "агентов"
+                };
+                format!(
+                    "Вход в «{label}» истёк. Письма для {agents} ждут полчаса. Войдите в аккаунт, и adehq их передаст."
+                )
+            }
         };
         self.recovery_waiting_for_account(service, (language, text), count, single, target);
     }

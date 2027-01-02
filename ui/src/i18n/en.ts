@@ -3544,6 +3544,8 @@ export const en = {
       letterKept: (role: string) => `${role}: there is a letter`,
       letterByKey:
         "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
+      silent: (program: string, account: string) =>
+        `${program} has not said for half an hour who is signed in to “${account}”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab.`,
     },
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
@@ -5720,6 +5722,7 @@ export const en = {
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         payer_changed: "work may not be on the subscription",
+        payer_unanswered: "not known who is signed in",
         key_sign_in: "API key rejected",
         unread: "has unread messages",
       },

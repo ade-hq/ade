@@ -12,7 +12,7 @@ import {
   overloadEnded,
   stoppedByPlan,
 } from "../core/moves";
-import { payerUnknown } from "../waiting/agent-wait";
+import { payerUnknown, silentPayerWait } from "../waiting/agent-wait";
 import type { StoreStartup } from "../core/store-diagnostics";
 import type { ShutdownReady } from "../ipc/carriers";
 import type { CoreClient } from "../ipc/client";
@@ -82,6 +82,7 @@ export interface ProjectAgent {
     | "limit_reset_payer"
     | "limit_room_payer"
     | "limit_refused"
+    | "payer_unanswered"
     | "hold_ended";
 }
 
@@ -185,6 +186,7 @@ export const runsByHand = (terminal: Common_Terminal): boolean =>
 export function waitWord(terminal: Common_Terminal): ProjectAgent["waits"] {
   const wait = terminal.waits;
   const reason = wait?.reason;
+  if (silentPayerWait(terminal, wait)) return "payer_unanswered";
   if (wait?.reason === "limit_reset") {
     if (wait.obstacle === "limit_refused_again") return "limit_refused";
     if (payerUnknown(wait))
