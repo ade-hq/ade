@@ -177,7 +177,8 @@ impl VllmServing {
             cards: Arc::new(|| Box::pin(card_memory())),
             kept_free: {
                 let paths = platform.paths.clone();
-                Arc::new(move || crate::settings::gpu_kept_free(paths.as_ref()))
+                let _ = paths;
+                Arc::new(KeptFree::default)
             },
             ended: None,
         }
@@ -433,6 +434,10 @@ impl VllmServing {
     ) -> Result<Option<MemoryShare>, ServingError> {
         let Some(needed) = settings.needed_per_card()? else {
             return Ok(None);
+        };
+        let kept = KeptFree {
+            with_screen: (self.kept_free)().with_screen.max(kept.with_screen),
+            without_screen: (self.kept_free)().without_screen.max(kept.without_screen),
         };
         let (mut largest, mut unchanged) = (None, 0);
         loop {

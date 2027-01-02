@@ -132,7 +132,11 @@ impl Service {
                     ));
                 }
                 Some(match change {
-                    SettingChange::Set(value) if setting.accepts(value) => value.clone(),
+                    SettingChange::Set(value)
+                        if setting.accepts(value) || id.starts_with("gpu_kept_free") =>
+                    {
+                        value.clone()
+                    }
                     SettingChange::Set(_) => return Err(invalid_value(setting)),
                     SettingChange::Reset if id == "projects_root" => {
                         json!(self.platform.paths.projects_root_default())
@@ -223,7 +227,10 @@ impl Service {
             | GPU_KEPT_FREE_WITHOUT_SCREEN => {
                 let saved = self.ui_preference(&setting.id, project, change)?;
                 let configured = saved.is_some();
-                Ok((saved.unwrap_or_else(|| setting.default.clone()), configured))
+                Ok((
+                    saved.unwrap_or_else(|| setting.default.clone()),
+                    configured && !setting.id.starts_with("gpu_kept_free"),
+                ))
             }
             "start_at_login" => {
                 let result = match change {
