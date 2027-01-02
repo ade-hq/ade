@@ -616,7 +616,8 @@ for (const place of [
         if (width === 390 && place.key === "header") {
           await expect(mark).toBeHidden();
           const details = box.getByRole("button", {
-            name: ru ? /^Об агенте(?:$|,)/ : /^About the agent(?:$|,)/,
+            name: ru ? "Об агенте, Работает" : "About the agent, Running",
+            exact: true,
           });
           await expect(details).toBeVisible();
           await details.click();

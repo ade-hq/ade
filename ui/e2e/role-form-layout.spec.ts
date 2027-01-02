@@ -398,7 +398,10 @@ test("@webkit a running tab shows its reported model and effort on a phone", asy
     `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
   );
   const header = page.locator(".terminal-head .role-tab-header");
-  const details = header.getByRole("button", { name: /^Об агенте(?:$|,)/ });
+  const details = header.getByRole("button", {
+    name: `${ru.terminal.role.details}, ${ru.terminal.role.state.running}`,
+    exact: true,
+  });
   const facts = page.locator(".terminal-head .role-tab-facts");
   const defaults = facts.getByText(ru.modelPicker.defaultModelAndEffort, {
     exact: true,

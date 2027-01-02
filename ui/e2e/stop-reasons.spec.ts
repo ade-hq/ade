@@ -847,7 +847,11 @@ for (const theme of ["dark", "light"] as const) {
           const warning = header.locator(".role-warning");
           await expect(warning).toBeVisible();
           await expect(warning).toHaveAttribute("data-tone", toneOf(n));
-          await expect(warning).toContainText(key(n));
+          await expect(warning).toHaveText(
+            new RegExp(
+              `^${key(n)} ${pattern(stops[n]!.words.ru, true).source.slice(1)}`,
+            ),
+          );
           await expect(note).toBeHidden();
           await warning.click();
         }
@@ -1069,7 +1073,9 @@ for (const [language, width] of [
       const warning = header.locator(".role-warning");
       await expect(warning).toBeVisible();
       await expect(warning).toHaveAttribute("data-tone", "warn");
-      await expect(warning).toContainText(key(longCommand));
+      await expect(warning).toHaveText(
+        new RegExp(`^${key(longCommand)} ${said.source.slice(1)}`),
+      );
       await expect(note).toBeHidden();
       await warning.click();
       await expect(note).toBeVisible();
@@ -1315,18 +1321,19 @@ for (const language of ["ru", "en"] as const)
               await details.click();
             }
           } else {
+            const said = pattern(atLimits[n]!.words[language], true);
             if (width === 390) {
               const warning = header.locator(".role-warning");
               await expect(warning).toBeVisible();
               await expect(warning).toHaveAttribute("data-tone", "danger");
-              await expect(warning).toContainText(key(n));
+              await expect(warning).toHaveText(
+                new RegExp(`^${key(n)} ${said.source.slice(1)}`),
+              );
               await expect(note).toBeHidden();
               await warning.click();
               await expect(note).toBeVisible();
             }
-            await expect(note.locator(".stop-words")).toHaveText(
-              pattern(atLimits[n]!.words[language], true),
-            );
+            await expect(note.locator(".stop-words")).toHaveText(said);
             expect(await tonesSeen(note.locator(".stop-words"))).toEqual([
               "danger",
             ]);

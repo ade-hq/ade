@@ -311,11 +311,27 @@ for (const width of [390, 1440] as const)
               await expect(note).toHaveCount(0);
               await details.click();
             } else {
+              const recoveryWords = words.control.recovery;
+              const expectedWarning =
+                name === "waiting"
+                  ? recoveryWords.waitingFor(recoveryWords.waiting.limit!)
+                  : name === "held"
+                    ? recoveryWords.comesBack.act.project_paused!
+                    : [
+                        recoveryWords.comesBack.because(
+                          recoveryWords.reasons.sign_in!,
+                        ),
+                        recoveryWords.comesBack.act.sign_in!,
+                        recoveryWords.comesBack.press(
+                          words.terminal.role.start,
+                        ),
+                      ].join(" ");
               await expect(warning).toBeVisible();
               await expect(warning).toHaveAttribute(
                 "data-tone",
                 name === "failed" ? "danger" : "warn",
               );
+              await expect(warning).toHaveText(expectedWarning);
               await expect(note).toBeHidden();
               await warning.click();
               await whole(note);
