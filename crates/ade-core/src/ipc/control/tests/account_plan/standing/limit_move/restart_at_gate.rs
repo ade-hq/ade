@@ -384,6 +384,11 @@ async fn gate_restart_tells_once_after_the_choice_is_interrupted() {
             crate::notifications::Language::English,
         )
     };
+    // The manual tick bypasses the supervisor's timer. Let the core finish its choice first.
+    wait("the core settles the interrupted gate stop", || {
+        (!scene.core.service().gate_restart_held(scene.id(), 1)).then_some(())
+    })
+    .await;
     scene.core.service().test_tick_gate_restarts();
     assert_eq!(scene.stop_notices(), [expected]);
     scene.reopen_and_listen().await;
