@@ -6,20 +6,24 @@ import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
 import { createAction } from "../core/action";
 import type { CoreActions } from "../data/projects-source";
-import type { CoreClient } from "../ipc/client";
+import { CoreError, type CoreClient } from "../ipc/client";
 import { CoreHarness } from "../ipc/fake/harness";
 import { createKeptFreeValues } from "./kept-free-values";
 
 type Refusal = Parameters<CoreHarness["refuse"]>[1];
 
-function refusal(code: string, details: object): Refusal {
+/** A refusal as core sends it: `retryable` by code and `admitted` false. */
+function refusal(
+  code: "unavailable" | "permission_denied",
+  details: Record<string, unknown>,
+): Refusal {
   return {
     code,
     message: code,
-    retryable: false,
-    admitted: true,
+    retryable: code === "unavailable",
+    admitted: false,
     details,
-  } as Refusal;
+  };
 }
 
 const unreadableFile = refusal("unavailable", { dependency: "preferences" });
@@ -144,7 +148,9 @@ test("another refusal of a saving stays an error of the form and keeps the value
   );
   await open.settle();
   expect(await done).toBe(false);
-  expect(open.action.error()).not.toBeNull();
+  const error = open.action.error();
+  expect(error).toBeInstanceOf(CoreError);
+  expect(error instanceof CoreError && error.code).toBe("permission_denied");
   expect(open.kept.values()).toEqual({
     gpu_kept_free_with_screen_gib: 6,
     gpu_kept_free_without_screen_gib: 2,
