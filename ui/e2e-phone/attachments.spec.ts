@@ -366,8 +366,19 @@ test("a phone retries before terminal attachment and keeps the file for manual i
   await page.waitForFunction(
     () => typeof Reflect.get(window, "releaseAttachmentPart") === "function",
   );
-  await expect(insert).toBeVisible();
-  await expect(insert).toBeDisabled();
+  await expect(terminal).toHaveAttribute("data-attachment", "detached");
+  const readyNote = row
+    .locator(".owner-attachment-row")
+    .filter({ hasText: note.name });
+  const copyPath = readyNote.getByRole("button", {
+    name: "Copy file path",
+    exact: true,
+  });
+  await expect(copyPath).toBeVisible();
+  await expect(copyPath).toBeEnabled();
+  await expect(
+    readyNote.getByRole("button", { name: "Insert in the draft", exact: true }),
+  ).toHaveCount(0);
 
   await expect(toggle).toHaveAccessibleName("Attach");
   await toggle.click();
