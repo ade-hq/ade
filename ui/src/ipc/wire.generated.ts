@@ -1285,6 +1285,26 @@ export type Wire = {
       result: Local_models_view;
       idempotent: false;
     };
+    "local_models.try_targets": {
+      args: Local_models_empty;
+      result: Local_models_try_targets_result;
+      idempotent: false;
+    };
+    "local_models.try_start": {
+      args: Local_models_try_start_args;
+      result: Local_models_try_start_result;
+      idempotent: false;
+    };
+    "local_models.try_read": {
+      args: Local_models_try_read_args;
+      result: Local_models_try_read_result;
+      idempotent: false;
+    };
+    "local_models.try_cancel": {
+      args: Local_models_try_cancel_args;
+      result: Local_models_try_cancel_result;
+      idempotent: false;
+    };
     "search.query": {
       args: Search_query_args;
       result: Search_query_result;
@@ -3647,6 +3667,42 @@ export type Local_models_action =
       backend: Local_models_engine_backend;
       command: Local_models_engine_command;
     };
+
+export type Local_models_try_targets_result = {
+  targets: Local_models_try_target[];
+};
+
+export type Local_models_try_start_args = {
+  target_id: Local_models_try_id;
+  question: string;
+};
+
+export type Local_models_try_start_result = {
+  try_id: Local_models_try_id;
+  engine: Local_models_try_engine;
+  model: string;
+};
+
+export type Local_models_try_read_args = {
+  try_id: Local_models_try_id;
+  after: number;
+};
+
+export type Local_models_try_read_result = {
+  next: number;
+  delta: string;
+  state: Local_models_try_state;
+  measurements?: Local_models_try_measurements;
+  failure?: Local_models_try_failure;
+};
+
+export type Local_models_try_cancel_args = {
+  try_id: Local_models_try_id;
+};
+
+export type Local_models_try_cancel_result = {
+  state: Local_models_try_state;
+};
 
 export type Search_query_args = {
   text: string;
@@ -6437,6 +6493,35 @@ export type Local_models_engine_command =
   | {
       kind: "rollback";
     };
+
+export type Local_models_try_target = {
+  target_id: Local_models_try_id;
+  engine: Local_models_try_engine;
+  backend?: Local_models_engine_backend;
+  model: string;
+};
+
+export type Local_models_try_id = string;
+
+export type Local_models_try_engine = "llama_server" | "strata" | "vllm";
+
+export type Local_models_try_state =
+  | "waiting"
+  | "thinking"
+  | "answering"
+  | "finished"
+  | "cut"
+  | "stopped"
+  | "failed"
+  | "model_stopped";
+
+export type Local_models_try_measurements = {
+  first_word_ms: number | null;
+  tokens_per_second: number | null;
+};
+
+export type Local_models_try_failure =
+  "request" | "engine" | "deadline" | "interrupted";
 
 export type Search_kind = "project" | "role" | "task" | "mail";
 

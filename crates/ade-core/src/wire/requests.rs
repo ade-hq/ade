@@ -229,6 +229,10 @@ requests! {
     UsageModels(Call<usage::UsageModelsArgs>) => "usage.models", "usage", "models_request";
     LocalModelsGet(Call<EmptyArgs>) => "local_models.get", "local_models", "get_request";
     LocalModelsAction(Call<local_models::Action>) => "local_models.action", "local_models", "action_request";
+    LocalModelsTryTargets(Call<EmptyArgs>) => "local_models.try_targets", "local_models", "try_targets_request";
+    LocalModelsTryStart(Call<local_models::TryStartArgs>) => "local_models.try_start", "local_models", "try_start_request";
+    LocalModelsTryRead(Call<local_models::TryReadArgs>) => "local_models.try_read", "local_models", "try_read_request";
+    LocalModelsTryCancel(Call<local_models::TryCancelArgs>) => "local_models.try_cancel", "local_models", "try_cancel_request";
     SearchQuery(Call<search::QueryArgs>) => "search.query", "search", "query_request";
     CoreStatus(Call<EmptyArgs>) => "core.status", "session", "status_request";
     CoreAutostart(Call<EmptyArgs>) => "core.autostart", "session", "autostart_request";

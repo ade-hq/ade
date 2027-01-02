@@ -1,8 +1,9 @@
-//! The fixed local model try and its core-only record (local-engines.md §12).
+//! Local answer measurements and the fixed workload's comparison record (local-engines.md §12).
 
 use std::{num::NonZeroU32, time::Duration};
 
 use serde::{Deserialize, de::IgnoredAny};
+use uuid::Uuid;
 
 use crate::wire::local_models::{EngineBackend, EngineId};
 
@@ -71,16 +72,25 @@ pub enum LoadState {
     Unknown,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadIdentity {
+    pub engine: EngineId,
+    pub model: String,
+    pub launch: Uuid,
+}
+
 /// One witnessed, continuous residency of a model on an engine instance. The adapter drops it
 /// on unload, model or instance change, or loss of observation. A residency snapshot is too late.
 #[derive(Debug)]
 pub struct ObservedLoad {
+    identity: LoadIdentity,
     next_try: LoadState,
 }
 
 impl ObservedLoad {
-    pub fn confirmed_load() -> Self {
+    pub fn confirmed_load(identity: LoadIdentity) -> Self {
         Self {
+            identity,
             next_try: LoadState::Cold,
         }
     }
@@ -295,24 +305,13 @@ fn compare_field<T: PartialEq>(
     Some(ComparisonDifference { field, kind })
 }
 
-/// Records one try. `clock` returns monotonic elapsed time from any fixed origin.
+/// A measured try of the fixed workload.
 pub struct WorkloadRecorder<F> {
     identity: WorkloadIdentity,
     engine: EngineMetadata,
     provenance: Provenance,
-    clock: F,
     load: LoadState,
-    sent: Option<Duration>,
-    first_visible: Option<Duration>,
-    first_generated: Option<Duration>,
-    last_generated: Option<Duration>,
-    thinking_observed: bool,
-    engine_metrics: EngineMetrics,
-    completion_tokens: Option<u32>,
-    usage_cache_tokens: Option<u32>,
-    reported_reasoning_tokens: bool,
-    finish_reason: Option<Outcome>,
-    outcome: Option<Outcome>,
+    stream: StreamRecorder<F>,
 }
 
 impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
@@ -326,32 +325,22 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
             identity,
             engine,
             provenance,
-            clock,
             load: LoadState::Unknown,
-            sent: None,
-            first_visible: None,
-            first_generated: None,
-            last_generated: None,
-            thinking_observed: false,
-            engine_metrics: EngineMetrics::default(),
-            completion_tokens: None,
-            usage_cache_tokens: None,
-            reported_reasoning_tokens: false,
-            finish_reason: None,
-            outcome: None,
+            stream: StreamRecorder::new(clock),
         }
     }
 
     /// Call at the send boundary, after the entire request has been sent.
     pub fn request_sent(&mut self) {
-        if self.outcome.is_none() && self.first_generated.is_none() {
-            self.sent.get_or_insert_with(&mut self.clock);
-        }
+        self.stream.request_sent();
     }
 
     /// Claim this try's place in the load once, when the adapter can associate the two.
-    pub fn observe_try_on_load(&mut self, load: &mut ObservedLoad) {
-        if self.load == LoadState::Unknown {
+    pub fn observe_try_on_load(&mut self, target: &LoadIdentity, load: &mut ObservedLoad) {
+        if self.load == LoadState::Unknown
+            && self.engine.engine == Some(target.engine)
+            && *target == load.identity
+        {
             self.load = std::mem::replace(&mut load.next_try, LoadState::Warm);
         }
     }
@@ -359,24 +348,147 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
     /// Read one complete SSE data payload from chat completions (also used by Strata).
     /// True means terminal. The caller owns SSE framing and timestamps each event on delivery.
     pub fn read_chat_event(&mut self, payload: &[u8]) -> bool {
-        self.read(payload, Self::chat_event)
+        self.stream.read_chat_event(payload, |_| {})
     }
 
     /// Read one complete native Ollama chat NDJSON line. True means terminal.
     pub fn read_ollama_line(&mut self, payload: &[u8]) -> bool {
-        self.read(payload, Self::ollama_event)
+        self.stream.read_ollama_line(payload, |_| {})
     }
 
     /// Supply the engine-evidenced count for exactly the generation carried by the observed
     /// stream, if available. Counts that include suppressed tokens do not meet that condition.
     pub fn finish(self, end: StreamEnd, streamed_generated_tokens: Option<u32>) -> WorkloadRecord {
-        let time_to_first_word = self
-            .sent
-            .zip(self.first_visible)
-            .and_then(|(sent, first)| first.checked_sub(sent));
+        let result = self
+            .stream
+            .finish_with_count(end, streamed_generated_tokens);
+        WorkloadRecord {
+            identity: self.identity,
+            engine: self.engine,
+            provenance: self.provenance,
+            load: self.load,
+            outcome: result.outcome,
+            measurements: result.measurements,
+        }
+    }
+}
+
+/// An observed piece of generation. Only visible answer text leaves the recorder.
+pub struct ReplyPiece<'a> {
+    pub text: Option<&'a str>,
+    pub thinking: bool,
+}
+
+/// Whether the adapter has evidence that the engine's count covers exactly the observed stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TokenCoverage {
+    Unknown,
+    Complete,
+    Counted,
+}
+
+/// The outcome and measurements of one stream, without a workload identity.
+pub struct StreamResult {
+    pub outcome: Outcome,
+    pub measurements: Measurements,
+}
+
+/// Parses each reply once and measures its generation. The clock reads elapsed time from a
+/// monotonic origin. The adapter owns framing, request lifetime and display of visible text.
+pub struct StreamRecorder<F> {
+    clock: F,
+    sent: Option<Duration>,
+    reply_started: bool,
+    visible_started: bool,
+    time_to_first_word: Option<Duration>,
+    first_generated: Option<Duration>,
+    last_generated: Option<Duration>,
+    generation_clock_reversed: bool,
+    thinking_observed: bool,
+    engine_metrics: EngineMetrics,
+    completion_tokens: Option<u32>,
+    streamed_tokens: Option<u32>,
+    usage_cache_tokens: Option<u32>,
+    reported_reasoning_tokens: bool,
+    finish_reason: Option<Outcome>,
+    outcome: Option<Outcome>,
+}
+
+impl<F: FnMut() -> Duration> StreamRecorder<F> {
+    pub fn new(clock: F) -> Self {
+        Self {
+            clock,
+            sent: None,
+            reply_started: false,
+            visible_started: false,
+            time_to_first_word: None,
+            first_generated: None,
+            last_generated: None,
+            generation_clock_reversed: false,
+            thinking_observed: false,
+            engine_metrics: EngineMetrics::default(),
+            completion_tokens: None,
+            streamed_tokens: Some(0),
+            usage_cache_tokens: None,
+            reported_reasoning_tokens: false,
+            finish_reason: None,
+            outcome: None,
+        }
+    }
+
+    /// Call when the sender has sent the entire request and before the first reply payload.
+    pub fn request_sent(&mut self) {
+        if !self.reply_started {
+            self.sent.get_or_insert_with(&mut self.clock);
+        }
+    }
+
+    pub(crate) fn request_sent_at(&mut self, sent: Duration) {
+        if !self.reply_started {
+            self.sent.get_or_insert(sent);
+        }
+    }
+
+    /// Read one complete chat SSE payload. True means the stream reached a terminal state.
+    pub fn read_chat_event(
+        &mut self,
+        payload: &[u8],
+        mut on_piece: impl FnMut(ReplyPiece<'_>),
+    ) -> bool {
+        self.read(payload, |run, payload| {
+            run.chat_event(payload, &mut on_piece)
+        })
+    }
+
+    /// Read one complete native Ollama chat NDJSON line. True means terminal.
+    pub fn read_ollama_line(
+        &mut self,
+        payload: &[u8],
+        mut on_piece: impl FnMut(ReplyPiece<'_>),
+    ) -> bool {
+        self.read(payload, |run, payload| {
+            run.ollama_event(payload, &mut on_piece)
+        })
+    }
+
+    pub fn finish(self, end: StreamEnd, coverage: TokenCoverage) -> StreamResult {
+        let covered_count = match coverage {
+            TokenCoverage::Unknown => None,
+            TokenCoverage::Complete => self.engine_metrics.generated_tokens,
+            TokenCoverage::Counted => self.streamed_tokens,
+        };
+        self.finish_with_count(end, covered_count)
+    }
+
+    fn finish_with_count(
+        self,
+        end: StreamEnd,
+        streamed_generated_tokens: Option<u32>,
+    ) -> StreamResult {
         let generation_span = self
             .first_generated
             .zip(self.last_generated)
+            .filter(|_| !self.generation_clock_reversed)
             .and_then(|(first, last)| last.checked_sub(first));
         let tokens_per_second = self
             .engine_metrics
@@ -391,14 +503,10 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
             StreamEnd::Stopped => Outcome::Stopped,
             StreamEnd::Failed(reason) => Outcome::Failed(reason),
         });
-        WorkloadRecord {
-            identity: self.identity,
-            engine: self.engine,
-            provenance: self.provenance,
-            load: self.load,
+        StreamResult {
             outcome,
             measurements: Measurements {
-                time_to_first_word,
+                time_to_first_word: self.time_to_first_word,
                 generation_span,
                 tokens_per_second,
                 thinking_observed: self.thinking_observed,
@@ -412,6 +520,7 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
         payload: &[u8],
         parse: impl FnOnce(&mut Self, &[u8]) -> Result<(), FailureReason>,
     ) -> bool {
+        self.reply_started = true;
         if self.outcome.is_none() {
             let result = if payload.len() > EVENT_LIMIT {
                 Err(FailureReason::Interrupted)
@@ -425,7 +534,11 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
         self.outcome.is_some()
     }
 
-    fn chat_event(&mut self, payload: &[u8]) -> Result<(), FailureReason> {
+    fn chat_event(
+        &mut self,
+        payload: &[u8],
+        on_piece: &mut impl FnMut(ReplyPiece<'_>),
+    ) -> Result<(), FailureReason> {
         if payload == b"[DONE]" {
             self.outcome = self.finish_reason;
             return self.outcome.map(|_| ()).ok_or(FailureReason::Interrupted);
@@ -463,8 +576,18 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
             match choices.as_slice() {
                 [] => {}
                 [choice] if self.finish_reason.is_none() => {
-                    if let Some(delta) = &choice.delta {
-                        self.observe_piece(delta);
+                    if let Some(delta) = &choice.delta
+                        && self.observe_piece(delta, on_piece)
+                    {
+                        let count =
+                            choice.token_ids.as_ref().map(Vec::len).or_else(|| {
+                                choice.logprobs.as_ref()?.content.as_ref().map(Vec::len)
+                            });
+                        if let Some(count) = count {
+                            self.streamed_tokens = self
+                                .streamed_tokens
+                                .and_then(|n| n.checked_add(count.try_into().ok()?));
+                        }
                     }
                     if let Some(reason) = choice.finish_reason.as_deref() {
                         self.finish_reason = Some(terminal_outcome(reason)?);
@@ -476,13 +599,17 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
         Ok(())
     }
 
-    fn ollama_event(&mut self, payload: &[u8]) -> Result<(), FailureReason> {
+    fn ollama_event(
+        &mut self,
+        payload: &[u8],
+        on_piece: &mut impl FnMut(ReplyPiece<'_>),
+    ) -> Result<(), FailureReason> {
         let event: OllamaEvent = decode(payload)?;
         if event.error.is_some() {
             return Err(FailureReason::Engine);
         }
         if let Some(message) = &event.message {
-            self.observe_piece(message);
+            self.observe_piece(message, on_piece);
         }
         self.engine_metrics.generated_tokens =
             event.eval_count.or(self.engine_metrics.generated_tokens);
@@ -512,17 +639,35 @@ impl<F: FnMut() -> Duration> WorkloadRecorder<F> {
         Ok(())
     }
 
-    fn observe_piece(&mut self, piece: &GeneratedPiece) {
-        let visible = piece.content.as_ref().is_some_and(|text| !text.is_empty());
-        let thinking = piece.thinking.as_ref().is_some_and(|text| !text.is_empty());
-        if visible || thinking {
+    fn observe_piece(
+        &mut self,
+        piece: &GeneratedPiece,
+        on_piece: &mut impl FnMut(ReplyPiece<'_>),
+    ) -> bool {
+        let text = piece.content.as_deref().filter(|text| !text.is_empty());
+        let thinking = piece
+            .thinking
+            .iter()
+            .chain(piece.reasoning_content.iter())
+            .chain(piece.reasoning.iter())
+            .any(|text| !text.is_empty());
+        if text.is_some() || thinking {
             let now = (self.clock)();
-            self.first_generated.get_or_insert(now);
+            self.generation_clock_reversed |= self.last_generated.is_some_and(|last| now < last);
+            let first = *self.first_generated.get_or_insert(now);
             self.last_generated = Some(now);
-            if visible {
-                self.first_visible.get_or_insert(now);
+            if text.is_some() && !self.visible_started {
+                self.visible_started = true;
+                self.time_to_first_word = self
+                    .sent
+                    .filter(|sent| !self.generation_clock_reversed && *sent <= first)
+                    .and_then(|sent| now.checked_sub(sent));
             }
             self.thinking_observed |= thinking;
+            on_piece(ReplyPiece { text, thinking });
+            true
+        } else {
+            false
         }
     }
 }
@@ -555,13 +700,21 @@ struct ChatEvent {
 struct ChatChoice {
     delta: Option<GeneratedPiece>,
     finish_reason: Option<String>,
+    token_ids: Option<Vec<IgnoredAny>>,
+    logprobs: Option<ChoiceLogprobs>,
+}
+
+#[derive(Deserialize)]
+struct ChoiceLogprobs {
+    content: Option<Vec<IgnoredAny>>,
 }
 
 #[derive(Deserialize)]
 struct GeneratedPiece {
     content: Option<String>,
-    #[serde(alias = "reasoning_content")]
     thinking: Option<String>,
+    reasoning_content: Option<String>,
+    reasoning: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -45,6 +45,300 @@
         }
       }
     },
+    "try_targets_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "local_models.try_targets"
+        },
+        "args": {
+          "$ref": "#/$defs/empty"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "try_targets_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/try_targets_result"
+        }
+      }
+    },
+    "try_start_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "local_models.try_start"
+        },
+        "args": {
+          "$ref": "#/$defs/try_start_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "try_start_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/try_start_result"
+        }
+      }
+    },
+    "try_read_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "local_models.try_read"
+        },
+        "args": {
+          "$ref": "#/$defs/try_read_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "try_read_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/try_read_result"
+        }
+      }
+    },
+    "try_cancel_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": {
+          "const": "local_models.try_cancel"
+        },
+        "args": {
+          "$ref": "#/$defs/try_cancel_args"
+        },
+        "op_id": false,
+        "approval": false
+      },
+      "unevaluatedProperties": false
+    },
+    "try_cancel_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/try_cancel_result"
+        }
+      }
+    },
+    "try_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "try_engine": {
+      "enum": [
+        "llama_server",
+        "strata",
+        "vllm"
+      ]
+    },
+    "try_target": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "$ref": "#/$defs/try_id"
+        },
+        "engine": {
+          "$ref": "#/$defs/try_engine"
+        },
+        "backend": {
+          "$ref": "#/$defs/engine_backend"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "target_id",
+        "engine",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "try_targets_result": {
+      "type": "object",
+      "properties": {
+        "targets": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/try_target"
+          }
+        }
+      },
+      "required": [
+        "targets"
+      ],
+      "additionalProperties": false
+    },
+    "try_start_args": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "$ref": "#/$defs/try_id"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "target_id",
+        "question"
+      ],
+      "additionalProperties": false
+    },
+    "try_start_result": {
+      "type": "object",
+      "properties": {
+        "try_id": {
+          "$ref": "#/$defs/try_id"
+        },
+        "engine": {
+          "$ref": "#/$defs/try_engine"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "try_id",
+        "engine",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "try_read_args": {
+      "type": "object",
+      "properties": {
+        "try_id": {
+          "$ref": "#/$defs/try_id"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        }
+      },
+      "required": [
+        "try_id",
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "try_cancel_args": {
+      "type": "object",
+      "properties": {
+        "try_id": {
+          "$ref": "#/$defs/try_id"
+        }
+      },
+      "required": [
+        "try_id"
+      ],
+      "additionalProperties": false
+    },
+    "try_state": {
+      "enum": [
+        "waiting",
+        "thinking",
+        "answering",
+        "finished",
+        "cut",
+        "stopped",
+        "failed",
+        "model_stopped"
+      ]
+    },
+    "try_failure": {
+      "enum": [
+        "request",
+        "engine",
+        "deadline",
+        "interrupted"
+      ]
+    },
+    "try_measurements": {
+      "type": "object",
+      "properties": {
+        "first_word_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tokens_per_second": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "first_word_ms",
+        "tokens_per_second"
+      ],
+      "additionalProperties": false
+    },
+    "try_read_result": {
+      "type": "object",
+      "properties": {
+        "next": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "delta": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/try_state"
+        },
+        "measurements": {
+          "$ref": "#/$defs/try_measurements"
+        },
+        "failure": {
+          "$ref": "#/$defs/try_failure"
+        }
+      },
+      "required": [
+        "next",
+        "delta",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "try_cancel_result": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/try_state"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false
+    },
     "empty": {
       "type": "object",
       "properties": {},

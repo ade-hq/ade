@@ -47,8 +47,12 @@ base64 = "0.23"
 boon = "=0.6.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.4"
+http-body-util = "0.1"
 # The LAN listener (core IPC 4.7) reads each request head before it serves a file or upgrades.
 httparse = "1.10"
+# A measured local answer needs the HTTP request's socket write boundary.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # The remote endpoint (core IPC 4.8): QUIC dialled by public key through our relay. Ring only: the
 # endpoint uses no n0 address lookup, portmapper or metrics.
 iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }

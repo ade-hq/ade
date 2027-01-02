@@ -30,7 +30,10 @@ use crate::runtime_packages::{
         ServingError, Telemetry,
     },
 };
-use crate::wire::local_models::{EngineBackend, Placement};
+use crate::{
+    local_models::try_model::LiveModel,
+    wire::local_models::{EngineBackend, EngineId, Placement},
+};
 
 /// The slot of the vLLM package in the package store.
 pub const RUNTIME: &str = "vllm";
@@ -136,6 +139,7 @@ impl VllmSettings {
 }
 
 struct Launch {
+    id: Uuid,
     settings: VllmSettings,
     sockets: PathBuf,
     service: Service,
@@ -311,6 +315,25 @@ impl VllmServing {
             readiness,
             // vLLM reports no device sensors (local-engines.md 5.1).
             devices: Vec::new(),
+        })
+    }
+
+    pub(crate) fn try_model(&self) -> Option<LiveModel> {
+        let launch = self.live_launch().ok()?;
+        if launch.backend.variant != super::VERSION {
+            return None;
+        }
+        Some(LiveModel {
+            launch: launch.id,
+            engine: EngineId::Vllm,
+            backend: Some(match launch.settings.placement.mask {
+                DeviceMask::Cpu => EngineBackend::Cpu,
+                DeviceMask::Cards(_) => launch.settings.backend,
+            }),
+            model: launch.service.model.clone(),
+            origin: launch.service.origin.clone(),
+            key: launch.service.key.clone(),
+            strata: None,
         })
     }
 
@@ -548,6 +571,7 @@ impl VllmServing {
         }
         let version = version.expect("the version of the ready package");
         self.launch = Some(Launch {
+            id: Uuid::now_v7(),
             backend: settings.effective_backend(version),
             settings: settings.clone(),
             sockets: sockets.clone(),
@@ -633,6 +657,8 @@ fn launch_environment(
         env.set(name, folder.as_os_str());
     }
     env.set("VLLM_API_KEY", key);
+    // 0.34.0 can log scheduler input on an engine exception even when request logging is off.
+    env.set("VLLM_LOGGING_LEVEL", "CRITICAL");
     env
 }
 

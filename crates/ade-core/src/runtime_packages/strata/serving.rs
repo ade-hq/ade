@@ -4,6 +4,7 @@
 use std::{
     ffi::OsString,
     fs,
+    io::Read,
     net::SocketAddrV4,
     path::{Path, PathBuf},
     sync::Arc,
@@ -13,6 +14,7 @@ use std::{
 use ade_platform::{Platform, ProcessSupervisor, open_regular_nofollow};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub use super::bridge::BridgeError;
@@ -20,7 +22,11 @@ use super::{
     CONTROL, LINUX, MACOS, RUNTIME, RunConfig, StrataPackages, WINDOWS,
     bridge::{Bridge, Control, DRAIN_SECONDS, HostState, HostStatus, module_args},
 };
-use crate::runtime_packages::{Failure, ProcessState, StartPackage, Supervisor, remove_dir};
+use crate::{
+    local_models::try_model::LiveModel,
+    runtime_packages::{Failure, ProcessState, StartPackage, Supervisor, remove_dir},
+    wire::local_models::{EngineBackend, EngineId},
+};
 
 const HOST_MODULE: &str = "strata_control.runtime";
 const RUNTIME_PREFIX: &str = "runtime-";
@@ -123,6 +129,11 @@ pub struct ServingSettings {
 }
 
 impl ServingSettings {
+    /// The catalogue name is the folder of this model's run configuration.
+    pub(crate) fn model_name(&self) -> Option<&str> {
+        self.run_config.parent()?.file_name()?.to_str()
+    }
+
     /// Strata's saved profile, version 1. The address is always loopback on a free port.
     pub(crate) fn saved_profile(&self) -> Result<Value, ServingError> {
         let mut name = self.profile.bytes();
@@ -220,10 +231,12 @@ pub struct Device {
 }
 
 struct Launch {
+    id: Uuid,
     settings: ServingSettings,
     bridge: Arc<Bridge>,
     backend: EffectiveBackend,
-    service: Service,
+    service: Arc<Service>,
+    try_available: bool,
 }
 
 /// One controller for the `strata` slot. `start`, `apply` and `stop` make blocking platform
@@ -326,6 +339,8 @@ impl StrataServing {
         }
         let plan = plan?;
         let backend = EffectiveBackend::of(&entry.config);
+        let try_available = entry.config.control_version == super::CONTROL_VERSION
+            && try_config(&settings.run_config, &plan.source_sha256);
         // The supervisor takes the slot next. The host rechecks the planned digests, and the
         // readiness check compares the package.
         drop(entry);
@@ -363,10 +378,12 @@ impl StrataServing {
             )
             .await?;
         self.launch = Some(Launch {
+            id: Uuid::now_v7(),
             settings: settings.clone(),
             bridge,
             backend,
-            service: service.expect("attested Strata service"),
+            service: Arc::new(service.expect("attested Strata service")),
+            try_available,
         });
         remove_older_runtimes(&state, &runtime);
         Ok(())
@@ -412,6 +429,27 @@ impl StrataServing {
             .as_ref()
             .filter(|_| self.supervisor.owns_live_root())
             .ok_or(ServingError::NotServing)
+    }
+
+    pub(crate) fn try_model(&self) -> Option<LiveModel> {
+        let launch = self.live_launch().ok()?;
+        if !launch.try_available {
+            return None;
+        }
+        let backend = match launch.backend.backend.as_str() {
+            "hip" => EngineBackend::Hip,
+            "metal" => EngineBackend::Metal,
+            _ => return None,
+        };
+        Some(LiveModel {
+            launch: launch.id,
+            engine: EngineId::Strata,
+            backend: Some(backend),
+            model: launch.settings.model_name()?.to_owned(),
+            origin: launch.service.origin.clone(),
+            key: launch.service.key.clone(),
+            strata: Some(launch.service.clone()),
+        })
     }
 
     pub async fn telemetry(&self) -> Result<Telemetry, ServingError> {
@@ -466,7 +504,7 @@ impl StrataServing {
 }
 
 /// The server of one attested instance. The key stays in core and the host's environment.
-struct Service {
+pub(crate) struct Service {
     client: reqwest::Client,
     origin: String,
     key: String,
@@ -494,6 +532,16 @@ struct ModelReply {
 }
 
 impl Service {
+    pub(crate) fn model_id(&self) -> &str {
+        &self.model
+    }
+
+    pub(crate) async fn model_ready(&self) -> bool {
+        self.telemetry()
+            .await
+            .is_ok_and(|reply| reply.model.loaded == Some(true) && reply.model.id == self.model)
+    }
+
     async fn attest(status: HostStatus, key: String) -> Option<Self> {
         if !status.api_identity_verified || !status.launch_attested {
             return None;
@@ -545,6 +593,25 @@ impl Service {
         }
         Ok(reply)
     }
+}
+
+/// The Control host attests the source used at launch. The optional API monitor keeps text.
+fn try_config(path: &Path, source_sha256: &str) -> bool {
+    const SOURCE_LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    let Ok(file) = open_regular_nofollow(path) else {
+        return false;
+    };
+    if file.take(SOURCE_LIMIT + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > SOURCE_LIMIT
+        || hex::encode(Sha256::digest(&bytes)) != source_sha256
+    {
+        return false;
+    }
+    serde_json::from_slice::<Map<String, Value>>(
+        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+    )
+    .is_ok_and(|config| config.get("api_monitor").and_then(Value::as_bool) != Some(true))
 }
 
 /// The supervisor owns the deadline and observes the exit of the host.

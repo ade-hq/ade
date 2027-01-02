@@ -599,6 +599,22 @@ struct OnDisk {
 }
 
 impl Engines {
+    pub(super) fn strata_try_model(&self) -> Option<super::try_model::LiveModel> {
+        let activity = self.strata.activity();
+        if activity.transition.is_some() {
+            return None;
+        }
+        self.strata.adapter.try_lock().ok()?.try_model()
+    }
+
+    pub(super) fn vllm_try_model(&self) -> Option<super::try_model::LiveModel> {
+        let activity = self.vllm.activity();
+        if activity.transition.is_some() {
+            return None;
+        }
+        self.vllm.adapter.try_lock().ok()?.try_model()
+    }
+
     pub(super) fn new(platform: &Platform) -> Self {
         let engines = Self {
             store: Store::new(platform),
@@ -1148,7 +1164,9 @@ impl Adapter for StrataServing {
     fn read(&mut self, activity: &mut Activity) {
         activity.process = Some(self.process());
         let running = self.settings();
-        activity.model = running.and_then(strata_model);
+        activity.model = running
+            .and_then(ServingSettings::model_name)
+            .map(str::to_owned);
         if let Some(running) = running {
             activity.strata = Some(running.clone());
         }
@@ -1341,16 +1359,6 @@ async fn strata_rollback(
         let _ = adapter.start(running.as_ref().unwrap_or(settings)).await;
     }
     result
-}
-
-/// The catalogue name of a Strata launch: the name of the model folder of its run configuration.
-fn strata_model(settings: &ServingSettings) -> Option<String> {
-    settings
-        .run_config
-        .parent()?
-        .file_name()?
-        .to_str()
-        .map(str::to_owned)
 }
 
 /// The Strata errors on the wire (local-engines.md 11.3). The bridge's own reason stays out,

@@ -11,6 +11,7 @@ use ade_platform::{Environment, HostOs, Platform, host_os};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{runtime::Handle, sync::watch};
+use uuid::Uuid;
 
 use crate::{
     runtime_packages::{
@@ -19,7 +20,7 @@ use crate::{
     },
     wire::{
         common::{Error, ErrorCode},
-        local_models::{LlamaCommand, ReviewedModel},
+        local_models::{EngineBackend, EngineId, LlamaCommand, ReviewedModel},
     },
 };
 
@@ -27,6 +28,7 @@ use super::{
     busy, invalid,
     managed::{LLAMA_SLOT, ManagedView, Transition, llama_pin, stop_start},
     reviewed,
+    try_model::LiveModel,
 };
 
 const CONTEXT_TOKENS: u32 = 4096;
@@ -140,6 +142,8 @@ impl LlamaView {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct RunningView {
+    #[serde(skip)]
+    launch: Uuid,
     endpoint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpus: Option<Vec<usize>>,
@@ -331,6 +335,24 @@ impl Llama {
             disk_available_bytes: self.store.model_disk_available(),
             download,
         }
+    }
+
+    pub(super) fn try_model(&self) -> Option<LiveModel> {
+        let activity = self.activity.lock().ok()?;
+        if activity.transition.is_some() || !self.supervisor.try_lock().ok()?.owns_live_root() {
+            return None;
+        }
+        let loaded = activity.loaded.as_ref()?;
+        let running = loaded.running.as_ref()?;
+        Some(LiveModel {
+            launch: running.launch,
+            engine: EngineId::LlamaServer,
+            backend: try_backend(self.pin.os, loaded.cpu_only),
+            model: loaded.profile.name.clone(),
+            origin: running.endpoint.trim_end_matches("/v1").to_owned(),
+            key: loaded.key.clone(),
+            strata: None,
+        })
     }
 
     fn runtime_view(&self, activity: &Activity) -> ManagedView {
@@ -718,6 +740,7 @@ impl Loaded {
             .get(format!("{origin}/models/sse"))
             .bearer_auth(&self.key);
         self.running = Some(RunningView {
+            launch: Uuid::now_v7(),
             endpoint: format!("{origin}/v1"),
             gpus: reported_gpus(report).await,
         });
@@ -738,6 +761,8 @@ impl Loaded {
             "--parallel",
             "1",
             "--no-webui",
+            // The managed launcher supplies its own environment and no prompt log directory.
+            "--log-disable",
             "--model",
         ]
         .into_iter()
@@ -832,6 +857,11 @@ async fn probe_props(request: reqwest::RequestBuilder) -> Option<Props> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).ok()
+}
+
+/// Windows managed llama-server uses the CPU pin (`win-cpu-x64.zip`).
+pub(super) fn try_backend(os: HostOs, cpu_only: bool) -> Option<EngineBackend> {
+    (cpu_only || os == HostOs::Windows).then_some(EngineBackend::Cpu)
 }
 
 #[cfg(test)]

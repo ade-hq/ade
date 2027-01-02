@@ -1,6 +1,97 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const TRY_FEATURE: &str = "local_model_try";
+pub const TRY_OPS: &[&str] = &[
+    "local_models.try_targets",
+    "local_models.try_start",
+    "local_models.try_read",
+    "local_models.try_cancel",
+];
+
+#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
+pub struct TryStartArgs {
+    pub target_id: Uuid,
+    pub question: String,
+}
+
+#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
+pub struct TryReadArgs {
+    pub try_id: Uuid,
+    pub after: usize,
+}
+
+#[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
+pub struct TryCancelArgs {
+    pub try_id: Uuid,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct TryTarget {
+    pub target_id: Uuid,
+    pub engine: EngineId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<EngineBackend>,
+    pub model: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct TryTargetsResult {
+    pub targets: Vec<TryTarget>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct TryStartResult {
+    pub try_id: Uuid,
+    pub engine: EngineId,
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TryState {
+    Waiting,
+    Thinking,
+    Answering,
+    Finished,
+    Cut,
+    Stopped,
+    Failed,
+    ModelStopped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TryFailure {
+    Request,
+    Engine,
+    Deadline,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct TryMeasurements {
+    pub first_word_ms: Option<u64>,
+    pub tokens_per_second: Option<f64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct TryReadResult {
+    pub next: usize,
+    pub delta: String,
+    pub state: TryState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measurements: Option<TryMeasurements>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<TryFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct TryCancelResult {
+    pub state: TryState,
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

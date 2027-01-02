@@ -688,6 +688,18 @@ fn response(example: &Example) -> Value {
         | "local_models.schema.json#/$defs/action_response" => {
             round_trip::<Success<local_models::View>>(example)
         }
+        "local_models.schema.json#/$defs/try_targets_response" => {
+            round_trip::<Success<local_models::TryTargetsResult>>(example)
+        }
+        "local_models.schema.json#/$defs/try_start_response" => {
+            round_trip::<Success<local_models::TryStartResult>>(example)
+        }
+        "local_models.schema.json#/$defs/try_read_response" => {
+            round_trip::<Success<local_models::TryReadResult>>(example)
+        }
+        "local_models.schema.json#/$defs/try_cancel_response" => {
+            round_trip::<Success<local_models::TryCancelResult>>(example)
+        }
         "lan.schema.json#/$defs/status_response" => round_trip::<lan::StatusResponse>(example),
         "lan.schema.json#/$defs/configure_response" => {
             round_trip::<lan::ConfigureResponse>(example)

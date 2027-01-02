@@ -153,20 +153,22 @@ where
 /// character included.
 #[derive(Default)]
 pub struct AnswerEvents {
+    framing: EventFraming,
+}
+
+#[derive(Default)]
+pub(crate) struct EventFraming {
     line: Vec<u8>,
     data: Vec<u8>,
     /// The event being read has the field `event: error`.
     error_event: bool,
 }
 
-impl AnswerEvents {
-    /// True once the final `[DONE]` event has arrived. Errors: `Interrupted` for an error event,
-    /// named by `event: error` or by an `error` key, an event over `EVENT_LIMIT` or an event that
-    /// is not JSON.
-    pub fn read(
+impl EventFraming {
+    pub(crate) fn read(
         &mut self,
         chunk: &[u8],
-        on_delta: &mut impl FnMut(AnswerDelta<'_>),
+        mut on_data: impl FnMut(&[u8]) -> Result<bool, ServingError>,
     ) -> Result<bool, ServingError> {
         for &byte in chunk {
             if byte != b'\n' {
@@ -196,14 +198,29 @@ impl AnswerEvents {
             if std::mem::take(&mut self.error_event) {
                 return Err(ServingError::Interrupted);
             }
-            if data.is_empty() {
-                continue;
+            if !data.is_empty() && on_data(&data)? {
+                return Ok(true);
             }
+        }
+        Ok(false)
+    }
+}
+
+impl AnswerEvents {
+    /// True once the final `[DONE]` event has arrived. Errors: `Interrupted` for an error event,
+    /// named by `event: error` or by an `error` key, an event over `EVENT_LIMIT` or an event that
+    /// is not JSON.
+    pub fn read(
+        &mut self,
+        chunk: &[u8],
+        on_delta: &mut impl FnMut(AnswerDelta<'_>),
+    ) -> Result<bool, ServingError> {
+        self.framing.read(chunk, |data| {
             if data == b"[DONE]" {
                 return Ok(true);
             }
             let event: ChatEvent =
-                serde_json::from_slice(&data).map_err(|_| ServingError::Interrupted)?;
+                serde_json::from_slice(data).map_err(|_| ServingError::Interrupted)?;
             if event.error.is_some() {
                 return Err(ServingError::Interrupted);
             }
@@ -219,8 +236,8 @@ impl AnswerEvents {
                     on_delta(AnswerDelta::Finish(reason));
                 }
             }
-        }
-        Ok(false)
+            Ok(false)
+        })
     }
 }
 

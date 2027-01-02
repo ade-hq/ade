@@ -398,6 +398,7 @@ struct Features {
     account_limit_policy: bool,
     start_bound: bool,
     claude_copy_approval: bool,
+    local_model_try: bool,
     create_project: bool,
     usage: bool,
     control: bool,
@@ -445,6 +446,7 @@ impl Features {
             account_limit_policy: has(crate::accounts::limit_policy::FEATURE),
             start_bound: has(crate::wire::accounts::START_BOUND_FEATURE),
             claude_copy_approval: has(crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE),
+            local_model_try: has(crate::wire::local_models::TRY_FEATURE),
             create_project: has(crate::wire::projects::CREATE_FEATURE),
             usage: has(crate::wire::usage::FEATURE),
             control: has(crate::wire::control::FEATURE),
@@ -499,6 +501,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         account_limit_policy,
         start_bound: _,
         claude_copy_approval: _,
+        local_model_try: _,
         create_project,
         usage,
         tasks,
@@ -676,6 +679,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let account_limit_policy = requested.account_limit_policy && accounts && owner;
     let start_bound = requested.start_bound && accounts && owner;
     let claude_copy_approval = requested.claude_copy_approval && account_plan;
+    let local_model_try = requested.local_model_try && principal.kind == PrincipalKind::Owner;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
     let create_project =
         owner && requested.create_project && agents && accounts && service.offers_create_project();
@@ -779,6 +783,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 claude_copy_approval
                     .then(|| crate::wire::accounts::CLAUDE_COPY_APPROVAL_FEATURE.to_owned()),
             )
+            .chain(local_model_try.then(|| crate::wire::local_models::TRY_FEATURE.to_owned()))
             .chain(create_project.then(|| crate::wire::projects::CREATE_FEATURE.to_owned()))
             .chain(usage.then(|| crate::wire::usage::FEATURE.to_owned()))
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
@@ -864,6 +869,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 account_limit_policy,
                 start_bound,
                 claude_copy_approval,
+                local_model_try,
                 create_project,
                 usage,
                 tasks,
@@ -1235,6 +1241,9 @@ pub(crate) async fn connection(
         });
     }
 
+    if features.local_model_try {
+        service.local_models.tries.connect(id);
+    }
     let (requests, pending) = mpsc::channel(service.limits.max_inflight as usize);
     let dispatcher = tokio::spawn(turns::take(
         service.clone(),
@@ -1366,6 +1375,9 @@ pub(crate) async fn connection(
         }
     }
     // Before this one's terminals pass their size on: a connection that is closing gets none.
+    if features.local_model_try {
+        service.local_models.tries.disconnect(id);
+    }
     service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
