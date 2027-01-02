@@ -1084,9 +1084,25 @@ test(
       };
       const firstId = terminals[0]!.id;
       await selectTab(firstId);
-      await drop(current, await middle(current, terminalHalf), [
-        { name: "gone.txt", refused: "unreadable" },
-      ]);
+      const screen = ".project-terminals .terminal-screen";
+      await current
+        .locator(screen)
+        .evaluate((element) =>
+          element.scrollIntoView({ block: "center", inline: "nearest" }),
+        );
+      const point = await middle(current, screen);
+      await over(current, point);
+      try {
+        await expect(prompt(current)).toBeVisible();
+      } catch (error) {
+        const size = await current.evaluate(() => ({
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }));
+        console.log("ADE-1206 missing drop prompt", { point, size });
+        throw error;
+      }
+      await drop(current, point, [{ name: "gone.txt", refused: "unreadable" }]);
       await expect(rows(current)).toContainText(words.unreadable);
 
       await selectTab(secondId);
