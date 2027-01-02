@@ -1,0 +1,294 @@
+name: Windows loopback standing
+run-name: ADE-1276 forced start-bound move and brief delivery
+
+on:
+  push:
+    branches: [real/ade-1276-move-brief]
+
+permissions:
+  contents: read
+
+jobs:
+  forced:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 68
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: ce811f6a87efea6d8bea72abf1b3b72f12f4d282
+      CASE: ipc::control::tests::account_plan::standing::limit_move::restart_at_gate::retained::the_clients_question_about_the_other_account_is_answered_once
+    steps:
+      - name: Keep LF on Windows
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - name: Pin the failed tree and install the disposable instrumentation
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git apply --whitespace=error - <<'PATCH'
+          diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
+          index e5d933b4d..40469babb 100644
+          --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
+          +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
+          @@ -1786,2 +1786,4 @@ async fn a_task_goes_out_on_the_next_account_of_the_conversations_own_client() {
+           struct AsksWhose {
+          +    by_launch: Mutex<std::collections::BTreeMap<u32, Vec<u8>>>,
+          +    answered: tokio::sync::Notify,
+               /// The first question stands on the screen.
+          @@ -1875,2 +1877,9 @@ impl AsksWhose {
+                                   Ok(Event::Input(bytes)) => {
+          +                            double
+          +                                .by_launch
+          +                                .lock()
+          +                                .unwrap()
+          +                                .entry(ctx.pid())
+          +                                .or_default()
+          +                                .extend_from_slice(&bytes);
+                                       if resumed && elsewhere {
+          @@ -1894,2 +1903,3 @@ impl AsksWhose {
+                                               double.copied.fetch_add(1, Ordering::SeqCst);
+          +                                    double.answered.notify_one();
+                                           }
+          @@ -1911,2 +1921,75 @@ impl AsksWhose {
+
+          +impl QueuedTask {
+          +    fn observe_brief(&self, phase: &str, asks: &AsksWhose, first: &Launch, later: &[Launch]) {
+          +        let scene = &self.scene;
+          +        let shared = store(&scene.core);
+          +        let db = shared.lock().unwrap();
+          +        let generations = db.generations(Some(scene.id())).unwrap();
+          +        let moves = db.moves_of(scene.id()).unwrap();
+          +        let states = moves.iter().map(|one| &one.state).collect::<Vec<_>>();
+          +        let entries = db.task_dispatches(self.task.as_str().unwrap()).unwrap();
+          +        let entry = entries
+          +            .iter()
+          +            .find(|one| one.op_id == self.op.as_str().unwrap())
+          +            .unwrap();
+          +        eprintln!("{phase} moves={states:?} queue={:?}", entry.state);
+          +        let typed = asks.by_launch.lock().unwrap();
+          +        for start in [&scene.role.launch, first].into_iter().chain(later) {
+          +            let generation = generations
+          +                .iter()
+          +                .find(|row| row.process.as_ref().is_some_and(|process| process.pid == start.pid))
+          +                .map(|row| row.n);
+          +            let carried = start
+          +                .args
+          +                .iter()
+          +                .map(|arg| arg.matches(BOUND_BRIEF).count())
+          +                .sum::<usize>();
+          +            let written = typed.get(&start.pid).map_or(0, |bytes| {
+          +                String::from_utf8_lossy(bytes).matches(BOUND_BRIEF).count()
+          +            });
+          +            eprintln!(
+          +                "{phase} generation={generation:?} argument_briefs={carried} input_briefs={written}"
+          +            );
+          +        }
+          +        drop(typed);
+          +        let connection = scene.core.db();
+          +        let mut query = connection.prepare(
+          +            "SELECT m.state, m.deliveries, m.delivered_generation, g.n
+          +             FROM messages m
+          +             LEFT JOIN task_dispatch_queue q ON q.op_id=?1
+          +                AND q.assignment_id=json_extract(m.notice,'$.assignment_id')
+          +             LEFT JOIN generations g ON g.op_id=q.launch_op_id AND g.terminal_id=?2
+          +             WHERE m.task_id=?3 AND m.to_role_id=?4 AND instr(m.text,?5)>0
+          +             ORDER BY m.id"
+          +        ).unwrap();
+          +        let rows = query
+          +            .query_map(
+          +                params![
+          +                    self.op.as_str().unwrap(),
+          +                    scene.id(),
+          +                    self.task.as_str().unwrap(),
+          +                    scene.role_id(),
+          +                    BOUND_BRIEF
+          +                ],
+          +                |row| {
+          +                    Ok((
+          +                        row.get::<_, String>(0)?,
+          +                        row.get::<_, i64>(1)?,
+          +                        row.get::<_, Option<i64>>(2)?,
+          +                        row.get::<_, Option<i64>>(3)?,
+          +                    ))
+          +                },
+          +            )
+          +            .unwrap()
+          +            .collect::<Result<Vec<_>, _>>()
+          +            .unwrap();
+          +        eprintln!("{phase} mail_briefs={}", rows.len());
+          +        for (state, deliveries, generation, launch_generation) in rows {
+          +            eprintln!(
+          +                "{phase} mail_state={state} deliveries={deliveries} generation={generation:?} launch_generation={launch_generation:?}"
+          +            );
+          +        }
+          +    }
+          +}
+          +
+           /// ADE-1143: Claude Code asks whose the conversation is when the task takes the stopped worker to
+          @@ -1917,2 +2000,15 @@ impl AsksWhose {
+           async fn the_clients_question_about_the_other_account_is_answered_once() {
+          +    // Keep the assertion and its location, but never print arguments or client input.
+          +    std::panic::set_hook(Box::new(|info| {
+          +        if let Some(at) = info.location() {
+          +            eprintln!("panic at {}:{}:{}", at.file(), at.line(), at.column());
+          +        }
+          +    }));
+          +    let (parked, reached) = mpsc::channel();
+          +    let (release, held) = mpsc::channel();
+          +    *tests_hook::BEFORE_SUCCESSOR.lock().unwrap() = Some(tests_hook::MoveProbe {
+          +        parked,
+          +        release: held,
+          +        bound: BOUND,
+          +    });
+               let mut asks = None;
+          @@ -1924,3 +2020,29 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+               std::fs::write(signed_in, Uuid::now_v7().to_string()).unwrap();
+          -    scene.pair.second.reading(&scene.core, 20, scene.reset);
+          +    assert_eq!(reached.recv_timeout(BOUND).unwrap(), scene.id());
+          +    let service = scene.core.service();
+          +    let shared = store(&scene.core);
+          +    {
+          +        let db = shared.lock().unwrap();
+          +        scene.pair.second.write_reading(&scene.core, 20, scene.reset, now());
+          +        let moving =
+          +            crate::supervisor::duty::moving_after_stop(&service, &db, scene.role_id(), scene.id())
+          +                .unwrap();
+          +        let gate = service.pty.gate_moves(scene.id());
+          +        let moves = db.moves_of(scene.id()).unwrap();
+          +        let entry = db
+          +            .queued_dispatch(queued.op.as_str().unwrap())
+          +            .unwrap()
+          +            .unwrap();
+          +        let generation = db.terminal(scene.id()).unwrap().unwrap().generation;
+          +        eprintln!(
+          +            "publication generation={generation} moving_after_stop={moving} gate_moves={gate} moves={} queue={:?} target_generation={}",
+          +            moves.len(),
+          +            entry.view.state,
+          +            entry.target_generation
+          +        );
+          +        assert!(moving && gate && moves.is_empty());
+          +        assert_eq!(generation, 1);
+          +        assert_eq!(entry.target_generation, 1);
+          +        release.send(()).unwrap();
+          +    }
+               let launch = queued.starts().await;
+          @@ -1928,7 +2050,49 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+               assert_resume(&launch, &scene.pair.second, &scene.role.launch);
+          -    assert!(
+          -        launch.args.last().unwrap().contains(BOUND_BRIEF),
+          -        "{:?}",
+          -        launch.args
+          -    );
+          +    let first_check = std::panic::catch_unwind(|| {
+          +        assert!(
+          +            launch.args.last().unwrap().contains(BOUND_BRIEF),
+          +            "{:?}",
+          +            launch.args
+          +        );
+          +    });
+          +    if let Err(failure) = first_check {
+          +        eprintln!("retained.rs:1929:5 last_arg_brief=false");
+          +        wait("first worker resume", || {
+          +            let db = shared.lock().unwrap();
+          +            let row = db.generation(scene.id(), 2).unwrap()?;
+          +            (row.process?.pid == launch.pid).then_some(())
+          +        })
+          +        .await;
+          +        let mut later = Vec::new();
+          +        queued.observe_brief("before_simulated_resume", &asks, &launch, &later);
+          +        // The double sees both answers. Only then does the fixture report SessionStart.
+          +        let peer = tokio::time::timeout(BOUND, async {
+          +            asks.answered.notified().await;
+          +            arrives(&scene.core, &scene.role, &launch).await
+          +        })
+          +        .await;
+          +        if peer.is_ok() {
+          +            later.extend(scene.core.launches.try_iter());
+          +            queued.observe_brief("after_simulated_resume", &asks, &launch, &later);
+          +            let _ = tokio::time::timeout(BOUND, async {
+          +                let mut checks = tokio::time::interval(Duration::from_millis(20));
+          +                loop {
+          +                    checks.tick().await;
+          +                    let pending = shared
+          +                        .lock()
+          +                        .unwrap()
+          +                        .queued_dispatch(queued.op.as_str().unwrap())
+          +                        .unwrap();
+          +                    if pending.is_none() {
+          +                        break;
+          +                    }
+          +                }
+          +            })
+          +            .await;
+          +        }
+          +        later.extend(scene.core.launches.try_iter());
+          +        queued.observe_brief("final", &asks, &launch, &later);
+          +        drop(peer);
+          +        std::panic::resume_unwind(failure);
+          +    }
+               let began = Instant::now();
+          diff --git a/crates/ade-core/src/pty/lifecycle/gates.rs b/crates/ade-core/src/pty/lifecycle/gates.rs
+          index 76e3b20ad..667b96c14 100644
+          --- a/crates/ade-core/src/pty/lifecycle/gates.rs
+          +++ b/crates/ade-core/src/pty/lifecycle/gates.rs
+          @@ -1273,2 +1273,10 @@ impl Manager {
+                           if switching {
+          +                    #[cfg(test)]
+          +                    {
+          +                        let probe = crate::pty::tests_hook::BEFORE_SUCCESSOR.lock().unwrap().take();
+          +                        if let Some(probe) = probe {
+          +                            probe.parked.send(session.id.clone()).unwrap();
+          +                            probe.release.recv_timeout(probe.bound).unwrap();
+          +                        }
+          +                    }
+                               match self.move_at_boundary(
+          diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+          index a7a61a761..881d0d84b 100644
+          --- a/crates/ade-core/src/pty/mod.rs
+          +++ b/crates/ade-core/src/pty/mod.rs
+          @@ -3567,2 +3567,10 @@ pub(crate) mod tests_hook {
+               static STEPS: Mutex<Vec<(&str, String, Arc<Gate>)>> = Mutex::new(Vec::new());
+          +    pub(crate) struct MoveProbe {
+          +        pub(crate) parked: std::sync::mpsc::Sender<String>,
+          +        pub(crate) release: std::sync::mpsc::Receiver<()>,
+          +        pub(crate) bound: std::time::Duration,
+          +    }
+          +
+          +    pub(crate) static BEFORE_SUCCESSOR: Mutex<Option<MoveProbe>> = Mutex::new(None);
+          +
+               static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
+          PATCH
+          git diff --check
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the web assets required by ade-core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Compile the instrumented loopback tests
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --tests -- -D warnings
+      - name: Run the one forced case and retain its original failure
+        run: |
+          mkdir -p out
+          cargo test --locked -p ade-core --features test-loopback,sandbox --no-fail-fast --lib -- "$CASE" --exact --nocapture 2>&1 | tee out/forced.log
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' out/forced.log
+      - name: Keep the complete case log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1276-windows-loopback
+          path: out/forced.log
+          if-no-files-found: ignore
+          retention-days: 3
