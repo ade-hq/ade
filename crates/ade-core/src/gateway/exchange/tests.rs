@@ -726,6 +726,184 @@ fn request_refusals_name_the_option_tool_and_unavailable_price_separately() {
 }
 
 #[tokio::test]
+async fn codex_counts_the_whole_namespace_and_never_sends_client_metadata() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let namespace = json!({
+        "type": "namespace", "name": "local_tools", "description": "Local tools for the answer",
+        "tools": [
+            {"type":"function", "name":"lookup", "description":"Look up local data",
+                "strict":true, "defer_loading":false, "parameters":{"type":"object","properties":{}}},
+            {"type":"custom","name":"note","description":"Write a local note",
+                "format":{"type":"grammar","syntax":"lark","definition":"start: \"note\""}}
+        ]
+    });
+    let mut body = opaque_request();
+    body["input"][1]["content"] = json!("Summarize the conversation.");
+    body["tools"] = json!([namespace]);
+
+    let mut text = "é\"\n".to_owned();
+    let initial_bytes = serde_json::to_vec(&json!({"new.field":text}))
+        .unwrap()
+        .len();
+    text.push_str(&"x".repeat(16 * 1024 - initial_bytes));
+    let metadata = json!({"new.field":text});
+    assert_eq!(serde_json::to_vec(&metadata).unwrap().len(), 16 * 1024);
+    let expected = body.clone();
+    let model = Fixture::model();
+    let prefix = model.replay_prefix(expected.clone()).unwrap();
+    body["client_metadata"] = metadata;
+    assert_eq!(model.replay_prefix(body.clone()), Ok(prefix));
+
+    let store = Arc::clone(&fixture.store);
+    let server = tokio::spawn(async move {
+        let (socket, path, counted) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        assert_eq!(
+            counted,
+            json!({
+                "model": expected["model"], "input": expected["input"], "tools": expected["tools"],
+                "reasoning": expected["reasoning"]
+            })
+        );
+        assert_eq!(accounting(&store), (0, 0, 0));
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            r#"{"object":"response.input_tokens","input_tokens":272000}"#,
+        )
+        .await;
+        let (socket, path, forwarded) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        let mut expected = expected;
+        expected["max_output_tokens"] = json!(64_000);
+        assert_eq!(forwarded, expected);
+        assert_eq!(accounting(&store), (800, 0, 0));
+        let event = json!({"type":"response.completed","response":final_response()});
+        answer(
+            socket,
+            "text/event-stream",
+            "identity",
+            &format!("data: {event}\n\n"),
+        )
+        .await;
+    });
+    let outcome = fixture.forward(&upstream, body).await;
+    server.await.unwrap();
+    assert_eq!(outcome, Ok(Outcome::Settled));
+    assert_eq!(accounting(&fixture.store), (0, 123, 0));
+}
+
+#[tokio::test]
+async fn invalid_codex_metadata_and_namespace_members_are_refused_before_egress() {
+    let fixture = Fixture::new();
+    let (listener, upstream) = server().await;
+    let mut cases = Vec::new();
+    for metadata in [
+        Value::Null,
+        json!("value"),
+        json!(["value"]),
+        json!({"value":1}),
+        json!({"value":{"nested":"string"}}),
+        json!({"x":"z".repeat(16 * 1024 - r#"{"x":""}"#.len() + 1)}),
+    ] {
+        let mut body = opaque_request();
+        body["client_metadata"] = metadata;
+        cases.push((body, Failure::UnsupportedOption));
+    }
+    for tools in [
+        json!([]),
+        json!([{"type":"web_search"}]),
+        json!([{"type":"mcp","name":"remote"}]),
+        json!([{"type":"namespace","name":"nested","tools":[]}]),
+        json!([{"type":"function","name":"deferred","defer_loading":true}]),
+        json!([{"type":"function","name":"unknown","server_url":"https://example.test"}]),
+        json!([{"type":0,"name":"bad_type"}]),
+    ] {
+        let mut body = opaque_request();
+        body["tools"] =
+            json!([{"type":"namespace","name":"local","description":"Local", "tools":tools}]);
+        cases.push((body, Failure::PaidTool));
+    }
+    let mut body = opaque_request();
+    body["tools"] = json!([{"type":"namespace","name":"local","description":"Local",
+        "unknown_option":true, "tools":[{"type":"function","name":"local"}]}]);
+    cases.push((body, Failure::PaidTool));
+
+    for (body, reason) in cases {
+        let outcome = tokio::select! {
+            result = fixture.forward(&upstream, body) => result,
+            _ = listener.accept() => panic!("invalid request reached upstream"),
+        };
+        assert_eq!(outcome, Err(reason));
+        assert_eq!(accounting(&fixture.store), (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+async fn explicit_vendor_compaction_is_refused_before_counting_or_holding_money() {
+    let (listener, upstream) = server().await;
+    let (claude, model) = claude_refusal_fixture();
+    let ordinary = json!({"model":model.id, "max_tokens":1024,
+        "messages":[{"role":"user","content":"Summarize the conversation."}]});
+    assert_eq!(
+        Prepared::new(ordinary.clone(), &model)
+            .unwrap_or_else(|failure| { panic!("ordinary Claude summary refused: {failure:?}") })
+            .output,
+        Some(1024)
+    );
+
+    for (field, value, reason) in [
+        (
+            "context_management",
+            json!({"edits":[{"type":"clear_thinking_20251015"}]}),
+            Failure::ClaudeContextManagement,
+        ),
+        (
+            "context_management",
+            json!({"edits":[{"type":"compact_20260112"}]}),
+            Failure::ClaudeContextManagement,
+        ),
+        (
+            "compaction",
+            json!({"enabled":true}),
+            Failure::VendorSummary,
+        ),
+    ] {
+        let mut body = ordinary.clone();
+        body[field] = value;
+        let request = Request {
+            binding: claude.binding,
+            key_slot: claude.slot,
+            project_id: None,
+            task_id: None,
+            model: &model,
+            body,
+            prior: None,
+            after_compaction: false,
+        };
+        let mut writer = tokio::io::sink();
+        let outcome = tokio::select! {
+            result = upstream.forward(&claude.store, request, "synthetic-fixture", &mut writer) => result,
+            _ = listener.accept() => panic!("Claude managed compaction reached upstream"),
+        };
+        assert_eq!(outcome, Err(reason));
+        assert_eq!(accounting(&claude.store), (0, 0, 0));
+    }
+
+    let codex = Fixture::new();
+    let mut body = opaque_request();
+    body["context_management"] = json!([{"type":"compaction","compact_threshold":9000}]);
+    let outcome = tokio::select! {
+        result = codex.forward(&upstream, body) => result,
+        _ = listener.accept() => panic!("OpenAI managed compaction reached upstream"),
+    };
+    assert_eq!(outcome, Err(Failure::VendorSummary));
+    assert_eq!(accounting(&codex.store), (0, 0, 0));
+}
+
+#[tokio::test]
 async fn a_rejection_forwards_only_a_valid_retry_delay_header() {
     use tokio::io::AsyncWriteExt as _;
 
@@ -828,4 +1006,205 @@ async fn dropping_the_connection_future_still_settles_the_received_answer() {
     .await
     .expect("dropping the downstream left the reservation unsettled");
     assert_eq!(accounting(&fixture.store), (0, 123, 0));
+}
+
+fn claude_refusal_fixture() -> (Fixture, Model<'static>) {
+    let fixture = Fixture::new();
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .connection()
+        .execute("UPDATE accounts SET client = 'claude_code'", [])
+        .unwrap();
+    let model = Model {
+        provider: Provider::Anthropic,
+        id: "stand-in-claude",
+        dated_id: None,
+        input_window: 1_000_000,
+        rates: UsageMicros {
+            input: 4_000_000,
+            cache_read: 400_000,
+            cache_write: 8_000_000,
+            output: 20_000_000,
+        },
+        short_write_rate: 5_000_000,
+        long: None,
+        regional_price: RegionalPrice::None,
+    };
+    (fixture, model)
+}
+
+async fn claude_refusal_attempt(
+    fixture: &Fixture,
+    upstream: &Upstream,
+    model: &Model<'_>,
+) -> (Result<Outcome, Failure>, Vec<u8>) {
+    let request = Request {
+        binding: fixture.binding,
+        key_slot: fixture.slot,
+        project_id: None,
+        task_id: None,
+        model,
+        body: json!({
+            "model":model.id, "system":"system",
+            "messages":[{"role":"user","content":"hello"}],
+            "max_tokens":32000
+        }),
+        prior: Some(PriorUsage {
+            model: "earlier-model",
+            input: 5,
+            output: 5,
+            replayed_prefix: b"",
+        }),
+        after_compaction: false,
+    };
+    let synthetic = format!("synthetic-{}", fixture.slot);
+    let mut response = Vec::new();
+    let result = upstream
+        .forward(&fixture.store, request, &synthetic, &mut response)
+        .await;
+    (result, response)
+}
+
+async fn receive_full_claude_attempt(listener: &TcpListener) -> tokio::net::TcpStream {
+    let (counter, path, _) = receive(listener).await;
+    assert_eq!(path, "/v1/messages/count_tokens");
+    answer(
+        counter,
+        "application/json",
+        "identity",
+        r#"{"input_tokens":200000}"#,
+    )
+    .await;
+    let (request, path, _) = receive(listener).await;
+    assert_eq!(path, "/v1/messages");
+    request
+}
+
+async fn upstream_status(mut peer: tokio::net::TcpStream, status: u16, headers: &str, body: &str) {
+    use tokio::io::AsyncWriteExt as _;
+
+    let response = format!(
+        "HTTP/1.1 {status} Fixture response\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    );
+    peer.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn ten_clear_anthropic_429s_release_each_hold_and_the_next_answer_fits() {
+    let (fixture, model) = claude_refusal_fixture();
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let vendor = tokio::spawn(async move {
+        for _ in 0..10 {
+            let peer = receive_full_claude_attempt(&listener).await;
+            // 223,970 input at $8/M plus 32,000 output at $20/M rounds up to $2.44.
+            // Ten uncleared reservations cannot fit in the $20 limit.
+            assert_eq!(accounting(&store), (244, 0, 0));
+            upstream_status(
+                peer,
+                429,
+                "Content-Type: application/json\r\n",
+                r#"{"type":"error","error":{"type":"rate_limit_error","message":"fixture refusal"}}"#,
+            ).await;
+        }
+        let peer = receive_full_claude_attempt(&listener).await;
+        assert_eq!(accounting(&store), (244, 0, 0));
+        answer(
+            peer,
+            "application/json",
+            "identity",
+            r#"{"type":"message","model":"stand-in-claude","content":[],"usage":{"input_tokens":3000,"output_tokens":30000}}"#,
+        ).await;
+    });
+
+    for _ in 0..10 {
+        let (result, response) = claude_refusal_attempt(&fixture, &upstream, &model).await;
+        assert!(
+            result.is_ok(),
+            "the upstream 429 must reach the client: {result:?}"
+        );
+        assert!(response.starts_with(b"HTTP/1.1 429 "));
+        assert_eq!(
+            accounting(&fixture.store),
+            (0, 0, 0),
+            "a clear pre-response Anthropic refusal left money held",
+        );
+    }
+
+    let (result, _) = claude_refusal_attempt(&fixture, &upstream, &model).await;
+    assert_eq!(result, Ok(Outcome::Settled));
+    vendor.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 62, 0));
+}
+
+#[tokio::test]
+async fn an_anthropic_failure_after_possible_work_keeps_the_original_reservation() {
+    use tokio::io::AsyncWriteExt as _;
+
+    for scene in [
+        "500",
+        "504",
+        "connection_lost",
+        "stream_error",
+        "refusal_without_usage",
+    ] {
+        let (fixture, model) = claude_refusal_fixture();
+        let (listener, upstream) = server().await;
+        let store = Arc::clone(&fixture.store);
+        let vendor = tokio::spawn(async move {
+            let mut peer = receive_full_claude_attempt(&listener).await;
+            assert_eq!(accounting(&store), (244, 0, 0));
+            match scene {
+                "500" | "504" => upstream_status(peer, scene.parse().unwrap(), "", "").await,
+                "connection_lost" => {
+                    // The model endpoint received the entire request and began a reply.
+                    peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nContent-Type: application/json\r\n\r\n{")
+                        .await.unwrap();
+                }
+                "stream_error" => answer(
+                    peer, "text/event-stream", "identity",
+                    concat!(
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"fixture\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"stand-in-claude\",\"content\":[],\"usage\":{\"input_tokens\":3000,\"output_tokens\":0}}}\n\n",
+                        "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"fixture stream error\"}}\n\n",
+                    ),
+                ).await,
+                "refusal_without_usage" => answer(
+                    peer, "application/json", "identity",
+                    r#"{"type":"message","model":"stand-in-claude","content":[],"stop_reason":"refusal"}"#,
+                ).await,
+                _ => unreachable!(),
+            }
+        });
+
+        let (result, _) = claude_refusal_attempt(&fixture, &upstream, &model).await;
+        assert!(
+            matches!(result, Ok(Outcome::Unresolved(_))),
+            "{scene}: {result:?}"
+        );
+        vendor.await.unwrap();
+        assert_eq!(accounting(&fixture.store), (244, 0, 1), "{scene}");
+    }
+}
+
+#[tokio::test]
+async fn an_anthropic_model_refusal_with_usage_is_accounted_as_paid_work() {
+    let (fixture, model) = claude_refusal_fixture();
+    let (listener, upstream) = server().await;
+    let vendor = tokio::spawn(async move {
+        let peer = receive_full_claude_attempt(&listener).await;
+        answer(
+            peer,
+            "application/json",
+            "identity",
+            r#"{"type":"message","model":"stand-in-claude","content":[],"stop_reason":"refusal","usage":{"input_tokens":3000,"output_tokens":30000}}"#,
+        ).await;
+    });
+
+    let (result, _) = claude_refusal_attempt(&fixture, &upstream, &model).await;
+    assert_eq!(result, Ok(Outcome::Settled));
+    vendor.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 62, 0));
 }

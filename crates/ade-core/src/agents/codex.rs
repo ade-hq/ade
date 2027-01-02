@@ -247,16 +247,26 @@ fn codex_home(spec: &LaunchSpec, owner_home: &Path) -> PathBuf {
 
 impl LaunchPlan {
     pub(crate) fn install_codex_account_key_helper(&mut self, forwarder: &Path) -> io::Result<()> {
+        const DISABLE_WEB_SEARCH: &str = r#"web_search="disabled""#;
         let [provider, settings] = billing_route::owned_codex_provider(forwarder)?;
         billing_route::owned_key_environment(AccountClient::Codex, &mut self.spec.env);
         self.insert_args(
             0,
-            ["-c".into(), provider.into(), "-c".into(), settings.into()],
+            [
+                "-c".into(),
+                provider.into(),
+                "-c".into(),
+                settings.into(),
+                "-c".into(),
+                DISABLE_WEB_SEARCH.into(),
+            ],
             [
                 "-c",
                 "model_provider=\"adehq_key\"",
                 "-c",
                 "model_providers.adehq_key=<system key store>",
+                "-c",
+                DISABLE_WEB_SEARCH,
             ],
         );
         self.recorded["env_names"] = json!(

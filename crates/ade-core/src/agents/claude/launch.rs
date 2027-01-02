@@ -706,6 +706,7 @@ impl LaunchPlan {
     }
 
     pub(crate) fn install_account_key_helper(&mut self, forwarder: &Path) -> io::Result<()> {
+        const DISABLE_EXPERIMENTAL_BETAS: &str = "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS";
         let settings = self
             .settings
             .as_mut()
@@ -721,13 +722,20 @@ impl LaunchPlan {
         }
         deny.as_array_mut()
             .ok_or_else(|| io::Error::other("invalid Claude permissions"))?
-            .push(json!("Bash(*account-key*)"));
+            .extend([json!("Bash(*account-key*)"), json!("WebSearch")]);
         billing_route::owned_key_environment(AccountClient::ClaudeCode, &mut self.spec.env);
+        self.spec.env.set(DISABLE_EXPERIMENTAL_BETAS, "1");
+        settings["env"][DISABLE_EXPERIMENTAL_BETAS] = json!("1");
         let refresh = billing_route::OWNED_KEY_REFRESH_MS.to_string();
         self.spec
             .env
             .set(billing_route::CLAUDE_KEY_REFRESH_ENV, refresh.as_str());
         settings["env"][billing_route::CLAUDE_KEY_REFRESH_ENV] = json!(refresh);
+        self.insert_args(
+            0,
+            ["--disallowedTools".into(), "WebSearch".into()],
+            ["--disallowedTools", "WebSearch"],
+        );
         self.recorded["env_names"] = json!(
             self.spec
                 .env

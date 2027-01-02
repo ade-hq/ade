@@ -75,7 +75,9 @@ impl Store {
         Ok(None)
     }
 
-    pub(crate) fn release_gateway_before_send(
+    /// For an attempt that cannot have cost anything: it never reached the vendor, or the vendor
+    /// refused it before any answer and bills no such refusal.
+    pub(crate) fn release_unbilled_gateway(
         &mut self,
         line: super::Line<'_>,
     ) -> Result<(), StoreError> {
