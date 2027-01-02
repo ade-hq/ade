@@ -617,8 +617,8 @@
       "ru": "Свободная память видеокарты с экраном"
     },
     "description": {
-      "en": "GB kept free at the start of a model for the screen and other programs, from 0 to 64. An unusual request can use part of it later.",
-      "ru": "Сколько ГБ при запуске модели остаётся свободно для экрана и других программ, от 0 до 64. Необычный запрос может позже занять часть."
+      "en": "GB to leave free for the screen and other programs when a model starts, from 0 to 64. A model that already runs is not affected.",
+      "ru": "Сколько ГБ оставить свободными для экрана и других программ при запуске модели, от 0 до 64. Уже запущенной модели не касается."
     },
     "effect": {
       "en": "Applies from the next start of a model; a running model keeps running.",
@@ -627,8 +627,8 @@
     "restart_required": false,
     "guard": "owner_only",
     "summary": {
-      "en": "free card memory at the start of a model",
-      "ru": "свободная память видеокарты при запуске модели"
+      "en": "Free card memory at the start of a model",
+      "ru": "Свободная память видеокарты при запуске модели"
     }
   },
   {
@@ -646,8 +646,8 @@
       "ru": "Свободная память видеокарты без экрана"
     },
     "description": {
-      "en": "GB kept free at the start of a model for other programs, from 0 to 64. An unusual request can use part of it later.",
-      "ru": "Сколько ГБ при запуске модели остаётся свободно для других программ, от 0 до 64. Необычный запрос может позже занять часть."
+      "en": "GB to leave free for other programs when a model starts, from 0 to 64. A model that already runs is not affected.",
+      "ru": "Сколько ГБ оставить свободными для других программ при запуске модели, от 0 до 64. Уже запущенной модели не касается."
     },
     "effect": {
       "en": "Applies from the next start of a model; a running model keeps running.",
