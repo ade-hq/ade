@@ -525,7 +525,9 @@ impl Manager {
             Some(task),
         )? {
             DispatchStanding::Mail => return Ok(DispatchReadiness::Mail),
-            DispatchStanding::Blocked => return Ok(unread(false, false)),
+            DispatchStanding::Blocked => {
+                return Ok(DispatchReadiness::Unread(unread(false, false)));
+            }
             DispatchStanding::Standing(first_turn) => first_turn,
         };
         let position = process.writer.owner_input().position;
@@ -559,7 +561,7 @@ impl Manager {
             }
         }
         if !allowed || pending {
-            return Ok(unread(false, false));
+            return Ok(DispatchReadiness::Unread(unread(false, false)));
         }
         if binding.client == AccountClient::ClaudeCode
             && binding.verification == AdapterVerification::Verified
