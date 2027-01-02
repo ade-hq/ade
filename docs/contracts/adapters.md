@@ -39,6 +39,12 @@ Every vendor fact carries its source in brackets, by the short names of section 
 
   Starts, resumes and replacements of one role run in the role's serial order (core-ipc 2.8). Events it stops: the owner presses Resume in the window and on the phone at the same moment; two roles are pointed at one session; after a core crash the old agent process survives in its process tree and still appends to the transcript. In each case two processes would write one session. Session-end proof releases only the conversation lease. Worktree removal, handover and other whole-unit checks still use the survivor flag. A forward move can use proof from the stopped source. If the failed target recorded a generation, it must end with `survivors: none` before rollback can launch the source again.
 
+  On macOS, a generation with possible survivors keeps the conversation lease until a verified reboot in these cases. Restarting the ADE core on the same boot keeps the hold.
+
+  1. Stop or exit returns `Live` for a live member or `Found` for a detached helper that carries the terminal's variables.
+  2. The session proof is incomplete. The tab returns `NoneFound` or `Unknown`, or OpenCode's private server is missing or lacks positive proof of its own end.
+  3. The generation was lost in a core crash or stopped during core shutdown, or an older generation row has no stored proof.
+
 - I5. Replacing the agent CLI (for example Claude Code by Codex) keeps the role and its tab. The previous vendor session id stays in the role's history, for display only. Returning to an earlier session of the history through ADE is deferred to card S2-11 (section 11). In S2, Resume continues only the role's current binding. A replacement that carries the role's context to the new agent (another client, another model or account with the same session, or a fresh session with a handover pack) is `docs/contracts/handover.md` (ADE-107); it is `agent.relaunch` with the additions of section 8.
 
 ## 2. The adapter interface

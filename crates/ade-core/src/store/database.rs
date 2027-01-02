@@ -2029,7 +2029,7 @@ mod tests {
     }
 
     #[test]
-    fn a_real_restore_from_52_marks_paid_accounts_when_the_store_opens_at_53() {
+    fn a_restored_v52_backup_marks_paid_accounts_on_open() {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let paths = platform.paths.as_ref();
@@ -2889,8 +2889,10 @@ mod tests {
         let upgraded = Store::open(paths, &guard).unwrap();
         assert_table_rows(&upgraded.connection, 54, &old_rows);
         assert!(upgraded.codex_task_starts().unwrap().is_empty());
-        assert!(backup.exists());
-        assert_eq!(kept_versions(paths), [49, 49, 50, 51, 52, 53]);
+        assert!(!backup.exists());
+        assert_eq!(kept_versions(paths), [49, 50, 51, 52, 53]);
+        let (_, retained_v49) = &kept_backups(paths)[0];
+        assert_stored_rows(retained_v49, 49, &old_rows);
         let successful = PathBuf::from(upgraded.status().unwrap().last_backup.unwrap());
         assert_stored_rows(&successful, 53, &old_rows);
         assert_ne!(successful, backup);
