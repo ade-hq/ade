@@ -37,6 +37,11 @@ function replace(source, from, to, replacement) {
   return source.slice(0, start) + replacement + source.slice(end);
 }
 
+function substitute(source, original, replacement) {
+  point(source, original);
+  return source.replace(original, replacement);
+}
+
 function copy(original, scratch, source) {
   writeFileSync(scratch, source, { flag: "wx" });
   const diff = spawnSync(
@@ -71,15 +76,154 @@ function instrumentView(source) {
           types: files.map((file) => file.type), attached: Boolean(attached) },
       }));
 `;
-  return replace(
+  source = replace(
     source,
     from,
     to,
     report + original.slice(from.length + 1) + after,
   );
+  return substitute(
+    source,
+    `            () =>
+              current() &&
+              stream === attachment &&
+              status() === "attached" &&
+              !ended(),`,
+    `            () => {
+              const panelCurrent = current();
+              const sameStream = panelCurrent && stream === attachment;
+              const attached = sameStream && status() === "attached";
+              const live = attached && !ended();
+              document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+                detail: { stage: "viewCurrent", panelCurrent, sameStream, attached, live },
+              }));
+              return live;
+            },`,
+  );
+}
+
+function instrumentInsert(source) {
+  const start = "  function canInsert(current: Selection, state: RowState)";
+  const end = "  const pathOnly =";
+  source = replace(
+    source,
+    start,
+    end,
+    `  function canInsert(current: Selection, state: RowState, stage?: string) {
+    const present = !state.removed;
+    const published = present && state.published;
+    const insert = published && props.insert;
+    const same = insert && sameTarget(current.target, target());
+    const permittedClient = same && permitted() === published.client;
+    if (stage) document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+      detail: { stage, present, published: Boolean(published), insert: Boolean(insert),
+        sameTarget: Boolean(same), permittedClient: Boolean(permittedClient) },
+    }));
+    return permittedClient;
+  }
+
+`,
+  );
+  source = replace(
+    source,
+    "    if (\n      !send ||\n      !published ||",
+    "    panel.update({ inserting: true });",
+    `    const inSelection = Boolean(current?.rows.includes(item));
+    const idle = !inserting;
+    const transferAllowed = automatic || !transferring;
+    const allowed = Boolean(send && published && current && inSelection &&
+      idle && transferAllowed && canInsert(current, state, "canInsert"));
+    document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+      detail: { stage: "insert", automatic, send: Boolean(send), published: Boolean(published),
+        inSelection, idle, transferAllowed, allowed },
+    }));
+    if (!allowed || !send || !published || !current) return;
+`,
+  );
+  source = substitute(
+    source,
+    `        () =>
+          Boolean(
+            canInsert(current, item.current()) &&
+            (!automatic || current.autoInsert),
+          ),`,
+    `        () => {
+          const allowed = Boolean(canInsert(current, item.current(), "canInsertCurrent"));
+          const autoInsert = !automatic || current.autoInsert;
+          document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+            detail: { stage: "panelCurrent", allowed, autoInsert },
+          }));
+          return allowed && autoInsert;
+        },`,
+  );
+  return substitute(
+    source,
+    "      if (inserted) {",
+    `      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+        detail: { stage: "sendResult", inserted },
+      }));
+      if (inserted) {`,
+  );
+}
+
+function instrumentStream(source) {
+  source = replace(
+    source,
+    "    const target = this.writable();\n    return this.writer.afterInput",
+    "      writing();",
+    `    const target = this.writable("beforeInput");
+    return this.writer.afterInput(async () => {
+      const stillCurrent = current();
+      const after = this.writable("afterInput");
+      const sameWritable = target === after;
+      const generationMatches = target?.generation === generation;
+      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+        detail: { stage: "insertFile", current: stillCurrent, target: Boolean(target),
+          after: Boolean(after), sameWritable, generationMatches },
+      }));
+      if (!stillCurrent || !target || !sameWritable || !generationMatches) return false;
+`,
+  );
+  source = substitute(
+    source,
+    "  private writable() {",
+    '  private writable(stage?: "beforeInput" | "afterInput") {',
+  );
+  source = substitute(
+    source,
+    "    return active &&\n      !active.ended &&",
+    "    const writable = active &&\n      !active.ended &&",
+  );
+  return substitute(
+    source,
+    "      ? active\n      : undefined;\n  }\n}",
+    `      ? active
+      : undefined;
+    if (stage) {
+      const server = active?.server;
+      const starting = server?.state === "starting";
+      const running = server?.state === "running";
+      const generationMatches = Boolean(active && active.generation === active.server.generation);
+      const newerGeneration = Boolean(active && active.generation > active.server.generation);
+      const started = Boolean(active?.started);
+      document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+        detail: { stage, active: Boolean(active), ended: Boolean(active?.ended),
+          seqKnown: seq !== undefined, seq: seq ?? null, seqHead: server?.seq_head ?? null,
+          caughtUp: Boolean(active && seq !== undefined && seq >= active.server.seq_head),
+          control: server?.mode === "control", starting, running, started,
+          generationMatches, newerGeneration,
+          stateAllowed: starting ? started && generationMatches : running || newerGeneration,
+          writable: Boolean(writable) },
+      }));
+    }
+    return writable;
+  }
+}`,
+  );
 }
 
 function instrumentPanel(source) {
+  source = instrumentInsert(source);
   const start = "    if (!current || !client || !props.insert) return false;";
   const end = "    choosing = undefined;\n    setMenu(false);";
   const trace = `    const ready = { target: Boolean(current), client: Boolean(client), insert: Boolean(props.insert) };
@@ -133,6 +277,7 @@ function prepare(scratch) {
   for (const [file, instrument] of [
     ["ui/src/terminal/view.tsx", instrumentView],
     ["ui/src/terminal/OwnerAttachments.tsx", instrumentPanel],
+    ["ui/src/terminal/attachment.ts", instrumentStream],
   ]) {
     const destination = join(scratch, file);
     const source = read(file);
