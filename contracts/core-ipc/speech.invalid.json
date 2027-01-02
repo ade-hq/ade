@@ -147,6 +147,19 @@
           "voice": "supertonic-3-m1"
         }
       }
+    },
+    {
+      "name": "A stream frame refuses an unknown speech event name",
+      "ref": "envelope.schema.json#/$defs/stream_event_base",
+      "message": {
+        "t": "evt",
+        "stream": 14,
+        "name": "speech.ready",
+        "data": {
+          "job_id": "01a254bc-f780-7000-8000-830000000010",
+          "state": "done"
+        }
+      }
     }
   ]
 }

@@ -1799,7 +1799,7 @@ Subscription events carry whole entities, not deltas, so applying one twice is h
 | `terminals` | `terminal.removed` | `{terminal_id}` | tabs |
 | `operations` | `operation.updated` | `{operation}` | progress of worktree creation, errors |
 
-`events.lagged {cursor}` is a subscription notice: it carries `sub` and no `ev` (7.3). Stream events go only to the attachment named by `stream`, carry no `ev` and are not in the journal: `stream.snapshot`, `stream.resized`, `stream.size_owner`, `stream.generation`, `stream.resync` and `stream.ended` (section 5).
+`events.lagged {cursor}` is a subscription notice: it carries `sub` and no `ev` (7.3). Stream events go only to the stream named by `stream`, carry no `ev` and are not in the journal. Stream event names are `stream.snapshot`, `stream.resized`, `stream.size_owner`, `stream.generation`, `stream.resync` and `stream.ended` (section 5), and `speech.job`.
 
 Any change to a project's worktree or terminal counts also publishes `project.updated` with the new `summary`. Title changes from the program are coalesced to at most four `terminal.updated` per second per terminal.
 

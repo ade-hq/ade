@@ -91,7 +91,7 @@
       "properties": {
         "t": { "const": "evt" },
         "stream": { "$ref": "common.schema.json#/$defs/U32" },
-        "name": { "type": "string", "pattern": "^stream\\.[a-z_]+$" },
+        "name": { "type": "string", "pattern": "^(?:stream\\.[a-z_]+|speech\\.job)$" },
         "data": { "type": "object" }
       },
       "not": { "required": ["sub"] }
