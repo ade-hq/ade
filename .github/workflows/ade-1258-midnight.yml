@@ -1,0 +1,111 @@
+name: ADE-1258 hosted midnight proof
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1258-midnight]
+
+permissions:
+  contents: read
+
+env:
+  BASELINE: 6a00cf114a468bf9775da47984ff3573565ae613
+  REPAIRED: 53b9d72b5dfc6a092edc45696ab56e7929577551
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  TZ: UTC
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compile:
+    if: github.repository == 'ade-hq/ade'
+    name: Compile ${{ matrix.revision }} ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [baseline, repaired]
+        mode: [native, loopback]
+    env:
+      FEATURES: ${{ matrix.mode == 'native' && 'sandbox' || 'sandbox,test-loopback' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: carrier
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: arm
+          ref: ${{ matrix.revision == 'baseline' && env.BASELINE || env.REPAIRED }}
+          persist-credentials: false
+      - name: Prepare the pinned proof arm
+        working-directory: arm
+        env:
+          ARM: ${{ matrix.revision == 'baseline' && env.BASELINE || env.REPAIRED }}
+        run: |
+          bash "$GITHUB_WORKSPACE/carrier/scripts/ci/ade-1258-prepare.sh" "$GITHUB_WORKSPACE/carrier" prepare "$ARM"
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Compile and lint all ade-core tests
+        working-directory: arm
+        run: cargo clippy --locked -p ade-core --features "$FEATURES" --tests -- -D warnings
+
+  prove:
+    if: github.repository == 'ade-hq/ade'
+    name: Baseline then repaired ${{ matrix.mode }}
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, loopback]
+    env:
+      FEATURES: ${{ matrix.mode == 'native' && 'sandbox' || 'sandbox,test-loopback' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: carrier
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: baseline
+          ref: ${{ env.BASELINE }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: repaired
+          ref: ${{ env.REPAIRED }}
+          persist-credentials: false
+      - name: Prepare hosted test dependencies and install the simulated wall clock
+        working-directory: repaired
+        run: |
+          bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+          sudo apt-get install -y libfaketime
+          dpkg-query -W libfaketime
+          bash scripts/ci/tests-in-memory.sh
+      - name: Verify the original assertion fails after an overnight notice is captured
+        working-directory: baseline
+        run: |
+          carrier="$GITHUB_WORKSPACE/carrier"
+          bash "$carrier/scripts/ci/ade-1258-prepare.sh" "$carrier" prepare "$BASELINE"
+          bash "$carrier/scripts/ci/ade-1258-prepare.sh" "$carrier" run red
+      - name: Verify the same order on the repaired arm and run the fixed-clock unit and controls
+        working-directory: repaired
+        run: |
+          carrier="$GITHUB_WORKSPACE/carrier"
+          bash "$carrier/scripts/ci/ade-1258-prepare.sh" "$carrier" prepare "$REPAIRED"
+          bash "$carrier/scripts/ci/ade-1258-prepare.sh" "$carrier" run green
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1258-${{ matrix.mode }}
+          path: ${{ runner.temp }}/ade-1258/
+          retention-days: 7
+          if-no-files-found: warn
