@@ -555,6 +555,8 @@ mod tests {
             // What the plan says of a project whose person never chose (core-ipc 4.4.9).
             ("worktree_cleanup", json!(CleanupMode::Suggest)),
             ("worktree_cleanup_days", json!(DEFAULT_CLEANUP_DAYS)),
+            ("gpu_kept_free_with_screen_gib", json!(4)),
+            ("gpu_kept_free_without_screen_gib", json!(1)),
             (
                 "worktree_cleanup_project",
                 json!(CleanupProjectMode::Inherit),

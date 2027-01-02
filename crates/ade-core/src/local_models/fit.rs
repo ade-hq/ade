@@ -1,7 +1,9 @@
 use ade_platform::CardMemory;
 
 use crate::{
-    runtime_packages::vllm::memory::{ModelMemory, required_free, smallest_total},
+    runtime_packages::vllm::memory::{
+        KeptFree, ModelMemory, required_free_keeping, smallest_total,
+    },
     wire::local_models::{FitProfile, GpuMemory, MemoryFit, ReviewedFit},
 };
 
@@ -21,12 +23,32 @@ fn headroom(required: u64) -> u64 {
     required.div_ceil(5).max(512 * 1024 * 1024)
 }
 
-/// `vllm` is what a model that vLLM serves needs, with the cards it could start on.
+/// `reviewed_keeping` with the defaults of local-engines.md 11.4.
+#[cfg(test)]
 pub(super) fn reviewed(
     profiles: &[FitProfile],
     ram_available_bytes: Option<u64>,
     sorted_gpus: &[GpuMemory],
     vllm: Option<(ModelMemory, &[CardMemory])>,
+) -> ReviewedFit {
+    reviewed_keeping(
+        profiles,
+        ram_available_bytes,
+        sorted_gpus,
+        vllm,
+        KeptFree::default(),
+    )
+}
+
+/// `vllm` is what a model that vLLM serves needs, with the cards it could start on. `kept` is what
+/// a vLLM start keeps free on them, so the page promises no start that core refuses
+/// (local-engines.md 11.4).
+pub(super) fn reviewed_keeping(
+    profiles: &[FitProfile],
+    ram_available_bytes: Option<u64>,
+    sorted_gpus: &[GpuMemory],
+    vllm: Option<(ModelMemory, &[CardMemory])>,
+    kept: KeptFree,
 ) -> ReviewedFit {
     let placements: Vec<_> = profiles
         .iter()
@@ -34,7 +56,7 @@ pub(super) fn reviewed(
             FitProfile::Gpu {
                 cards, vram_gib, ..
             } => match vllm {
-                Some((model, host)) => vllm_fit(model, cards, host),
+                Some((model, host)) => vllm_fit(model, cards, host, kept),
                 None => gpu_fit(cards, vram_gib, sorted_gpus),
             },
             FitProfile::Ram { ram_gib } | FitProfile::Server { ram_gib } => {
@@ -63,14 +85,17 @@ fn rank(fit: &MemoryFit) -> u8 {
 
 /// The estimate for the `cards` best cards of the host, from the need and the free memory that a
 /// vLLM start checks, so the page promises no start that core refuses (local-engines.md 5.1).
-fn vllm_fit(model: ModelMemory, cards: u8, host: &[CardMemory]) -> MemoryFit {
+fn vllm_fit(model: ModelMemory, cards: u8, host: &[CardMemory], kept: KeptFree) -> MemoryFit {
     if host.is_empty() {
         return MemoryFit::Unknown;
     }
     let needed = model.needed_per_card(cards);
     let fit = |card: &CardMemory, smallest| {
         let available = card.memory.map(|memory| memory.available_bytes);
-        estimate(required_free(needed, card, smallest), available)
+        estimate(
+            required_free_keeping(needed, card, smallest, kept),
+            available,
+        )
     };
     let mut best: Vec<_> = host.iter().collect();
     best.sort_by_key(|card| std::cmp::Reverse(rank(&fit(card, smallest_total([*card])))));
