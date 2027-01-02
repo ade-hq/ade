@@ -7364,6 +7364,7 @@ async function stoppedControls(
   return {
     card,
     tab,
+    point,
     async staysPut(pressOutput: boolean) {
       const after = await boxes();
       expect
@@ -7615,7 +7616,7 @@ test(
       accounts: [current, spare],
       roles: [savedLegacyRole(saved)],
     });
-    const { tab, staysPut } = await stoppedControls(page, view);
+    const { tab, point, staysPut } = await stoppedControls(page, view);
     const header = tab.locator(".role-tab-header");
     const details = header.getByRole("button", { name: /^Об агенте(?:$|,)/ });
     const facts = tab.locator(".role-details .role-tab-who .role-tab-facts");
@@ -7631,6 +7632,7 @@ test(
     await expect(facts).toContainText(current.label);
     await expect(limit).toHaveCount(0);
     await details.click();
+    await page.mouse.move(point.x, point.y);
 
     await publishEvent(page, "terminal.updated", 800, {
       terminal: {
@@ -7651,6 +7653,7 @@ test(
     await expect(limit.locator("dd")).toBeVisible();
     await expect(limit.locator("dd")).toHaveText("Достигнут");
     await details.click();
+    await page.mouse.move(point.x, point.y);
 
     await publishEvent(page, "account.updated", 801, {
       account: { ...active, label: current.label },

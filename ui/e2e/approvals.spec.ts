@@ -1631,6 +1631,7 @@ for (const width of widths) {
       },
     ]);
 
+    if (width === 390) await more.click();
     await change.click();
     await form.getByRole("button", { name: "Отмена" }).click();
     await expect(form).toHaveCount(0);
