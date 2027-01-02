@@ -54,6 +54,9 @@ impl MachineLoadSource for Disk {
 #[tokio::test]
 async fn unreadable_ollama_store_uses_its_mount_point_for_disk_preflight() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the native Ollama fixture needs Linux mount and path semantics",
+        );
         return;
     }
     let temp = tempfile::tempdir().unwrap();
@@ -416,6 +419,9 @@ fn permissive_policy_checks_publishers_and_every_pack_including_sidecars() {
 #[tokio::test]
 async fn unreadable_daemon_path_cannot_measure_an_unrelated_host_mount() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the native Ollama fixture needs Linux mount and path semantics",
+        );
         return;
     }
     let work = Work {
@@ -448,6 +454,9 @@ async fn unreadable_daemon_path_cannot_measure_an_unrelated_host_mount() {
 #[test]
 fn unreadable_symlink_target_does_not_fall_back_to_the_links_mount() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the native Ollama fixture needs Linux mount and path semantics",
+        );
         return;
     }
     let temp = tempfile::tempdir().unwrap();

@@ -13,7 +13,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { stripVTControlCharacters } from "node:util";
+import {
+  countsOf,
+  failureNamesOf,
+  linesOf,
+  outcomesOf,
+  programsOf,
+} from "./windows-report.mjs";
+
+export { countsOf, linesOf, programsOf } from "./windows-report.mjs";
 
 export const LIST = fileURLToPath(
   new URL("windows/known-failures.txt", import.meta.url),
@@ -62,6 +70,17 @@ export const splitParts = [
 export const NEW_FAILURES = 3;
 const FLAKY = "[comes and goes]";
 
+function describesProgram(name, header) {
+  const [pkg, kind, target] = name.split(" ");
+  const source = header.replaceAll("\\", "/");
+  if (kind === "--test") return source.includes(`tests/${target}.rs (`);
+  return (
+    kind === "--lib" &&
+    source.includes("unittests ") &&
+    source.includes(`/${pkg.replaceAll("-", "_")}-`)
+  );
+}
+
 // One failure per line, `<target>: <test>`, the target as `cargo test -p` takes it.
 export function readList(text) {
   const known = new Set();
@@ -80,36 +99,6 @@ export function readList(text) {
   return { known, flaky };
 }
 
-export const linesOf = (log) =>
-  stripVTControlCharacters(log).replaceAll("\r", "").split("\n");
-
-// The test programs in what `cargo test` printed, each as its lines from `Running` on.
-export function programsOf(lines) {
-  const starts = lines.flatMap((line, at) =>
-    /^ {5}Running .+ \(.+\)$|^ {3}Doc-tests \S+$/.test(line) ? [at] : [],
-  );
-  return starts.map((start, at) => lines.slice(start, starts[at + 1]));
-}
-
-// The number of tests a program announced, and the passed, failed, ignored and measured ones of
-// its result in the line `end`. A test may start the program again and print that run's lines
-// too, so the result is the program's own only when `complete`: the two numbers agree.
-export function countsOf(lines) {
-  const announced = lines
-    .map((line) => line.match(/^running (\d+) tests?$/))
-    .find(Boolean)?.[1];
-  const end = lines.findLastIndex((line) => line.startsWith("test result: "));
-  const counts = lines[end]
-    ?.match(
-      /^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured;/,
-    )
-    ?.slice(1)
-    .map(Number);
-  const complete =
-    counts?.reduce((sum, count) => sum + count) === Number(announced);
-  return { announced, end, counts, complete };
-}
-
 export function readProgram(lines) {
   const rerun = lines
     .map((line) =>
@@ -125,16 +114,37 @@ export function readProgram(lines) {
       failures: rerun ? [`${rerun}: the whole program`] : [],
     };
   const where = rerun ?? lines[0].trim().replace(/ \(.*\)$/, "");
-  if (!complete) return { rerun, problem: `${where} ended without its result` };
-  const [passed, failed] = counts;
-  const failures = lines
-    .slice(lines.lastIndexOf("failures:", end) + 1, end)
-    .flatMap((line) => line.match(/^ {4}(\S.*)$/)?.[1] ?? []);
+  const { ran, left, results, failed, ignored, skipProblem } =
+    outcomesOf(lines);
+  const observed = {
+    rerun,
+    ran,
+    ignored,
+    skipUnknown: Boolean(skipProblem),
+    left: [...left].map(([name, reason]) => ({
+      name,
+      reason,
+      header: lines[0],
+      rerun,
+    })),
+    skipped: [...results]
+      .filter(([, result]) => result === "ignored")
+      .map(([name]) => ({ name, header: lines[0], rerun })),
+  };
+  if (!complete)
+    return { ...observed, problem: `${where} ended without its result` };
+  const measured = counts[3];
+  const failures = failureNamesOf(lines, end);
   if (failed && (!rerun || failures.length !== failed))
-    return { rerun, problem: `${where} does not name its failed tests` };
+    return { ...observed, problem: `${where} does not name its failed tests` };
   // Every test passed and Cargo still names the program: it crashed on its way out.
   const red = failed ? failures : rerun ? ["the whole program"] : [];
-  return { rerun, passed, failures: red.map((name) => `${rerun}: ${name}`) };
+  return {
+    ...observed,
+    passed: ran - failed - measured,
+    failures: red.map((name) => `${rerun}: ${name}`),
+    problem: skipProblem && `${where}: ${skipProblem}`,
+  };
 }
 
 function readCargo({ log, exit }) {
@@ -158,6 +168,11 @@ function readCargo({ log, exit }) {
   }
   return {
     passed: programs.reduce((sum, { passed = 0 }) => sum + passed, 0),
+    ran: programs.reduce((sum, { ran = 0 }) => sum + ran, 0),
+    ignored: programs.reduce((sum, { ignored = 0 }) => sum + ignored, 0),
+    skipUnknown: programs.some(({ skipUnknown }) => skipUnknown),
+    left: programs.flatMap(({ left = [] }) => left),
+    skipped: programs.flatMap(({ skipped = [] }) => skipped),
     failures: programs.flatMap(({ failures = [] }) => failures),
     problems,
   };
@@ -176,7 +191,15 @@ function readVitest({ report, exit }) {
       problems: ["Vitest's report cannot be read"],
     };
   }
-  const { numPassedTests, testResults } = parsed;
+  const { numPassedTests, numFailedTests, testResults } = parsed;
+  const vitestSkipped = testResults.reduce(
+    (sum, { assertionResults }) =>
+      sum +
+      assertionResults.filter(
+        ({ status }) => status === "skipped" || status === "todo",
+      ).length,
+    0,
+  );
   const failures = testResults.flatMap(({ name, status, assertionResults }) => {
     const file = name.replaceAll("\\", "/").replace(/^.*\/ui\/(?=src\/)/, "");
     const failed = assertionResults
@@ -194,7 +217,13 @@ function readVitest({ report, exit }) {
     problems.push(
       `Vitest ended with exit code ${exit} and names ${failures.length} failed tests`,
     );
-  return { passed: numPassedTests, failures, problems };
+  return {
+    passed: numPassedTests,
+    ran: numPassedTests + numFailedTests,
+    vitestSkipped,
+    failures,
+    problems,
+  };
 }
 
 export function readPart(folder, { id, script, read }) {
@@ -228,11 +257,27 @@ export function windowsTests(folder, listText, { split = false } = {}) {
   ].sort();
   const failed = new Set(failures);
   const fresh = failures.filter((name) => !known.has(name) && !flaky.has(name));
+  const left = results.flatMap(({ left = [] }) => left);
+  const skipped = [...left, ...results.flatMap(({ skipped = [] }) => skipped)];
+  const wasSkipped = (key) => {
+    const [target, name] = key.split(": ");
+    return skipped.some(
+      (record) =>
+        record.name === name &&
+        (record.rerun
+          ? record.rerun === target
+          : describesProgram(target, record.header)),
+    );
+  };
   // A name of a part that has no end may only be unseen.
   const gone = problems.length
     ? []
-    : [...known].filter((name) => !failed.has(name));
+    : [...known].filter((name) => !failed.has(name) && !wasSkipped(name));
   const unsteady = failures.filter((name) => flaky.has(name));
+  const rust = results.filter(({ script }) => script.startsWith("test:rust"));
+  const rustCounts = rust.some(({ skipUnknown }) => skipUnknown)
+    ? "Rust cases: ran and did nothing counts are unknown."
+    : `Rust cases: ${rust.reduce((sum, { ran = 0 }) => sum + ran, 0)} ran, ${left.length} did nothing here.`;
 
   const total = `${count(failures.length, "test fails", "tests fail")} on Windows${
     problems.length ? " in what did run" : ""
@@ -250,16 +295,43 @@ export function windowsTests(folder, listText, { split = false } = {}) {
     "",
     `${total}.`,
     "",
-    "| Part of `bun run test` | Passed | Failed | Complete |",
-    "| --- | --- | --- | --- |",
+    rustCounts,
+    "",
+    "Did nothing counts Rust cases that returned early with a reason. Incomplete parts show only results received so far.",
+    "",
+    "| Part of `bun run test` | Ran | Passed | Did nothing | Rust ignored | Vitest skipped or todo | Failed | Complete |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ...results.map(
-      ({ script, passed, failures, problems }) =>
-        `| ${script} | ${passed} | ${failures.length} | ${problems.length ? "no" : "yes"} |`,
+      ({
+        script,
+        ran,
+        passed,
+        left = [],
+        ignored,
+        skipUnknown,
+        vitestSkipped,
+        failures,
+        problems,
+      }) =>
+        `| ${script} | ${skipUnknown ? "unknown" : (ran ?? "-")} | ${skipUnknown ? "unknown" : passed} | ${skipUnknown ? "unknown" : ran === undefined ? "-" : left.length} | ${ignored ?? "-"} | ${vitestSkipped ?? "-"} | ${failures.length} | ${problems.length ? "no" : "yes"} |`,
     ),
     ...(problems.length
       ? ["", "## Not complete", "", ...problems.map((line) => `- ${line}`)]
       : []),
     ...(fresh.length ? ["", "## New", "", ...block(fresh)] : []),
+    ...(left.length
+      ? [
+          "",
+          "## Did nothing here",
+          "",
+          ...block(
+            left.map(
+              ({ name, reason, header, rerun }) =>
+                `${rerun ?? header.trim()}: ${name}: ${reason}`,
+            ),
+          ),
+        ]
+      : []),
     ...(gone.length
       ? [
           "",

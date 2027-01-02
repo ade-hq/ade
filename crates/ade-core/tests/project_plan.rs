@@ -146,6 +146,9 @@ impl PlanCore {
         seed: impl FnOnce(&Path, &mut Store, &Platform),
     ) -> Option<Self> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the project planning fixture needs native Git and sockets qualified on this host",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();

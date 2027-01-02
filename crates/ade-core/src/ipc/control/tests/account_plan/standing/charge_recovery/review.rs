@@ -40,7 +40,7 @@ fn episode(core: &Core, started: &Value) -> crate::store::Episode {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_repeat_reaches_the_program_after_the_default_reader_interval() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_fixture(
@@ -115,7 +115,7 @@ async fn the_first_repeat_reaches_the_program_after_the_default_reader_interval(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_wait_after_switching_off_the_last_waiter_gets_its_own_minute() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
@@ -171,7 +171,7 @@ async fn a_new_wait_after_switching_off_the_last_waiter_gets_its_own_minute() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_episode_gets_a_new_charge_schedule_after_its_limit_wait() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
@@ -214,7 +214,7 @@ async fn one_episode_gets_a_new_charge_schedule_after_its_limit_wait() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unknown_charge_answer_does_not_replace_a_reached_limit_reason() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
@@ -240,7 +240,7 @@ async fn an_unknown_charge_answer_does_not_replace_a_reached_limit_reason() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_charge_notice_ignores_a_removed_project_and_opens_the_live_agent() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _, mut owner, pair) = claude_wait_scene().await;
@@ -309,7 +309,7 @@ async fn the_charge_notice_ignores_a_removed_project_and_opens_the_live_agent() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_charge_wait_pauses_the_deadline_for_an_integrated_duty() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _, mut owner, pair) = claude_wait_scene().await;
@@ -340,7 +340,7 @@ async fn a_charge_wait_pauses_the_deadline_for_an_integrated_duty() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_charge_schedule_does_not_age_a_new_waiting_episode() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, _, mut owner, pair) = claude_wait_scene().await;
@@ -369,7 +369,7 @@ async fn a_shared_charge_schedule_does_not_age_a_new_waiting_episode() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_charge_wait_entered_after_an_ordinary_read_does_not_revive_an_old_notice() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
@@ -432,7 +432,7 @@ async fn a_charge_wait_entered_after_an_ordinary_read_does_not_revive_an_old_not
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_newer_status_line_does_not_skip_the_waiting_roles_charge_question() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
@@ -491,7 +491,7 @@ async fn a_newer_status_line_does_not_skip_the_waiting_roles_charge_question() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_claude_folder_does_not_consume_the_charge_retry() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_fixture(
@@ -598,6 +598,9 @@ async fn a_codex_server_that_never_initializes_still_sends_one_wait_notice() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_arrives_during_a_charge_read_asks_for_its_own_payer() {
     if ade_platform::host_os() != ade_platform::HostOs::Macos {
+        ade_platform::fixture_fs::left_out(
+            "only macOS scopes payer answers, since its sign-in is in the keychain",
+        );
         return;
     }
     let (core, vendor, mut owner, pair) = claude_wait_scene().await;

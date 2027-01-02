@@ -220,6 +220,9 @@ fn assert_no_canary(surface: &str, what: &str) {
 fn canary_secrets_of_mixed_claude_and_codex_homes_never_reach_the_preview_the_source_or_the_errors()
 {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -413,6 +416,9 @@ env = { TOKEN = "canary6666" }
 fn a_skill_with_an_env_file_and_a_link_to_a_credential_file_opens_and_copies_neither_and_lists_both()
  {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -519,6 +525,9 @@ fn a_skill_with_an_env_file_and_a_link_to_a_credential_file_opens_and_copies_nei
 #[test]
 fn the_importer_opens_only_the_files_of_the_allowlist_once_each() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -612,6 +621,9 @@ fn the_importer_opens_only_the_files_of_the_allowlist_once_each() {
 #[test]
 fn a_linked_home_of_another_manager_is_imported_and_boots_with_the_manager_absent() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -756,6 +768,9 @@ fn a_linked_home_of_another_manager_is_imported_and_boots_with_the_manager_absen
 #[test]
 fn a_home_with_a_rulesync_hint_is_not_offered_and_one_without_is() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -988,6 +1003,9 @@ fn opencode2_rulesync_detection_attributes_the_plain_and_linked_config_homes() {
 #[test]
 fn other_clients_and_collisions_are_refused_and_nothing_is_written() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -1068,6 +1086,9 @@ fn other_clients_and_collisions_are_refused_and_nothing_is_written() {
 #[test]
 fn rules_the_source_does_not_take_are_listed_and_a_skill_without_a_skill_file_is_left_out() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -1131,6 +1152,9 @@ fn catalogue_of<'a>(servers: &'a BTreeSet<String>) -> Catalogue<'a> {
 #[test]
 fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -1282,6 +1306,9 @@ fn a_link_is_admitted_only_at_its_place_in_the_client_layout() {
 fn a_rulesync_source_with_no_generated_files_still_hides_the_plain_home_and_the_profiles_linked_to_it()
  {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -1365,6 +1392,9 @@ fn skill_with_helper(claude: &Path) {
 #[test]
 fn the_executable_bit_survives_the_source_and_a_directory_that_becomes_a_file_is_replaced() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the fixture reads POSIX file-mode bits through the Linux helper",
+        );
         return;
     }
     let world = World::new();
@@ -1460,6 +1490,9 @@ fn the_executable_bit_survives_the_source_and_a_directory_that_becomes_a_file_is
 #[test]
 fn a_skill_that_is_refused_whole_still_lists_every_path_refused_inside_it() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -1510,6 +1543,9 @@ fn a_skill_that_is_refused_whole_still_lists_every_path_refused_inside_it() {
 #[test]
 fn the_imported_source_generates_a_home_that_a_fake_client_boots_with_the_manager_absent() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();
@@ -1719,6 +1755,9 @@ fn rulesync_words(repo: &SourceRepo<'_>, revision: &str, world: &World) -> Strin
 #[test]
 fn a_project_mode_source_with_an_output_root_at_the_user_home_hides_the_plain_home() {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the imported home fixture needs native links and the pinned Rulesync setup",
+        );
         return;
     }
     let world = World::new();

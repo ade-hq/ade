@@ -2956,6 +2956,9 @@ async fn a_queued_task_at_the_threshold_waits_where_the_project_waits() {
 async fn a_queued_task_at_the_bound_goes_out_at_once_where_extra_usage_is_proved_off() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         println!("Claude Code quota probing is unavailable on this platform");
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut queued = QueuedTask::given_with(false, 98, true).await;

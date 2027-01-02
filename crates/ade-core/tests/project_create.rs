@@ -257,6 +257,9 @@ impl Core {
 
     fn start_with(setup: &Setup, fault: Option<&str>) -> Option<Self> {
         if host_os() != HostOs::Linux && !setup.native_fixture {
+            ade_platform::fixture_fs::left_out(
+                "the default project creation fixture is only qualified on Linux",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();
@@ -1697,6 +1700,7 @@ fn plain_owner_git(program: &Path, worktree: &Path, env: &ade_platform::Environm
 #[test]
 fn plain_git_honours_the_windows_owner_fixture() {
     if host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the owner Git fixture exercises Git for Windows");
         return;
     }
     let owner = Owner::new();
@@ -2994,6 +2998,9 @@ fn the_wizard_names_the_account_that_only_the_person_starts() {
 
 fn in_memory_create_scope(test: &str) -> bool {
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the memory creation case delegates a cgroup to the test child through Linux systemd",
+        );
         return false;
     }
     if std::env::var_os(MEMORY_CREATE_SCOPE).is_some() {
@@ -4206,6 +4213,7 @@ fn a_windows_askpass_marks_when_git_invokes_it() {
     use std::io::Write;
 
     if host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the askpass fixture uses a Windows .cmd script");
         return;
     }
     let scratch = tempfile::tempdir().unwrap();

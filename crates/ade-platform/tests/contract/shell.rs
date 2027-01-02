@@ -36,6 +36,7 @@ fn path_has(env: &Environment, entry: &str) -> bool {
 
 pub fn shell_env_has_login_path(env: &Env) {
     if !env.probes_profiles() {
+        ade_platform::fixture_fs::left_out("the fixture needs a native Unix login shell");
         return;
     }
     write_profile(
@@ -60,6 +61,7 @@ pub fn shell_env_has_login_path(env: &Env) {
 
 pub fn shell_env_noisy_profile(env: &Env) {
     if !env.probes_profiles() {
+        ade_platform::fixture_fs::left_out("the fixture needs a native Unix login shell");
         return;
     }
     write_profile(
@@ -87,6 +89,7 @@ pub fn shell_env_noisy_profile(env: &Env) {
 
 pub fn shell_env_hanging_profile(env: &Env) {
     if !env.probes_profiles() {
+        ade_platform::fixture_fs::left_out("the fixture needs a native Unix login shell");
         return;
     }
     write_profile(env, ".bash_profile", "sleep 60\n");

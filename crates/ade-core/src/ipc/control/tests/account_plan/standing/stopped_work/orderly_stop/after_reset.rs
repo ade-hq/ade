@@ -381,7 +381,7 @@ async fn resume_at_limit(by_itself: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn going_on_by_person_after_reset_starts_once_and_tells_the_agent_to_read_its_task() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for automatic in [false, true] {
@@ -441,7 +441,7 @@ async fn going_on_by_person_after_reset_starts_once_and_tells_the_agent_to_read_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn going_on_by_core_after_reset_starts_once_and_tells_the_agent_to_read_its_task() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut team = team().await;

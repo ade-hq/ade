@@ -206,6 +206,7 @@ fn close(core: &Core, socket: &mut dyn IpcStream, id: u32, terminal: &Value) {
 #[test]
 fn a_shell_and_a_client_npm_installed_run_in_the_cores_terminals_on_windows() {
     if host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let scratch = tempfile::tempdir().unwrap();

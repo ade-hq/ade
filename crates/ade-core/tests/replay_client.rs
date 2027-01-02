@@ -192,6 +192,9 @@ impl Run {
     ) -> Option<Self> {
         // The real forwarder reaches the native Linux socket and the client runs in the native PTY.
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the native replay fixture needs a qualified socket, child process, and PTY",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();

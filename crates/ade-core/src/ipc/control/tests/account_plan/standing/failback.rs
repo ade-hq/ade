@@ -26,7 +26,7 @@ fn has_room_again(core: &Core, pair: &Pair, reset: i64) {
 /// behind for one answer that did not come.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_return_waits_for_a_silent_client_and_keeps_the_conversation() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("");
@@ -242,6 +242,9 @@ mod sandbox {
 
     async fn idle_failback(redirected: bool) {
         if ade_platform::host_os() != ade_platform::HostOs::Linux {
+            ade_platform::fixture_fs::left_out(
+                "the test exercises Linux bubblewrap sandbox behavior",
+            );
             return;
         }
         let mounts = Arc::new(MountingSandbox::default());

@@ -869,6 +869,9 @@ mod refusals {
     fn can_ask_claude() -> bool {
         if ade_platform::host_os() == ade_platform::HostOs::Windows {
             println!("ADE-1153 NOT RUN: Claude Code quota probing is unavailable on Windows");
+            ade_platform::fixture_fs::left_out(
+                "ADE-473: Windows has no active Claude account usage or model probe",
+            );
             return false;
         }
         true

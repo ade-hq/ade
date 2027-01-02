@@ -5,7 +5,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_starts_while_the_list_of_models_is_awaited() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (_core, vendor, mut owner, pair) =

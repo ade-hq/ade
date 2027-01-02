@@ -329,6 +329,7 @@ fn in_an_empty_network_namespace_the_server_starts_writes_reads_and_searches() {
         return;
     }
     if ade_platform::host_os() != ade_platform::HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the test needs Linux network namespaces");
         return;
     }
     let Some(netns) = empty_netns() else {
@@ -337,6 +338,7 @@ fn in_an_empty_network_namespace_the_server_starts_writes_reads_and_searches() {
             "CI must be able to create a network namespace"
         );
         eprintln!("no network namespace here: skipped outside CI");
+        ade_platform::fixture_fs::left_out("this host could not create an empty network namespace");
         return;
     };
     // The model is already in the runtime's cache, so the launcher forbids any connection.

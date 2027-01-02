@@ -232,7 +232,7 @@ async fn refused(refusal: Refusal, reason: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_that_nobody_is_signed_in_to_does_not_cost_the_agent_its_session() {
-    if has_a_probe() {
+    if require_probe() {
         refused(Refusal::SignIn, "signed_out").await;
     }
 }
@@ -462,7 +462,7 @@ impl Away {
 /// and the project's other work does not wait for the client either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_way_back_to_a_silent_client_does_not_stop_the_agent_and_is_tried_again() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let mut core = looks_often("vendor_command_timeout_ms = 3000\n");

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { outcomesOf } from "../windows-report.mjs";
 import {
   LIST,
   NEW_FAILURES,
@@ -37,16 +38,21 @@ core --lib: reboot::timeout
 
 // What Cargo and libtest print for one test program. A test in `restarts` ran the program again
 // for itself alone, and its output holds that run.
-function program(target, failed = [], { passed = 3, restarts } = {}) {
+function program(
+  target,
+  failed = [],
+  { passed = 3, ignored = [], restarts } = {},
+) {
   const [name, flag, file] = target.split(" ");
   const source =
     flag === "--lib" ? "unittests src\\lib.rs" : `tests\\${file}.rs`;
-  const total = passed + failed.length;
+  const total = passed + failed.length + ignored.length;
   return [
     `     Running ${source} (target\\debug\\build\\${name}/0a1b\\out\\x-0a1b.exe)`,
     "",
     `running ${total} tests`,
     "test paths::works ... ok",
+    ...ignored.map((test) => `test ${test} ... ignored`),
     ...failed.map((test) => `test ${test} ... FAILED`),
     ...(failed.length ? ["", "failures:", ""] : []),
     ...failed.flatMap((test) => [
@@ -70,7 +76,7 @@ function program(target, failed = [], { passed = 3, restarts } = {}) {
       ? ["", "failures:", ...failed.map((test) => `    ${test}`)]
       : []),
     "",
-    `test result: ${failed.length ? "FAILED" : "ok"}. ${passed} passed; ${failed.length} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s`,
+    `test result: ${failed.length ? "FAILED" : "ok"}. ${passed} passed; ${failed.length} failed; ${ignored.length} ignored; 0 measured; 0 filtered out; finished in 0.01s`,
     "",
     ...(failed.length
       ? [`error: test failed, to rerun pass \`-p ${target}\``]
@@ -99,12 +105,17 @@ function cargo(...programs) {
   };
 }
 
-function vitest(failed = [], status = failed.length ? "failed" : "passed") {
+function vitest(
+  failed = [],
+  status = failed.length ? "failed" : "passed",
+  other = [],
+) {
   return {
     exit: status === "failed" ? 1 : 0,
     log: "Test Files  1\n",
     json: JSON.stringify({
       numPassedTests: 5,
+      numFailedTests: failed.length,
       testResults: [
         {
           name: "D:/a/ade/ade/ui/src/shell/menu.test.ts",
@@ -115,6 +126,10 @@ function vitest(failed = [], status = failed.length ? "failed" : "passed") {
               ancestorTitles: ["", "menu"],
               title,
               status: "failed",
+            })),
+            ...other.map((status) => ({
+              title: `has status ${status}`,
+              status,
             })),
           ],
         },
@@ -193,6 +208,162 @@ test("a gone name is named and stays green, once no pass has it", () => {
     result.annotation.message,
     /Gone:\ncore --test adapter: roles::second_start$/,
   );
+});
+
+test("each part names its counts, and a skipped known failure stays known", () => {
+  const adapter = program("core --test adapter");
+  adapter.splice(
+    adapter.indexOf("test paths::works ... ok") + 1,
+    0,
+    "left out, 1 so far: roles::second_start: needs the qualified client",
+    "test roles::second_start ... ok",
+  );
+  const result = compare({
+    "1-ui": vitest([], "passed", ["skipped", "todo", "pending"]),
+    "2-rust": cargo(program("core --lib", [slash]), adapter),
+    "3-loopback": cargo(program("core --lib", [slash]), adapter),
+    "4-desktop": cargo(
+      program("desktop --test window", [], { ignored: ["later"] }),
+    ),
+  });
+  assert.equal(result.code, 0);
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.match(result.text, /2 did nothing here/);
+  assert.match(result.text, /roles::second_start: needs the qualified client/);
+  assert.match(
+    result.text,
+    /^\| test:ui \| 5 \| 5 \| 0 \| - \| 2 \| 0 \| yes \|$/m,
+  );
+  assert.match(
+    result.text,
+    /^\| test:rust \| 6 \| 5 \| 1 \| 0 \| - \| 1 \| yes \|$/m,
+  );
+  assert.match(
+    result.text,
+    /^\| test:rust:loopback \| 6 \| 5 \| 1 \| 0 \| - \| 1 \| yes \|$/m,
+  );
+  assert.match(
+    result.text,
+    /^\| test:rust:desktop-e2e \| 3 \| 3 \| 0 \| 1 \| - \| 0 \| yes \|$/m,
+  );
+});
+
+test("a child success keeps the parent native ignore", () => {
+  const child = "run_creation_fixture_service";
+  const target = "core --test project_create_native";
+  const native = program(target, [], { passed: 1, ignored: [child] });
+  const at = native.indexOf(`test ${child} ... ignored`);
+  native.splice(
+    at,
+    1,
+    `test ${child} ... ignored, run by the native creation test as the core process`,
+    "",
+    "running 1 test",
+    `test ${child} ... ok`,
+    "",
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 1.92s",
+  );
+  const result = windowsTests(
+    folder({ "2-rust": cargo(native) }),
+    `${target}: ${child}\n${list}`,
+  );
+  assert.equal(result.code, 0);
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.match(
+    result.text,
+    /^\| test:rust \| 1 \| 1 \| 0 \| 1 \| - \| 0 \| yes \|$/m,
+  );
+});
+
+test("a should-panic failure and a foreign record do not count as skips", () => {
+  const failed = program("core --lib", [`${slash} - should panic`], {
+    passed: 1,
+  });
+  const at = failed.indexOf("test paths::works ... ok");
+  failed.splice(
+    at,
+    0,
+    `left out, 1 so far: ${slash}: the case returned without panicking`,
+    "left out, 2 so far: child::unused: a reason from another harness",
+  );
+  const result = compare({ "2-rust": cargo(failed) });
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.match(
+    result.text,
+    /^\| test:rust \| 2 \| 1 \| 0 \| 0 \| - \| 1 \| yes \|$/m,
+  );
+  assert.doesNotMatch(
+    result.text,
+    /child::unused|the case returned without panicking/,
+  );
+});
+
+test("a nested skip does not replace a parent pass with the same name", () => {
+  const parent = program("core --lib", [], { passed: 1 });
+  const at = parent.indexOf("test paths::works ... ok");
+  parent.splice(
+    at,
+    1,
+    "left out, 1 so far: paths::works: the parent needs a native fixture",
+    "test paths::works ... ",
+    "nested harness left out, 1 so far: paths::works: the child uses a different containment mode",
+    "ok",
+  );
+  assert.equal(outcomesOf(parent).results.get("paths::works"), "ok");
+  const result = compare({ "2-rust": cargo(parent) });
+  assert.match(
+    result.text,
+    /^\| test:rust \| 0 \| 0 \| 1 \| 0 \| - \| 0 \| yes \|$/m,
+  );
+  assert.match(result.text, /paths::works: the parent needs a native fixture/);
+  assert.doesNotMatch(
+    result.text,
+    /the child uses a different containment mode/,
+  );
+});
+
+test("unreliable skip records leave the Windows counts unknown", () => {
+  for (const [reason, events] of [
+    [
+      "skip records cannot be assigned to the parent harness",
+      [
+        "left out, 1 so far: paths::works: the parent needs a native fixture",
+        "test paths::works ... ok",
+        "left out, 2 so far: child::works: the unmarked child returned early",
+        "test child::works ... ok",
+      ],
+    ],
+    [
+      "a skip record has no matching result and a pass line is missing",
+      [
+        "left out, 1 so far: paths::works: the parent needs a native fixture",
+        "test paths::works ... unrelated stderr",
+        "ok",
+      ],
+    ],
+    [
+      "a skip record has no test name",
+      [
+        "left out, 1 so far: <unnamed>: the serial run did not expose a name",
+        "test paths::works ... ok",
+      ],
+    ],
+  ]) {
+    const parent = program("core --lib", [], { passed: 1 });
+    const at = parent.indexOf("test paths::works ... ok");
+    parent.splice(at, 1, ...events);
+    const result = compare({ "2-rust": cargo(parent) });
+    assert.equal(result.code, 1);
+    assert.match(
+      result.text,
+      /Rust cases: ran and did nothing counts are unknown/,
+    );
+    assert.match(
+      result.text,
+      /^\| test:rust \| unknown \| unknown \| unknown \| 0 \| - \| 0 \| no \|$/m,
+    );
+    assert.ok(result.text.includes(reason));
+  }
 });
 
 test("a name that comes and goes is no news either way", () => {

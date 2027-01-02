@@ -1,0 +1,26 @@
+# Existing platform returns. Remove a row when the branch records a skip or goes away.
+
+# ADE-473: the case checks the wait before the guard. Recovery after it needs the usage probe.
+[crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs]
+a_paid_source_waits_for_a_planned_successor_at_its_limit	! has_a_probe ( )
+
+# Both paths check the same episode through different fixtures.
+[crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/after_a_try.rs]
+reset_passes_and_a_try_fails	! never_asked ( ) & & ! self . pair . first . home . join ( "remote-settings.json" ) . exists ( )
+
+# Deferred with own_stops.
+[crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset/asked.rs]
+a_refused_plan_keeps_what_a_session_told_and_not_what_a_question_gave	super :: super :: after_a_try :: never_asked ( )
+
+# Qualification is never Unqualified on the three supported hosts.
+[crates/ade-core/src/local_models/llama/tests.rs]
+install_start_stop_restart_after_crash_and_rollback	Store :: qualification ( ) = = Qualification :: Unqualified
+engine_install_from_a_model_can_be_cancelled_and_retried	Store :: qualification ( ) = = Qualification :: Unqualified
+cancel_or_bad_shard_never_publishes_partial_weights	Store :: qualification ( ) = = Qualification :: Unqualified
+an_archive_for_another_platform_is_refused	Store :: qualification ( ) = = Qualification :: Unqualified
+stop_ends_a_hanging_start_a_switch_and_its_way_back	Store :: qualification ( ) = = Qualification :: Unqualified
+stop_pressed_after_the_model_has_answered_still_stops_it	Store :: qualification ( ) = = Qualification :: Unqualified
+
+# Deferred while the home engine cases are being changed.
+[crates/ade-core/tests/homes_engine.rs]
+a_change_of_permission_bits_alone_changes_the_hash_and_pauses_the_target	std :: env :: consts :: OS ! = "linux"

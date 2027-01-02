@@ -12,11 +12,18 @@
 //   node scripts/ci/rust-tests.mjs macos-loopback-targets
 //   node scripts/ci/rust-tests.mjs macos-lists <folder of lists>
 // The targets come from Cargo's metadata, so a new test file or crate needs no entry here.
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { macOSParts } from "./native-jobs.mjs";
+import { linesOf, outcomesOf, programsOf } from "./windows-report.mjs";
 
 const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
@@ -378,8 +385,69 @@ function cargo(args) {
 const cargoTest = (args) => cargo(["test", "--locked", ...args]);
 
 // One red command does not hide the others.
-const runAll = (commands, run = cargoTest) =>
-  commands.map(run).some((status) => status !== 0) ? 1 : 0;
+async function runAll(commands, part, prefix = ["test", "--locked"]) {
+  let failed = false;
+  let incomplete = false;
+  let ran = 0;
+  let didNothing = 0;
+  const reasons = [];
+  const skipProblems = [];
+  for (const args of commands) {
+    const all = [...prefix, ...args];
+    console.log(`cargo ${all.join(" ")}`);
+    // Keep the Cargo program headers, libtest results and raw skip records in
+    // their original order, including when they arrive in the same write.
+    const child = spawn(
+      "bash",
+      ["-c", 'exec cargo "$@" 2>&1', "cargo", ...all],
+      {
+        stdio: ["inherit", "pipe", "inherit"],
+      },
+    );
+    const output = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      output.push(chunk);
+      process.stdout.write(chunk);
+    });
+    let code;
+    try {
+      [code] = await once(child, "close");
+    } catch (error) {
+      console.error(error.message);
+    }
+    failed ||= code !== 0;
+    const programs = programsOf(linesOf(output.join("")));
+    incomplete ||=
+      code !== 0 && (!programs.length || !args.includes("--no-fail-fast"));
+    for (const program of programs) {
+      const result = outcomesOf(program);
+      if (program.some((line) => /^running \d+ tests?$/.test(line)))
+        incomplete ||= !result.complete;
+      ran += result.ran;
+      didNothing += result.left.size;
+      if (result.skipProblem)
+        skipProblems.push(`${program[0].trim()}: ${result.skipProblem}`);
+      for (const [name, reason] of result.left)
+        reasons.push(`${program[0].trim()}: ${name}: ${reason}`);
+    }
+  }
+  const summary = [
+    `### Rust tests (${part})`,
+    "",
+    skipProblems.length
+      ? "Ran and did nothing counts are unknown."
+      : `${ran} ran, ${didNothing} did nothing here${incomplete ? " (count incomplete)" : ""}.`,
+    ...(skipProblems.length
+      ? ["", ...skipProblems.map((problem) => `- ${problem}`)]
+      : []),
+    ...(reasons.length ? ["", "~~~text", ...reasons, "~~~"] : []),
+  ].join("\n");
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+  return failed ? 1 : 0;
+}
 
 // The library tests of a build that each of `filters` leaves, every one under the name of its
 // library, from the binaries that are about to run.
@@ -427,7 +495,7 @@ function listMacOSTests(tests, part, file) {
   requireEachTestOnce(whole, parts);
   const run = parts[part];
   console.log(
-    `${whole.length} library tests in this build: ${run.length} run in ${part}`,
+    `${whole.length} library tests in this build: ${run.length} selected for ${part}`,
   );
   writeFileSync(file, JSON.stringify({ whole, run }));
 }
@@ -442,10 +510,13 @@ function runMacOSTests(tests, part, file) {
   ]);
   if (compiled !== 0) return compiled;
   listMacOSTests(tests, part, file);
-  return runAll([
-    [...build, "--lib", "--no-fail-fast", "--", ...filter],
-    ...rest.map((args) => [...args, "--no-fail-fast"]),
-  ]);
+  return runAll(
+    [
+      [...build, "--lib", "--no-fail-fast", "--", ...filter],
+      ...rest.map((args) => [...args, "--no-fail-fast"]),
+    ],
+    `macos-${part}`,
+  );
 }
 
 // A test unique to one build can be missed if its filter runs on the other build.
@@ -505,7 +576,7 @@ function main([part, ...rest]) {
   if (part === "macos-lists" && rest.length === 1) {
     const lists = readMacOSLists(rest[0]);
     console.log(
-      `${requireEveryMacOSTest(lists)} library tests run in the macOS jobs, none is left out`,
+      `${requireEveryMacOSTest(lists)} library tests selected across the macOS jobs`,
     );
     return 0;
   }
@@ -520,7 +591,11 @@ function main([part, ...rest]) {
   if (macOSPart && rest.length === 1)
     return runMacOSTests(macOSTests(metadata), macOSPart, rest[0]);
   if (part === "macos-loopback-targets" && !rest.length)
-    return runAll(macOSLoopbackTargetCommands(metadata), cargo);
+    return runAll(
+      macOSLoopbackTargetCommands(metadata),
+      "macos-loopback-targets",
+      [],
+    );
   const parts = rustTestCommands(metadata);
   if (rest.length || !Object.hasOwn(parts, part ?? "")) {
     const macOS = macOSParts.map((name) => `macos-${name}`).join("|");
@@ -551,8 +626,8 @@ function main([part, ...rest]) {
     if (compiled !== 0) return compiled;
     requireWholeLibrary(parts, split);
   }
-  return runAll(parts[part]);
+  return runAll(parts[part], part);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));

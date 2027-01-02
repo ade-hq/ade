@@ -1896,6 +1896,9 @@ async fn set_claude_key_account(team: &mut Team, account: &Account) {
 async fn claude_without_a_quota_reader_offers_a_personal_resume_with_mail() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         eprintln!("Claude's quota probe is already unavailable on Windows");
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for (state, method) in [("signed_in", Some("oauth_token")), ("unknown", None)] {

@@ -402,6 +402,9 @@ pub fn pty_drop_closes(env: &Env) {
 
 pub fn child_fds_only_stdio(env: &Env) {
     if env.windows {
+        ade_platform::fixture_fs::left_out(
+            "the Windows fixture checks inherited handles separately",
+        );
         return; // Windows: `windows/piped_handle_list` (9.3).
     }
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));

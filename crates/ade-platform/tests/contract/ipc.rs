@@ -74,6 +74,7 @@ pub fn ipc_stale_socket_replaced(env: &Env) {
     {
         let rendezvous = env.platform.paths.rendezvous().expect("rendezvous");
         let EndpointAddress::UnixSocket(socket) = &rendezvous.endpoint else {
+            ade_platform::fixture_fs::left_out("the endpoint has no Unix socket file");
             return;
         };
         env.platform
@@ -89,12 +90,17 @@ pub fn ipc_stale_socket_replaced(env: &Env) {
             .bind(&guard)
             .expect("a stale socket of ours is replaced");
     }
-    let _ = env;
+    #[cfg(not(unix))]
+    {
+        let _ = env;
+        ade_platform::fixture_fs::left_out("the fixture needs a native Unix socket");
+    }
 }
 
 pub fn ipc_foreign_file_refused(env: &Env) {
     let rendezvous = env.platform.paths.rendezvous().expect("rendezvous");
     let EndpointAddress::UnixSocket(socket) = &rendezvous.endpoint else {
+        ade_platform::fixture_fs::left_out("the endpoint has no Unix socket file");
         return;
     };
     env.platform
@@ -143,6 +149,7 @@ pub fn ipc_other_user_rejected(env: &Env) {
     let guard = env.platform.lifetime.acquire_instance().expect("lock");
     let mut listener = env.platform.ipc.bind(&guard).expect("bind");
     let Some(sent) = env.connect_as_other_user() else {
+        ade_platform::fixture_fs::left_out("the native fixture needs a second user account");
         return; // Needs a second account (9.3).
     };
     assert!(sent);
@@ -199,6 +206,7 @@ pub fn ipc_server_identity_checked(env: &Env) {
     // A same-user server passing the check is `ipc_same_user_accepted`. Here a server of another
     // user holds the endpoint, which natively needs a second account (9.3): the fakes model it.
     let Some(_server) = env.serve_as_other_user() else {
+        ade_platform::fixture_fs::left_out("the native fixture needs a second user account");
         return;
     };
     let rt = runtime();

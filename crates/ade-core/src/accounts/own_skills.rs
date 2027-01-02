@@ -677,6 +677,7 @@ mod tests {
     #[test]
     fn a_retry_runs_only_the_failed_account_it_names() {
         if !available() {
+            ade_platform::fixture_fs::left_out("Rulesync needs a pinned Windows Node build");
             return;
         }
         let failed = || ProjectionState {
@@ -710,6 +711,7 @@ mod tests {
     #[test]
     fn work_that_waits_with_a_replaced_copy_fails_with_the_new_decision() {
         if !available() {
+            ade_platform::fixture_fs::left_out("Rulesync needs a pinned Windows Node build");
             return;
         }
         let older = format!("{}+{}", "a".repeat(40), "b".repeat(64));

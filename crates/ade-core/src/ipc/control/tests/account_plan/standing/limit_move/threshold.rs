@@ -2564,6 +2564,10 @@ async fn threshold_continue_claude_asks_after_unknown_cost_at_99() {
             false,
         )
         .await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
@@ -2580,6 +2584,10 @@ async fn threshold_continue_claude_asks_after_discovering_extra_charges_at_99() 
             false,
         )
         .await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
@@ -4027,6 +4035,10 @@ async fn threshold_continue_claude_token_in_settings_asks_by_its_cost() {
             true,
         )
         .await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
@@ -4162,6 +4174,10 @@ async fn named_move_after_gate(exhausted: bool) {
 async fn a_named_move_after_a_saved_pool_vendor_stop_keeps_the_prompt_proof() {
     if has_a_probe() {
         named_move_after_gate(true).await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
@@ -4169,6 +4185,10 @@ async fn a_named_move_after_a_saved_pool_vendor_stop_keeps_the_prompt_proof() {
 async fn a_named_move_after_a_project_threshold_stop_records_no_vendor_proof() {
     if has_a_probe() {
         named_move_after_gate(false).await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 

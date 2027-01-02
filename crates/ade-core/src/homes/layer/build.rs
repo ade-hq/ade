@@ -586,6 +586,7 @@ mod tests {
     fn an_exchange_a_file_system_cannot_do_leaves_the_live_tree_in_place() {
         // Where the OS has the exchange, a volume without it is refused, not replaced by renames.
         if !ade_platform::has_atomic_exchange() {
+            ade_platform::fixture_fs::left_out("this host has no native atomic directory exchange");
             return;
         }
         let dir = tempfile::tempdir().unwrap();

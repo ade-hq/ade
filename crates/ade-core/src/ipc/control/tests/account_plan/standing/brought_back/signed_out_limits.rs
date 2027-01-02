@@ -456,7 +456,7 @@ async fn a_letter_comes_once_where_the_new_limits_cannot_be_read() {
 /// with its line, and comes once after the next sign-in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_in_lost_again_during_the_reading_loses_no_letter() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -494,7 +494,7 @@ async fn a_sign_in_lost_again_during_the_reading_loses_no_letter() {
 /// and the letter stays in the mailbox.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_reading_wins() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;

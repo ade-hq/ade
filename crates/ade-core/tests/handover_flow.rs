@@ -2134,6 +2134,9 @@ mod account_relaunch {
     fn resumes_the_same_session_and_commits_preferences_after_verification() {
         // The by-hand move fixture also exercises Claude's usage reader on Linux.
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         for at_limit in [false, true] {
@@ -2213,6 +2216,9 @@ mod account_relaunch {
     #[test]
     fn resumes_after_the_source_exits_before_or_during_the_idle_wait() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         for exits_during_wait in [false, true] {
@@ -2250,6 +2256,9 @@ mod account_relaunch {
     #[test]
     fn a_persons_later_stop_wins_over_a_relaunch_waiting_for_idle() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         let mut setup = MoveFixture::new();
@@ -2327,6 +2336,9 @@ mod account_relaunch {
     #[test]
     fn a_waited_move_leaves_a_begun_line_and_goes_on_once_it_is_sent() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         let mut setup = MoveFixture::new();
@@ -2403,6 +2415,9 @@ mod account_relaunch {
     #[test]
     fn a_rolled_back_move_names_the_draft_that_a_turn_of_the_clients_own_followed() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         let mut setup = MoveFixture::new();
@@ -2416,6 +2431,9 @@ mod account_relaunch {
     #[test]
     fn a_rolled_back_move_names_a_line_typed_while_the_last_turn_ran() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         let mut setup = MoveFixture::new();
@@ -2430,6 +2448,9 @@ mod account_relaunch {
     #[test]
     fn a_wrong_target_transcript_rolls_back_account_model_and_effort() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the handover fixture needs native launcher and environment stand-ins",
+            );
             return;
         }
         let mut setup = MoveFixture::new();
