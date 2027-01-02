@@ -123,6 +123,8 @@ const silence = {
     three: "Агенты ждут: 3",
     card: "неизвестно, кто вошёл в аккаунт",
     subscription: /не по подписке/,
+    signedOutNobody:
+      "В аккаунт Claude Code никто не вошёл. Письма и события для агента ждут, пока вы не войдёте.",
   },
   en: {
     tab: "Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
@@ -134,6 +136,8 @@ const silence = {
     three: "Agents waiting: 3",
     card: "not known who is signed in",
     subscription: /not be on the subscription/,
+    signedOutNobody:
+      "Nobody is signed in to the Claude Code account. Letters and events for the agent wait until you sign in.",
   },
 } as const;
 
@@ -333,6 +337,7 @@ for (const width of [390, 1440] as const)
 
         await publishTerminal(page, worker);
         await expect(title(agentTerminal)).toHaveText(text.two);
+        await frame("two");
         await publishTerminal(page, secondWorker);
         await expect(title(agentTerminal)).toHaveText("Агент, Сайт");
         await expect(rows).toHaveCount(2);
@@ -343,6 +348,83 @@ for (const width of [390, 1440] as const)
         await expect(title(limitTerminal)).toHaveText(
           "Проверка, Платёжный шлюз",
         );
+
+        const knownChange = {
+          id: "payer:1:1",
+          since: ago(12),
+          paid_elsewhere: {
+            kind: "key",
+            path: "/home/me/.claude/settings.json",
+          },
+        } as const;
+        const knownPayer: Common_Terminal = {
+          ...worker,
+          letters_held: knownChange,
+          waits: { ...knownChange, reason: "payer_changed" },
+        };
+        const signedOutLine = {
+          id: "payer_unanswered:1:7:nobody",
+          since: ago(50),
+          signed_out: "nobody" as const,
+        };
+        const signedOutTab: Common_Terminal = {
+          ...worker,
+          letters_held: signedOutLine,
+          waits: {
+            id: signedOutLine.id,
+            since: signedOutLine.since,
+            reason: "payer_changed",
+          },
+        };
+        const clearedLimit: Common_Terminal = {
+          ...limited,
+          agent: { ...limited.agent!, state: "waiting_input" },
+          waits: undefined,
+        };
+
+        await publishTerminal(page, knownPayer);
+        await expect(rows).toHaveCount(2);
+        await expect(row(workerTerminal).locator(".waiting-title")).toHaveText(
+          words[language].title,
+        );
+        await expect(
+          row(workerTerminal).locator(".waiting-where"),
+        ).toContainText(words[language].why);
+        await expect(title(limitTerminal)).toHaveText(
+          "Проверка, Платёжный шлюз",
+        );
+        if (width === 390) {
+          await expect(row(workerTerminal)).toHaveAttribute("data-wide", "");
+          await expect(row(limitTerminal)).toHaveAttribute("data-wide", "");
+        }
+        await frame("known-payer-limit-overview");
+
+        await publishTerminal(page, clearedLimit);
+        await publishTerminal(page, signedOutTab);
+        await expect(rows).toHaveCount(1);
+        await expect(
+          row(workerTerminal).locator(".waiting-where"),
+        ).toContainText(text.signedOutNobody);
+        if (width === 390)
+          await expect(row(workerTerminal)).toHaveAttribute("data-wide", "");
+        await frame("signed-out-overview");
+
+        await page.goto(`/?project=${teamId}&tab=overview`);
+        await expect(page.locator("[data-ui-ready]")).toBeVisible();
+        await publishTerminal(page, secondWorker);
+        await publishTerminal(page, single);
+        await publishTerminal(page, knownPayer);
+        await expect(projectRows).toHaveCount(2);
+        await expect(projectCard).toContainText(words[language].why);
+        await expect(projectCard).toContainText(text.limitAdvice);
+        await frame("known-payer-limit-project");
+
+        await publishTerminal(page, clearedLimit);
+        await publishTerminal(page, signedOutTab);
+        await expect(projectRows).toHaveCount(1);
+        await expect(projectCard.locator("[data-account-wait]")).toHaveCount(0);
+        await expect(projectCard).toContainText(text.signedOutNobody);
+        await frame("signed-out-project");
       },
     );
   }
