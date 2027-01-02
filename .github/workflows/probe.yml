@@ -1,5 +1,5 @@
 name: Windows loopback standing
-run-name: ADE-1276 forced move ownership answers and brief delivery
+run-name: ADE-1276 forced move, copied session and brief delivery
 
 on:
   push:
@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$BASE"
           git apply --whitespace=error - <<'PATCH'
           diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
-          index e5d933b4d..50c5c0826 100644
+          index e5d933b4d..b43bafb2f 100644
           --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
           +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/restart_at_gate/retained.rs
           @@ -1786,2 +1786,4 @@ async fn a_task_goes_out_on_the_next_account_of_the_conversations_own_client() {
@@ -64,10 +64,37 @@ jobs:
                                                double.copied.fetch_add(1, Ordering::SeqCst);
           +                                    double.answered.notify_one();
                                            }
-          @@ -1911,2 +1929,87 @@ impl AsksWhose {
+          @@ -1911,2 +1929,305 @@ impl AsksWhose {
 
+          +async fn probe_until(mut ready: impl FnMut() -> bool) -> bool {
+          +    tokio::time::timeout(BOUND, async {
+          +        let mut checks = tokio::time::interval(Duration::from_millis(20));
+          +        loop {
+          +            checks.tick().await;
+          +            if ready() {
+          +                break;
+          +            }
+          +        }
+          +    })
+          +    .await
+          +    .is_ok()
+          +}
+          +
+          +#[derive(Default)]
+          +struct DeliveryObservation {
+          +    later: Vec<Launch>,
+          +    // The reader returned these letters. Keep their ids local for receipt matching.
+          +    letters: std::collections::BTreeMap<String, u64>,
+          +}
+          +
           +impl QueuedTask {
-          +    fn observe_brief(&self, phase: &str, asks: &AsksWhose, first: &Launch, later: &[Launch]) {
+          +    fn observe_brief(
+          +        &self,
+          +        phase: &str,
+          +        asks: &AsksWhose,
+          +        first: &Launch,
+          +        seen: &DeliveryObservation,
+          +    ) {
           +        let scene = &self.scene;
           +        let shared = store(&scene.core);
           +        let db = shared.lock().unwrap();
@@ -88,9 +115,43 @@ jobs:
           +            asks.shown.load(Ordering::SeqCst),
           +            asks.copied.load(Ordering::SeqCst)
           +        );
+          +        let pending = db.queued_dispatch(self.op.as_str().unwrap()).unwrap();
+          +        let live = db.terminal(scene.id()).unwrap().unwrap().generation;
+          +        eprintln!(
+          +            "{phase} live_generation={live} target_generation={:?} idle_input={:?} queue_reason={:?} queue_error={} assignment={}",
+          +            pending.as_ref().map(|row| row.target_generation),
+          +            pending.as_ref().and_then(|row| row.idle_input),
+          +            entry.reason,
+          +            entry.error.is_some(),
+          +            entry.assignment_id.is_some()
+          +        );
+          +        for moved in &moves {
+          +            eprintln!(
+          +                "{phase} move_generation={} outcome={:?} move_failed={}",
+          +                moved.generation, moved.outcome, moved.failure.is_some()
+          +            );
+          +        }
+          +        if let Some(state) = db.claude_generation(scene.id(), 2).unwrap() {
+          +            let confirmed = matches!(&state.confirmation, Some(crate::claude::Confirmation::Confirmed(_)));
+          +            eprintln!(
+          +                "{phase} generation=2 confirmed={confirmed} original_binding={} copy_adopted={} verified={:?} state={:?} prompt_passed={} input_seen={} turn_began={} idle_confirmed={}",
+          +                state.binding.session.id.as_ref() == Some(&first.session),
+          +                state.ownership_copied_from.as_ref() == Some(&first.session),
+          +                state.binding.session.verification,
+          +                state.binding.state,
+          +                state.prompt_passed(),
+          +                state.last_input().is_some(),
+          +                state.began_turn(),
+          +                state.binding.idle_confirmed_at.is_some()
+          +            );
+          +        }
           +        tests_hook::observe_owner(&scene.core.service().pty, scene.id(), phase);
           +        let typed = asks.by_launch.lock().unwrap();
-          +        for start in [&scene.role.launch, first].into_iter().chain(later) {
+          +        let mut arguments = std::collections::BTreeMap::new();
+          +        let mut inputs = std::collections::BTreeMap::new();
+          +        let mut actual = 0;
+          +        let mut unmatched = 0;
+          +        for start in [&scene.role.launch, first].into_iter().chain(&seen.later) {
           +            let generation = generations
           +                .iter()
           +                .find(|row| row.process.as_ref().is_some_and(|process| process.pid == start.pid))
@@ -109,13 +170,22 @@ jobs:
           +            eprintln!(
           +                "{phase} generation={generation:?} argument_briefs={carried} input_briefs={written} enters={enters}"
           +            );
+          +            actual += carried + written;
+          +            if let Some(number) = generation {
+          +                arguments.insert(number, carried);
+          +                inputs.insert(number, written);
+          +            } else {
+          +                unmatched += carried + written;
+          +            }
           +        }
           +        drop(typed);
           +        let connection = scene.core.db();
           +        let mut query = connection.prepare(
-          +            "SELECT m.state, m.deliveries, m.delivered_generation, g.n
+          +            "SELECT m.id, m.state, m.deliveries, m.delivered_generation, g.n,
+          +                    q.assignment_id IS NOT NULL, m.delivered_terminal_id IS ?2
           +             FROM messages m
           +             LEFT JOIN task_dispatch_queue q ON q.op_id=?1
+          +                AND q.task_id=m.task_id AND q.target_role_id=m.to_role_id
           +                AND q.assignment_id=json_extract(m.notice,'$.assignment_id')
           +             LEFT JOIN generations g ON g.op_id=q.launch_op_id AND g.terminal_id=?2
           +             WHERE m.task_id=?3 AND m.to_role_id=?4 AND instr(m.text,?5)>0
@@ -133,26 +203,174 @@ jobs:
           +                |row| {
           +                    Ok((
           +                        row.get::<_, String>(0)?,
-          +                        row.get::<_, i64>(1)?,
-          +                        row.get::<_, Option<i64>>(2)?,
-          +                        row.get::<_, Option<i64>>(3)?,
+          +                        row.get::<_, String>(1)?,
+          +                        row.get::<_, u64>(2)?,
+          +                        row.get::<_, Option<u64>>(3)?,
+          +                        row.get::<_, Option<u64>>(4)?,
+          +                        row.get::<_, bool>(5)?,
+          +                        row.get::<_, bool>(6)?,
           +                    ))
           +                },
           +            )
           +            .unwrap()
           +            .collect::<Result<Vec<_>, _>>()
           +            .unwrap();
-          +        eprintln!("{phase} mail_briefs={}", rows.len());
-          +        for (state, deliveries, generation, launch_generation) in rows {
+          +        eprintln!("{phase} mail_briefs={} inbox_briefs={}", rows.len(), seen.letters.len());
+          +        let mut matching = 0;
+          +        for (id, state, deliveries, generation, launch_generation, assigned, same_terminal) in rows {
+          +            let read = seen.letters.get(&id).copied();
+          +            let launch_receipt = assigned && same_terminal && generation.is_some()
+          +                && generation == launch_generation
+          +                && generation.is_some_and(|n| arguments.get(&n).is_some_and(|count| *count > 0));
+          +            let letter_receipt = assigned && same_terminal && deliveries > 0
+          +                && generation.is_some() && generation == read;
+          +            let input_receipt = assigned && same_terminal && deliveries > 0
+          +                && generation.is_some_and(|n| inputs.get(&n).is_some_and(|count| *count > 0));
+          +            if launch_receipt || letter_receipt || input_receipt {
+          +                matching += 1;
+          +            } else if deliveries > 0 || read.is_some() || state == "delivered" {
+          +                unmatched += 1;
+          +            }
           +            eprintln!(
-          +                "{phase} mail_state={state} deliveries={deliveries} generation={generation:?} launch_generation={launch_generation:?}"
+          +                "{phase} mail_state={state} deliveries={deliveries} generation={generation:?} launch_generation={launch_generation:?} assigned={assigned} inbox_generation={read:?} launch_receipt={launch_receipt} letter_receipt={letter_receipt} input_receipt={input_receipt}"
           +            );
           +        }
+          +        // A reservation or settlement is evidence for its route, not another brief.
+          +        // A separate inbox answer and a separate terminal write each carry actual bytes.
+          +        actual += seen.letters.len();
+          +        eprintln!("{phase} actual_briefs={actual} matching_receipts={matching} unmatched={unmatched}");
+          +    }
+          +
+          +    async fn observe_copy(&self, first: &Launch, organization: Uuid) -> bool {
+          +        let scene = &self.scene;
+          +        let core = &scene.core;
+          +        let terminal = json!({"id":scene.id(), "generation":2});
+          +        let (mut peer, _) = core.hello(first.pid, None, FEATURES).await;
+          +        let original = transcript(first);
+          +        // The copy needs a verified parent. Do not wait for the move between the two reports.
+          +        hook(
+          +            &mut peer,
+          +            &terminal,
+          +            "SessionStart",
+          +            json!({
+          +                "hook_event_name":"SessionStart", "session_id":first.session, "source":"resume",
+          +                "transcript_path":original
+          +            }),
+          +        )
+          +        .await;
+          +        let verified = probe_until(|| {
+          +            adapter(core, &terminal).is_some_and(|state| {
+          +                state["binding"]["session"]["id"] == first.session
+          +                    && state["binding"]["session"]["verification"] == "verified"
+          +            })
+          +        })
+          +        .await;
+          +        eprintln!("parent_verified={verified}");
+          +        if !verified {
+          +            return false;
+          +        }
+          +        let copy = Uuid::now_v7().to_string();
+          +        let path = original.with_file_name(format!("{copy}.jsonl"));
+          +        let owner = json!({"type":"session-owner","organizationUuid":organization});
+          +        let parent = json!({"type":"derived-from","v":1,"sessions":{
+          +            "parent":{"type":"claude_code_session","id":first.session,"via":"fork"}
+          +        }});
+          +        // This was a silent launch. Only copy history, with no invented prompt or task.
+          +        let history = fs::read_to_string(&original).unwrap();
+          +        let mut user = history
+          +            .lines()
+          +            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+          +            .find(|row| row["type"] == "user")
+          +            .unwrap();
+          +        user["forkedFrom"] = json!({"sessionId":first.session});
+          +        user["sessionId"] = json!(copy);
+          +        fs::write(&path, format!("{owner}\n{parent}\n{user}\n")).unwrap();
+          +        hook(
+          +            &mut peer,
+          +            &terminal,
+          +            "SessionStart",
+          +            json!({
+          +                "hook_event_name":"SessionStart", "session_id":copy, "source":"resume",
+          +                "transcript_path":path
+          +            }),
+          +        )
+          +        .await;
+          +        eprintln!("copy_reported=true");
+          +        let adopted = probe_until(|| {
+          +            adapter(core, &terminal).is_some_and(|state| {
+          +                state["binding"]["session"]["id"] == copy
+          +                    && state["binding"]["session"]["verification"] == "verified"
+          +            })
+          +        })
+          +        .await;
+          +        eprintln!("copy_verified={adopted}");
+          +        adopted
+          +    }
+          +
+          +    async fn observe_queue(&self, first: &Launch, seen: &mut DeliveryObservation) {
+          +        use crate::wire::tasks::TaskDispatchQueueState;
+          +        let scene = &self.scene;
+          +        let shared = store(&scene.core);
+          +        let mut reader = None;
+          +        let settled = probe_until(|| {
+          +            seen.later.extend(scene.core.launches.try_iter());
+          +            let db = shared.lock().unwrap();
+          +            let entries = db.task_dispatches(self.task.as_str().unwrap()).unwrap();
+          +            let entry = entries.iter().find(|row| row.op_id == self.op.as_str().unwrap()).unwrap();
+          +            if entry.state == TaskDispatchQueueState::Queued {
+          +                return false;
+          +            }
+          +            if entry.state != TaskDispatchQueueState::Admitted {
+          +                return true;
+          +            }
+          +            let live = db.terminal(scene.id()).unwrap().unwrap().generation;
+          +            let Some(process) = db.generation(scene.id(), live).unwrap().and_then(|row| row.process)
+          +            else {
+          +                return false;
+          +            };
+          +            reader = std::iter::once(first).chain(&seen.later)
+          +                .find(|start| start.pid == process.pid)
+          +                .map(|start| (live, start.pid));
+          +            reader.is_some()
+          +        })
+          +        .await;
+          +        eprintln!("queue_settled={settled}");
+          +        let Some((generation, pid)) = reader else {
+          +            return;
+          +        };
+          +        let start = std::iter::once(first).chain(&seen.later).find(|start| start.pid == pid).unwrap();
+          +        let (mut worker, welcome) = scene.core.capability(start).await;
+          +        let reader_matches = welcome["principal"]["generation"].as_u64() == Some(generation);
+          +        eprintln!("inbox_generation={generation} reader_matches={reader_matches}");
+          +        if !reader_matches {
+          +            return;
+          +        }
+          +        let answer = worker.req("mail.inbox", json!({"task_id":self.task})).await;
+          +        let Some(messages) = answer["result"]["messages"].as_array() else {
+          +            eprintln!("inbox_read=false");
+          +            return;
+          +        };
+          +        let mut found = 0;
+          +        for mail in messages {
+          +            if mail["text"].as_str().is_some_and(|text| text.contains(BOUND_BRIEF)) {
+          +                found += 1;
+          +                seen.letters.insert(mail["id"].as_str().unwrap().to_owned(), generation);
+          +            }
+          +        }
+          +        eprintln!("inbox_read=true letters={found} more={}", answer["result"]["more"].as_u64().unwrap_or(0));
+          +        let recorded = probe_until(|| {
+          +            let db = shared.lock().unwrap();
+          +            seen.letters.keys().all(|id| {
+          +                db.mail(id).unwrap().is_some_and(|row| row.delivery.deliveries > 0)
+          +            })
+          +        })
+          +        .await;
+          +        eprintln!("inbox_recorded={recorded}");
           +    }
           +}
           +
            /// ADE-1143: Claude Code asks whose the conversation is when the task takes the stopped worker to
-          @@ -1917,2 +2020,15 @@ impl AsksWhose {
+          @@ -1917,2 +2238,15 @@ impl AsksWhose {
            async fn the_clients_question_about_the_other_account_is_answered_once() {
           +    // Keep the assertion and its location, but never print arguments or client input.
           +    std::panic::set_hook(Box::new(|info| {
@@ -168,9 +386,12 @@ jobs:
           +        bound: BOUND,
           +    });
                let mut asks = None;
-          @@ -1924,3 +2040,29 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
-               std::fs::write(signed_in, Uuid::now_v7().to_string()).unwrap();
+          @@ -1923,4 +2257,31 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+               let signed_in = scene.pair.second.home.join(CLAUDE_ORGANIZATION_FIXTURE);
+          -    std::fs::write(signed_in, Uuid::now_v7().to_string()).unwrap();
           -    scene.pair.second.reading(&scene.core, 20, scene.reset);
+          +    let organization = Uuid::now_v7();
+          +    std::fs::write(signed_in, organization.to_string()).unwrap();
           +    assert_eq!(reached.recv_timeout(BOUND).unwrap(), scene.id());
           +    let service = scene.core.service();
           +    let shared = store(&scene.core);
@@ -199,7 +420,7 @@ jobs:
           +        release.send(()).unwrap();
           +    }
                let launch = queued.starts().await;
-          @@ -1928,7 +2070,52 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
+          @@ -1928,7 +2289,48 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
                assert_resume(&launch, &scene.pair.second, &scene.role.launch);
           -    assert!(
           -        launch.args.last().unwrap().contains(BOUND_BRIEF),
@@ -221,39 +442,35 @@ jobs:
           +            (row.process?.pid == launch.pid).then_some(())
           +        })
           +        .await;
-          +        let mut later = Vec::new();
-          +        queued.observe_brief("before_simulated_resume", &asks, &launch, &later);
+          +        let mut seen = DeliveryObservation::default();
+          +        queued.observe_brief("before_simulated_resume", &asks, &launch, &seen);
           +        // The double sees both answers. Only then does the fixture report SessionStart.
           +        let answered =
           +            tokio::time::timeout(Duration::from_secs(45), asks.answered.notified()).await;
           +        if answered.is_err() {
-          +            queued.observe_brief("answers_deadline", &asks, &launch, &later);
+          +            queued.observe_brief("answers_deadline", &asks, &launch, &seen);
           +            std::panic::resume_unwind(failure);
           +        }
-          +        queued.observe_brief("before_arrives", &asks, &launch, &later);
-          +        let peer = tokio::time::timeout(BOUND, arrives(&scene.core, &scene.role, &launch)).await;
-          +        if peer.is_ok() {
-          +            later.extend(scene.core.launches.try_iter());
-          +            queued.observe_brief("after_arrives", &asks, &launch, &later);
-          +            let _ = tokio::time::timeout(BOUND, async {
-          +                let mut checks = tokio::time::interval(Duration::from_millis(20));
-          +                loop {
-          +                    checks.tick().await;
-          +                    let pending = shared
-          +                        .lock()
-          +                        .unwrap()
-          +                        .queued_dispatch(queued.op.as_str().unwrap())
-          +                        .unwrap();
-          +                    if pending.is_none() {
-          +                        break;
-          +                    }
-          +                }
+          +        queued.observe_brief("before_arrives", &asks, &launch, &seen);
+          +        let copied = tokio::time::timeout(BOUND, queued.observe_copy(&launch, organization)).await;
+          +        seen.later.extend(scene.core.launches.try_iter());
+          +        queued.observe_brief("after_copy", &asks, &launch, &seen);
+          +        if matches!(copied, Ok(true)) {
+          +            let done = probe_until(|| {
+          +                let moves = scene.moves();
+          +                matches!(moves.as_slice(), [one] if one.state == MoveState::Done)
           +            })
           +            .await;
+          +            eprintln!("move_done={done}");
+          +            seen.later.extend(scene.core.launches.try_iter());
+          +            if done {
+          +                queued.observe_brief("after_arrives", &asks, &launch, &seen);
+          +                let observed = tokio::time::timeout(BOUND, queued.observe_queue(&launch, &mut seen)).await;
+          +                eprintln!("queue_observer_returned={}", observed.is_ok());
+          +            }
           +        }
-          +        later.extend(scene.core.launches.try_iter());
-          +        queued.observe_brief("final", &asks, &launch, &later);
-          +        drop(peer);
+          +        seen.later.extend(scene.core.launches.try_iter());
+          +        queued.observe_brief("final", &asks, &launch, &seen);
           +        std::panic::resume_unwind(failure);
           +    }
                let began = Instant::now();
