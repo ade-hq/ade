@@ -549,6 +549,7 @@ export function createProjectTerminals(
       setAttemptedLaunch(undefined);
   };
   const [accountAsked, setAccountAsked] = createSignal<string>();
+  const [detailsAsked, setDetailsAsked] = createSignal<string>();
   // ADE-529: the refusal of a restart after a limit, shown where it was pressed.
   const [goOnRefused, setGoOnRefused] = createSignal<{
     roleId: string;
@@ -1617,6 +1618,11 @@ export function createProjectTerminals(
         setWork(roleId, undefined);
       }
       setAccountAsked(roleId);
+    },
+    /** The terminal opened from a roster launch warning; its compact header opens details. */
+    detailsAsked,
+    askDetails(terminalId: string | undefined) {
+      setDetailsAsked(terminalId);
     },
     busy,
     awaitsCore,

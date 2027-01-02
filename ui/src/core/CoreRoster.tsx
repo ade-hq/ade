@@ -406,7 +406,10 @@ function RoleRow(props: {
       }
       // The note of a row in a branch has its rights and its task.
       aria-describedby={`${props.under && !heardLaunch() ? noteId : controlId} ${props.under ? `${stateId} ` : ""}${detailsId}${agent().model ? ` ${modelId}` : ""}`}
-      onClick={() => props.onOpen(props.terminal.id)}
+      onClick={() => {
+        if (heardLaunch()) controls.askDetails(props.terminal.id);
+        props.onOpen(props.terminal.id);
+      }}
     >
       <span class="agent-mark" data-tone={tone()} aria-hidden="true">
         {agentShort(title())}
@@ -1216,6 +1219,7 @@ export function CoreRoster(props: {
             terminal={item()}
             onScreen={(terminalId) => {
               props.controls.revealTerminal();
+              props.controls.askDetails(terminalId);
               props.onOpen(terminalId);
             }}
           />
