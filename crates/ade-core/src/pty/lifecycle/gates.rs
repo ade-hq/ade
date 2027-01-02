@@ -1070,7 +1070,6 @@ impl Manager {
                     };
                     let removal_idle = if !turn_ended
                         && removed
-                        && check.is_none()
                         && target.client == AccountClient::ClaudeCode
                         && let Some(adapter) = adapter.as_ref()
                     {
@@ -1135,6 +1134,11 @@ impl Manager {
                         // Input that reached the tab since the check starts a new turn.
                         Decision::Pending(reason)
                     } else {
+                        let vendor_stop = target.client == AccountClient::ClaudeCode
+                            && check
+                                .as_ref()
+                                .is_some_and(|check| check.kind == LimitGateKind::VendorLimit);
+                        let check = if removed { None } else { check };
                         // The role header shows the reason the core recorded.
                         if let Some(mut adapter) = adapter {
                             adapter.vendor_prompt_at_stop = vendor_prompt;
@@ -1142,6 +1146,9 @@ impl Manager {
                                 turn: false,
                                 command: command.is_some(),
                             };
+                            if vendor_stop {
+                                adapter.vendor_gate_stopped_at = Some(now());
+                            }
                             if let Some(check) = &check {
                                 if let (Some(row), Some(threshold)) = (&account, &threshold) {
                                     gate::threshold::remember(
@@ -1154,13 +1161,7 @@ impl Manager {
                                     )
                                     .map_err(store_failure)?;
                                 }
-                                let stop = check.stop_record();
-                                if target.client == AccountClient::ClaudeCode
-                                    && stop.gate == LimitGateKind::VendorLimit
-                                {
-                                    adapter.vendor_gate_stopped_at = Some(now());
-                                }
-                                adapter.binding.gate_stop = Some(stop);
+                                adapter.binding.gate_stop = Some(check.stop_record());
                                 adapter.failback_plan = plan
                                     .as_ref()
                                     .filter(|plan| plan.plan.auto_move)
