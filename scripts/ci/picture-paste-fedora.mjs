@@ -137,52 +137,51 @@ let viewNumber = 0;`,
   );
   source = substitute(
     source,
-    "      if (!ready || !attachment) return;",
-    `      record("view.registration", { ready, stream: attachment?.traceId });
-      if (!ready || !attachment) return;`,
+    "    if (!ready) return;",
+    `    record("view.registration", { ready, stream: attachment?.traceId });
+    if (!ready) return;`,
   );
   source = substitute(
     source,
-    "      return props.onAttachmentInput?.(",
-    `      const release = props.onAttachmentInput?.(`,
+    "    return props.onAttachmentInput?.(",
+    `    const release = props.onAttachmentInput?.(`,
   );
   source = substitute(
     source,
-    "          if (!stream || !takesKeys()) return Promise.resolve(false);",
-    `          const writable = Boolean(stream && takesKeys());
-          record("view.callback", { stream: stream?.traceId, writable, status: status(), ended: ended() });
-          if (!stream || !writable) return Promise.resolve(false);`,
+    "        if (!stream || !takesKeys()) return Promise.resolve(false);",
+    `        const writable = Boolean(stream && takesKeys());
+        record("view.callback", { stream: stream?.traceId, writable, status: status(), ended: ended() });
+        if (!stream || !writable) return Promise.resolve(false);`,
   );
   source = substitute(
     source,
-    "          if (!sameTerminal()) return Promise.resolve(false);",
-    `          if (!sameTerminal()) {
-            record("view.callback.wrongTarget", { generationMatches: generation === props.generation });
-            return Promise.resolve(false);
-          }`,
+    "        if (!sameTerminal()) return Promise.resolve(false);",
+    `        if (!sameTerminal()) {
+          record("view.callback.wrongTarget", { generationMatches: generation === props.generation });
+          return Promise.resolve(false);
+        }`,
   );
   source = substitute(
     source,
-    "            () => current() && sameTerminal() && !ended(),",
-    `            () => {
-              const selected = current();
-              const same = sameTerminal();
-              const stopped = ended();
-              record("view.callback.current", { selected, same, stopped, stream: stream.traceId,
-                live: attachment?.traceId, generationMatches: generation === props.generation });
-              return selected && same && !stopped;
-            },`,
+    "          () => current() && sameTerminal() && !ended(),",
+    `          () => {
+            const selected = current();
+            const same = sameTerminal();
+            const stopped = ended();
+            record("view.callback.current", { selected, same, stopped, stream: stream.traceId,
+              live: attachment?.traceId, generationMatches: generation === props.generation });
+            return selected && same && !stopped;
+          },`,
   );
   return substitute(
     source,
-    "      );\n    },\n  );\n\n  const taps = questionTaps();",
-    `      );
-      if (release) return () => {
-        record("view.unregister", { stream: attachment?.traceId });
-        release();
-      };
-    },
-  );
+    "    );\n  });\n\n  const taps = questionTaps();",
+    `    );
+    if (release) return () => {
+      record("view.unregister", { stream: attachment?.traceId });
+      release();
+    };
+  });
 
   const taps = questionTaps();`,
   );
@@ -449,16 +448,16 @@ function page(source) {
       const first = seen.length;
       try {
         try {
-          await until("the first repair with the old callback released", () => {
+          await until("the first repair with continuous registration", () => {
             document.dispatchEvent(new Event("ade-paste-snapshot"));
-            const release = trace.findIndex(event => event.stage === "view.unregister" && event.repair === 1);
             const held = trace.some(event => event.stage === "view.gapHeld");
-            const ready = trace.slice(release + 1).some(event =>
-              event.stage === "view.registration" && event.ready);
-            return held && release >= 0 && !ready &&
+            const repair = trace.findIndex(event => event.stage === "view.repairRequested");
+            const registration = trace.slice(0, repair).findLast(event => event.stage === "view.registration");
+            const released = trace.slice(repair).some(event => event.stage === "view.unregister");
+            return held && repair >= 0 && registration?.ready && !released &&
               field.closest(".terminal-screen")?.dataset.attachment === "attaching" &&
               document.activeElement === field &&
-              !terminalPanel()?.querySelector(".terminal-attach-file:enabled");
+              terminalPanel()?.querySelector(".terminal-attach-file:enabled");
           });
           await pressKey("ctrl+v");
           await until("the clipboard event", () => pastes.length);

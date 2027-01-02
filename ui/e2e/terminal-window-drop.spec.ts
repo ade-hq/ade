@@ -1406,6 +1406,68 @@ test(
   },
 );
 
+test(
+  "a picture pasted while the stream reattaches waits for the snapshot",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    await page.clock.install();
+    await open(page, "en");
+    const screen = page.locator(".project-terminals .terminal-screen");
+    await screen.scrollIntoViewIfNeeded();
+    await expect(screen.getByText("Codex fixture")).toBeVisible();
+    const first = await page.evaluate(() => {
+      const probe = (window as unknown as WindowProbe).dropProbe;
+      probe.holdResize();
+      probe.holdNextSnapshot();
+      return probe.stream;
+    });
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as WindowProbe).dropProbe.resizePending,
+        ),
+      )
+      .toBe(true);
+    await page.clock.fastForward(2500);
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.releaseResize(),
+    );
+    await page.clock.fastForward(600);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as WindowProbe).dropProbe.stream,
+        ),
+      )
+      .toBe(first + 1);
+    await expect(screen).toHaveAttribute("data-attachment", "attaching");
+
+    await pastePicture(page);
+    await expect.soft(rows(page)).toHaveCount(1);
+    await expect(rows(page).locator("progress")).toHaveCount(0);
+    await expect(screen).toHaveAttribute("data-attachment", "attaching");
+    expect(await typed(page)).toEqual([]);
+    expect
+      .soft((await requests(page)).map(({ action }) => action))
+      .toEqual(["begin", "part", "finish"]);
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.releaseSnapshot(),
+    );
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect
+      .poll(async () => ({
+        keys: await typed(page),
+        insertions: (await requests(page)).filter(
+          ({ action }) => action === "insert",
+        ).length,
+      }))
+      .toEqual({ keys: [], insertions: 1 });
+    await expectPicture(page, "en");
+    await expectOneInsertion(page, first + 1, false);
+  },
+);
+
 for (const action of ["accept", "retry"] as const) {
   test(
     `a picture with the stream away at ${action} inserts once when it returns before publication`,
@@ -1472,7 +1534,7 @@ for (const action of ["accept", "retry"] as const) {
         )
         .toBe(first + 1);
       await expect(screen).toHaveAttribute("data-attachment", "attaching");
-      await expect(button).toBeDisabled();
+      await expect(button).toBeEnabled();
       if (action === "retry") await retry.click();
       else await choose();
       await sent(page, "finish", 1);
