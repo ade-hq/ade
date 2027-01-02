@@ -6244,6 +6244,9 @@ export const ru: typeof en = {
       /** A value of «Настройки» → «Локальные модели» for a reader who cannot change it. */
       keptFreeValue: (value: string) => `${value}. Меняется на компьютере.`,
       keptFreeSave: "Сохранить",
+      /** The preferences file cannot be read (local-engines.md 11.4). */
+      keptFreeUnreadable:
+        "Не удалось прочитать сохранённые настройки. Пока их не исправят, модели запускаются со значениями по умолчанию.",
       device: (name: string, memory: string) => `${name} · ${memory}`,
       cards: (count: number, name: string) => `${count} × ${name}`,
       unified: "Память общая с системой",

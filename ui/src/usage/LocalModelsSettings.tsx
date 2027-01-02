@@ -10,6 +10,7 @@ import {
   createUniqueId,
 } from "solid-js";
 import { CoreNotReady } from "../data/core-source";
+import { CoreError } from "../ipc/client";
 import type { CoreActions } from "../data/projects-source";
 import { createAction, createAnswerView, ErrorMessage } from "../core/parts";
 import { settingText } from "../core/settings-registry";
@@ -33,6 +34,7 @@ export function LocalModelsSettings(props: { core: CoreActions }) {
   const [values, setValues] = createSignal<
     Partial<Record<KeptFreeSetting, number>>
   >({});
+  const [unreadable, setUnreadable] = createSignal(false);
   createEffect(
     () => props.core.terminalClient(),
     (client) => {
@@ -48,10 +50,14 @@ export function LocalModelsSettings(props: { core: CoreActions }) {
             const value = answers[index]?.value;
             if (typeof value === "number") next[id] = value;
           });
+          setUnreadable(false);
           setValues(next);
         },
-        // An older core has no such settings: the section then shows nothing.
-        () => undefined,
+        (cause: unknown) => {
+          if (!active) return;
+          // An older core has no such settings: the section then shows nothing.
+          setUnreadable(preferencesUnreadable(cause));
+        },
       );
       return () => {
         active = false;
@@ -72,6 +78,11 @@ export function LocalModelsSettings(props: { core: CoreActions }) {
   };
   return (
     <div class="settings-group local-models-settings">
+      <Show when={unreadable()}>
+        <p class="settings-row muted" role="status">
+          {text.keptFreeUnreadable}
+        </p>
+      </Show>
       <For each={keptFreeSettings}>
         {(id) => {
           const fieldId = createUniqueId();
@@ -139,5 +150,15 @@ export function LocalModelsSettings(props: { core: CoreActions }) {
         }}
       </For>
     </div>
+  );
+}
+
+/** The preferences file cannot be read, so launches take the defaults
+ * (local-engines.md 11.4). */
+function preferencesUnreadable(cause: unknown): boolean {
+  return (
+    cause instanceof CoreError &&
+    cause.code === "unavailable" &&
+    cause.payload.details.dependency === "preferences"
   );
 }
