@@ -1211,31 +1211,36 @@ fn a_paid_work_approval_notice_explains_the_charge_in_both_languages() {
 /// and for an hour after it.
 #[test]
 fn a_silent_client_is_named_with_the_next_question_and_after_the_last_one() {
-    use chrono::{Local, TimeZone};
-    let now = Local.with_ymd_and_hms(2026, 12, 24, 14, 0, 0).unwrap();
-    let after = AfterStop {
-        no_account: true,
-        goes_on: true,
-        until: Some((now + chrono::Duration::minutes(5)).to_rfc3339()),
-        unanswered: Some(AccountClient::ClaudeCode),
-    };
+    use chrono::{TimeZone, Utc};
+    let now = Utc.with_ymd_and_hms(2026, 12, 24, 14, 0, 0).unwrap();
+    let before_midnight = Utc.with_ymd_and_hms(2026, 12, 24, 23, 55, 0).unwrap();
     let last = super::super::stopped::not_moved;
-    for (language, asks, stays) in [
+    for (language, asks, asks_tomorrow, stays) in [
         (
             Language::English,
             "Claude Code did not say who is signed in. adehq will ask again at 14:05.",
+            "Claude Code did not say who is signed in. adehq will ask again on Dec 25, 00:00.",
             "The agent did not move to another account: Claude Code did not say who is signed in \
              there. Start the agent yourself.",
         ),
         (
             Language::Russian,
             "Claude Code не ответил, кто вошёл в аккаунт. adehq спросит ещё раз в 14:05.",
+            "Claude Code не ответил, кто вошёл в аккаунт. adehq спросит ещё раз 25 дек., 00:00.",
             "Агент не перешёл на другой аккаунт: Claude Code не ответил, кто в него вошёл. \
              Запустите агента сами.",
         ),
     ] {
-        let text = Stopped::NoSuccessor.text(&after, &now, language);
-        assert!(text.ends_with(asks), "{text}");
+        for (clock, expected) in [(now, asks), (before_midnight, asks_tomorrow)] {
+            let after = AfterStop {
+                no_account: true,
+                goes_on: true,
+                until: Some((clock + chrono::Duration::minutes(5)).to_rfc3339()),
+                unanswered: Some(AccountClient::ClaudeCode),
+            };
+            let text = Stopped::NoSuccessor.text(&after, &clock, language);
+            assert!(text.ends_with(expected), "{text}");
+        }
         assert_eq!(last(AccountClient::ClaudeCode, language), stays);
     }
 }
