@@ -199,6 +199,8 @@ export function OwnerAttachments(props: {
   project: string;
   terminal?: Common_Terminal;
   client?: CoreClient;
+  /** The connection can carry an upload now; `client` alone does not say it. */
+  connected: boolean;
   active: boolean;
   insert?: AttachmentInsert;
   onPasteReady?: (paste: AttachmentPaste) => () => void;
@@ -633,6 +635,7 @@ export function OwnerAttachments(props: {
     const state = panel.current();
     const current = state.selection;
     if (
+      !props.connected ||
       !client ||
       !current ||
       !canRetry(current, state, (item) => item.current(), client)
@@ -1097,6 +1100,7 @@ export function OwnerAttachments(props: {
                   <button
                     type="button"
                     class="quiet"
+                    disabled={!props.connected}
                     onClick={() => void retry()}
                   >
                     {text().retry}

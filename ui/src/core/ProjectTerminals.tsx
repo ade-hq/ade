@@ -645,6 +645,8 @@ export function createProjectTerminals(
    * What was read last stays, so `client` alone does not say it.
    */
   const elsewhere = () => takesOver(core.connection()) !== null;
+  /** False on a reconnect too, while `client` still holds the closed connection. */
+  const connected = () => core.connection().state === "live";
   const busy = () => !client() || elsewhere() || action.running();
   /** A question to the person means that the core has answered, its charge check included. */
   const awaitsCore = () => busy() && !awaitingFullLimit();
@@ -1619,6 +1621,7 @@ export function createProjectTerminals(
     busy,
     awaitsCore,
     elsewhere,
+    connected,
     client,
     terminal,
     terminals,
@@ -3277,6 +3280,7 @@ export function ProjectTerminals(props: {
               project={props.controls.projectId()}
               terminal={terminal()}
               client={client()}
+              connected={props.controls.connected()}
               active={Boolean(
                 props.open &&
                 terminalShown() &&
