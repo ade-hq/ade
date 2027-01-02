@@ -2202,20 +2202,36 @@ async fn a_held_review_by_the_same_maker_is_no_letter_before_the_persons_yes() {
     // The worker ends its turn and stands idle. The queue's start of it asks the person.
     hook(&mut peer, &back, "Stop", turn("Stop")).await;
     idle(&queued.scene.core, &mut peer, &back, &started).await;
+    // The card is visible before the queue records why the review is waiting.
+    let worker = json!({"kind":"role", "role_id": queued.scene.role.id});
     let began = Instant::now();
-    let card = loop {
+    let (card, entry) = loop {
+        assert_no_launch(&queued.scene.core);
         let cards = queued.cards().await;
         let asked = cards
             .iter()
             .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch");
-        if let Some(card) = asked {
-            break card.clone();
-        }
+        let entry = queued.entry().await;
+        assert_eq!(entry["state"], "queued", "{entry}");
+        let mail = queued
+            .scene
+            .owner
+            .req(
+                "mail.list",
+                json!({"project_id": queued.scene.pair.project, "holder": worker}),
+            )
+            .await;
+        assert_eq!(ok(&mail)["messages"], json!([]), "a letter before the yes");
+        assert_no_launch(&queued.scene.core);
         assert!(
             began.elapsed() < BOUND,
-            "the review never asked the person: {cards:?}"
+            "the card and queue reason never appeared together: {cards:?} {entry}"
         );
-        assert_no_launch(&queued.scene.core);
+        if let Some(card) = asked
+            && entry["reason"] == "approval_pending"
+        {
+            break (card.clone(), entry);
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(card["reasons"], json!(["strictness"]), "{card}");
@@ -2223,7 +2239,6 @@ async fn a_held_review_by_the_same_maker_is_no_letter_before_the_persons_yes() {
         card["subject"]["same_maker"]["why"], SAME_MAKER_WHY,
         "{card}"
     );
-    let entry = queued.entry().await;
     assert_eq!(entry["state"], "queued", "{entry}");
     assert_eq!(entry["reason"], "approval_pending", "{entry}");
     assert_eq!(queued.briefs_sent_on().await, 0, "a letter before the yes");
