@@ -8,9 +8,11 @@ import {
 import type {
   Common_account_plan_result,
   Common_TaskDetail,
+  Common_TaskSummary,
 } from "../src/ipc/wire.generated";
 import {
   epoch,
+  leadRole,
   roles,
   teamId,
   teamProject,
@@ -20,14 +22,17 @@ import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 const at = "2026-12-15T10:00:00.000Z";
 const taskId = "01a254bc-f780-7008-8008-000000000001";
-const task: Common_TaskDetail = {
+const leadAssignment = "01a254bc-f780-7008-8008-000000000005";
+const lead = { kind: "role", role_id: leadRole } as const;
+// The lead still holds the task. Its queued dispatch has no work assignment.
+const summary: Common_TaskSummary = {
   id: taskId,
   project_id: teamId,
   key: "PAY-1",
   title: "Показать возвраты в истории платежей",
   kind: "implementation",
   state: "open",
-  step: "pm",
+  step: "lead",
   status: "waiting",
   board: {
     status: "todo",
@@ -38,7 +43,7 @@ const task: Common_TaskDetail = {
     archived_at: null,
   },
   comment_count: 0,
-  holder: null,
+  holder: { holder: lead, purpose: "lead", assignment_id: leadAssignment },
   parent_id: null,
   worktree_id: null,
   branch: null,
@@ -50,11 +55,33 @@ const task: Common_TaskDetail = {
   outcome: null,
   created_at: at,
   updated_at: at,
+};
+const task: Common_TaskDetail = {
+  ...summary,
   body: "",
   words: [],
   max_review_rounds: 2,
-  created_by: { kind: "owner" },
-  assignments: [],
+  created_by: lead,
+  assignments: [
+    {
+      id: leadAssignment,
+      task_id: taskId,
+      parent_id: null,
+      holder: lead,
+      purpose: "lead",
+      attempt: 1,
+      by: lead,
+      note: null,
+      subject: null,
+      continues: null,
+      same_maker_id: null,
+      state: "open",
+      end: null,
+      worker_ended: null,
+      generations: [],
+      started_at: at,
+    },
+  ],
   reviews: [],
   verifications: [],
   findings: [],
@@ -68,7 +95,7 @@ const task: Common_TaskDetail = {
       op_id: "01a254bc-f780-7008-8008-000000000002",
       task_id: taskId,
       target_role_id: workerRole,
-      dispatcher: { kind: "owner" },
+      dispatcher: lead,
       purpose: "work",
       attempt: 1,
       created_at: at,
@@ -91,6 +118,7 @@ const task: Common_TaskDetail = {
 type Setup = FixtureBuild & {
   epoch: string;
   at: string;
+  summary: Common_TaskSummary;
   task: Common_TaskDetail;
   project: typeof teamProject;
   roles: typeof roles;
@@ -152,7 +180,8 @@ function boardBridge(setup: Setup) {
     planRead.release = () => resolve();
   });
 
-  async function answer(id: number, op: string, args: Record<string, unknown>) {
+  let taskRead = false;
+  function answer(id: number, op: string, args: Record<string, unknown>) {
     const reply = (result: object) =>
       send({ t: "res", id, ev: 1, ok: true, result });
     switch (op) {
@@ -185,8 +214,9 @@ function boardBridge(setup: Setup) {
       case "role.list":
         return reply({ roles: setup.roles });
       case "task.list":
-        return reply({ tasks: [setup.task], next: null });
+        return reply({ tasks: [setup.summary], next: null });
       case "task.get":
+        taskRead = true;
         return reply({ task: setup.task });
       case "task.events":
         return reply({ events: [], next: null });
@@ -196,8 +226,12 @@ function boardBridge(setup: Setup) {
         return reply({ sprints: [], next: null });
       case "account.plan.get":
         if (args.project_id === setup.project.id) {
-          planRead.asked = true;
-          if (setup.hold) await delay;
+          // A pending reply must leave the desktop's serialized sends free.
+          if (setup.hold && taskRead) {
+            planRead.asked = true;
+            void delay.then(() => reply(setup.plan));
+            return;
+          }
           return reply(setup.plan);
         }
         break;
@@ -260,7 +294,7 @@ function boardBridge(setup: Setup) {
                 principal: { kind: "owner", via: "peer" },
                 grants: [{ ops: ["*"], scope: { kind: "all" } }],
               });
-            if (frame.t === "req") await answer(frame.id, frame.op, frame.args);
+            if (frame.t === "req") answer(frame.id, frame.op, frame.args);
             return null;
           }
           default:
@@ -324,6 +358,7 @@ for (const width of [390, 1440]) {
         await addCoreBridge<Setup>(page, boardBridge, {
           epoch,
           at,
+          summary,
           task,
           project: teamProject,
           roles: roles.filter((role) => role.project_id === teamId),
@@ -362,9 +397,12 @@ for (const width of [390, 1440]) {
         const notice = detail.locator(
           '.task-path .role-tab-notice[role="status"]',
         );
-        const toggle = detail.locator(".task-path .task-part-toggle");
-        if ((await toggle.getAttribute("aria-expanded")) === "false")
-          await toggle.click();
+        if (width === 390) {
+          const toggle = detail.locator(".task-path .task-part-toggle");
+          await expect(toggle).toBeVisible();
+          if ((await toggle.getAttribute("aria-expanded")) === "false")
+            await toggle.click();
+        }
         if (hold) {
           await page.waitForFunction(
             () =>

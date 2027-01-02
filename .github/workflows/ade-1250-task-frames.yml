@@ -14,11 +14,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify the exact product parent and the two capture files
         run: |
-          test "$(git rev-parse HEAD^)" = "a565bbf503edfb6786e3fc90653bef9968856c4d"
-          git diff --exit-code HEAD^ HEAD -- . ':(exclude)ui/e2e/ade-1250-task-frames.spec.ts' ':(exclude).github/workflows/ade-1250-task-frames.yml'
+          test "$(git rev-parse HEAD~2)" = "a565bbf503edfb6786e3fc90653bef9968856c4d"
+          git diff --exit-code HEAD~2 HEAD -- . ':(exclude)ui/e2e/ade-1250-task-frames.spec.ts' ':(exclude).github/workflows/ade-1250-task-frames.yml'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
