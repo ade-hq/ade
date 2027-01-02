@@ -712,7 +712,11 @@ struct HeldPrompt {
 
 impl Drop for HeldPrompt {
     fn drop(&mut self) {
-        self.server.0.lock().unwrap().holds = false;
+        self.server
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .held = None;
     }
 }
 
@@ -723,12 +727,29 @@ async fn held_brief() -> (HandedIn, HeldPrompt, String) {
     let prompt = HeldPrompt {
         server: at.lead.server.clone(),
     };
-    prompt.server.0.lock().unwrap().holds = true;
+    {
+        let mut seen = prompt.server.0.lock().unwrap();
+        drop(seen.events.take());
+        seen.waiting = 0;
+        seen.held = Some("/api/session/ses_fixture/prompt");
+    }
     let given = at.dispatches_again().await;
     assert!(given["queued_dispatch"].is_object(), "{given}");
     started_again(&mut at.lead, &at.task).await;
     let lead = &at.lead;
     // The event stream can show the turn before the HTTP answer comes back.
+    wait(
+        "the second server subscribed and its prompt is parked",
+        || {
+            let seen = lead.server.0.lock().unwrap();
+            (seen.servers.len() == 2
+                && seen.events.is_some()
+                && seen.waiting == 1
+                && seen.messages == 1)
+                .then_some(())
+        },
+    )
+    .await;
     lead.server.turn(true, "started");
     let shared = lead.core.service().store_handle().unwrap();
     wait("the resumed session before the server answers", || {

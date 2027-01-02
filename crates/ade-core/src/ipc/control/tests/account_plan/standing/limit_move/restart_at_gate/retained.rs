@@ -1962,22 +1962,138 @@ async fn the_clients_question_about_the_other_account_is_answered_once() {
 async fn a_copied_claude_brief_is_taken_even_if_the_first_turn_fails_before_a_tool() {
     use crate::wire::tasks::TaskMailDeliveryState;
 
-    let mut asks = None;
-    let installs = |core: &mut Core| asks = Some(AsksWhose::install(core));
-    let mut queued = QueuedTask::stopped_without_room_with(false, installs).await;
-    let asks = asks.expect("the ownership questions");
+    let mut core = looks_often("recovery_retry_ms = 100\n");
+    let asks = AsksWhose::install(&mut core);
+    let mut scene = Scene::with_core(core).await;
+    scene.automatic(true);
     let organization = Uuid::now_v7();
-    let scene = &queued.scene;
     fs::write(
         scene.pair.second.home.join(CLAUDE_ORGANIZATION_FIXTURE),
         organization.to_string(),
     )
     .unwrap();
+    let (_, lead_launch) = scene
+        .core
+        .launch(
+            &mut scene.owner,
+            &scene.pair.project,
+            &scene.pair.second.id,
+            "lead",
+            "lead",
+        )
+        .await;
+    let (mut lead, welcome) = scene.core.capability(&lead_launch).await;
+    assert_eq!(welcome["principal"]["kind"], "role");
+    let (mut worker, _) = scene.core.capability(&scene.role.launch).await;
+    scene
+        .role
+        .reports("UserPromptSubmit", json!({"prompt":"Count"}))
+        .await;
+    let created = lead
+        .mutation(
+            "task.create",
+            json!({"project_id":scene.pair.project,"kind":"research","title":"Count the rows"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = ok(&created)["task"]["id"].clone();
+    let to = json!({"kind":"role","role_id":scene.role.id});
+    let first = lead
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":task,"purpose":"work","to":to,"note":"First count"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert!(ok(&first)["assignment_id"].is_string(), "{first}");
+    let inbox = worker.req("mail.inbox", json!({"task_id":task})).await;
+    assert_eq!(ok(&inbox)["messages"][0]["notice"]["event"], "dispatched");
+    ok(&worker
+        .mutation(
+            "task.return",
+            json!({"task_id":task,"result":"ready","summary":"Ready","report":"First count"}),
+            Uuid::now_v7(),
+        )
+        .await);
+    scene
+        .role
+        .reports("Stop", json!({"background_tasks":[]}))
+        .await;
+    report_idle(
+        &mut scene.role.peer,
+        &scene.role.terminal,
+        &scene.role.launch,
+    )
+    .await;
+    let ended = scene
+        .owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":scene.id(),"generation":1}],"until":["ended"],"wait_ms":5000
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    assert!(
+        store(&scene.core)
+            .lock()
+            .unwrap()
+            .return_stop(scene.id(), 1)
+            .unwrap()
+            .is_some()
+    );
+
+    scene.pair.first.reading(&scene.core, 98, scene.reset);
     scene.pair.second.reading(&scene.core, 20, scene.reset);
+    let id = Uuid::now_v7();
+    let sent = lead
+        .mutation(
+            "task.dispatch",
+            json!({"task_id":task,"purpose":"work","to":to,"note":BOUND_BRIEF}),
+            id,
+        )
+        .await;
+    let op = ok(&sent)["queued_dispatch"]["op_id"].clone();
+    assert_eq!(op, id.to_string());
+    assert_eq!(ok(&sent)["queued_dispatch"]["attempt"], 2);
+    let stopped: bool = scene
+        .core
+        .db()
+        .query_row(
+            "SELECT idle_input IS NULL FROM task_dispatch_queue WHERE op_id = ?1",
+            [op.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(stopped);
+    let mut queued = QueuedTask {
+        scene,
+        vendor: None,
+        task,
+        op,
+    };
     let launch = queued.starts().await;
-    queued.admitted_once().await;
+    let detail = crate::ipc::control::tests::return_dispatch::settled(
+        &mut queued.scene.owner,
+        &queued.task,
+        id,
+        "admitted",
+    )
+    .await;
     let entry = queued.entry().await;
     assert_eq!(entry["state"], "admitted");
+    assert!(entry["error"].is_null(), "{entry}");
+    let assignments = detail["assignments"].as_array().unwrap();
+    let given = assignments
+        .iter()
+        .filter(|one| one["id"] == entry["assignment_id"]);
+    assert_eq!(given.count(), 1, "{detail}");
+    let work = assignments.iter().filter(|one| one["purpose"] == "work");
+    assert_eq!(work.count(), 2, "{detail}");
+    // The queue is looked through twice a second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_no_launch(&queued.scene.core);
     let scene = &mut queued.scene;
     assert_resume(&launch, &scene.pair.second, &scene.role.launch);
     let prompt = launch.args.last().unwrap();

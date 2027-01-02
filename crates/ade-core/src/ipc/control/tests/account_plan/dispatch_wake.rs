@@ -2901,7 +2901,13 @@ impl CodexDispatch {
                 .then_some(())
         })
         .await;
-        let (idle, _) = team.resume(lead, &launches).await;
+        let mut args = stop(lead);
+        args["stop_now"] = json!(true);
+        let stopped = team
+            .owner
+            .mutation("agent.stop", args, Uuid::now_v7())
+            .await;
+        assert_eq!(ok(&stopped)["terminal"]["state"], "exited");
         let created = team
             .owner
             .mutation(
@@ -2917,16 +2923,38 @@ impl CodexDispatch {
             &mut team.owner,
             json!({
                 "task_id":task, "purpose":"lead", "note":BRIEF,
-                "to":{"kind":"role","role_id":idle["role"]["id"]}
+                "to":{"kind":"role","role_id":lead["role"]["id"]}
             }),
         )
         .await;
         assert_eq!(ok(&sent)["queued_dispatch"]["purpose"], "lead");
+        let queued = &ok(&sent)["queued_dispatch"];
+        assert_eq!(queued["reason"], "stopped_by_person");
+        let stopped: bool = core
+            .db()
+            .query_row(
+                "SELECT idle_input IS NULL FROM task_dispatch_queue WHERE op_id = ?1",
+                [queued["op_id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(stopped);
+        let resumed = team
+            .owner
+            .mutation(
+                "agent.relaunch",
+                json!({
+                    "role_id":lead["role"]["id"], "expect_generation":1, "session":"resume",
+                    "account_id":account.id, "expect_account_id":account.id
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        let role = ok(&resumed).clone();
+        assert_eq!(role["terminal"]["generation"], 2);
         let launch = launched(&launches, &first.session, "the lead resumes with the brief");
-        let role =
-            json!({"role":idle["role"],"terminal":{"id":idle["terminal"]["id"],"generation":3}});
         wait("the queued launch", || {
-            terminal_generation(&core, &role["terminal"], 3)
+            terminal_generation(&core, &role["terminal"], 2)
         })
         .await;
         let detail = task_detail(&mut team.owner, &task).await;
@@ -2970,7 +2998,12 @@ impl CodexDispatch {
         let held: bool = self.core.db().query_row(
             "SELECT delivered_terminal_id = ?2 AND delivered_generation = ?3 AND to_role_id = ?4
              FROM messages WHERE id = ?1",
-            params![self.notice, self.role["terminal"]["id"].as_str(), 3, self.role["role"]["id"].as_str()],
+            params![
+                self.notice,
+                self.role["terminal"]["id"].as_str(),
+                self.role["terminal"]["generation"].as_i64(),
+                self.role["role"]["id"].as_str()
+            ],
             |row| row.get(0),
         ).unwrap();
         assert!(held, "the original launch still owns the notice");
