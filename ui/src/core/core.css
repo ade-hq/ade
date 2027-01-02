@@ -2345,17 +2345,29 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       .role-summary > .role-tab-state[data-state="ended"],
       .role-tab-start-actions > .dialogue-mode-buttons
     ) {
+      --role-wrapped-switch-row: 2;
       grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto;
+
+      .role-tab-row > .role-summary > .role-tab-state {
+        grid-area: 3 / 1;
+      }
+
+      &:has(.role-tab-start-actions > .dialogue-mode-buttons) {
+        .dialogue-mode-buttons {
+          grid-area: 3 / 2 / auto / -1;
+        }
+      }
     }
 
     &:has(.role-summary:not([data-state-dot])):not(
         :has(
           .role-tab-lead .role-action-short-icon,
+          .role-summary > .role-tab-state[data-state="ended"],
           .role-tab-start-actions > .dialogue-mode-buttons,
           .role-summary > .deaf-mark
         )
       ) {
-      --role-wrapped-switch-row: 3;
+      --role-wrapped-switch-row: 2;
 
       .role-tab-row > .role-summary {
         display: contents;
@@ -2366,7 +2378,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
         }
 
         > .role-tab-state {
-          grid-area: 2 / 1 / auto / -1;
+          grid-area: 3 / 1 / auto / -1;
           align-self: center;
           justify-self: start;
           max-inline-size: 100%;

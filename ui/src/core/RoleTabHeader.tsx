@@ -4829,7 +4829,7 @@ function createRoleTab(props: RoleTabHeaderProps) {
               terminal={props.terminal}
               task={props.task}
             />
-            {stateChip(true)}
+            <Show when={!showStateDot()}>{stateChip(true)}</Show>
             <Show when={!props.stoppedNotesMount && limitNote()}>
               <dl class="role-tab-facts">{account()}</dl>
             </Show>
