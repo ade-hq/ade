@@ -1163,7 +1163,7 @@ fi
         );
     }
 
-    fn source_generation(root: &Root, terminal: &Value) {
+    fn source_generation(root: &Root, terminal: &Value) -> bool {
         let db = rusqlite::Connection::open_with_flags(
             root.platform.paths.dirs().state.join("ade.sqlite3"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -1192,6 +1192,13 @@ fi
             kind, expected_kind,
             "source used unexpected process containment"
         );
+        if host_os() == HostOs::Macos && ended {
+            assert_eq!(
+                survivors, "possible",
+                "the ended macOS generation must retain possible survivors"
+            );
+        }
+        ended
     }
 
     fn limit(root: &Root, owner: &mut Owner, terminal: &Value, account: &Value, claude: bool) {
@@ -1421,30 +1428,30 @@ fi
             json!({"state":tag(&final_tab["state"]),"generation":final_tab["generation"].as_u64(),
             "successor_started":launch_seen(&root, 2),"error":error,"move_outcome":move_outcome}),
         );
-        source_generation(&root, terminal);
-        if accepted {
-            let successor = verify(&mut owner, terminal, 2);
-            let same_session = successor["agent"]["session"]["id"] == *session;
-            let expected_account = successor["accounts"][0]["account_id"] == *expected_account;
-            let started_successor = launch_seen(&root, 2);
-            emit(
-                "successor_verified",
-                json!({"generation":2,"same_session":same_session,
-                "expected_account":expected_account,"successor_started":started_successor}),
-            );
+        let source_ended = source_generation(&root, terminal);
+        if scenario == Scenario::Move {
             assert!(
-                same_session && expected_account && started_successor,
-                "successor did not continue the selected session and account"
+                stage != "move_refused",
+                "fixture move was refused before source Stop"
             );
-        }
-        if host_os() == HostOs::Linux {
-            assert!(accepted, "delegated Linux control did not continue");
+            assert!(accepted, "admitted move did not reach the target account");
         } else {
-            assert!(
-                accepted || error["code"].is_string(),
-                "outcome did not include a result or refusal code"
-            );
+            assert!(accepted, "Resume refused after verified source Stop");
         }
+        assert!(source_ended, "generation 1 did not record an end");
+        let successor = verify(&mut owner, terminal, 2);
+        let same_session = successor["agent"]["session"]["id"] == *session;
+        let expected_account = successor["accounts"][0]["account_id"] == *expected_account;
+        let started_successor = launch_seen(&root, 2);
+        emit(
+            "successor_verified",
+            json!({"generation":2,"same_session":same_session,
+            "expected_account":expected_account,"successor_started":started_successor}),
+        );
+        assert!(
+            same_session && expected_account && started_successor,
+            "successor did not continue the selected session and account"
+        );
     }
 
     #[test]
