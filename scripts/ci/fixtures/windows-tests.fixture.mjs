@@ -481,7 +481,7 @@ test("failed drive D setup leaves all parts missing and the comparison red", () 
   const lines = result.text.split("\n");
   for (const { script: name } of parts) {
     assert.ok(lines.includes(`- ${name}: it did not run`), name);
-    assert.ok(lines.includes(`| ${name} | 0 | 0 | no |`), name);
+    assert.ok(lines.includes(`| ${name} | - | 0 | - | - | - | 0 | no |`), name);
   }
 });
 
