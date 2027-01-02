@@ -1,5 +1,6 @@
 //! Core registry for attached and adehq-managed local model runtimes.
 
+mod devices;
 mod engines;
 mod fit;
 mod llama;
@@ -16,8 +17,8 @@ use std::{
 };
 
 use ade_platform::{
-    CardMemory, InferenceMemory, MachineLoadSource, Platform, PlatformError, card_memory,
-    covering_mount, inference_memory, rocm_host,
+    CardMemory, GpuDevice, InferenceMemory, MachineLoadSource, Platform, PlatformError,
+    card_memory, covering_mount, gpu_devices, inference_memory, rocm_host,
 };
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
@@ -70,6 +71,7 @@ impl Default for Registry {
                 models: Vec::new(),
                 memory: InferenceMemory::default(),
                 cards: Vec::new(),
+                devices: Vec::new(),
                 job: None,
                 cancel: None,
                 problem: None,
@@ -91,6 +93,8 @@ struct State {
     memory: InferenceMemory,
     /// The cards as a vLLM start reads them, taken together with `memory`.
     cards: Vec<CardMemory>,
+    /// The platform's device list of the snapshot, read with `cards` (local-engines.md 11.1).
+    devices: Vec<GpuDevice>,
     job: Option<Job>,
     cancel: Option<oneshot::Sender<()>>,
     problem: Option<Problem>,
@@ -241,8 +245,7 @@ impl Registry {
             job: state.job.clone(),
             problem: state.problem.clone(),
             engines,
-            // Devices come with the device inventory (local-engines.md 11.1).
-            devices: Vec::new(),
+            devices: devices::wire(&state.devices),
             // The two settings come with the settings registry (local-engines.md 11.4).
             gpu_kept_free: None,
             using_managed: state.managed_api.is_some() && !lost,
@@ -348,8 +351,13 @@ impl Registry {
             Action::Refresh | Action::Connect => {
                 let managed = self.lock().managed_api.clone();
                 let ollama = managed.as_ref().unwrap_or(&self.ollama);
-                let (probe, memory, cards) = runtime.block_on(async {
-                    tokio::join!(ollama.probe(), inference_memory(), card_memory())
+                let (probe, memory, cards, devices) = runtime.block_on(async {
+                    tokio::join!(
+                        ollama.probe(),
+                        inference_memory(),
+                        card_memory(),
+                        gpu_devices()
+                    )
                 });
                 let rocm = engines::host_prerequisites(rocm_host());
                 if *action == Action::Refresh
@@ -360,6 +368,7 @@ impl Registry {
                 let mut state = self.lock();
                 state.memory = memory;
                 state.cards = cards;
+                state.devices = devices;
                 state.rocm = rocm;
                 state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
