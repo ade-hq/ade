@@ -1534,7 +1534,8 @@ for (const action of ["accept", "retry"] as const) {
         )
         .toBe(first + 1);
       await expect(screen).toHaveAttribute("data-attachment", "attaching");
-      await expect(button).toBeEnabled();
+      if (action === "accept") await expect(button).toBeEnabled();
+      else await expect(button).toBeDisabled();
       if (action === "retry") await retry.click();
       else await choose();
       await sent(page, "finish", 1);
