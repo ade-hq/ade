@@ -40,6 +40,11 @@ type DropProbe = {
   drop(x: number, y: number, files: Dropped[], hold?: boolean): void;
   releaseClaim(): void;
   restart(): void;
+  stream: number;
+  detached: number[];
+  holdResize(): void;
+  resizePending: boolean;
+  releaseResize(): void;
   requests: Put[];
   moves: Common_task_update_args[];
   keys: string[];
@@ -62,6 +67,8 @@ function bridge(setup: Setup) {
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
   let stream = 0;
+  let holdResize = false;
+  let resize: { id: number; size: Args<"terminal.resize"> } | undefined;
   let ev = 1;
   let seq = 0;
   let taskSubs = 0;
@@ -217,6 +224,32 @@ function bridge(setup: Setup) {
     restart() {
       terminal = { ...terminal, generation: terminal.generation + 1 };
       publish("terminal.updated", { terminal });
+    },
+    get stream() {
+      return stream;
+    },
+    detached: [],
+    holdResize() {
+      holdResize = true;
+    },
+    get resizePending() {
+      return resize !== undefined;
+    },
+    releaseResize() {
+      if (!resize) throw new Error("Expected a terminal resize");
+      const {
+        id,
+        size: { cols, rows },
+      } = resize;
+      resize = undefined;
+      terminal = { ...terminal, size: { cols, rows } };
+      send({
+        t: "evt",
+        name: "stream.resized",
+        stream,
+        data: { seq: screen.length, cols, rows },
+      });
+      reply(id, { size: terminal.size });
     },
     requests,
     moves,
@@ -423,8 +456,14 @@ function bridge(setup: Setup) {
             return reply(id, { written: typed.length });
           }
           case "terminal.resize":
+            if (holdResize) {
+              holdResize = false;
+              resize = { id, size: frame.args as Args<"terminal.resize"> };
+              return null;
+            }
             return reply(id, { size: terminal.size });
           case "terminal.detach":
+            probe.detached.push(Number(frame.args.stream));
             return reply(id, {});
           case "attachment.put":
             attachment(id, frame.args as unknown as Put);
@@ -999,6 +1038,105 @@ async function expectPicture(page: Page, language: Language) {
     page.locator(".project-terminals .xterm-helper-textarea"),
   ).toBeFocused();
 }
+
+test(
+  "a repaired terminal inserts a paperclip picture and a pasted picture on the replacement stream",
+  { annotation: pasteEngines },
+  async ({ page }) => {
+    // A late size makes the view request a fresh snapshot without restarting
+    // the agent. Drive the repair clock as in the terminal repair cases.
+    await page.clock.install();
+    await open(page, "en");
+    const screen = page.locator(".project-terminals .terminal-screen");
+    await screen.scrollIntoViewIfNeeded();
+    await expect(screen.getByText("Codex fixture")).toBeVisible();
+    const state = () =>
+      page.evaluate(() => {
+        const { stream, detached, resizePending } = (
+          window as unknown as WindowProbe
+        ).dropProbe;
+        return { stream, detached, resizePending };
+      });
+    const first = (await state()).stream;
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.holdResize(),
+    );
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await expect.poll(async () => (await state()).resizePending).toBe(true);
+    await page.clock.fastForward(2500);
+    await page.evaluate(() =>
+      (window as unknown as WindowProbe).dropProbe.releaseResize(),
+    );
+    await page.clock.fastForward(600);
+    await expect.poll(state).toEqual({
+      stream: first + 1,
+      detached: [first],
+      resizePending: false,
+    });
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(screen.getByText("Codex fixture")).toBeVisible();
+
+    const button = page.locator(".terminal-attach-file");
+    await expect(button).toBeEnabled();
+    const picker = page.waitForEvent("filechooser");
+    await button.click();
+    await (
+      await picker
+    ).setFiles({
+      name: "picked.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+    const inserted = page
+      .locator(".owner-attachments")
+      .getByText(copy.en.inserted, { exact: true });
+    await expect
+      .soft(inserted, "paperclip insertion after repair")
+      .toBeVisible();
+    // A failed first insertion leaves the panel occupied. Clear it so the
+    // same run can also show whether the keyboard reaches the new stream.
+    if (await rows(page).count())
+      await rows(page)
+        .getByRole("button", { name: copy.en.cancel, exact: true })
+        .click();
+    await expect(button).toBeEnabled();
+    await pastePicture(page);
+    await expect.soft(inserted, "picture paste after repair").toBeVisible();
+    const all = await requests(page);
+    expect(all.map(({ action }) => action)).toEqual([
+      "begin",
+      "part",
+      "finish",
+      "insert",
+      "begin",
+      "part",
+      "finish",
+      "insert",
+    ]);
+    for (const [index, name] of ["picked.png", "photo.png"].entries()) {
+      const [begin, part, finish, insert] = all.slice(index * 4, index * 4 + 4);
+      expect(begin).toMatchObject({
+        terminal_id: terminals[0]!.id,
+        expect_generation: terminals[0]!.generation,
+        files: [{ name, size: atob(png).length }],
+      });
+      expect(part).toMatchObject({ data: png });
+      expect(insert).toMatchObject({
+        stream: first + 1,
+        expect_generation: terminals[0]!.generation,
+        index: 0,
+      });
+      expect(insert).not.toHaveProperty("explicit");
+      if (finish?.action !== "finish")
+        throw new Error("Missing upload receipt");
+      expect(insert).toMatchObject({ upload_id: finish.upload_id });
+    }
+    expect(await typed(page)).toEqual([]);
+    await expect(
+      page.locator(".project-terminals .xterm-helper-textarea"),
+    ).toBeFocused();
+  },
+);
 
 test(
   "a picture pasted with Ctrl+V in the agent's terminal is attached without Enter",
