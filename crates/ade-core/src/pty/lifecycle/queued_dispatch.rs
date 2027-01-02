@@ -106,6 +106,24 @@ struct Told {
     asked: Cell<bool>,
 }
 
+/// ADE-1256 disposable diagnostic: what each pass over a queued entry answered.
+#[cfg(test)]
+static PASSES_1256: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn note_1256(line: String) {
+    let mut passes = PASSES_1256.lock().expect("diagnostic poisoned");
+    passes.push(format!("at={} {line}", now()));
+}
+
+#[cfg(test)]
+fn answer_1256<T>(answer: &Result<T>, done: impl FnOnce(&T) -> &'static str) -> String {
+    match answer {
+        Ok(value) => format!("Ok {}", done(value)),
+        Err(error) => format!("Err {:?} {:?}", error.code, error.details),
+    }
+}
+
 pub(crate) async fn watch(service: Weak<Service>) {
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -124,6 +142,11 @@ pub(crate) async fn watch(service: Weak<Service>) {
 }
 
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn passes_1256(&self) -> Vec<String> {
+        PASSES_1256.lock().expect("diagnostic poisoned").clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn park_before_dispatch_pass(
         &self,
@@ -242,6 +265,8 @@ impl Manager {
             let asked = unanswered.get(&id).copied();
             let paused = asked.and_then(|asked: Unanswered| asked.look_again);
             if paused.is_some_and(|at| Instant::now() < at) {
+                #[cfg(test)]
+                note_1256("pass: paused after a stale look".into());
                 continue;
             }
             let early = asked.filter(|asked: &Unanswered| Instant::now() < asked.again_at);
@@ -260,6 +285,19 @@ impl Manager {
                 }
             };
             let held = entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
+            #[cfg(test)]
+            note_1256(format!(
+                "pass: reason={:?} idle_input={} target_generation={} at_limit={:?} \
+                 again_in_ms={:?}",
+                entry.view.reason,
+                entry.idle_input.is_some(),
+                entry.target_generation,
+                asked.map(|asked| asked.at_limit),
+                early.map(|asked| asked
+                    .again_at
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()),
+            ));
             if !held && early.is_some_and(|asked| asked.at_limit == 0) {
                 continue;
             }
@@ -273,8 +311,21 @@ impl Manager {
             if held && has_stop {
                 self.pass_gate(&format!("{id}/held-dispatch"));
             }
+            #[cfg(test)]
+            note_1256(format!("  person_stop={has_stop}"));
             if !has_stop {
-                match self.follow(service, &shared, &entry, &told) {
+                let followed = self.follow(service, &shared, &entry, &told);
+                #[cfg(test)]
+                note_1256(format!(
+                    "  follow: {}",
+                    answer_1256(&followed, |followed| match followed {
+                        Follow::Same => "Same",
+                        Follow::Deferred => "Deferred",
+                        Follow::Rebound => "Rebound",
+                        Follow::Settled => "Settled",
+                    })
+                ));
+                match followed {
                     Ok(Follow::Same) => {}
                     Ok(Follow::Deferred) => continue,
                     Ok(Follow::Rebound) => {
@@ -311,6 +362,8 @@ impl Manager {
                     || !(limit_has_ended(service, &shared, &entry)
                         || asked.plan != plan_revision(&shared, &entry)))
             {
+                #[cfg(test)]
+                note_1256("  resume_dispatch: not called, the pass waits".into());
                 continue;
             }
             // A stop or a removal since the first pass wins over the next one. Not so while the task
@@ -326,9 +379,14 @@ impl Manager {
             // Read before the try, which reads the plan itself: a plan saved while the try runs
             // is newer than this and brings the next one forward, whether this try saw it or not.
             let plan = plan_revision(&shared, &entry);
-            if let Err(error) =
-                self.resume_dispatch(service, &shared, &entry, first, limit_retry_due, &mut told)
-            {
+            let resumed =
+                self.resume_dispatch(service, &shared, &entry, first, limit_retry_due, &mut told);
+            #[cfg(test)]
+            note_1256(format!(
+                "  resume_dispatch: limit_retry_due={limit_retry_due} {}",
+                answer_1256(&resumed, |()| "()")
+            ));
+            if let Err(error) = resumed {
                 if error.code == ErrorCode::ApprovalRequired {
                     // The approval is a later word than a stop until then.
                     *first = roles::First::default();
@@ -1842,13 +1900,29 @@ fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispat
         .and_then(|id| store.account(id).ok().flatten());
     let role = store.role(&entry.view.target_role_id).ok().flatten();
     let Some((account, role)) = account.zip(role) else {
+        #[cfg(test)]
+        note_1256("  limit_has_ended: false, no account or role".into());
         return false;
     };
     let Ok(gates) = letter_gates(service, &store, entry, Some(&account), &role.project_id) else {
+        #[cfg(test)]
+        note_1256("  limit_has_ended: false, letter_gates failed".into());
         return false;
     };
     let project = Some(role.project_id.as_str());
     let at = now();
+    // Read again for the print only: both looks take the store by shared reference.
+    #[cfg(test)]
+    {
+        let asked = asked_refusal(service, &store, &account, project, at, gates)
+            .map(|refusal| refusal.map(|refusal| (refusal.code, refusal.details)));
+        let bound = start_bound::refusal(service, &account, at, automatic_work(entry))
+            .map(|refusal| (refusal.code, refusal.details));
+        note_1256(format!(
+            "  limit_has_ended: {} gates={gates:?} asked_refusal={asked:?} start_bound={bound:?}",
+            matches!(asked, Ok(None)) && bound.is_none()
+        ));
+    }
     matches!(
         asked_refusal(service, &store, &account, project, at, gates),
         Ok(None)

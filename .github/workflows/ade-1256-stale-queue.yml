@@ -1,9 +1,8 @@
 name: ADE-1256 stale queue look
 
 # A disposable carrier for ADE-1256, never part of a release head. It starts only from a push
-# to its own real/ refs and runs the forced cases of that head by name, so the same file
-# serves the head before the repair and the head after it. Linux only: a macOS job is added
-# only if Linux does not show the crash recovery order.
+# to its own real/ refs and runs one case by name with a diagnostic print where it times
+# out. The case is expected to stay red: the print is the result.
 on:
   push:
     branches: ["real/ade-1256-stale-queue/**"]
@@ -43,7 +42,7 @@ jobs:
           cargo clippy --locked -p ade-core --features sandbox --tests -- -D warnings
 
   cases:
-    name: Forced cases (Linux)
+    name: Diagnostic case (Linux)
     needs: compile
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -58,47 +57,19 @@ jobs:
           package-manager-cache: false
       - name: Install the build libraries
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - name: Run each forced case by name
+      - name: Run the one diagnostic case
         shell: bash
         run: |
           set -uo pipefail
           mkdir -p ui/dist logs
           printf '<!doctype html>\n' > ui/dist/index.html
+          name=a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_look
           failed=0
-          for name in \
-            a_queued_task_is_not_refused_while_the_gate_ends_its_idle_worker \
-            a_queued_task_is_not_refused_when_its_worker_begins_a_turn_between_the_looks \
-            a_queued_letter_is_not_sent_when_its_worker_is_stopped_before_the_last_look; do
-            cargo test --locked -p ade-core --features sandbox --lib "$name" \
-              > "logs/$name.log" 2>&1 || failed=1
-            cat "logs/$name.log"
-            grep -q '^running 1 test$' "logs/$name.log" || { echo "NOT ONE TEST: $name"; failed=1; }
-          done
+          cargo test --locked -p ade-core --features sandbox --lib "$name" \
+            > "logs/$name.log" 2>&1 || failed=1
+          cat "logs/$name.log"
+          grep -q '^running 1 test$' "logs/$name.log" || { echo "NOT ONE TEST: $name"; failed=1; }
           exit "$failed"
-      - name: Repeat the crash recovery case until a look is stale
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          mkdir -p ui/dist logs
-          printf '<!doctype html>\n' > ui/dist/index.html
-          name=a_first_try_is_not_refused_when_crash_recovery_starts_its_worker_first
-          red=0
-          for round in $(seq 1 40); do
-            log="logs/crash-$round.log"
-            if cargo test --locked -p ade-core --features sandbox --lib "$name" \
-              -- --nocapture > "$log" 2>&1; then
-              grep -q '^running 1 test$' "$log" || { cat "$log"; echo "NOT ONE TEST"; exit 1; }
-              echo "round $round green; stale looks:"
-              grep -o 'queued dispatch: dispatch_queue[a-z_.]*' "$log" || true
-            else
-              red=$((red + 1))
-              echo "round $round RED"
-              cat "$log"
-            fi
-          done
-          echo "red rounds: $red of 40"
-          test "$red" -eq 0
       - name: Keep the raw logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1014,13 +1014,16 @@ impl QueuedTask {
     async fn goes_out_once_with_room(&mut self) {
         let scene = &self.scene;
         let vendor = self.vendor.as_ref().expect("a project that waits");
+        let mark = scene.core.service().pty.passes_1256().len();
         vendor.says(20, scene.reset);
         scene.pair.first.reading(&scene.core, 20, scene.reset);
-        let launch = scene
-            .core
-            .launches
-            .recv_timeout(BOUND)
-            .expect("the task waits on after a reading with room");
+        let launch = match scene.core.launches.recv_timeout(BOUND) {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.print_1256(mark).await;
+                panic!("the task waits on after a reading with room: {error:?}");
+            }
+        };
         assert_resume(&launch, &scene.pair.first, &scene.role.launch);
         assert!(
             launch.args.last().unwrap().contains(BOUND_BRIEF),
@@ -1033,6 +1036,112 @@ impl QueuedTask {
         .await;
         self.admitted_once().await;
         assert!(self.scene.moves().is_empty());
+    }
+
+    /// ADE-1256 disposable diagnostic, printed where the start never came. Synthetic data only;
+    /// no launch arguments, which carry a capability.
+    async fn print_1256(&mut self, mark: usize) {
+        println!("DIAG1256 entry: {}", self.entry().await);
+        let cards = self.cards().await;
+        println!("DIAG1256 cards of the project: {}", cards.len());
+        for card in cards.iter().filter(|card| card["state"] == "pending") {
+            println!(
+                "DIAG1256 pending card: id={} op={} state={}",
+                card["id"], card["op"], card["state"]
+            );
+        }
+        self.print_traces_1256();
+        self.print_stored_1256("at the timeout");
+        let passes = self.scene.core.service().pty.passes_1256();
+        println!("DIAG1256 passes before the reading: {mark}; the last 20 of them:");
+        for line in &passes[mark.saturating_sub(20)..mark] {
+            println!("DIAG1256   {line}");
+        }
+        println!("DIAG1256 passes since the reading:");
+        for line in &passes[mark..] {
+            println!("DIAG1256   {line}");
+        }
+
+        // A control for the reading of the source: the same room, under a later reset. The case
+        // fails after it whatever it shows.
+        let scene = &self.scene;
+        let later = scene.reset + 5 * 60 * 60 * 1000;
+        let mark = scene.core.service().pty.passes_1256().len();
+        println!(
+            "DIAG1256 CONTROL: room again, reset moved from {} to {later}",
+            scene.reset
+        );
+        let vendor = self.vendor.as_ref().expect("a project that waits");
+        vendor.says(20, later);
+        scene.pair.first.reading(&scene.core, 20, later);
+        match scene.core.launches.recv_timeout(BOUND) {
+            Ok(_) => println!("DIAG1256 CONTROL: a start came"),
+            Err(error) => println!("DIAG1256 CONTROL: no start: {error:?}"),
+        }
+        println!("DIAG1256 CONTROL entry: {}", self.entry().await);
+        self.print_stored_1256("after the control");
+        for line in &self.scene.core.service().pty.passes_1256()[mark..] {
+            println!("DIAG1256 CONTROL   {line}");
+        }
+    }
+
+    /// The queue's and the gate's traces in order, a run of one name counted once.
+    fn print_traces_1256(&self) {
+        let trace = self.scene.core.trace.0.lock().unwrap();
+        let mut runs: Vec<(&'static str, usize)> = Vec::new();
+        for event in trace.iter() {
+            let Stage::Core(place) = event.stage else {
+                continue;
+            };
+            let wanted = ["dispatch_queue", "queued", "account.", "return_stop"];
+            if !wanted.iter().any(|prefix| place.starts_with(prefix)) {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((last, count)) if *last == place => *count += 1,
+                _ => runs.push((place, 1)),
+            }
+        }
+        println!("DIAG1256 traces: {runs:?}");
+    }
+
+    /// What is stored of the worker's account, of the project's hold on it and of its stop.
+    fn print_stored_1256(&self, when: &str) {
+        let scene = &self.scene;
+        let stop = adapter(&scene.core, &scene.role.terminal)
+            .map(|adapter| adapter["binding"]["gate_stop"].clone());
+        println!("DIAG1256 {when}: binding.gate_stop={stop:?}");
+        let store = store(&scene.core);
+        let store = store.lock().unwrap();
+        let account = &scene.pair.first.id;
+        let project = scene.pair.project.as_str();
+        let reading = store.account(account).unwrap().unwrap().account.limits;
+        if let Some(reading) = &reading {
+            println!(
+                "DIAG1256 {when}: reading={} evidence_at={:?}",
+                json!(reading),
+                store.limit_evidence_at(account, reading).unwrap()
+            );
+        }
+        println!(
+            "DIAG1256 {when}: project threshold={}",
+            store
+                .limit_policy(Some(project))
+                .unwrap()
+                .effective
+                .used_percent
+        );
+        match store.threshold_stop(project, account).unwrap() {
+            Some(hold) => println!(
+                "DIAG1256 {when}: threshold hold stopped_at={} stop={} windows={}",
+                hold.stopped_at,
+                json!(hold.stop),
+                json!(hold.windows)
+            ),
+            None => println!("DIAG1256 {when}: no threshold hold"),
+        }
+        let generation = store.generation(scene.id(), 1).unwrap();
+        println!("DIAG1256 {when}: generation 1={generation:?}");
     }
 
     /// The queue admitted the task with one assignment, and no second start follows it.
