@@ -3131,9 +3131,7 @@ mod linked_payer {
         if host_os() == HostOs::Linux {
             payer_at_a_limit(History::LinkedUserHome, true, true).await;
         } else {
-            ade_platform::fixture_fs::left_out(
-                "the linked user home case is qualified only on Linux (ADE-1211)",
-            );
+            ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         }
     }
 

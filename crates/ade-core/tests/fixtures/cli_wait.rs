@@ -164,7 +164,7 @@ fn terminal_wait_reports_an_ended_generation_before_the_requested_condition() {
 #[test]
 fn terminal_wait_reports_a_generation_that_ends_during_the_wait() {
     if host_os() != HostOs::Linux {
-        ade_platform::fixture_fs::left_out("the existing fixture is qualified only on Linux");
+        ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         return;
     }
     let root = Root::new();
@@ -269,7 +269,7 @@ fn terminal_wait_reports_a_generation_that_ends_during_the_wait() {
 #[test]
 fn terminal_wait_cli_limit_reset_output() {
     if host_os() != HostOs::Linux {
-        ade_platform::fixture_fs::left_out("the existing fixture is qualified only on Linux");
+        ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         return;
     }
     let [past, future, unknown] = std::array::from_fn(|_| Uuid::now_v7().to_string());
@@ -301,7 +301,7 @@ fn terminal_wait_cli_limit_reset_output() {
 #[test]
 fn terminal_wait_cli_an_ended_agent_has_no_limit_reset_advice() {
     if host_os() != HostOs::Linux {
-        ade_platform::fixture_fs::left_out("the existing fixture is qualified only on Linux");
+        ade_platform::fixture_fs::left_out("qualified on Linux only, not checked on macOS yet");
         return;
     }
     let terminal = Uuid::now_v7().to_string();
