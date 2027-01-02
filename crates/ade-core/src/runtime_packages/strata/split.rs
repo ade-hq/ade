@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{LINUX, WINDOWS};
+use super::LINUX;
 use crate::runtime_packages::serving::{GpuStatus, ServingError};
 use crate::wire::local_models::{Device, EngineBackend, Placement, PlacementRefusal};
 
@@ -18,8 +18,9 @@ const MAX_CARDS: usize = 16;
 /// Strata's own placement asks for at least this many layers on each card of a split.
 const MIN_LAYERS_PER_CARD: u32 = 3;
 /// The packs whose engine splits the layers across cards, by the SHA-256 of the engine archive,
-/// so a new pack states its own capability (local-engines.md 5.2, Capability per pack).
-const LAYER_SPLIT_ENGINES: [&str; 2] = [LINUX.engine.sha256, WINDOWS.engine.sha256];
+/// so a new pack states its own capability (local-engines.md 5.2, Capability per pack). The
+/// Windows pack is another archive and has no split until a confirmation names one (ADE-27).
+const LAYER_SPLIT_ENGINES: [&str; 1] = [LINUX.engine.sha256];
 
 /// A named split layout on an exact pack. Its status changes only with live evidence of that
 /// layout on that pack (local-engines.md 5.2, Profiles).
@@ -95,8 +96,9 @@ pub struct SplitPlan {
 /// refusal.
 ///
 /// A card's number is its position among the host's cards that list the pack's backend, in the
-/// order the platform reports them, as in 20-A. My inference: the HIP runtime numbers its visible
-/// cards in that order.
+/// order the platform reports them. Strata v0.2.33 numbers the cards as HIP does, every GPU node
+/// of the KFD topology, built-in graphics included (local-engines.md 5.2, Card order). My
+/// inference, as in 20-A: the platform's order is the KFD node order.
 pub fn plan_split(
     pack: Pack<'_>,
     requested: &Placement,
@@ -125,6 +127,7 @@ pub fn plan_split(
         if !device.backends.contains(&backend) || (split && device.unified) {
             return Err(PlacementRefusal::BackendUnsupported.into());
         }
+        // Built-in graphics takes its number even where a split refuses it.
         let number = host
             .iter()
             .filter(|device| device.backends.contains(&backend))

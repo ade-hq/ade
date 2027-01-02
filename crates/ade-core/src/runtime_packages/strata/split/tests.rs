@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime_packages::strata::MACOS;
+use crate::runtime_packages::strata::{MACOS, WINDOWS};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const LAYERS: u32 = 48;
@@ -80,14 +80,42 @@ fn two_cards_of_one_make_run_in_the_requested_order_with_the_automatic_split() {
 }
 
 #[test]
-fn three_cards_on_the_windows_pack_are_one_split() {
+fn three_cards_on_the_linux_pack_are_one_split() {
     let plan = plan(
-        WINDOWS_PACK,
+        LINUX_PACK,
         &placement(&["pci:0000:03:00.0", "pci:0000:05:00.0", "pci:0000:04:00.0"]),
     )
     .unwrap();
     assert_eq!(plan.cards, [0, 2, 1]);
     assert_eq!(written(&plan)["gpu"], json!([0, 2, 1]));
+}
+
+#[test]
+fn built_in_graphics_listed_first_moves_every_card_number_up_by_one() {
+    use EngineBackend::{Hip, Rocm, Vulkan};
+    // Strata v0.2.33 numbers every GPU node of the KFD topology, built-in graphics included.
+    let host = [
+        card("pci:0000:0c:00.0", &[Rocm, Hip, Vulkan], true),
+        card("pci:0000:03:00.0", &[Rocm, Hip, Vulkan], false),
+        card("pci:0000:04:00.0", &[Rocm, Hip, Vulkan], false),
+    ];
+    let split = |devices: &[&str]| {
+        plan_split(
+            LINUX_PACK,
+            &placement(devices),
+            &host,
+            LAYERS,
+            SOURCE.as_bytes(),
+        )
+    };
+    let plan = split(&["pci:0000:04:00.0", "pci:0000:03:00.0"]).unwrap();
+    assert_eq!(plan.cards, [2, 1]);
+    assert_eq!(written(&plan)["gpu"], json!([2, 1]));
+    assert_eq!(
+        split(&["pci:0000:0c:00.0", "pci:0000:03:00.0"]),
+        Err(PlacementRefusal::BackendUnsupported.into())
+    );
+    assert_eq!(split(&["pci:0000:0c:00.0"]).unwrap().cards, [0]);
 }
 
 #[test]
@@ -133,7 +161,7 @@ fn every_unsafe_plan_is_refused() {
         backend: LINUX.backend,
         engine_sha256: LINUX.control.sha256,
     };
-    let cases: [(&str, Pack<'_>, Placement, SplitRefusal); 9] = [
+    let cases: [(&str, Pack<'_>, Placement, SplitRefusal); 10] = [
         (
             "a card the host does not list",
             LINUX_PACK,
@@ -161,6 +189,12 @@ fn every_unsafe_plan_is_refused() {
         (
             "a pack of the same backend without the split",
             another_pack,
+            placement(&radeon),
+            TensorParallelUnsupported.into(),
+        ),
+        (
+            "a split on the Windows pack",
+            WINDOWS_PACK,
             placement(&radeon),
             TensorParallelUnsupported.into(),
         ),
@@ -254,7 +288,7 @@ fn a_plan_writes_only_onto_the_source_revision_it_checked() {
 #[test]
 fn the_named_split_is_two_xtx_on_the_exact_linux_pack_and_waits_for_live_evidence() {
     assert!(LINUX_PACK.splits_layers());
-    assert!(WINDOWS_PACK.splits_layers());
+    assert!(!WINDOWS_PACK.splits_layers());
     assert!(!MACOS_PACK.splits_layers());
     let [profile] = SPLIT_PROFILES;
     assert_eq!(
