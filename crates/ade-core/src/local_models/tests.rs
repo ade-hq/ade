@@ -474,7 +474,7 @@ fn tags(body: &'static str) -> Exchange {
     reply("GET /api/tags HTTP/1.1", body)
 }
 
-fn action(registry: &Registry, request: Action) -> Result<View, Error<ErrorCode>> {
+pub(super) fn action(registry: &Registry, request: Action) -> Result<View, Error<ErrorCode>> {
     let disk: Arc<dyn MachineLoadSource> = Arc::new(Disk {
         blocked: PathBuf::from("/outside-fixture"),
     });

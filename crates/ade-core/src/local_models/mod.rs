@@ -18,7 +18,7 @@ use std::{
 
 use ade_platform::{
     CardMemory, GpuDevice, InferenceMemory, MachineLoadSource, Platform, PlatformError,
-    card_memory, covering_mount, gpu_devices, inference_memory, rocm_host,
+    card_memory, covering_mount, inference_memory, rocm_host,
 };
 use serde_json::json;
 use tokio::{runtime::Handle, sync::oneshot};
@@ -58,6 +58,9 @@ pub(crate) struct Registry {
     llama: Option<Llama>,
     /// The Strata and vLLM adapters; None in a registry built without a platform.
     engines: Option<Engines>,
+    /// Reads the platform's device list (local-engines.md 11.1). Tests give their own list, since
+    /// no hosted runner has a card.
+    read_devices: devices::Reader,
 }
 
 impl Default for Registry {
@@ -71,7 +74,7 @@ impl Default for Registry {
                 models: Vec::new(),
                 memory: InferenceMemory::default(),
                 cards: Vec::new(),
-                devices: Vec::new(),
+                devices: None,
                 job: None,
                 cancel: None,
                 problem: None,
@@ -82,6 +85,7 @@ impl Default for Registry {
             managed: None,
             llama: None,
             engines: None,
+            read_devices: devices::platform_reader(),
         }
     }
 }
@@ -93,8 +97,9 @@ struct State {
     memory: InferenceMemory,
     /// The cards as a vLLM start reads them, taken together with `memory`.
     cards: Vec<CardMemory>,
-    /// The platform's device list of the snapshot, read with `cards` (local-engines.md 11.1).
-    devices: Vec<GpuDevice>,
+    /// The platform's device list of the snapshot, read with `cards`; None until the first reading
+    /// (local-engines.md 11.1).
+    devices: Option<Vec<GpuDevice>>,
     job: Option<Job>,
     cancel: Option<oneshot::Sender<()>>,
     problem: Option<Problem>,
@@ -245,7 +250,7 @@ impl Registry {
             job: state.job.clone(),
             problem: state.problem.clone(),
             engines,
-            devices: devices::wire(&state.devices),
+            devices: state.devices.as_deref().map(devices::wire),
             // The two settings come with the settings registry (local-engines.md 11.4).
             gpu_kept_free: None,
             using_managed: state.managed_api.is_some() && !lost,
@@ -356,7 +361,7 @@ impl Registry {
                         ollama.probe(),
                         inference_memory(),
                         card_memory(),
-                        gpu_devices()
+                        (self.read_devices)()
                     )
                 });
                 let rocm = engines::host_prerequisites(rocm_host());
@@ -368,7 +373,7 @@ impl Registry {
                 let mut state = self.lock();
                 state.memory = memory;
                 state.cards = cards;
-                state.devices = devices;
+                state.devices = Some(devices);
                 state.rocm = rocm;
                 state.detected(probe, managed.is_some() || *action == Action::Connect);
             }
