@@ -63,12 +63,14 @@ import {
   CodeIcon,
   FolderIcon,
   GearIcon,
+  GpuIcon,
   BellIcon,
   LayersIcon,
   ShieldIcon,
   TerminalIcon,
   UsersIcon,
 } from "./icons";
+import { LocalModelsSettings } from "../usage/LocalModelsSettings";
 import { opensInPlace } from "./Sections";
 import { isThemeChoice, themeChoice } from "./themes";
 
@@ -83,6 +85,7 @@ const sectionOrder = [
   "access",
   "cli",
   "folder",
+  "local_models",
   "developer",
 ] as const;
 export type SettingsSection = (typeof sectionOrder)[number];
@@ -99,6 +102,7 @@ const icons: Record<SettingsSection, () => JSX.Element> = {
   access: ShieldIcon,
   cli: TerminalIcon,
   folder: FolderIcon,
+  local_models: GpuIcon,
   developer: CodeIcon,
 };
 
@@ -442,6 +446,15 @@ export function SettingsPage(props: {
           <>
             <ProjectsRootSettings />
             <CleanupSettings core={core} />
+          </>
+        ) : (
+          <NeedsCore section={section} />
+        );
+      case "local_models":
+        return core ? (
+          <>
+            <h3>{text.settings.sections.local_models}</h3>
+            <LocalModelsSettings core={core} />
           </>
         ) : (
           <NeedsCore section={section} />

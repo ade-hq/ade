@@ -14,11 +14,11 @@ use crate::{
     wire::{
         events::SubscriptionData,
         tasks::{
-            TaskActor, TaskCiChecks, TaskCiReceipt, TaskCiReceiptStatus, TaskCiStandingState,
-            TaskCiState, TaskEventData, TaskEventKind, TaskHolder, TaskMail, TaskMailDelivery,
-            TaskMailDeliveryReach, TaskMailDeliveryState, TaskMailKind, TaskMailOrigin,
-            TaskMailUpdatedData, TaskMailbox, TaskNotice, TaskNoticeEvent, TaskNoticeRun,
-            TaskSubjectRef, TaskSummary, TaskUpdatedData,
+            TaskActor, TaskCiChecks, TaskCiReceipt, TaskCiReceiptRun, TaskCiReceiptStatus,
+            TaskCiStandingState, TaskCiState, TaskEventData, TaskEventKind, TaskHolder, TaskMail,
+            TaskMailDelivery, TaskMailDeliveryReach, TaskMailDeliveryState, TaskMailKind,
+            TaskMailOrigin, TaskMailUpdatedData, TaskMailbox, TaskNotice, TaskNoticeEvent,
+            TaskNoticeRun, TaskSubjectRef, TaskSummary, TaskUpdatedData,
         },
     },
 };
@@ -405,6 +405,7 @@ fn publishable_ci(
                 tx,
                 &task.id,
                 receipt,
+                &history,
                 state,
                 pm.as_ref(),
                 at,
@@ -565,25 +566,63 @@ fn told(
     )?)
 }
 
+/// Whether this workflow run is known to have more than one attempt on this
+/// commit.
+fn multiple_attempts(history: &[CiEvidence], run: &TaskCiReceiptRun) -> bool {
+    run.attempt > 1
+        || history.iter().any(|evidence| {
+            evidence.run.as_ref().is_some_and(|other| {
+                other.id == run.id
+                    && (other.attempt > 1
+                        || evidence
+                            .workflow
+                            .is_some_and(|workflow| workflow.latest_attempt > 1))
+            })
+        })
+}
+
+fn final_notice_text(
+    receipt: &TaskCiReceipt,
+    history: &[CiEvidence],
+    state: TaskCiState,
+) -> String {
+    let multiple = receipt
+        .run
+        .as_ref()
+        .is_some_and(|run| multiple_attempts(history, run));
+    match (state, &receipt.run) {
+        (TaskCiState::Passed, Some(run)) if multiple => {
+            format!("CI passed (attempt {}). {}", run.attempt, run.url)
+        }
+        (TaskCiState::Passed, _) => String::from("CI passed."),
+        (_, Some(run)) if multiple => {
+            format!(
+                "CI failed: {} (attempt {}). {}",
+                receipt.check, run.attempt, run.url
+            )
+        }
+        (_, Some(run)) => format!("CI failed: {}. {}", receipt.check, run.url),
+        (_, None) => format!("CI failed: {}.", receipt.check),
+    }
+}
+
 /// A pass goes to the lead or plan holder, a failure also to the author and
 /// the PM, each once per attempt.
 fn final_notices(
     tx: &Connection,
     task_id: &str,
     receipt: &TaskCiReceipt,
+    history: &[CiEvidence],
     state: TaskCiState,
     pm: Option<&String>,
     at: i64,
 ) -> Result<Vec<SubscriptionData>, StoreError> {
-    let (result, text, to) = if state == TaskCiState::Passed {
+    let text = final_notice_text(receipt, history, state);
+    let (result, to) = if state == TaskCiState::Passed {
         let holder = chain(tx, task_id)?;
-        ("passed", String::from("CI passed."), Vec::from_iter(holder))
+        ("passed", Vec::from_iter(holder))
     } else {
-        let mut text = format!("CI failed: {}.", receipt.check);
-        if let Some(run) = &receipt.run {
-            text = format!("{text} {}", run.url);
-        }
-        ("failed", text, recipients(tx, task_id, pm)?)
+        ("failed", recipients(tx, task_id, pm)?)
     };
     let run = receipt.run.as_ref();
     let run_id = run.map(|run| integer(run.id)).transpose()?;

@@ -146,6 +146,9 @@ async fn where_more_than_the_token_refuses_nobody_is_asked() {
 async fn numbers_that_nobody_has_read_do_not_keep_the_question_back() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Nobody asks for the numbers there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let (mut case, mut lead) = a_lead_on_a_stored_token(Now::Plan).await;

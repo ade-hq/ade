@@ -460,6 +460,9 @@ fn confirmed_idle_uses_activity_and_ignores_timer_refreshes() {
 fn statusline_fallback_keeps_its_exact_stdin_without_a_core() {
     use std::io::Write;
     if std::env::consts::OS == "windows" {
+        ade_platform::fixture_fs::left_out(
+            "the test needs POSIX fixture semantics, a launcher, or file permissions",
+        );
         return;
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_ade-core"))
@@ -516,6 +519,9 @@ mod local_forwarder {
     #[test]
     fn fake_cli_reports_reach_the_live_role_and_the_statusline_chain() {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the hook fixture needs a qualified native IPC endpoint",
+            );
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1177,28 +1183,27 @@ mod compaction {
         machine: &FakeHandle,
         root: &Path,
     ) -> Option<std::path::PathBuf> {
-        if std::env::consts::OS != "linux" {
-            return None;
-        }
-        let suffix = Uuid::now_v7().simple().to_string();
-        let native = ade_platform::native(PlatformConfig {
-            root_override: Some(root.to_owned()),
-            instance_suffix: Some(suffix[16..].into()),
-            paths_override: Some(platform.paths.clone()),
-            ..PlatformConfig::default()
+        (std::env::consts::OS == "linux").then(|| {
+            let suffix = Uuid::now_v7().simple().to_string();
+            let native = ade_platform::native(PlatformConfig {
+                root_override: Some(root.to_owned()),
+                instance_suffix: Some(suffix[16..].into()),
+                paths_override: Some(platform.paths.clone()),
+                ..PlatformConfig::default()
+            })
+            .unwrap();
+            machine.set_user(native.processes.current_user());
+            platform.ipc = native.ipc.clone();
+            owner.ipc = native.ipc;
+            let xdg = root.join("xdg");
+            platform.paths.ensure_private_dir(&xdg).unwrap();
+            ade_platform::fixture_fs::link_directory(
+                &platform.paths.dirs().runtime,
+                &xdg.join(PRODUCT_DIR_LOWER),
+            )
+            .unwrap();
+            xdg
         })
-        .unwrap();
-        machine.set_user(native.processes.current_user());
-        platform.ipc = native.ipc.clone();
-        owner.ipc = native.ipc;
-        let xdg = root.join("xdg");
-        platform.paths.ensure_private_dir(&xdg).unwrap();
-        ade_platform::fixture_fs::link_directory(
-            &platform.paths.dirs().runtime,
-            &xdg.join(PRODUCT_DIR_LOWER),
-        )
-        .unwrap();
-        Some(xdg)
     }
 
     fn forward(xdg: &Path, terminal: &Value, payload: &Value, padding: usize) -> String {
@@ -1880,6 +1885,9 @@ mod compaction {
     #[test]
     fn memory_hook_screens_all_six_files_at_one_mib_before_its_deadline() {
         if std::env::consts::OS != "linux" || std::env::var_os("CI").is_none() {
+            ade_platform::fixture_fs::left_out(
+                "a hosted Linux CI measurement through the native Linux hook endpoint",
+            );
             return;
         }
         let scratch = tempfile::tempdir().unwrap();
@@ -2114,6 +2122,9 @@ mod compaction {
         let (mut platform, machine) = fake::platform(config).unwrap();
         let mut client = machine.another_instance();
         let Some(xdg) = native_hook_endpoint(&mut platform, &mut client, &machine, &root) else {
+            ade_platform::fixture_fs::left_out(
+                "the Claude hook fixture needs a qualified native IPC endpoint",
+            );
             return;
         };
         let mut core = Core::start(platform, client);

@@ -396,6 +396,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 fn an_npm_stand_in_for_codex_starts_is_recognised_and_stops_on_windows() {
     if host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let prefix = Prefix::new();
@@ -478,6 +479,7 @@ spawn(process.env.{NATIVE}, ["--exact", "clients::start::tests::stand_in"], {{ s
 #[test]
 fn npm_stand_ins_for_qwen_and_claude_start_without_cmd_on_windows() {
     if host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let prefix = Prefix::new();
@@ -523,6 +525,7 @@ const TEXT: &str =
 #[test]
 fn an_introduction_arrives_unchanged_through_command_files_on_windows() {
     if host_os() != HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let prefix = Prefix::new();

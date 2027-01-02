@@ -72,7 +72,14 @@ function states(language: Language): State[] {
     account_held: blocked({ reason: "account_held", until: ahead(60) }),
     model_overloaded: blocked({ reason: "model_overloaded", until: ahead(60) }),
     hold_ended: blocked({ reason: "account_held" }),
-  };
+    payer_changed: {
+      waits: {
+        ...waits("payer_changed").waits!,
+        paid_elsewhere: { kind: "key" },
+      },
+    },
+    payer_unanswered: waits("payer_changed"),
+  } satisfies Record<string, Partial<Common_Terminal>>;
   const byHand: Partial<Common_Terminal> = {
     agent: undefined,
     hand_session: { client: "antigravity" },

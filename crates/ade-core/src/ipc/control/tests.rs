@@ -42,6 +42,7 @@ mod cleanup_settings;
 mod failed_read;
 mod held_press;
 mod introduction;
+mod kept_free_settings;
 mod matrix;
 mod open_wait;
 mod owner_pages;
@@ -135,7 +136,7 @@ struct Core {
     root: tempfile::TempDir,
     store: PathBuf,
     program_files: Option<PathBuf>,
-    /// ADE-49: the base environment names no `ProgramFiles`, as no Windows profile block does.
+    /// ADE-49: simulate a base environment that omits `ProgramFiles`.
     without_program_files: bool,
     /// ADE-662: from its next restart the core reads a disk with room. The fake machine has none.
     roomy_disk: bool,

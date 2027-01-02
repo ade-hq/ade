@@ -450,9 +450,19 @@ fn has_a_probe() -> bool {
     ade_platform::host_os() != ade_platform::HostOs::Windows
 }
 
+fn require_probe() -> bool {
+    let available = has_a_probe();
+    if !available {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
+    }
+    available
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
-    if !has_a_probe() {
+    if !require_probe() {
         println!("Claude Code quota probing is unavailable on this platform");
         return;
     }
@@ -583,7 +593,7 @@ async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_w
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_stays() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -606,7 +616,7 @@ async fn old_figures_and_a_failed_reading_prove_nothing_and_the_last_reading_sta
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_that_goes_on_within_the_minute_does_not_stand() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -776,6 +786,297 @@ impl Dialogue {
         let launch = self.launch();
         Role::reaches_its_limit(core, ok(&response), launch).await
     }
+}
+
+async fn stopped_dialogue_worker(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    dialogue: &Dialogue,
+) -> (Value, Value, Launch) {
+    let created = owner
+        .mutation(
+            "task.create",
+            json!({
+                "project_id":pair.project,"kind":"research","title":"Check the count",
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = &ok(&created)["task"]["id"];
+    let started = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":pair.project,"client":"claude_code","managed":true,
+                "account_id":pair.first.id,"role":{"key":"worker","title":"Worker"},
+                "cwd":{"kind":"project"},"control":{"set":"worker"},
+                "task":{"task_id":task,"purpose":"work","note":"Count the rows"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let worker = ok(&started);
+    let terminal = &worker["terminal"];
+    let source = dialogue.launch();
+    let mut peer = verified_claude(core, terminal, &source, false).await;
+    let first = wait("the first assignment", || {
+        dialogue.told.lock().unwrap().first().cloned()
+    })
+    .await;
+    hook(&mut peer, terminal, "UserPromptSubmit", json!({
+        "hook_event_name":"UserPromptSubmit","session_id":source.session,"prompt":first["message"]["content"],
+    })).await;
+    let (mut client, _) = core.capability(&source).await;
+    ok(&client
+        .mutation(
+            "task.return",
+            json!({
+                "task_id":task,"result":"ready","summary":"Ready","report":"First count",
+            }),
+            Uuid::now_v7(),
+        )
+        .await);
+    hook(
+        &mut peer,
+        terminal,
+        "Stop",
+        json!({
+            "hook_event_name":"Stop","session_id":source.session,"background_tasks":[],
+        }),
+    )
+    .await;
+    report_idle(&mut peer, terminal, &source).await;
+    let ended = owner.req("terminal.wait", json!({
+        "watch":[{"terminal_id":terminal["id"],"generation":1}],"until":["ended"],"wait_ms":5000,
+    })).await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    assert_eq!(dialogue.told(), 1);
+    (worker.clone(), task.clone(), source)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_dialogue_worker_gets_one_user_frame_for_the_queued_task() {
+    use crate::agents::managed::{Queue, queue_path};
+    use crate::wire::agents::ManagedTurnState;
+
+    const BRIEF: &str = "Count the rows again using the appendix";
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        assert_ne!(ade_platform::host_os(), ade_platform::HostOs::Linux);
+        return;
+    };
+    vendor.says(20, now() + 60 * MINUTE);
+    let (worker, task, source) = stopped_dialogue_worker(&core, &mut owner, &pair, &dialogue).await;
+    let role = &worker["role"]["id"];
+    let terminal = &worker["terminal"];
+    let sent = owner.mutation("mail.send", json!({
+        "project_id":pair.project,"to":{"kind":"role","role_id":role},"text":"Check the dates too.",
+    }), Uuid::now_v7()).await;
+    let note = &ok(&sent)["message"];
+    assert_eq!(note["delivery"]["state"], "queued");
+
+    // Keep this turn open for the inbox read. The stand-in keeps reading after the result.
+    let (finish, ends) = mpsc::channel();
+    *dialogue.finish.lock().unwrap() = Some(ends);
+    let dispatched = owner
+        .mutation(
+            "task.dispatch",
+            json!({
+                "task_id":task,"purpose":"work","note":BRIEF,"to":{"kind":"role","role_id":role},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&dispatched)["queued_dispatch"]["attempt"], 2);
+    let launch = dialogue.launch();
+    assert_eq!(launch.session, source.session);
+    let next = json!({"id":terminal["id"],"generation":2});
+    let mut peer = verified_claude(&core, &next, &launch, true).await;
+    let frame = wait("the queued brief", || {
+        dialogue.told.lock().unwrap().get(1).cloned()
+    })
+    .await;
+    let prompt = frame["message"]["content"].as_str().unwrap();
+    assert_eq!(prompt.matches(BRIEF).count(), 1, "{frame}");
+    hook(
+        &mut peer,
+        &next,
+        "UserPromptSubmit",
+        json!({
+            "hook_event_name":"UserPromptSubmit","session_id":launch.session,"prompt":prompt,
+        }),
+    )
+    .await;
+    let shared = store(&core);
+    let queued = || {
+        shared
+            .lock()
+            .unwrap()
+            .role_queued_mail(role.as_str().unwrap())
+            .unwrap()
+    };
+    let before = queued();
+    let (mut reader, _) = core.capability(&launch).await;
+    // Only take the older note. Reading the whole inbox here would consume the bug.
+    let inbox = reader.req("mail.inbox", json!({"limit":1})).await;
+    assert_eq!(ok(&inbox)["messages"][0]["id"], note["id"], "{inbox}");
+    ok(&reader
+        .req("mail.ack", json!({"message_ids":[note["id"]]}))
+        .await);
+    finish.send(()).unwrap();
+
+    let service = core.service();
+    let id = terminal["id"].as_str().unwrap();
+    let path = queue_path(
+        service.platform.paths.as_ref(),
+        id,
+        launch.session.parse().unwrap(),
+    );
+    let turn = frame["uuid"].as_str().unwrap().parse().unwrap();
+    wait("the result for the initial user message", || {
+        let view = Queue::load(&path).ok()?.view(Some(turn), true);
+        (view.submission?.state == ManagedTurnState::Complete).then_some(())
+    })
+    .await;
+    hook(
+        &mut peer,
+        &next,
+        "Stop",
+        json!({
+            "hook_event_name":"Stop","session_id":launch.session,"background_tasks":[],
+        }),
+    )
+    .await;
+    wait("the dialogue at its prompt", || {
+        (adapter(&core, &next)?["binding"]["state"] == "waiting_input").then_some(())
+    })
+    .await;
+    // managed::tick decides about idle mail before this existing watcher callback.
+    // The result-processing tick itself can still have seen the turn as busy.
+    let (seen, passed) = mpsc::channel();
+    service.pty.pause_before_adapter_store(id, move || {
+        seen.send(()).unwrap();
+    });
+    passed.recv_timeout(BOUND).expect("the idle mail decision");
+    let view = Queue::load(&path).unwrap().view(Some(turn), true);
+    if view.current.is_some_and(|current| current.mail) {
+        wait("the extra user frame", || {
+            (dialogue.told() > 1).then_some(())
+        })
+        .await;
+    }
+    let frames = dialogue.told.lock().unwrap().clone();
+    let unread = queued();
+    assert_eq!(
+        frames[1..].len(),
+        1,
+        "the queued launch sent another user frame: {frames:?}"
+    );
+    assert!(unread.is_empty(), "the launch left unread mail");
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].id, note["id"].as_str().unwrap());
+    assert_eq!(
+        prompt
+            .matches(&crate::agents::open_wait::read_mail(1))
+            .count(),
+        1
+    );
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_before_a_dialogue_replay_returns_the_queued_brief_on_exit() {
+    use super::dispatch_wake::terminal_call;
+    use crate::wire::tasks::TaskMailDeliveryState;
+
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        assert_ne!(ade_platform::host_os(), ade_platform::HostOs::Linux);
+        return;
+    };
+    vendor.says(20, now() + 60 * MINUTE);
+    let (worker, task, source) = stopped_dialogue_worker(&core, &mut owner, &pair, &dialogue).await;
+    let role = &worker["role"]["id"];
+    let terminal = &worker["terminal"]["id"];
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    let dispatched = owner.mutation("task.dispatch", json!({
+        "task_id":task,"purpose":"work","note":"Count again","to":{"kind":"role","role_id":role},
+    }), Uuid::now_v7()).await;
+    assert_eq!(ok(&dispatched)["queued_dispatch"]["attempt"], 2);
+    let launch = dialogue.launch();
+    assert_eq!(launch.session, source.session);
+    let next = json!({"id":terminal,"generation":2});
+    let _peer = verified_claude(&core, &next, &launch, true).await;
+    let frame = wait("the initial frame before replay", || {
+        dialogue.told.lock().unwrap().get(1).cloned()
+    })
+    .await;
+    let status = owner.req("dialogue.turn", json!({
+        "terminal_id":terminal,"expect_generation":2,"action":{"kind":"status","id":frame["uuid"]},
+    })).await;
+    assert_eq!(ok(&status)["submission"]["state"], "submitting", "{status}");
+    let shared = store(&core);
+    let role = role.as_str().unwrap();
+    let list = owner
+        .req(
+            "mail.list",
+            json!({
+                "project_id":pair.project,"task_id":task,"holder":{"kind":"role","role_id":role},
+            }),
+        )
+        .await;
+    let record = ok(&list)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|letter| {
+            letter["notice"]["event"] == "dispatched"
+                && letter["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Count again"))
+        })
+        .expect("the dispatch record");
+    assert_eq!(record["delivery"]["state"], "delivered");
+    assert_eq!(record["delivery"]["deliveries"], 0);
+    let mut window = core.owner().await;
+    let attached = terminal_call(
+        &mut window,
+        "terminal.attach",
+        json!({"terminal_id":terminal,"mode":"control"}),
+    )
+    .await;
+    terminal_call(
+        &mut window,
+        "terminal.signal",
+        json!({
+            "stream":attached["stream"],"expect_generation":2,"signal":"INT",
+        }),
+    )
+    .await;
+    let ended = owner
+        .req(
+            "terminal.wait",
+            json!({
+                "watch":[{"terminal_id":terminal,"generation":2}],"until":["ended"],"wait_ms":5000,
+            }),
+        )
+        .await;
+    assert_eq!(ok(&ended)["met"][0]["condition"], "ended", "{ended}");
+    let offline = owner.req("dialogue.turn", json!({
+        "terminal_id":terminal,"expect_generation":2,"action":{"kind":"status","id":frame["uuid"]},
+    })).await;
+    assert!(!ok(&offline)["online"].as_bool().unwrap());
+    assert_eq!(ok(&offline)["submission"]["state"], "unknown", "{offline}");
+    let unread = shared.lock().unwrap().role_queued_mail(role).unwrap();
+    let copies: Vec<_> = unread
+        .iter()
+        .filter(|letter| letter.id == record["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].delivery.state, TaskMailDeliveryState::Queued);
+    assert_eq!(copies[0].delivery.deliveries, 0);
+    assert_eq!(copies[0].text, record["text"].as_str().unwrap());
 }
 
 /// Who may bring this role back, and after which stops. Returns the revision for the next change:
@@ -1034,7 +1335,7 @@ async fn pressed(core: &Core, owner: &mut Client, role: Role, wait: &Value) -> (
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_without_the_switch_waits_once_and_goes_on_when_the_person_says_so() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -1107,7 +1408,7 @@ async fn a_continuation_after_reset_cannot_start_on_an_owned_key_without_a_limit
 /// The switch lets adehq restart the agent in a terminal, and never write into it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1127,7 +1428,7 @@ async fn a_terminal_with_the_switch_is_restarted_once_and_nothing_is_typed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1156,7 +1457,7 @@ async fn a_closed_gate_refuses_the_restart_and_leaves_the_agent_as_it_is() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_is() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1179,7 +1480,7 @@ async fn a_role_the_plan_moved_off_the_chosen_account_goes_on_where_its_session_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_line_of_a_restart_that_shows_up_nowhere_becomes_a_wait_of_its_own() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let core = Core::start_fixture(
@@ -1274,7 +1575,7 @@ async fn a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_refuses_the_restart_until_it_is_lifted() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;
@@ -1295,7 +1596,7 @@ async fn a_hold_refuses_the_restart_until_it_is_lifted() {
 /// The restart was admitted and waits for the agent to be idle before it stops it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, _vendor, mut owner, pair) = fixture().await;

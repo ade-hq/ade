@@ -84,12 +84,16 @@ async fn model_call_during_display_read(late: bool) -> (Core, Arc<Vendor>, Pair)
 async fn a_display_model_call_blocks_the_probe_after_a_sign_in_change() {
     if has_a_probe() {
         model_call_during_display_read(false).await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_display_model_call_keeps_its_block_after_eviction_and_restart() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, pair) = model_call_during_display_read(true).await;

@@ -12,6 +12,9 @@ type Age = Arc<Mutex<Option<i64>>>;
 /// session (usage.md 2.2).
 fn with_numbers(age: Option<i64>) -> Option<(Core, Age)> {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return None;
     }
     let mut core =

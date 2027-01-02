@@ -5,7 +5,7 @@ use super::*;
 /// and for the second. The client leaves once the stopping core can save nothing more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_look_that_the_stop_of_adehq_cut_off_is_no_silence() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for second in [false, true] {

@@ -594,6 +594,9 @@ fn the_missing_client_gets_a_plan_the_installed_one_does_not() {
 #[test]
 fn the_vendor_script_runs_unchanged_and_the_client_is_found_afterwards() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -706,6 +709,9 @@ fn the_vendor_script_runs_unchanged_and_the_client_is_found_afterwards() {
 #[test]
 fn a_failing_script_shows_its_exit_code_and_output_and_can_be_run_again() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -732,6 +738,9 @@ fn a_failing_script_shows_its_exit_code_and_output_and_can_be_run_again() {
 #[test]
 fn a_script_that_exits_cleanly_but_installs_nothing_is_not_called_installed() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -748,6 +757,9 @@ fn a_script_that_exits_cleanly_but_installs_nothing_is_not_called_installed() {
 #[test]
 fn a_download_that_fails_runs_nothing() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -767,6 +779,9 @@ fn a_download_that_fails_runs_nothing() {
 #[test]
 fn a_second_install_of_the_same_client_is_refused_while_one_runs() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -813,6 +828,9 @@ fn a_second_install_of_the_same_client_is_refused_while_one_runs() {
 #[test]
 fn a_redirect_off_the_vendors_hosts_is_refused_and_nothing_runs() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -839,6 +857,9 @@ fn a_redirect_off_the_vendors_hosts_is_refused_and_nothing_runs() {
 #[test]
 fn a_redirect_inside_the_vendors_host_is_followed() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::new();
@@ -857,6 +878,9 @@ fn a_redirect_inside_the_vendors_host_is_followed() {
 #[test]
 fn a_core_running_as_root_refuses_to_install() {
     if !linux() {
+        ade_platform::fixture_fs::left_out(
+            "managed account installation is offered by the product on Linux only",
+        );
         return;
     }
     let mut fx = Fixture::elevated();

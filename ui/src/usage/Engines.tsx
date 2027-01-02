@@ -9,6 +9,7 @@ import { For, Show, createSignal } from "solid-js";
 import type { Args } from "../ipc/wire";
 import type {
   Local_models_device as Device,
+  Local_models_gpu_kept_free as GpuKeptFree,
   Local_models_engine as EngineRow,
   Local_models_engine_command as EngineCommand,
   Local_models_engine_id as EngineId,
@@ -19,6 +20,8 @@ import type {
 } from "../ipc/wire.generated";
 import { language, strings } from "../strings";
 import {
+  countedName,
+  deviceText,
   engineOffer,
   firstInstall,
   installRunning,
@@ -28,6 +31,7 @@ import {
   updateWaits,
 } from "./engine-rows";
 import { formatVramSize } from "./local-model-size";
+import { followInApp, settingsHref } from "../shell/section-list";
 import "./engines.css";
 
 const text = strings.localModels.engines;
@@ -111,10 +115,8 @@ function grouped<T>(items: readonly T[], key: (item: T) => string) {
   return [...groups.values()];
 }
 
-/** Identical cards are counted: «2 × AMD Radeon RX 7900 XTX» (ADE-24). */
-function countedName(name: string, count: number) {
-  return count > 1 ? text.cards(count, name) : name;
-}
+/** The part of «Настройки» that holds the two settings (local-engines.md 11.4). */
+const keptFreeSection = "local_models";
 
 function placementText(placement: Placement, devices: readonly Device[]) {
   const cards = grouped(
@@ -549,6 +551,10 @@ function EngineItem(props: {
 export function Engines(props: {
   rows: readonly EngineRow[];
   devices: readonly Device[] | undefined;
+  /** What a start keeps free; none from an older core (local-engines.md 11.4). */
+  keptFree?: GpuKeptFree | undefined;
+  /** The person at the computer, who alone changes it. */
+  owner?: boolean;
   models: readonly ReviewedModel[];
   pending: boolean;
   act: (action: Action, control: string) => void;
@@ -597,12 +603,7 @@ export function Engines(props: {
                 >
                   {(group) => (
                     <li data-device={group.map(({ id }) => id).join(" ")}>
-                      <span>
-                        {text.device(
-                          countedName(group[0].name, group.length),
-                          formatVramSize(group[0].total_bytes, language()),
-                        )}
-                      </span>
+                      <span>{deviceText(group)}</span>
                       <Show when={group[0].unified}>
                         <span class="muted">{text.unified}</span>
                       </Show>
@@ -610,6 +611,26 @@ export function Engines(props: {
                   )}
                 </For>
               </ul>
+              <Show when={props.keptFree}>
+                {(kept) => (
+                  <p class="engines-kept-free muted">
+                    {text.keptFree(
+                      formatVramSize(kept().with_screen_bytes, language()),
+                      formatVramSize(kept().without_screen_bytes, language()),
+                    )}{" "}
+                    <Show when={props.owner} fallback={text.keptFreeOnComputer}>
+                      <a
+                        href={settingsHref(keptFreeSection)}
+                        onClick={(event) =>
+                          followInApp(event, settingsHref(keptFreeSection))
+                        }
+                      >
+                        {text.keptFreeChange}
+                      </a>
+                    </Show>
+                  </p>
+                )}
+              </Show>
             </section>
           )}
         </Show>

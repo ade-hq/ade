@@ -1336,6 +1336,146 @@ async fn a_limit_alone_waits_for_idle_after_the_silent_move() {
     scene.assert_silent();
 }
 
+async fn assert_removed_hold_and_delivery(scene: &mut Removal, lead_id: &Value, queued: &Value) {
+    let detail = scene
+        .owner
+        .req("task.get", json!({"task":{"task_id":queued["task_id"]}}))
+        .await;
+    let entry = &ok(&detail)["task"]["queued_dispatches"][0];
+    assert_eq!(entry["state"], "queued", "{detail}");
+    assert!(entry["reason"].is_null(), "{detail}");
+    assert_eq!(entry["error"]["code"], "account_unusable", "{detail}");
+    assert_eq!(
+        entry["error"]["details"]["reason"], "outside_plan",
+        "{detail}"
+    );
+    assert_eq!(
+        entry["error"]["details"]["account_id"], scene.pair.second.id,
+        "{detail}"
+    );
+    scene.held(queued).await;
+    let notices = scene.notices(queued);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let (to, notice) = &notices[0];
+    assert_eq!(to, lead_id.as_str().unwrap());
+    assert_eq!(notice["queued_dispatch_id"], queued["op_id"], "{notice}");
+    assert_eq!(notice["result"], "account_removed", "{notice}");
+    assert!(notice["assignment_id"].is_null(), "{notice}");
+    let other = scene.other(20).await;
+    scene.delivered(queued, &other, 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_silent_resume_at_a_limit_stops_for_removal_and_updates_the_queued_task() {
+    let (mut scene, lead) = Removal::moved(true).await;
+    let (lead_id, mut lead) = lead.unwrap();
+    let changed = scene
+        .core
+        .db()
+        .execute(
+            "UPDATE accounts SET limit_ceiling_percent = 0 WHERE id = ?1",
+            [&scene.pair.second.id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    scene.remove(true);
+    let queued = scene.dispatch(Some(&mut lead)).await;
+    assert_eq!(queued["dispatcher"]["role_id"], lead_id, "{queued}");
+    scene.stopped();
+    let state = adapter(&scene.core, &scene.terminal).unwrap();
+    assert!(state["failback_plan"].is_null(), "{state}");
+    assert_removed_hold_and_delivery(&mut scene, &lead_id, &queued).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_confirmed_idle_at_a_limit_stops_for_removal_and_delivers_the_queued_task_once() {
+    let (mut scene, lead) = Removal::moved(true).await;
+    let (lead_id, mut lead) = lead.unwrap();
+    let changed = scene
+        .core
+        .db()
+        .execute(
+            "UPDATE accounts SET limit_ceiling_percent = 0 WHERE id = ?1",
+            [&scene.pair.second.id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    scene.remove(true);
+    let queued = scene.dispatch(Some(&mut lead)).await;
+    assert_eq!(queued["dispatcher"]["role_id"], lead_id, "{queued}");
+    idle(&scene.core, &mut scene.peer, &scene.terminal, &scene.launch).await;
+    let live = adapter(&scene.core, &scene.terminal).unwrap();
+    assert!(live["binding"]["idle_confirmed_at"].is_string(), "{live}");
+    let db = store(&scene.core);
+    assert!(
+        scene
+            .core
+            .service()
+            .pty
+            .claude_account_idle(&db.lock().unwrap(), &scene.pair.second.id)
+            .unwrap()
+    );
+    scene.check();
+    assert!(
+        ended_at(&scene.core, &scene.terminal).is_some(),
+        "confirmed idle generation must stop: {}",
+        adapter(&scene.core, &scene.terminal).unwrap()
+    );
+    let state = adapter(&scene.core, &scene.terminal).unwrap();
+    assert_eq!(state["removed_from_plan"], true, "{state}");
+    assert!(state["binding"]["gate_stop"].is_null(), "{state}");
+    assert!(state["failback_plan"].is_null(), "{state}");
+    assert_removed_hold_and_delivery(&mut scene, &lead_id, &queued).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_confirmed_idle_at_a_vendor_limit_records_removal_and_keeps_vendor_stop_time() {
+    let (mut scene, lead) = Removal::moved(true).await;
+    let (lead_id, mut lead) = lead.unwrap();
+    let sample = now();
+    scene.pair.second.reading(&scene.core, 100, far_reset());
+    scene.remove(true);
+    let queued = scene.dispatch(Some(&mut lead)).await;
+    assert_eq!(queued["dispatcher"]["role_id"], lead_id, "{queued}");
+    idle(&scene.core, &mut scene.peer, &scene.terminal, &scene.launch).await;
+    let live = adapter(&scene.core, &scene.terminal).unwrap();
+    assert!(live["binding"]["idle_confirmed_at"].is_string(), "{live}");
+    let db = store(&scene.core);
+    assert!(
+        scene
+            .core
+            .service()
+            .pty
+            .claude_account_idle(&db.lock().unwrap(), &scene.pair.second.id)
+            .unwrap()
+    );
+    scene.check();
+    assert!(
+        ended_at(&scene.core, &scene.terminal).is_some(),
+        "confirmed idle generation at vendor limit must stop: {}",
+        adapter(&scene.core, &scene.terminal).unwrap()
+    );
+    let state = adapter(&scene.core, &scene.terminal).unwrap();
+    assert_eq!(state["removed_from_plan"], true, "{state}");
+    assert!(state["binding"]["gate_stop"].is_null(), "{state}");
+    assert!(state["failback_plan"].is_null(), "{state}");
+    let stop = store(&scene.core)
+        .lock()
+        .unwrap()
+        .claude_vendor_stop_since(&scene.pair.second.id, sample)
+        .unwrap();
+    assert!(
+        stop.is_some_and(|at| at >= sample),
+        "claude_vendor_stop_since must keep the vendor stop time: {stop:?}, {state}"
+    );
+    assert_eq!(
+        stop,
+        state["vendor_gate_stopped_at"].as_i64(),
+        "stop time must come from vendor_gate_stopped_at: {state}"
+    );
+    assert_removed_hold_and_delivery(&mut scene, &lead_id, &queued).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removal_waits_for_idle_after_a_persons_bare_resume() {
     let core = looks_often("");

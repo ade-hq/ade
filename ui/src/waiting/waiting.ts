@@ -51,7 +51,12 @@ import {
   type ProjectReads,
 } from "./project-reads";
 import { isBranchGone } from "../overview/strictness";
-import { accountOf, agentWait, undatedLimitWait } from "./agent-wait";
+import {
+  accountOf,
+  agentWait,
+  silentPayerWait,
+  undatedLimitWait,
+} from "./agent-wait";
 import { createAnswerDrafts } from "./answer-drafts";
 import { readCodexStarts } from "./codex-starts";
 import {
@@ -176,7 +181,11 @@ export function groupAccountWaits(rows: readonly Common_Terminal[]) {
     Common_Terminal & { accountWaits?: number }
   >();
   for (const tab of rows) {
-    const awaited = undatedLimitWait(tab.waits) ? "account" : undefined;
+    const awaited = undatedLimitWait(tab.waits)
+      ? "limit"
+      : silentPayerWait(tab, tab.waits)
+        ? "silence"
+        : undefined;
     const account = awaited && accountOf(tab);
     const key = account ? `${awaited}:${account}` : tab.id;
     const earlier = grouped.get(key);

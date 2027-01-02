@@ -56,7 +56,7 @@ async fn plan_start(
 }
 
 async fn tries_plan_start(enabled: bool) {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;
@@ -85,7 +85,7 @@ async fn claude_on_in_the_full_reply_refuses_the_plan_start_and_notifies_once() 
 }
 
 async fn tries_reboot(enabled: bool) {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = with_extra_usage().await;
@@ -162,7 +162,7 @@ async fn claude_on_in_the_full_reply_refuses_a_return_after_restart_and_notifies
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovery_renews_an_expired_extra_charge_refusal_before_ending_the_try() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (mut core, vendor, mut owner, pair) = with_extra_usage().await;
@@ -210,7 +210,7 @@ async fn recovery_renews_an_expired_extra_charge_refusal_before_ending_the_try()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_switch_that_turns_on_after_admission_stops_the_spawn() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;
@@ -265,7 +265,7 @@ async fn a_claude_switch_that_turns_on_after_admission_stops_the_spawn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn confirming_a_replacement_back_to_the_plan_renews_its_expired_answer() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     const FRESH_MS: i64 = 3_000;
@@ -359,7 +359,7 @@ async fn confirming_a_replacement_back_to_the_plan_renews_its_expired_answer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_possible_answer_does_not_stop_a_working_claude_agent() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;
@@ -417,7 +417,7 @@ async fn a_new_possible_answer_does_not_stop_a_working_claude_agent() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unpressed_plan_does_not_read_held_signed_out_or_personally_chargeable_accounts() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;
@@ -489,7 +489,7 @@ async fn an_unpressed_plan_does_not_read_held_signed_out_or_personally_chargeabl
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_preview_names_a_due_charge_read_only_if_it_alone_blocks_the_plan() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;

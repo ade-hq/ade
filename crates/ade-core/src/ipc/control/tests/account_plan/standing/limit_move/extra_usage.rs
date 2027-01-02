@@ -3,7 +3,7 @@ use super::*;
 use crate::ipc::control::tests::account_plan::extra_usage::notices;
 
 async fn tries_to_move(enabled: bool) {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;

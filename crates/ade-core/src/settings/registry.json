@@ -603,6 +603,60 @@
     "guard": "owner_only"
   },
   {
+    "id": "gpu_kept_free_with_screen_gib",
+    "section": "local_models",
+    "scope": "app",
+    "kind": "integer",
+    "default": 4,
+    "allowed": {
+      "min": 0,
+      "max": 64
+    },
+    "label": {
+      "en": "Free memory of a card with a screen",
+      "ru": "Свободная память видеокарты с экраном"
+    },
+    "description": {
+      "en": "GB to leave free for the screen and other programs when a model starts, from 0 to 64. A model that already runs is not affected.",
+      "ru": "Сколько ГБ оставить свободными для экрана и других программ при запуске модели, от 0 до 64. Уже запущенной модели не касается."
+    },
+    "effect": {
+      "en": "Applies from the next start of a model; a running model keeps running.",
+      "ru": "Действует со следующего запуска модели; запущенная модель продолжает работать."
+    },
+    "restart_required": false,
+    "guard": "owner_only",
+    "summary": {
+      "en": "Free card memory at the start of a model",
+      "ru": "Свободная память видеокарты при запуске модели"
+    }
+  },
+  {
+    "id": "gpu_kept_free_without_screen_gib",
+    "section": "local_models",
+    "scope": "app",
+    "kind": "integer",
+    "default": 1,
+    "allowed": {
+      "min": 0,
+      "max": 64
+    },
+    "label": {
+      "en": "Free memory of a card without a screen",
+      "ru": "Свободная память видеокарты без экрана"
+    },
+    "description": {
+      "en": "GB to leave free for other programs when a model starts, from 0 to 64. A model that already runs is not affected.",
+      "ru": "Сколько ГБ оставить свободными для других программ при запуске модели, от 0 до 64. Уже запущенной модели не касается."
+    },
+    "effect": {
+      "en": "Applies from the next start of a model; a running model keeps running.",
+      "ru": "Действует со следующего запуска модели; запущенная модель продолжает работать."
+    },
+    "restart_required": false,
+    "guard": "owner_only"
+  },
+  {
     "id": "show_deploy",
     "section": "overview",
     "scope": "project",

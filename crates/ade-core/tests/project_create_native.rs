@@ -487,7 +487,9 @@ fn a_malformed_included_git_config_names_the_included_file() {
 #[test]
 fn an_unreadable_owner_git_config_names_the_file_before_creation() {
     if host_os() == HostOs::Windows {
-        eprintln!("Windows does not support the fixture's Unix read permission mode");
+        ade_platform::fixture_fs::left_out(
+            "Windows does not support the fixture's Unix read permission mode",
+        );
         return;
     }
     let (_directory, platform, mut core, projects) = identity_fixture();

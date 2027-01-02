@@ -75,6 +75,9 @@ impl SandboxCore {
 
     fn start_program(program: &Path, projects: Option<&Path>) -> Option<Self> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the worktree sandbox uses Linux namespaces and bubblewrap",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();
@@ -761,6 +764,9 @@ impl Installed {
     /// The folder and the core that runs from it; None where these cases do not run.
     fn start() -> Option<(Self, SandboxCore)> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the installed sandbox fixture needs Linux namespaces, bubblewrap, and procfs",
+            );
             return None;
         }
         let installed = Self(tempfile::tempdir().unwrap());

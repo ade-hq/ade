@@ -14,6 +14,9 @@ fn answer_after_reset(core: &Core, account: &Account, waiting: &Agent) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_stopped_agent_goes_on_when_proved_off_has_room_again() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = core(50);
@@ -33,6 +36,9 @@ async fn a_limit_stopped_agent_goes_on_when_proved_off_has_room_again() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proved_off_and_new_room_do_not_raise_the_agent_a_person_stopped() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = core(50);

@@ -1239,7 +1239,7 @@ async fn losing_a_timed_reset_sends_one_undecided_tab_answer_on_the_same_account
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paid_source_asks_for_sign_in_again_before_another_accounts_reset() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, mut owner, pair, worker, reset) = before_successor_choice().await;

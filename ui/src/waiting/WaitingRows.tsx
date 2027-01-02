@@ -56,6 +56,7 @@ import {
   letterWait,
   refusedAgain,
   rowReason,
+  undatedLimitWait,
   unreadOpensLetters,
   waitTitle,
 } from "./agent-wait";
@@ -533,7 +534,12 @@ export function AgentRow(
                 ? letterLine(props.terminal)
                 : rowReason(props.terminal, props.wait),
           ]}
-          wide={Boolean(props.wait.paid_elsewhere) || letterWait(props.wait)}
+          wide={
+            Boolean(props.wait.paid_elsewhere) ||
+            props.wait.reason === "payer_changed" ||
+            undatedLimitWait(props.wait) ||
+            letterWait(props.wait)
+          }
           at={props.wait.since}
           action={action()}
           marked={props.waiting.isMarked(props.terminal.id, props.wait.id)}

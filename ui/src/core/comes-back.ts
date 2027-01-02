@@ -54,10 +54,13 @@ export function nameAccounts(lookup: (id: string) => string | undefined) {
   accountLabel = lookup;
 }
 
+/** The displayed name of an account, or undefined if it is not in the list. */
+export const knownAccountName = (id: unknown): string | undefined =>
+  typeof id === "string" ? accountLabel(id) : undefined;
+
 /** The name of an account, for a sentence about it. */
 export const accountNamed = (id: unknown): string =>
-  (typeof id === "string" ? accountLabel(id) : undefined) ??
-  strings.accounts.start.unknownAccount;
+  knownAccountName(id) ?? strings.accounts.start.unknownAccount;
 
 /** Nothing for an account that is not in the list here. */
 function waitedAccount(recovery: Common_RoleRecovery): string | undefined {

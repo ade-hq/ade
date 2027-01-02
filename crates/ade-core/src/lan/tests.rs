@@ -775,6 +775,9 @@ fn a_page_under_another_host_name_cannot_open_the_protocol() {
 fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() {
     // The machine's Git and processes, as the dispatch tests' SocketGit: Linux only.
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the supervisor fixture needs native Git, PTY, and process supervision",
+        );
         return;
     }
     let core = Core::with_git();

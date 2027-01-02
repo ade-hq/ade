@@ -18,6 +18,7 @@ import {
 import { nativeJobs } from "./ci/native-jobs.mjs";
 import { windowsLoopbackFilters } from "./ci/rust-tests.mjs";
 import { unitJobNames } from "./ci/quick-evidence.mjs";
+import { rustTestSkips } from "./check-rust-test-skips.mjs";
 
 const policy = process.argv[2];
 const checks = ["product", "workflows"];
@@ -257,7 +258,123 @@ function checkInlineStrings(file, contents) {
   visit(program);
 }
 
+function checkRustTestSkipFixtures() {
+  const file = "crates/ade-core/tests/skip_policy_fixture.rs";
+  const os = 'std::env::consts::OS != "linux"';
+  const reason =
+    'ade_platform::fixture_fs::left_out("needs the Linux fixture");';
+  const expect = (name, source, refused) => {
+    const hits = rustTestSkips(file, source).map(({ name }) => name);
+    assert.deepEqual(
+      hits,
+      refused ? [name] : [],
+      `Rust test skip policy: ${name}`,
+    );
+  };
+  for (const [name, source] of [
+    [
+      "early_unit",
+      `#[test] fn early_unit() { if ${os} { RECORD return; } assert!(true); }`,
+    ],
+    [
+      "early_none",
+      `fn early_none() -> Option<()> { if ${os} { RECORD return None; } Some(()) }`,
+    ],
+    [
+      "early_false",
+      `fn early_false() -> bool { if ${os} { RECORD return false; } true }`,
+    ],
+    [
+      "early_ok",
+      `#[test] fn early_ok() -> Result<(), ()> { if ${os} { RECORD return Ok(()); } Ok(()) }`,
+    ],
+    [
+      "pattern",
+      `fn qualified() -> Option<()> { (!(${os})).then_some(()) }
+      #[test] fn pattern() { let Some(()) = qualified() else { RECORD return; }; }`,
+    ],
+    [
+      "arm",
+      `fn arm() -> Result<(), ()> { match std::env::consts::OS {
+      "linux" => { assert!(true); Ok(()) }, _ => { RECORD return Ok(()); }
+    } }`,
+    ],
+    [
+      "local_item",
+      `#[test] fn local_item() { struct Local; if ${os} { RECORD return; } assert!(true); }`,
+    ],
+  ]) {
+    expect(name, source.replace("RECORD", ""), true);
+    expect(name, source.replace("RECORD", reason), false);
+  }
+  expect(
+    "whole",
+    `#[test] fn whole() { if has_a_probe() { assert!(true); } }`,
+    true,
+  );
+  expect(
+    "whole",
+    `#[test] fn whole() { if require_probe() { assert!(true); } }`,
+    false,
+  );
+  expect(
+    "partial",
+    `#[test] fn partial() { if ${os} { assert!(true); return; } assert!(true); }`,
+    false,
+  );
+  expect(
+    "match_return",
+    `#[test] fn match_return() { match std::env::consts::OS {
+    "linux" => assert!(true), _ => return,
+  } }`,
+    true,
+  );
+  expect(
+    "platform_value",
+    `#[test] fn platform_value() {
+    let expected = if ${os} { Err(()) } else { Ok(()) };
+    assert_eq!(actual(), expected);
+  }`,
+    false,
+  );
+  expect(
+    "match_value",
+    `#[test] fn match_value() -> Result<(), ()> {
+    match std::env::consts::OS {
+      "linux" => { assert!(true); Ok(()) }, _ => Ok(()),
+    }
+  }`,
+    true,
+  );
+  expect(
+    "fixture",
+    "#[test] fn fixture() { let Some(core) = PlanCore::start() else { return; }; }",
+    false,
+  );
+}
+
 function checkProduct() {
+  checkRustTestSkipFixtures();
+  const known = new Map();
+  let exceptionFile;
+  const exceptions = new URL(
+    "./rust-test-skip-exceptions.txt",
+    import.meta.url,
+  );
+  for (const line of readFileSync(exceptions, "utf8").split(/\r?\n/)) {
+    if (!line || line.startsWith("#")) continue;
+    const header = line.match(/^\[(crates\/[^\]]+\.rs)\]$/);
+    if (header) {
+      exceptionFile = header[1];
+      continue;
+    }
+    const entry = line.match(/^(\w+)\t(.+)$/);
+    if (!entry || !exceptionFile)
+      throw new Error(`Malformed Rust skip exception: ${line}`);
+    const [, name, condition] = entry;
+    const key = JSON.stringify([exceptionFile, name, condition]);
+    known.set(key, (known.get(key) ?? 0) + 1);
+  }
   for (const file of files.filter(
     (path) => path === "Cargo.toml" || /^(crates|app|ui)\//.test(path),
   )) {
@@ -271,6 +388,19 @@ function checkProduct() {
     }
     if (/^ui\/src\/.*(?<!\.test)\.tsx$/.test(file))
       checkInlineStrings(file, contents);
+    if (file.startsWith("crates/") && file.endsWith(".rs")) {
+      for (const { name, condition, line } of rustTestSkips(file, contents)) {
+        const key = JSON.stringify([file, name, condition]);
+        const remaining = known.get(key);
+        if (remaining === 1) known.delete(key);
+        else if (remaining) known.set(key, remaining - 1);
+        else
+          fail(
+            `${file}:${line}`,
+            `Rust test or fixture ${name} leaves on a platform condition without a left_out reason`,
+          );
+      }
+    }
     if (file.startsWith("crates/ade-platform/")) continue;
 
     const platformSpecific = file.endsWith(".rs")
@@ -279,6 +409,10 @@ function checkProduct() {
     if (platformSpecific) {
       fail(file, "OS-specific cfg belongs in crates/ade-platform");
     }
+  }
+  for (const key of known.keys()) {
+    const [file, name] = JSON.parse(key);
+    fail(file, `Remove the obsolete Rust test skip exception for ${name}`);
   }
 }
 

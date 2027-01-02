@@ -243,6 +243,7 @@ fn git(repo: &Path, args: &[&str]) {
 #[test]
 fn incomplete_role_does_not_open_a_connection() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out("the existing fixture is qualified only on Linux");
         return;
     }
     let root = Root::new();
@@ -304,6 +305,9 @@ fn incomplete_role_does_not_open_a_connection() {
 #[test]
 fn cli_reads_live_core_in_delegated_scope() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the CLI fixture delegates a cgroup to the test child through Linux systemd",
+        );
         return;
     }
     const IN_SCOPE: &str = "ADE_CLI_TEST_SCOPE";
@@ -527,6 +531,9 @@ fn cli_reads_live_core_in_delegated_scope() {
 #[test]
 fn role_show_prints_a_closed_role_tab() {
     if host_os() != HostOs::Linux {
+        ade_platform::fixture_fs::left_out(
+            "the CLI fixture delegates a cgroup to the test child through Linux systemd",
+        );
         return;
     }
     const IN_SCOPE: &str = "ADE_CLI_ROLE_SHOW_SCOPE";

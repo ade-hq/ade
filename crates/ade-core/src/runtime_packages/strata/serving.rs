@@ -12,7 +12,7 @@ use std::{
 };
 
 use ade_platform::{Platform, ProcessSupervisor, open_regular_nofollow};
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -22,9 +22,15 @@ use super::{
     CONTROL, LINUX, MACOS, RUNTIME, RunConfig, StrataPackages, WINDOWS,
     bridge::{Bridge, Control, DRAIN_SECONDS, HostState, HostStatus, module_args},
 };
+pub use crate::runtime_packages::serving::{
+    Device, EffectiveBackend, GpuProfile, GpuStatus, ModelReadiness, ServingError, Telemetry,
+};
 use crate::{
     local_models::try_model::LiveModel,
-    runtime_packages::{Failure, ProcessState, StartPackage, Supervisor, remove_dir},
+    runtime_packages::{
+        Failure, ProcessState, StartPackage, Supervisor, remove_dir,
+        serving::{self, AnswerDelta, SILENCE_BOUND},
+    },
     wire::local_models::{EngineBackend, EngineId},
 };
 
@@ -33,27 +39,7 @@ const RUNTIME_PREFIX: &str = "runtime-";
 const READY_BOUND: Duration = Duration::from_secs(10 * 60);
 const READY_POLL: Duration = Duration::from_millis(200);
 const CONNECT_BOUND: Duration = Duration::from_secs(5);
-/// Strata sends a comment while it reads a long prompt, so a silent stream is a lost one.
-const SILENCE_BOUND: Duration = Duration::from_secs(120);
 const TELEMETRY_LIMIT: usize = 2 * 1024 * 1024;
-const EVENT_LIMIT: usize = 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GpuStatus {
-    /// No live evidence on this OS, backend and card. Compatibility decides which actions fit.
-    VerificationPending,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct GpuProfile {
-    pub platform: &'static str,
-    pub backend: &'static str,
-    pub card: &'static str,
-    /// Whether ADE has a reviewed Strata tuple for this profile.
-    pub packaged: bool,
-    pub status: GpuStatus,
-}
 
 /// Each status changes only together with the live evidence for that OS, backend and card.
 pub const GPU_PROFILES: [GpuProfile; 4] = [
@@ -87,34 +73,18 @@ pub const GPU_PROFILES: [GpuProfile; 4] = [
     },
 ];
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "code", rename_all = "snake_case")]
-pub enum ServingError {
-    InvalidSettings,
-    Runtime {
-        failure: Failure,
-    },
-    Bridge {
-        error: BridgeError,
-    },
-    /// The run configuration names an engine outside the active tuple.
-    EngineMismatch,
-    /// Nothing is serving, or another instance answers on the address.
-    NotServing,
-    Request,
-    /// The stream failed or ended before its final event. The text so far is incomplete.
-    Interrupted,
-}
-
-impl From<Failure> for ServingError {
-    fn from(failure: Failure) -> Self {
-        Self::Runtime { failure }
-    }
-}
-
+/// A management request that passes its deadline leaves the host not ready; any other failure of
+/// one is a process failure. Strata's own reason stays in the bridge, since its sentences can name
+/// local paths (local-engines.md 5.2, Shared types).
 impl From<BridgeError> for ServingError {
     fn from(error: BridgeError) -> Self {
-        Self::Bridge { error }
+        match error {
+            BridgeError::Timeout => Failure::Readiness,
+            BridgeError::Process | BridgeError::Protocol | BridgeError::Refused { .. } => {
+                Failure::Process
+            }
+        }
+        .into()
     }
 }
 
@@ -177,16 +147,8 @@ impl ServingSettings {
     }
 }
 
-/// The reviewed engine that the attested instance was launched with.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct EffectiveBackend {
-    pub platform: String,
-    pub backend: String,
-    pub variant: String,
-    pub gpu: GpuStatus,
-}
-
 impl EffectiveBackend {
+    /// The reviewed engine of the tuple that the attested instance was launched with.
     fn of(config: &RunConfig) -> Self {
         Self {
             platform: config.platform.clone(),
@@ -200,34 +162,6 @@ impl EffectiveBackend {
                 .map_or(GpuStatus::VerificationPending, |profile| profile.status),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelReadiness {
-    Ready,
-    /// The server answers and loads the model with the next request.
-    Unloaded,
-    Unknown,
-}
-
-/// What the attested instance reports now. The devices are sensor readings of the host.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Telemetry {
-    pub backend: EffectiveBackend,
-    pub model: String,
-    pub readiness: ModelReadiness,
-    pub devices: Vec<Device>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct Device {
-    pub index: Option<u32>,
-    pub name: Option<String>,
-    #[serde(rename(deserialize = "mem_used"))]
-    pub used_bytes: Option<f64>,
-    #[serde(rename(deserialize = "mem_total"))]
-    pub total_bytes: Option<f64>,
 }
 
 struct Launch {
@@ -645,74 +579,28 @@ fn remove_older_runtimes(state: &Path, current: &Path) {
     }
 }
 
-#[derive(Deserialize)]
-struct ChatEvent {
-    #[serde(default)]
-    choices: Vec<ChatChoice>,
-    error: Option<IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-struct ChatChoice {
-    #[serde(default)]
-    delta: ChatDelta,
-}
-
-#[derive(Default, Deserialize)]
-struct ChatDelta {
-    content: Option<String>,
-}
-
-/// Server-sent events of one answer. A chunk can end anywhere, inside a character included.
+/// Strata's answers are text, so the caller gets the text pieces of the shared reader. An answer
+/// that the token limit cut ends as `Interrupted`, never as complete (local-engines.md 5.2).
 #[derive(Default)]
 struct AnswerEvents {
-    line: Vec<u8>,
-    data: Vec<u8>,
+    events: serving::AnswerEvents,
+    cut: bool,
 }
 
 impl AnswerEvents {
-    /// True once the final `[DONE]` event has arrived.
+    /// True once the final `[DONE]` event has arrived. Errors: those of the shared reader, and
+    /// `Interrupted` for an answer whose finish reason is `length`.
     fn read(&mut self, chunk: &[u8], on_text: &mut impl FnMut(&str)) -> Result<bool, ServingError> {
-        for &byte in chunk {
-            if byte != b'\n' {
-                self.line.push(byte);
-                if self.line.len() + self.data.len() > EVENT_LIMIT {
-                    return Err(ServingError::Interrupted);
-                }
-                continue;
-            }
-            let line = std::mem::take(&mut self.line);
-            let line = line.strip_suffix(b"\r").unwrap_or(&line);
-            if !line.is_empty() {
-                // Comments keep the connection alive. The other fields carry nothing here.
-                if let Some(data) = line.strip_prefix(b"data:") {
-                    if !self.data.is_empty() {
-                        self.data.push(b'\n');
-                    }
-                    self.data
-                        .extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
-                }
-                continue;
-            }
-            let data = std::mem::take(&mut self.data);
-            if data.is_empty() {
-                continue;
-            }
-            if data == b"[DONE]" {
-                return Ok(true);
-            }
-            let event: ChatEvent =
-                serde_json::from_slice(&data).map_err(|_| ServingError::Interrupted)?;
-            if event.error.is_some() {
-                return Err(ServingError::Interrupted);
-            }
-            for choice in event.choices {
-                if let Some(text) = choice.delta.content.filter(|text| !text.is_empty()) {
-                    on_text(&text);
-                }
-            }
+        let cut = &mut self.cut;
+        let done = self.events.read(chunk, &mut |delta| match delta {
+            AnswerDelta::Text(text) => on_text(text),
+            AnswerDelta::Finish(reason) => *cut |= reason == "length",
+            AnswerDelta::ToolCall(_) => {}
+        })?;
+        if done && self.cut {
+            return Err(ServingError::Interrupted);
         }
-        Ok(false)
+        Ok(done)
     }
 }
 

@@ -1485,6 +1485,7 @@ fn on_windows(starts: Arc<LinksAtStart>) -> Case {
 #[test]
 fn a_junction_goes_before_git_and_what_it_leads_to_stays() {
     if ade_platform::host_os() != ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out("the test checks native Windows behavior");
         return;
     }
     let starts = Arc::new(LinksAtStart::default());

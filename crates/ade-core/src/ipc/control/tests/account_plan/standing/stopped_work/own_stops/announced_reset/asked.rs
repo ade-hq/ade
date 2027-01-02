@@ -1342,6 +1342,9 @@ async fn a_start_after_a_status_line_asks_who_is_signed_in() {
             "ran: DID NOTHING, a_start_after_a_status_line_asks_who_is_signed_in: on Windows no \
              Claude account is asked about"
         );
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

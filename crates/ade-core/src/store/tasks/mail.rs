@@ -17,6 +17,67 @@ const DELIVERIES: i64 = 3;
 /// Rows of one `mail.list` page when the caller names no limit, and at most.
 const LIST_LIMIT: u64 = 100;
 
+// A launch holds the notice before any reader has had it. An idle wait can
+// take the returned notice in the very same generation, with deliveries = 1.
+pub(super) const LAUNCH_NOTICE: &str =
+    "m.kind = 'notice' AND m.state = 'delivered' AND m.deliveries = 0
+    AND json_extract(m.notice, '$.event') = 'dispatched'
+    AND EXISTS (SELECT 1 FROM task_dispatch_queue q JOIN generations g ON g.op_id = q.launch_op_id
+        WHERE q.state = 'admitted' AND q.assignment_id = json_extract(m.notice, '$.assignment_id')
+          AND q.task_id = m.task_id AND q.target_role_id = m.to_role_id
+          AND g.terminal_id = m.delivered_terminal_id AND g.n = m.delivered_generation)";
+
+/// In the admission transaction the generation takes the notice along with its brief.
+pub(super) fn reserve_launch_notice(
+    connection: &Connection,
+    dispatch: &str,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE messages AS m SET state = 'delivered',
+             delivered_terminal_id = g.terminal_id, delivered_generation = g.n
+         FROM task_dispatch_queue q JOIN generations g ON g.op_id = q.launch_op_id
+         WHERE q.op_id = ?1 AND q.state = 'admitted' AND g.n = q.target_generation + 1
+           AND m.task_id = q.task_id AND m.to_role_id = q.target_role_id
+           AND m.kind = 'notice' AND m.state = 'queued'
+           AND json_extract(m.notice, '$.event') = 'dispatched'
+           AND json_extract(m.notice, '$.assignment_id') = q.assignment_id",
+        [dispatch],
+    )?;
+    Ok(())
+}
+
+/// Identify the reservation before generation release clears its owner.
+pub(super) fn launch_notice_id(
+    connection: &Connection,
+    terminal: &str,
+    generation: i64,
+) -> Result<Option<String>, StoreError> {
+    read_one(
+        connection,
+        &format!(
+            "SELECT m.id FROM messages m
+                 WHERE m.delivered_terminal_id = ?1 AND m.delivered_generation = ?2
+                   AND ({LAUNCH_NOTICE})"
+        ),
+        params![terminal, generation],
+        |row| Ok(row.get(0)?),
+    )
+}
+
+/// The assignment records start_failed. No reader took this notice.
+pub(super) fn close_failed_launch(
+    connection: &Connection,
+    id: &str,
+    assignment: &str,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE messages SET state = 'failed' WHERE id = ?1 AND state = 'queued'
+             AND json_extract(notice, '$.assignment_id') = ?2",
+        params![id, assignment],
+    )?;
+    Ok(())
+}
+
 /// A message as its readers get it.
 pub(super) const MAIL: &str = concat!(
     "SELECT m.*, ",
@@ -142,8 +203,10 @@ pub(in crate::store) fn acknowledge(
     at: Millis,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE messages SET state = 'acked', acked_at = ?2
-         WHERE id = ?1 AND state IN ('queued', 'delivered')",
+        &format!(
+            "UPDATE messages AS m SET state = 'acked', acked_at = ?2
+         WHERE id = ?1 AND state IN ('queued', 'delivered') AND NOT ({LAUNCH_NOTICE})"
+        ),
         params![id, at],
     )?;
     Ok(())
@@ -289,7 +352,7 @@ impl Store {
             &format!(
                 "{MAIL} WHERE project_id = ?1 AND (to_role_id = ?2 OR to_session = ?3)
                      AND (?4 IS NULL OR task_id = ?4)
-                     AND (state = 'queued' OR (state = 'delivered' AND NOT ?5))
+                     AND (state = 'queued' OR (state = 'delivered' AND NOT ?5 AND NOT ({LAUNCH_NOTICE})))
                      AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
                           OR proposal_verdict IS NOT NULL
                           OR json_extract(notice, '$.event') = 'strictness_changed'
@@ -334,14 +397,16 @@ impl Store {
         let (role, session) = holder_columns(Some(inbox.holder));
         let except = to_json(&except)?;
         unsigned(self.connection.query_row(
-            "SELECT count(*) FROM messages_with_verdict WHERE project_id = ?1
+            &format!(
+                "SELECT count(*) FROM messages_with_verdict m WHERE project_id = ?1
                  AND (to_role_id = ?2 OR to_session = ?3) AND (?4 IS NULL OR task_id = ?4)
-                 AND state IN ('queued', 'delivered')
+                 AND state IN ('queued', 'delivered') AND NOT ({LAUNCH_NOTICE})
                  AND ((SELECT agent_mode FROM projects WHERE id = ?1) != 'single'
                       OR proposal_verdict IS NOT NULL
                       OR json_extract(notice, '$.event') = 'strictness_changed'
                       OR id IN (SELECT message_id FROM project_run_mail))
-                 AND id NOT IN (SELECT value FROM json_each(?5))",
+                 AND id NOT IN (SELECT value FROM json_each(?5))"
+            ),
             params![inbox.project_id, role, session, inbox.task_id, except],
             |row| row.get::<_, i64>(0),
         )?)
@@ -398,6 +463,47 @@ impl Store {
                 })
             },
         )?)
+    }
+
+    /// The delivery condition of event.wait is about a reader, not a launch reservation.
+    pub(crate) fn mail_delivery(&self, id: &str) -> Result<Option<TaskMail>, StoreError> {
+        read_one(
+            &self.connection,
+            &format!("{MAIL} WHERE m.id = ?1 AND m.state <> 'queued' AND NOT ({LAUNCH_NOTICE})"),
+            [id],
+            row,
+        )
+    }
+
+    /// Only the launch can confirm its handoff. An unconfirmed first turn
+    /// returns the same letter to the ordinary inbox.
+    pub(crate) fn settle_launch_notice(
+        &mut self,
+        terminal: &str,
+        generation: u64,
+        taken: bool,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        let generation = integer(generation)?;
+        if !taken {
+            let transaction = self.connection.transaction()?;
+            let Some(id) = launch_notice_id(&transaction, terminal, generation)? else {
+                return Ok(false);
+            };
+            release(&transaction, &[id], at)?;
+            transaction.commit()?;
+            return Ok(true);
+        }
+        let changed = self.connection.execute(
+            &format!(
+                "UPDATE messages AS m SET state = 'acked', acked_at = ?3,
+                     deliveries = 1, delivered_at = ?3
+                 WHERE m.delivered_terminal_id = ?1 AND m.delivered_generation = ?2
+                   AND ({LAUNCH_NOTICE})"
+            ),
+            params![terminal, generation, at],
+        )?;
+        Ok(changed != 0)
     }
 
     /// The queued ones among `ids` reach a reader: a role's live generation,
@@ -465,10 +571,12 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let ids = read_many(
             &self.connection,
-            "SELECT m.id FROM messages m JOIN terminals t ON t.role_id = m.to_role_id
+            &format!(
+                "SELECT m.id FROM messages m JOIN terminals t ON t.role_id = m.to_role_id
              WHERE t.id = ?1 AND m.state = 'delivered' AND m.kind = 'notice'
                  AND m.delivered_terminal_id = ?1 AND m.delivered_generation = ?2
-                 AND m.delivered_at < ?3 ORDER BY m.id",
+                 AND m.delivered_at < ?3 AND NOT ({LAUNCH_NOTICE}) ORDER BY m.id"
+            ),
             params![terminal, integer(generation)?, read],
             |row| Ok(row.get::<_, String>(0)?),
         )?;
@@ -676,11 +784,23 @@ pub(super) fn release(
         if used_up {
             fail(connection, id, TaskMailDeliveryFailed::NotAcknowledged, at)?;
         } else {
+            // Only a launch reservation follows its assignment. A real reader's
+            // delivery, even of the same notice, keeps its mailbox on release.
             connection.execute(
-                "UPDATE messages SET state = 'queued', delivered_at = NULL,
-                     delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
-                     deliveries = deliveries - (kind = 'notice')
-                 WHERE id = ?1 AND state = 'delivered'",
+                &format!(
+                    "WITH destination AS (
+                         SELECT m.id, iif(a.id IS NULL, m.to_role_id, a.role_id) AS role_id,
+                                iif(a.id IS NULL, m.to_session, a.session) AS session
+                         FROM messages m LEFT JOIN task_assignments a
+                           ON a.id = json_extract(m.notice, '$.assignment_id') AND ({LAUNCH_NOTICE})
+                         WHERE m.id = ?1 AND m.state = 'delivered'
+                     )
+                     UPDATE messages AS m SET state = 'queued', delivered_at = NULL,
+                         delivered_terminal_id = NULL, delivered_generation = NULL, nudge = NULL,
+                         to_role_id = d.role_id, to_session = d.session,
+                         deliveries = max(0, deliveries - (kind = 'notice'))
+                     FROM destination d WHERE m.id = d.id"
+                ),
                 [id],
             )?;
         }

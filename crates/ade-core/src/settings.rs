@@ -1,7 +1,10 @@
 //! Settings metadata shared by the core, CLI and Settings screen.
 
+use crate::lan::records::Unreadable;
+use crate::runtime_packages::vllm::memory::KeptFree;
 pub(crate) use crate::wire::settings::{Definition, NotYet, Scope};
-use serde_json::Value;
+use ade_platform::Paths;
+use serde_json::{Map, Value};
 use std::sync::LazyLock;
 
 pub(crate) static REGISTRY: LazyLock<Vec<Definition>> = LazyLock::new(|| {
@@ -33,6 +36,46 @@ pub(crate) const CLEANUP_PROJECT_MODE: &str = "worktree_cleanup_project";
 pub(crate) const DOCUMENT_LANGUAGE: &str = "document_language";
 pub(crate) const PROJECT_DOCUMENT_LANGUAGE: &str = "project_document_language";
 pub(crate) const DOCUMENT_LANGUAGE_INHERIT: &str = "inherit";
+pub(crate) const GPU_KEPT_FREE_WITH_SCREEN: &str = "gpu_kept_free_with_screen_gib";
+pub(crate) const GPU_KEPT_FREE_WITHOUT_SCREEN: &str = "gpu_kept_free_without_screen_gib";
+
+/// What a card launch keeps free at the start, from the two settings of local-engines.md 11.4 in
+/// the preferences of the core's state folder. Blocking: it reads that file once. A value that
+/// cannot be read counts as the default, and so does a file that cannot be read.
+pub(crate) fn gpu_kept_free(paths: &dyn Paths) -> KeptFree {
+    let preferences = kept_free_preferences(paths).unwrap_or_default();
+    let defaults = KeptFree::default();
+    let bytes = |id: &str, default: u64| {
+        saved_kept_free_gib(&preferences, id).map_or(default, |gib| gib * KeptFree::GIB)
+    };
+    KeptFree {
+        with_screen: bytes(GPU_KEPT_FREE_WITH_SCREEN, defaults.with_screen),
+        without_screen: bytes(GPU_KEPT_FREE_WITHOUT_SCREEN, defaults.without_screen),
+    }
+}
+
+/// The saved value of one kept-free setting in GiB, read as a launch reads it, so that
+/// `settings.get` answers what the next launch takes (local-engines.md 11.4). `None` when no value
+/// that the registry accepts is saved: the default holds. Blocking: it reads the preferences file.
+/// Errors: `Unreadable` when the file exists and cannot be read.
+pub(crate) fn kept_free_gib(paths: &dyn Paths, id: &str) -> Result<Option<u64>, Unreadable> {
+    kept_free_preferences(paths).map(|preferences| saved_kept_free_gib(&preferences, id))
+}
+
+fn kept_free_preferences(paths: &dyn Paths) -> Result<Map<String, Value>, Unreadable> {
+    crate::lan::records::read(&paths.dirs().state.join(PREFERENCES_FILE))
+        .map(Option::unwrap_or_default)
+}
+
+fn saved_kept_free_gib(preferences: &Map<String, Value>, id: &str) -> Option<u64> {
+    preferences
+        .get(id)
+        .filter(|value| definition(id).is_some_and(|setting| setting.accepts(value)))
+        .and_then(Value::as_u64)
+}
+
+/// The preferences of the registry's app settings, in the core's state folder (core-ipc 20).
+pub(crate) const PREFERENCES_FILE: &str = "ui-settings.json";
 
 pub(crate) fn definition(id: &str) -> Option<&'static Definition> {
     REGISTRY.iter().find(|entry| entry.id == id)

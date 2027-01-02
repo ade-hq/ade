@@ -3521,6 +3521,8 @@ export const ru: typeof en = {
       letterKept: (role: string) => `${role}: есть письмо`,
       letterByKey:
         "Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
+      silent: (program: string, account: string) =>
+        `${program} полчаса не отвечает, кто вошёл в «${account}». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента.`,
     },
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
@@ -5617,6 +5619,7 @@ export const ru: typeof en = {
         notifications: "Уведомления",
         access: "Доступ",
         folder: "Папка проектов",
+        local_models: "Локальные модели",
         developer: "Для разработчика",
       },
       sectionText: {
@@ -5626,6 +5629,7 @@ export const ru: typeof en = {
         notifications: "Куда приходят вопросы агентов",
         access: "Браузер в домашней сети и телефон",
         folder: "Где лежат проекты и их worktree",
+        local_models: "Свободная память видеокарты при запуске модели",
         developer: "Демо-данные, длинные названия, терминал",
       },
       needsCore:
@@ -5740,6 +5744,7 @@ export const ru: typeof en = {
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         payer_changed: "работа может идти не по подписке",
+        payer_unanswered: "неизвестно, кто вошёл в аккаунт",
         key_sign_in: "ключ API отклонён",
         unread: "есть непрочитанные письма",
       },
@@ -6234,6 +6239,17 @@ export const ru: typeof en = {
       intro: "Программы, которые запускают модели на этом компьютере.",
       devices: "Видеокарты",
       noDevices: "Видеокарты не найдены",
+      /** The memory kept free at the start, beside the cards (local-engines.md 11.6). */
+      keptFree: (withScreen: string, withoutScreen: string) =>
+        `При запуске остаётся свободно: на видеокарте с экраном ${withScreen}, без экрана ${withoutScreen}.`,
+      keptFreeChange: "Изменить",
+      keptFreeOnComputer: "Изменить можно на компьютере, в «Настройках».",
+      /** A value of «Настройки» → «Локальные модели» for a reader who cannot change it. */
+      keptFreeValue: (value: string) => `${value}. Меняется на компьютере.`,
+      keptFreeSave: "Сохранить",
+      /** The preferences file cannot be read (local-engines.md 11.4). */
+      keptFreeUnreadable:
+        "Не удалось прочитать сохранённые настройки. Пока их не исправят, модели запускаются со значениями по умолчанию.",
       device: (name: string, memory: string) => `${name} · ${memory}`,
       cards: (count: number, name: string) => `${count} × ${name}`,
       unified: "Память общая с системой",

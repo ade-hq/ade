@@ -518,6 +518,9 @@ struct TransportState {
     /// What others queued waits until a person writes (accounts.md 5.3).
     others_kept: bool,
     admitted_prompt: Option<AdmittedPrompt>,
+    /// The launch's own user frame, independent of the payer's admission hold.
+    initial: Option<Uuid>,
+    initial_delivery: Option<bool>,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -1215,6 +1218,26 @@ impl Runtime {
         })
     }
 
+    pub(crate) fn watch_initial(&mut self, id: Uuid) {
+        self.transport.initial = Some(id);
+    }
+
+    pub(crate) fn initial_delivery(&self) -> Option<bool> {
+        self.transport.initial_delivery
+    }
+
+    /// A hook can end the active frame without a result. A queued initial
+    /// message still waiting behind another turn does not belong to that hook.
+    pub(crate) fn initial_turn_failed(&self) -> Option<bool> {
+        self.transport.initial_delivery.or_else(|| {
+            self.queue
+                .0
+                .iter()
+                .any(|turn| turn.active() && self.transport.initial == Some(turn.view.id))
+                .then_some(false)
+        })
+    }
+
     /// This generation's launch already settled the payer for this exact prompt.
     pub(crate) fn admit_initial(&mut self, id: Uuid) {
         self.transport.admitted_prompt = Some(AdmittedPrompt { id, kept: true });
@@ -1536,7 +1559,13 @@ impl Runtime {
                 } else {
                     return Ok(());
                 }
+                let initial = self.transport.initial == Some(turn.view.id);
+                let taken = matches!(turn.view.state, State::Running | State::Complete);
                 self.save(next)?;
+                if initial {
+                    self.transport.initial = None;
+                    self.transport.initial_delivery = Some(taken);
+                }
             }
             _ => {}
         }

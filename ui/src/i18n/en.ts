@@ -3544,6 +3544,8 @@ export const en = {
       letterKept: (role: string) => `${role}: there is a letter`,
       letterByKey:
         "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
+      silent: (program: string, account: string) =>
+        `${program} has not said for half an hour who is signed in to “${account}”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab.`,
     },
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
@@ -5598,6 +5600,7 @@ export const en = {
         notifications: "Notifications",
         access: "Access",
         folder: "Projects folder",
+        local_models: "Local models",
         developer: "Developer",
       },
       sectionText: {
@@ -5607,6 +5610,7 @@ export const en = {
         notifications: "Where agents' questions arrive",
         access: "A browser on your home network and your phone",
         folder: "Where projects and their worktrees live",
+        local_models: "Free card memory at the start of a model",
         developer: "Demo data, long names, terminal",
       },
       needsCore:
@@ -5720,6 +5724,7 @@ export const en = {
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
         payer_changed: "work may not be on the subscription",
+        payer_unanswered: "not known who is signed in",
         key_sign_in: "API key rejected",
         unread: "has unread messages",
       },
@@ -6210,6 +6215,17 @@ export const en = {
       intro: "Programs that run models on this computer.",
       devices: "GPUs",
       noDevices: "No GPUs found",
+      /** The memory kept free at the start, beside the cards (local-engines.md 11.6). */
+      keptFree: (withScreen: string, withoutScreen: string) =>
+        `Kept free at the start: ${withScreen} on a card with a screen, ${withoutScreen} on a card without one.`,
+      keptFreeChange: "Change",
+      keptFreeOnComputer: "You can change it on the computer, in Settings.",
+      /** A value of Settings, Local models, for a reader who cannot change it. */
+      keptFreeValue: (value: string) => `${value}. Change it on the computer.`,
+      keptFreeSave: "Save",
+      /** The preferences file cannot be read (local-engines.md 11.4). */
+      keptFreeUnreadable:
+        "Could not read the saved settings. Until they are fixed, models start with the default values.",
       device: (name: string, memory: string) => `${name} · ${memory}`,
       cards: (count: number, name: string) => `${count} × ${name}`,
       unified: "Memory shared with the system",

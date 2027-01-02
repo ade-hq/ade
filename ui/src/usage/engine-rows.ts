@@ -1,7 +1,9 @@
 // The pure rules of the Engines block on Local models (local-engines.md 2.1,
-// 2.3 and 7, ADE-24): the order of the rows, which commands a row offers on
-// this machine, and when a requested placement differs from the effective one.
+// 2.2, 2.3 and 7, ADE-24): the order of the rows, which commands a row offers
+// on this machine, when a requested placement differs from the effective one,
+// and how a card reads in the GPU list.
 import type {
+  Local_models_device as Device,
   Local_models_engine as EngineRow,
   Local_models_engine_backend as Backend,
   Local_models_engine_placement as EnginePlacement,
@@ -9,6 +11,8 @@ import type {
   Local_models_placement as Placement,
   Local_models_serving_engine as ServingEngine,
 } from "../ipc/wire.generated";
+import { language, strings } from "../strings";
+import { formatVramSize } from "./local-model-size";
 
 /** A row of an engine that core starts through the `engine` action (local-engines.md 4). */
 export type ServingRow = EngineRow & {
@@ -133,4 +137,20 @@ export function placementsDiffer(placement: EnginePlacement | undefined) {
   return Boolean(
     requested && effective && !samePlacement(requested, effective),
   );
+}
+
+/** Identical cards are counted: «2 × AMD Radeon RX 7900 XTX» (ADE-24). */
+export function countedName(name: string, count: number) {
+  return count > 1 ? strings.localModels.engines.cards(count, name) : name;
+}
+
+/** A card without a total reading shows its name alone (local-engines.md 2.2). */
+export function deviceText(group: readonly [Device, ...Device[]]) {
+  const name = countedName(group[0].name, group.length);
+  return group[0].total_bytes > 0
+    ? strings.localModels.engines.device(
+        name,
+        formatVramSize(group[0].total_bytes, language()),
+      )
+    : name;
 }

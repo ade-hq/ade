@@ -123,10 +123,12 @@ pub(super) fn list_follow_up(early: bool) -> FollowUp {
 }
 
 /// Whether a policy of an organisation is seen for this folder: its files on this machine, or what
-/// the service has saved in the folder. `program_files` counts on Windows alone, where the files of
-/// the machine are under it; its registry is not read. A file that cannot be looked for counts as
-/// seen.
-pub(super) fn policy_seen(home: &Path, program_files: Option<&OsStr>) -> bool {
+/// the service has saved in the folder. On Windows it also checks the registry. A source that
+/// cannot be looked for counts as seen.
+fn policy_seen(home: &Path, program_files: Option<&OsStr>, registry_policy: bool) -> bool {
+    if registry_policy {
+        return true;
+    }
     let machine = match host_os() {
         HostOs::Linux => PathBuf::from("/etc/claude-code"),
         HostOs::Macos => PathBuf::from("/Library/Application Support/ClaudeCode"),
@@ -149,16 +151,18 @@ pub(super) fn policy_seen(home: &Path, program_files: Option<&OsStr>) -> bool {
             .any(|path| policy_file_may_exist(path))
 }
 
-/// Whether settings that an organisation manages can be in force in this folder. On Windows its
-/// registry is not read, so there it cannot be said that none are.
-pub(super) fn managed(home: &Path) -> bool {
-    host_os() == HostOs::Windows || policy_seen(home, None)
+/// Whether settings that an organisation manages can be in force in this folder.
+pub(super) fn managed(home: &Path, platform: &Platform, launch: Option<&Environment>) -> bool {
+    policy_seen(
+        home,
+        launch.and_then(|env| env.get(OsStr::new("ProgramFiles"))),
+        platform.shells.claude_registry_policy_seen(),
+    )
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
 pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
-    // Not built: the managed settings of the Windows registry are not read, and the probe's short
-    // environment has no SystemRoot.
+    // Asking on Windows is still to be built and proven (ADE-473).
     if host_os() == HostOs::Windows {
         return Some(UsageNoneWhy::ClaudePlatformUnsupported);
     }
@@ -169,7 +173,7 @@ pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let askable = row.account.kind == AccountKind::Subscription
         && home_state(home) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
-        && !managed(home);
+        && !policy_seen(home, None, false);
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 

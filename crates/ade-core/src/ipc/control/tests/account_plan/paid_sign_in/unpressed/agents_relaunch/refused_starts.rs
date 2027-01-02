@@ -235,6 +235,9 @@ async fn a_refused_promotion_has_a_lead_line_at_the_role() {
 async fn a_refusal_at_an_unknown_limit_has_a_line_without_a_reset() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // This account's limits cannot be asked on Windows, so there is no such refusal there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     for asked in ASKED {
@@ -599,6 +602,9 @@ async fn a_refusal_that_the_person_has_seen_comes_back_only_with_something_new()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dismissed_undated_refusal_returns_at_the_next_limit_after_room() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut scene = Scene::new(Asked::Start).await;

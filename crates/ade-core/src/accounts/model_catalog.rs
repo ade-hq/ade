@@ -959,7 +959,7 @@ impl Service {
         &self,
         row: &AccountRecord,
     ) -> Option<Vec<AccountModelOption>> {
-        let (_, catalogue) = self.model_catalog_local(row);
+        let (_, catalogue) = self.model_catalog_local(row, None).ok()?;
         let snapshot = catalogue.snapshot?;
         matches!(snapshot.source, Source::VendorClient | Source::VendorApi).then_some(snapshot.rows)
     }
@@ -1023,21 +1023,8 @@ impl Service {
             AccountClient::Antigravity if row.account.kind == AccountKind::Subscription => {
                 (None, self.antigravity_list(&row, probe))
             }
-            _ => {
-                let (default, catalogue) = self.model_catalog_local(&row);
-                (
-                    default.map(|model| (model, DefaultModelSource::AccountSettings)),
-                    catalogue,
-                )
-            }
+            _ => self.model_catalog_local(&row, Some((args, cwd)))?,
         };
-        if args.client == AccountClient::ClaudeCode {
-            default = if catalogue.error == Some(Why::AuthRequired) {
-                None
-            } else {
-                self.claude_default(args, &row, cwd)?
-            };
-        }
         // It can wait for a version check, so the selection is checked after it.
         let mut asks = self.codex_question_ahead(&row, probe);
         if !self.catalogue_still_selected(args, &row)? {
@@ -1187,7 +1174,12 @@ impl Service {
         };
 
         let default = if self.catalogue_still_selected(&selection, &row)? {
-            self.claude_default(&selection, &row, None)?
+            let (managed, launch) = self.claude_model_source(&row);
+            if managed {
+                None
+            } else {
+                self.claude_default(&selection, &row, None, launch.as_deref())?
+            }
         } else {
             None
         };
@@ -1334,6 +1326,39 @@ impl Service {
         Ok(result)
     }
 
+    /// Whether a policy governs the model and which model the launch environment names.
+    fn claude_model_source(&self, row: &AccountRecord) -> (bool, Option<String>) {
+        let read_environment = || self.platform.shells.base_environment(false).ok();
+        // On Windows the profile also locates the machine's managed settings.
+        let windows = host_os() == HostOs::Windows;
+        let base = windows.then(read_environment).flatten();
+        if claude_usage::managed(
+            row.canonical.as_path(),
+            &self.platform,
+            base.as_ref().map(|base| &base.env),
+        ) {
+            return (true, None);
+        }
+        let base = if windows { base } else { read_environment() };
+        let launch = base.and_then(|base| {
+            let value = base.env.get(OsStr::new("ANTHROPIC_MODEL"))?;
+            value.to_str().map(str::to_owned)
+        });
+        (false, launch)
+    }
+
+    fn claude_managed(&self, row: &AccountRecord) -> bool {
+        // Only Windows needs the variable, and elsewhere reading the environment costs a shell.
+        let base = (host_os() == HostOs::Windows)
+            .then(|| self.platform.shells.base_environment(false).ok())
+            .flatten();
+        claude_usage::managed(
+            row.canonical.as_path(),
+            &self.platform,
+            base.as_ref().map(|base| &base.env),
+        )
+    }
+
     /// The model of the default row for Claude Code: what the settings and the environment of the
     /// start name, the list's own default when nothing does, and nothing when adehq cannot tell.
     fn claude_default(
@@ -1341,24 +1366,13 @@ impl Service {
         args: &ResolveArgs,
         row: &AccountRecord,
         cwd: Option<&Path>,
+        launch: Option<&str>,
     ) -> Result<Option<(String, DefaultModelSource)>> {
         let home = row.canonical.as_path();
-        if claude_usage::managed(home) {
-            return Ok(None);
-        }
         let project = self.catalogue_launch_directory(args, cwd)?;
-        let launch = self
-            .platform
-            .shells
-            .base_environment(false)
-            .ok()
-            .and_then(|base| {
-                let value = base.env.get(OsStr::new("ANTHROPIC_MODEL"))?;
-                value.to_str().map(str::to_owned)
-            });
         let project = project.as_ref().map(|directory| directory.cwd.as_path());
         Ok(
-            match claude_list::named_with_source(home, project, launch.as_deref()) {
+            match claude_list::named_with_source(home, project, launch) {
                 (Named::Model(model), Some(source)) => Some((model, source)),
                 (Named::ListDefault, _) if !claude_usage::not_asked(row) => {
                     let paths = self.platform.paths.as_ref();
@@ -1436,13 +1450,31 @@ impl Service {
         Ok(())
     }
 
-    fn model_catalog_local(&self, row: &AccountRecord) -> (Option<String>, Catalogue) {
+    fn model_catalog_local(
+        &self,
+        row: &AccountRecord,
+        resolve: Option<(&ResolveArgs, Option<&Path>)>,
+    ) -> Result<(Option<(String, DefaultModelSource)>, Catalogue)> {
         if let Err(reason) = self.catalogue_access(row) {
-            return (None, Catalogue::local(Err(reason), false));
+            return Ok((None, Catalogue::local(Err(reason), false)));
         }
-        let default = default_model(row);
+        let claude = row.account.client == AccountClient::ClaudeCode;
+        let default = if claude {
+            None
+        } else {
+            default_model(row).map(|model| (model, DefaultModelSource::AccountSettings))
+        };
+        let (managed, launch) = if claude {
+            if resolve.is_some() {
+                self.claude_model_source(row)
+            } else {
+                (self.claude_managed(row), None)
+            }
+        } else {
+            (false, None)
+        };
         if let Err(reason) = self.catalogue_access(row) {
-            return (None, Catalogue::local(Err(reason), false));
+            return Ok((None, Catalogue::local(Err(reason), false)));
         }
         let catalogue = match (row.account.client, row.account.kind) {
             (AccountClient::ClaudeCode, AccountKind::ApiKey) => {
@@ -1471,19 +1503,30 @@ impl Service {
                     }
                 }
             }
-            (AccountClient::ClaudeCode, AccountKind::Subscription) => self.claude_listed(row),
+            (AccountClient::ClaudeCode, AccountKind::Subscription) => {
+                self.claude_listed(row, managed)
+            }
             _ => Catalogue::local(Err(Why::Unsupported), false),
         };
         if let Err(reason) = self.catalogue_access(row) {
-            return (None, Catalogue::local(Err(reason), false));
+            return Ok((None, Catalogue::local(Err(reason), false)));
         }
-        (default, catalogue)
+        let default = if claude
+            && !managed
+            && catalogue.error != Some(Why::AuthRequired)
+            && let Some((args, cwd)) = resolve
+        {
+            self.claude_default(args, row, cwd, launch.as_deref())?
+        } else {
+            default
+        };
+        Ok((default, catalogue))
     }
 
     /// The list that Claude Code gave for the account, or the names of its documentation.
-    fn claude_listed(&self, row: &AccountRecord) -> Catalogue {
+    fn claude_listed(&self, row: &AccountRecord, managed: bool) -> Catalogue {
         // A policy may forbid a model, so nothing is offered where one is seen.
-        if self.claude_policy_seen(row) {
+        if managed {
             return Catalogue {
                 set_by_organization: true,
                 ..Catalogue::local(Err(Why::Unsupported), false)
@@ -1519,19 +1562,6 @@ impl Service {
             fresh_ms: Some(claude_list::FRESH_MS),
             ..Catalogue::local(Ok(snapshot), askable)
         }
-    }
-
-    fn claude_policy_seen(&self, row: &AccountRecord) -> bool {
-        // Only Windows needs the variable, and elsewhere reading the environment costs a shell.
-        let program_files = (host_os() == HostOs::Windows)
-            .then(|| {
-                let base = self.platform.shells.base_environment(false).ok()?;
-                base.env
-                    .get(OsStr::new("ProgramFiles"))
-                    .map(ToOwned::to_owned)
-            })
-            .flatten();
-        claude_usage::policy_seen(row.canonical.as_path(), program_files.as_deref())
     }
 
     fn model_catalog_result(

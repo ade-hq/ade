@@ -38,6 +38,7 @@ import { moveBlockedText, moveErrorText } from "./moves";
 import {
   payerUnknown,
   refusedAgain,
+  silentPayerWait,
   undatedLimitWait,
   undatedTabLine,
   waitSentence,
@@ -864,6 +865,7 @@ function HandAgent(props: {
 function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
   if (undatedLimitWait(wait))
     return undatedTabLine(wait, terminal.agent?.client ?? "codex");
+  if (silentPayerWait(terminal, wait)) return waitSentence(terminal, wait);
   switch (wait.reason) {
     case "move_blocked":
       return moveBlockedText(terminal);
@@ -918,7 +920,11 @@ function AgentWaiting(props: {
               <button
                 type="button"
                 class="ov-row ov-waiting-row"
-                data-wrap-wait-text={undatedLimitWait(wait()) || undefined}
+                data-wrap-wait-text={
+                  undatedLimitWait(wait()) ||
+                  silentPayerWait(props.terminal, wait()) ||
+                  undefined
+                }
                 onClick={() => props.onOpen()}
               >
                 <ArrowRight />

@@ -2,6 +2,7 @@
 
 mod bridge;
 pub mod serving;
+pub mod split;
 
 use std::{
     ffi::OsString,

@@ -2317,6 +2317,9 @@ async fn a_mailbox_press_confirms_the_same_full_subscription_reading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mailbox_press_confirms_an_unknown_limit_on_its_bound_subscription() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -2458,6 +2461,9 @@ fn mailbox_claude(core: &mut Core, numbers: bool) -> Arc<AtomicUsize> {
 async fn an_aged_claude_payer_reading_is_renewed_by_the_mailbox_press() {
     // The Windows client has no usage probe, so it cannot age out this vendor evidence.
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut core = Core::start_fixture(

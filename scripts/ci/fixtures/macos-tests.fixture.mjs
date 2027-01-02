@@ -252,7 +252,7 @@ test("gate compares all four macOS lists and refuses a missing one", () => {
   assert.equal(whole.status, 0, whole.stderr);
   assert.equal(
     whole.stdout,
-    "11 library tests run in the macOS jobs, none is left out\n",
+    "11 library tests selected across the macOS jobs\n",
   );
   for (const part of macOSParts) {
     const { [part]: _, ...others } = lists;

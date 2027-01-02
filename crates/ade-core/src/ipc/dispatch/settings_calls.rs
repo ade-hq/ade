@@ -4,8 +4,9 @@ use super::{autostart_result, error, internal, module_error, not_found, object};
 use crate::{
     settings::{
         CLEANUP_DAYS, CLEANUP_MODE, CLEANUP_PROJECT_MODE, DOCUMENT_LANGUAGE,
-        DOCUMENT_LANGUAGE_INHERIT, Definition, PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope,
-        definition,
+        DOCUMENT_LANGUAGE_INHERIT, Definition, GPU_KEPT_FREE_WITH_SCREEN,
+        GPU_KEPT_FREE_WITHOUT_SCREEN, PROJECT_DOCUMENT_LANGUAGE, REGISTRY, Scope, definition,
+        kept_free_gib,
     },
     supervisor::{
         Service,
@@ -218,6 +219,22 @@ impl Service {
                 let saved = self.ui_preference(&setting.id, project, change)?;
                 let configured = saved.is_some();
                 Ok((saved.unwrap_or_else(|| setting.default.clone()), configured))
+            }
+            // The kept-free values live with the other preferences and answer as a launch reads
+            // them, so the section shows what the next launch takes (local-engines.md 11.4).
+            GPU_KEPT_FREE_WITH_SCREEN | GPU_KEPT_FREE_WITHOUT_SCREEN => {
+                let paths = self.platform.paths.as_ref();
+                if change.is_some() {
+                    // A write over a file that cannot be read would lose the other preferences.
+                    kept_free_gib(paths, &setting.id).map_err(|_| preferences_unreadable())?;
+                    self.ui_preference(&setting.id, project, change)?;
+                }
+                let saved =
+                    kept_free_gib(paths, &setting.id).map_err(|_| preferences_unreadable())?;
+                Ok((
+                    saved.map_or_else(|| setting.default.clone(), |gib| json!(gib)),
+                    saved.is_some(),
+                ))
             }
             "start_at_login" => {
                 let result = match change {
@@ -474,5 +491,16 @@ fn invalid_value(setting: &Definition) -> Error<ErrorCode> {
         &format!("Expected {expected} for {}", setting.id),
         false,
         json!({"pointer": "/args/value", "id": setting.id, "expected": expected}),
+    )
+}
+
+/// The preferences file exists and cannot be read (local-engines.md 11.4): the section says so,
+/// and launches take the defaults.
+fn preferences_unreadable() -> Error<ErrorCode> {
+    error(
+        ErrorCode::Unavailable,
+        "The saved settings cannot be read",
+        true,
+        json!({"dependency": "preferences"}),
     )
 }

@@ -5711,6 +5711,7 @@ impl Manager {
                                 .request
                                 .op_id
                                 .to_string(),
+                            !idle && plan.generation.prompt_passed(),
                         ),
                     );
                 }

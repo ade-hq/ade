@@ -459,6 +459,9 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
 async fn a_lead_on_a_token_starts_on_it_beside_an_account_nobody_answered_for() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Nobody is asked there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let (case, mut lead) = a_lead_on_its_own_account().await;
@@ -2091,6 +2094,9 @@ async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_
 async fn an_old_reading_beside_a_silent_client_is_asked_for_again() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Only the answer about the limits brings new numbers, and nobody asks for them there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     // The limits are asked for once a minute at most, and the case asks again after three seconds.
@@ -2234,6 +2240,9 @@ async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
 async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
         // Only the answer about the limits names such a plan, and nobody asks for them there.
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return;
     }
     let mut came = Vec::new();

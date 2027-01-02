@@ -713,7 +713,7 @@
           }
         },
         "devices": {
-          "description": "local-engines.md 2.2. Older cores omit it.",
+          "description": "local-engines.md 2.2 and 11.1. Absent until core first reads the list; empty when the platform read no card. Older cores omit it.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/device"

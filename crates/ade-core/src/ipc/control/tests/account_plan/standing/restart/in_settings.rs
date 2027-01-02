@@ -49,7 +49,7 @@ async fn a_reset_writes_the_line_to_a_dialogue_where_the_settings_hold_the_perso
 /// The same in a terminal, which gets no restart: the row has the old reason, and names the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_terminal_that_no_reset_sends_on_names_the_file_with_the_other_payer() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for names in [Names::ProjectKey, Names::Address, Names::Unreadable] {

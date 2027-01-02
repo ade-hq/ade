@@ -168,6 +168,9 @@ impl Pm {
     async fn start(client: AccountClient) -> Option<Self> {
         if !client.definition().launch_available {
             eprintln!("{client:?} launch is unavailable on this platform");
+            ade_platform::fixture_fs::left_out(
+                "ADE-786: OpenCode launch is qualified only on Linux",
+            );
             return None;
         }
         let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

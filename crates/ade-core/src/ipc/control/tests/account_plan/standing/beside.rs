@@ -110,14 +110,14 @@ async fn four_go(named: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn four_starts_on_the_account_of_an_idle_agent_all_go_after_one_question() {
-    if has_a_probe() {
+    if require_probe() {
         four_go(true).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn four_starts_by_the_plan_beside_an_idle_agent_all_go_after_one_question() {
-    if has_a_probe() {
+    if require_probe() {
         four_go(false).await;
     }
 }
@@ -125,7 +125,7 @@ async fn four_starts_by_the_plan_beside_an_idle_agent_all_go_after_one_question(
 /// The second press comes while the vendor still thinks about the first one's question.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn starts_pressed_together_wait_for_the_same_answer() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair, _one) = alone(looks_often("")).await;
@@ -153,7 +153,7 @@ async fn starts_pressed_together_wait_for_the_same_answer() {
 /// does not ask again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_beside_an_idle_agent_is_refused_without_an_answer_that_counts() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for fault in ["silent", "unreadable", "undated"] {
@@ -233,14 +233,14 @@ async fn needs_the_week(named: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hours_alone() {
-    if has_a_probe() {
+    if require_probe() {
         needs_the_week(true).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too() {
-    if has_a_probe() {
+    if require_probe() {
         needs_the_week(false).await;
     }
 }
@@ -248,7 +248,7 @@ async fn a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too(
 /// The idle agent itself is started again: its session goes on where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_agent_is_restarted_on_its_own_account_after_one_question() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair, one) = alone(looks_often("")).await;
@@ -264,7 +264,7 @@ async fn an_idle_agent_is_restarted_on_its_own_account_after_one_question() {
 /// The plan moves an agent from its full account to the one on which another agent stands idle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_moves_to_the_account_of_an_idle_one_after_one_question() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -281,7 +281,7 @@ async fn an_agent_moves_to_the_account_of_an_idle_one_after_one_question() {
 /// for a start as well. The second one comes 40 seconds later and does not begin the minute anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -313,7 +313,7 @@ async fn questions_of_standing_agents_hold_a_start_back_for_one_interval() {
 /// The failed question of a start does not put off the one of an agent at its limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = fixture().await;
@@ -332,7 +332,7 @@ async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     // Keep the periodic gate check from asking again beside the pressed resume.
@@ -443,7 +443,7 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     use super::extra_usage::extra_usage_for;
@@ -542,6 +542,10 @@ async fn charge_read_beside_live_numbers(vendor_age: i64, live_age: i64, expecte
 async fn a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges() {
     if has_a_probe() {
         charge_read_beside_live_numbers(2 * MINUTE, 3 * MINUTE, "unknown").await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
@@ -549,12 +553,16 @@ async fn a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges
 async fn a_fresh_charge_answer_beside_a_newer_live_reading_keeps_the_live_numbers() {
     if has_a_probe() {
         charge_read_beside_live_numbers(5_000, 1_000, "none").await;
+    } else {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_visible_read_asks_claude_only_beside_a_confirmed_idle_agent() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for working in [false, true] {

@@ -62,6 +62,10 @@ impl Shells for FixtureShells {
         self.delegate.available()
     }
 
+    fn claude_registry_policy_seen(&self) -> bool {
+        self.delegate.claude_registry_policy_seen()
+    }
+
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         if refresh && let Some((entered, release)) = &self.refresh_pause {
             entered.send(()).unwrap();
@@ -343,6 +347,9 @@ impl SocketGit {
 
     fn with_trace_sinks(trace_sinks: Vec<Arc<dyn TraceSink>>) -> Option<Self> {
         if std::env::consts::OS != "linux" {
+            ade_platform::fixture_fs::left_out(
+                "the socket supervisor fixture needs native Git, PTY, and process supervision",
+            );
             return None;
         }
         let scratch = tempfile::tempdir().unwrap();

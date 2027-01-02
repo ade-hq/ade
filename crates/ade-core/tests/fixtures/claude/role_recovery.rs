@@ -1561,6 +1561,9 @@ fn asked_after_the_stop(used: Option<u64>) -> (GoingOn, Arc<AtomicBool>, Arc<Ato
 #[test]
 fn a_stop_without_a_reset_is_asked_about_at_once() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return; // Nobody asks Claude Code there.
     }
     for power_loss in [true, false] {
@@ -1579,6 +1582,9 @@ fn a_stop_without_a_reset_is_asked_about_at_once() {
 #[test]
 fn an_answer_without_room_after_a_stop_starts_nothing_and_is_not_asked_for_again_at_once() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        ade_platform::fixture_fs::left_out(
+            "ADE-473: Windows has no active Claude account usage or model probe",
+        );
         return; // Nobody asks Claude Code there.
     }
     for (used, waiting) in [(Some(100), "limit"), (None, "reading")] {

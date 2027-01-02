@@ -17,7 +17,7 @@ enum Since {
 /// says why. Where nothing has changed nobody asks again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_serves_the_next_agent_only_while_the_same_sign_in_is_there() {
-    if !has_a_probe() {
+    if !require_probe() {
         return;
     }
     for since in [Since::Nothing, Since::Key, Since::Renewed] {
