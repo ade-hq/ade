@@ -836,9 +836,21 @@ struct Removal {
     peer: Client,
 }
 
+struct RemovalCheck(Arc<Gate>);
+
+impl Drop for RemovalCheck {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
 impl Removal {
     async fn moved(with_lead: bool) -> (Self, Option<(Value, Client)>) {
         let core = looks_often("recovery_retry_ms = 100\n");
+        Self::moved_in(core, with_lead).await
+    }
+
+    async fn moved_in(core: Core, with_lead: bool) -> (Self, Option<(Value, Client)>) {
         let service = core.service();
         service.pty.test_park_periodic_gate_checks();
         service.pty.test_queue_turn_gates();
@@ -946,6 +958,10 @@ impl Removal {
 
     fn stopped(&self) {
         self.check();
+        self.assert_stopped();
+    }
+
+    fn assert_stopped(&self) {
         assert!(
             ended_at(&self.core, &self.terminal).is_some(),
             "removal must stop the silent generation: {}",
@@ -1073,22 +1089,38 @@ impl Removal {
         assert_no_launch(&self.core);
     }
 
-    async fn delivered(&mut self, queued: &Value, target: &Account) {
+    fn move_until_check(
+        &self,
+        target: &Account,
+    ) -> (RemovalCheck, tokio::task::JoinHandle<()>, Launch) {
+        let service = self.core.service();
+        let check = RemovalCheck(service.pty.park_check_of(self.id()));
+        let scope = GateScope::Terminal(self.id().into());
+        let moving = tokio::task::spawn_blocking(move || {
+            service.pty.test_enforce_gate_scope(&service, scope)
+        });
+        assert!(
+            check.0.parks_within(BOUND),
+            "the removal move did not reach verification"
+        );
+        let launch = last_launch(&self.core);
+        assert_resume(&launch, target, &self.launch);
+        assert_eq!(brief_count(&launch), 0);
+        (check, moving, launch)
+    }
+
+    async fn delivered(&mut self, queued: &Value, target: &Account, first: u64) {
         let mut briefs = 0;
         let mut peers = Vec::new();
         // A move can resume in silence first. Its successor must verify before the queue
         // can use it. A stopped worker can instead start directly with the brief.
-        for generation in 3..=4 {
+        for generation in first..=4 {
             let launch = last_launch(&self.core);
             assert_resume(&launch, target, &self.launch);
             let terminal = json!({"id":self.id(),"generation":generation});
             let peer = verified_claude(&self.core, &terminal, &launch, true).await;
             peers.push(peer);
-            briefs += launch
-                .args
-                .iter()
-                .map(|arg| arg.matches(REMOVAL_BRIEF).count())
-                .sum::<usize>();
+            briefs += brief_count(&launch);
             if briefs > 0 {
                 break;
             }
@@ -1103,14 +1135,28 @@ impl Removal {
 
 const REMOVAL_BRIEF: &str = "Count the rows after removal from the plan";
 
+fn brief_count(launch: &Launch) -> usize {
+    launch
+        .args
+        .iter()
+        .map(|arg| arg.matches(REMOVAL_BRIEF).count())
+        .sum()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removed_silent_resume_moves_the_queued_task_once() {
     let (mut scene, _) = Removal::moved(false).await;
     let other = scene.other(20).await;
     let queued = scene.dispatch(None).await;
     assert_eq!(queued["dispatcher"]["kind"], "owner", "{queued}");
-    scene.stopped();
-    scene.delivered(&queued, &other).await;
+    let (check, moving, launch) = scene.move_until_check(&other);
+    let terminal = json!({"id":scene.id(),"generation":3});
+    let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
+    scene.entry(&queued, "queued").await;
+    drop(check);
+    moving.await.unwrap();
+    scene.assert_stopped();
+    scene.delivered(&queued, &other, 4).await;
     assert_eq!(move_states(&scene.core, &scene.terminal), ["done", "done"]);
     assert!(scene.notices(&queued).is_empty());
 }
@@ -1122,24 +1168,7 @@ async fn the_verified_agent_waiting_after_removal_gets_the_queued_brief_once() {
     let queued = scene.dispatch(None).await;
 
     // Keep the move open until the successor has verified and is listening for mail.
-    struct Release(Arc<Gate>);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            self.0.open();
-        }
-    }
-    let service = scene.core.service();
-    let check = Release(service.pty.park_check_of(scene.id()));
-    let scope = GateScope::Terminal(scene.id().into());
-    let moving =
-        tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope));
-    assert!(
-        check.0.parks_within(BOUND),
-        "the removal move did not reach verification"
-    );
-    let launch = last_launch(&scene.core);
-    assert_resume(&launch, &other, &scene.launch);
-    assert!(!launch.args.iter().any(|arg| arg.contains(REMOVAL_BRIEF)));
+    let (check, moving, launch) = scene.move_until_check(&other);
     let terminal = json!({"id":scene.id(),"generation":3});
     let _peer = verified_claude(&scene.core, &terminal, &launch, true).await;
     let mut listening = wait_for_dispatch_at(&scene.core, &scene.worker, &launch, 3).await;
@@ -1172,6 +1201,37 @@ async fn the_verified_agent_waiting_after_removal_gets_the_queued_brief_once() {
         )
         .unwrap();
     assert_eq!(letters, 1);
+    assert_no_launch(&scene.core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_move_that_never_verifies_leaves_one_brief_for_the_stopped_agent() {
+    let core = looks_often("recovery_retry_ms = 100\nmove_confirm_ms = 5000\n");
+    let (mut scene, _) = Removal::moved_in(core, false).await;
+    let other = scene.other(20).await;
+    let queued = scene.dispatch(None).await;
+    // The gate waits for the silent successor to time out before the queue can start it.
+    scene.stopped();
+    let silent = last_launch(&scene.core);
+    assert_resume(&silent, &other, &scene.launch);
+    assert_eq!(brief_count(&silent), 0);
+    let third = json!({"id":scene.id(),"generation":3});
+    assert!(ended_at(&scene.core, &third).is_some());
+    let state = adapter(&scene.core, &third).unwrap();
+    assert!(state["confirmation"]["Ended"].is_object(), "{state}");
+    assert_eq!(
+        move_states(&scene.core, &scene.terminal),
+        ["done", "failed"]
+    );
+
+    let launch = last_launch(&scene.core);
+    assert_resume(&launch, &other, &scene.launch);
+    assert_eq!(brief_count(&launch), 1);
+    let fourth = json!({"id":scene.id(),"generation":4});
+    let _peer = verified_claude(&scene.core, &fourth, &launch, true).await;
+    scene.assignment(&queued, "admitted").await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    scene.assignment(&queued, "admitted").await;
     assert_no_launch(&scene.core);
 }
 
@@ -1222,7 +1282,7 @@ async fn a_dispatch_queued_during_removal_goes_out_once_when_the_plan_has_room()
     scene.stopped();
     scene.held(&queued).await;
     other.reading(&scene.core, 20, far_reset());
-    scene.delivered(&queued, &other).await;
+    scene.delivered(&queued, &other, 3).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

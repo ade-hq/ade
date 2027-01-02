@@ -13,7 +13,7 @@ use crate::{
     },
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
-    pty::{Session, brought_back::waits_for_a_person},
+    pty::{Session, brought_back::waits_for_a_person, unread::no_first_turn},
     store::{
         AccountRecord, Change, GenerationState, MoveRecord, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
@@ -1184,6 +1184,15 @@ impl Manager {
             if row.generation < entry.target_generation {
                 return Err(changed());
             }
+            let after_removal = entry.idle_input == Some(0)
+                && store
+                    .removed_after_move(&row.id, entry.target_generation)
+                    .map_err(store_failure)?
+                    .is_some();
+            // The move record can be finished while the gate or the session still owns the tab.
+            if after_removal && self.on_its_way(&row.id) {
+                return Ok(Follow::Deferred);
+            }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
             // The person's stop is gone, and the agent began anew without this review. Its
@@ -1302,21 +1311,26 @@ impl Manager {
                     Follow::Settled
                 });
             }
-            // A removal move can publish a generation before its session verifies. Once
-            // verified, a worker in a turn or waiting for mail takes the ordinary letter.
-            if entry.idle_input == Some(0)
-                && store
-                    .removed_after_move(&row.id, entry.target_generation)
-                    .map_err(store_failure)?
-                    .is_some()
-                && !store
+            // A silent successor can still lack idle proof. Only a turn or a wait that
+            // takes this notice lets a verified successor receive the ordinary letter.
+            if after_removal {
+                let Some(adapter) = store
                     .claude_generation(&row.id, row.generation)
                     .map_err(store_failure)?
-                    .is_some_and(|adapter| {
-                        adapter.binding.session.verification == AdapterVerification::Verified
-                    })
-            {
-                return Ok(Follow::Deferred);
+                else {
+                    return Ok(Follow::Deferred);
+                };
+                if adapter.binding.session.verification != AdapterVerification::Verified
+                    || (no_first_turn(&adapter)
+                        && !service.mail.waits.takes_notice_now(
+                            &role.id,
+                            &row.id,
+                            row.generation,
+                            Some(&entry.view.task_id),
+                        ))
+                {
+                    return Ok(Follow::Deferred);
+                }
             }
             // A letter asks nobody. Work that waits for a person's yes, or whose reviewer needs
             // one, is not sent past it, whether or not a limit holds it: the pass goes on, where

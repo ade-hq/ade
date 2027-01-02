@@ -156,7 +156,7 @@ impl DispatchReadiness {
     }
 }
 
-fn no_first_turn(adapter: &Generation) -> bool {
+pub(super) fn no_first_turn(adapter: &Generation) -> bool {
     !adapter.prompt_passed()
         && adapter.last_input().is_none()
         && !adapter.began_turn()
