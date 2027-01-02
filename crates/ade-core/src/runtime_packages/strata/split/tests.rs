@@ -41,15 +41,36 @@ fn host() -> Vec<Device> {
     ]
 }
 
+/// The KFD topology's GPU nodes of `host()` in node order: it lists no NVIDIA card.
+fn kfd() -> Vec<String> {
+    ids(&[
+        "pci:0000:03:00.0",
+        "pci:0000:04:00.0",
+        "pci:0000:05:00.0",
+        "pci:0000:0c:00.0",
+    ])
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|&id| id.into()).collect()
+}
+
 fn placement(devices: &[&str]) -> Placement {
     Placement {
-        devices: devices.iter().map(|&id| id.into()).collect(),
+        devices: ids(devices),
         tensor_parallel: None,
     }
 }
 
 fn plan(pack: Pack<'_>, requested: &Placement) -> Result<SplitPlan, SplitRefusal> {
-    plan_split(pack, requested, &host(), LAYERS, SOURCE.as_bytes())
+    plan_split(
+        pack,
+        requested,
+        &host(),
+        Some(&kfd()),
+        LAYERS,
+        SOURCE.as_bytes(),
+    )
 }
 
 fn written(plan: &SplitPlan) -> Value {
@@ -63,7 +84,7 @@ fn two_cards_of_one_make_run_in_the_requested_order_with_the_automatic_split() {
         &placement(&["pci:0000:04:00.0", "pci:0000:03:00.0"]),
     )
     .unwrap();
-    // The NVIDIA card lists no HIP backend, so the Radeon cards are numbered from 0.
+    // The KFD topology lists no NVIDIA card, so the Radeon cards are numbered from 0.
     assert_eq!(plan.cards, [1, 0]);
     assert_eq!(plan.source_sha256, hex::encode(Sha256::digest(SOURCE)));
     assert_eq!(
@@ -99,11 +120,13 @@ fn built_in_graphics_listed_first_moves_every_card_number_up_by_one() {
         card("pci:0000:03:00.0", &[Rocm, Hip, Vulkan], false),
         card("pci:0000:04:00.0", &[Rocm, Hip, Vulkan], false),
     ];
+    let order = ids(&["pci:0000:0c:00.0", "pci:0000:03:00.0", "pci:0000:04:00.0"]);
     let split = |devices: &[&str]| {
         plan_split(
             LINUX_PACK,
             &placement(devices),
             &host,
+            Some(&order),
             LAYERS,
             SOURCE.as_bytes(),
         )
@@ -119,12 +142,87 @@ fn built_in_graphics_listed_first_moves_every_card_number_up_by_one() {
 }
 
 #[test]
+fn card_numbers_follow_the_kfd_order_where_it_differs_from_the_drm_order() {
+    // `host()` follows DRM: the built-in graphics last. Here the KFD topology lists it first and
+    // the two cards after it the other way round.
+    let order = ids(&[
+        "pci:0000:0c:00.0",
+        "pci:0000:05:00.0",
+        "pci:0000:04:00.0",
+        "pci:0000:03:00.0",
+    ]);
+    let numbers = |devices: &[&str]| {
+        plan_split(
+            LINUX_PACK,
+            &placement(devices),
+            &host(),
+            Some(&order),
+            LAYERS,
+            SOURCE.as_bytes(),
+        )
+        .unwrap()
+        .cards
+    };
+    assert_eq!(numbers(&["pci:0000:03:00.0", "pci:0000:04:00.0"]), [3, 2]);
+    assert_eq!(numbers(&["pci:0000:03:00.0"]), [3]);
+    assert_eq!(numbers(&["pci:0000:0c:00.0"]), [0]);
+}
+
+#[test]
+fn a_card_the_kfd_order_lacks_is_refused_one_card_included() {
+    // The device list shows an amdgpu card that the KFD topology does not list.
+    let order = ids(&["pci:0000:03:00.0", "pci:0000:05:00.0"]);
+    let plan = |devices: &[&str]| {
+        plan_split(
+            LINUX_PACK,
+            &placement(devices),
+            &host(),
+            Some(&order),
+            LAYERS,
+            SOURCE.as_bytes(),
+        )
+    };
+    let refused = Err(PlacementRefusal::UnknownDevice.into());
+    assert_eq!(plan(&["pci:0000:03:00.0", "pci:0000:04:00.0"]), refused);
+    assert_eq!(plan(&["pci:0000:04:00.0"]), refused);
+    assert_eq!(plan(&["pci:0000:05:00.0"]).unwrap().cards, [1]);
+}
+
+#[test]
+fn an_unknown_card_order_is_refused_one_card_included() {
+    let plan = |pack: Pack<'_>, devices: &[&str]| {
+        plan_split(
+            pack,
+            &placement(devices),
+            &host(),
+            None,
+            LAYERS,
+            SOURCE.as_bytes(),
+        )
+    };
+    let refused = Err(PlacementRefusal::UnknownDevice.into());
+    assert_eq!(
+        plan(LINUX_PACK, &["pci:0000:03:00.0", "pci:0000:04:00.0"]),
+        refused
+    );
+    assert_eq!(plan(LINUX_PACK, &["pci:0000:03:00.0"]), refused);
+    // The Windows pack has no split and writes no card number, so one card needs no order.
+    assert!(
+        plan(WINDOWS_PACK, &["pci:0000:03:00.0"])
+            .unwrap()
+            .cards
+            .is_empty()
+    );
+}
+
+#[test]
 fn one_card_on_a_split_pack_names_only_that_card() {
     let source = r#"{"backend":"hip","gpu":[0,1],"gpu_order":"as_given","layer_split":"18"}"#;
     let plan = plan_split(
         LINUX_PACK,
         &placement(&["pci:0000:05:00.0"]),
         &host(),
+        Some(&kfd()),
         LAYERS,
         source.as_bytes(),
     )
@@ -141,10 +239,13 @@ fn one_card_on_a_pack_without_the_split_leaves_the_configuration_as_it_is() {
         MACOS_PACK,
         &placement(&["apple-gpu"]),
         &apple,
+        None,
         LAYERS,
         source,
     )
     .unwrap();
+    // It writes no card number, so it needs no card order.
+    assert!(plan.cards.is_empty());
     assert_eq!(plan.write(source).unwrap(), source);
 }
 
@@ -225,7 +326,7 @@ fn every_unsafe_plan_is_refused() {
             _ => SOURCE.as_bytes(),
         };
         assert_eq!(
-            plan_split(pack, &requested, &host(), LAYERS, source),
+            plan_split(pack, &requested, &host(), Some(&kfd()), LAYERS, source),
             Err(refusal),
             "{name}"
         );
@@ -245,7 +346,14 @@ fn every_unsafe_plan_is_refused() {
         tensor_parallel: None,
     };
     assert_eq!(
-        plan_split(LINUX_PACK, &all, &many, 1024, SOURCE.as_bytes()),
+        plan_split(
+            LINUX_PACK,
+            &all,
+            &many,
+            Some(&all.devices),
+            1024,
+            SOURCE.as_bytes()
+        ),
         Err(DeviceCount.into())
     );
 
@@ -254,6 +362,7 @@ fn every_unsafe_plan_is_refused() {
             LINUX_PACK,
             &placement(&radeon),
             &host(),
+            Some(&kfd()),
             5,
             SOURCE.as_bytes()
         ),
@@ -264,6 +373,7 @@ fn every_unsafe_plan_is_refused() {
             LINUX_PACK,
             &placement(&radeon),
             &host(),
+            Some(&kfd()),
             6,
             SOURCE.as_bytes()
         )

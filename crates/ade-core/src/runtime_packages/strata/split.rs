@@ -1,6 +1,6 @@
 //! The Strata layer split plan (local-engines.md 5.2, ADE-27). It checks a requested placement
-//! against the host's cards, the exact pack and the model, and writes the card fields of one
-//! Strata run configuration. It takes values and returns values, so hosted CI proves each plan
+//! against the host's cards, the engine's card order, the exact pack and the model, and writes
+//! the card fields of one Strata run configuration. It takes values and returns values, so hosted CI proves each plan
 //! and each refusal on fixtures without a GPU.
 
 use std::collections::HashSet;
@@ -86,6 +86,7 @@ pub struct SplitPlan {
     /// The SHA-256 of the run configuration the plan checked: its source revision.
     pub source_sha256: String,
     /// The HIP numbers of the chosen cards, first stage first; the last card is the Main card.
+    /// Empty on a pack without the split, which writes no card number.
     pub cards: Vec<u8>,
     /// Whether the pack splits layers. Without it the plan leaves the run configuration as it is.
     pub layer_split: bool,
@@ -95,14 +96,16 @@ pub struct SplitPlan {
 /// run configuration `source`, in the order of local-engines.md 5.2, and returns the first
 /// refusal.
 ///
-/// A card's number is its position among the host's cards that list the pack's backend, in the
-/// order the platform reports them. Strata v0.2.33 numbers the cards as HIP does, every GPU node
-/// of the KFD topology, built-in graphics included (local-engines.md 5.2, Card order). My
-/// inference, as in 20-A: the platform's order is the KFD node order.
+/// `card_order` is the engine's own order of the host's cards by device id: on Linux the GPU
+/// nodes of the KFD topology in node order, CPU nodes skipped, built-in graphics included, since
+/// Strata v0.2.33 numbers the cards as HIP does; `None` when it is unknown. A card's number is its
+/// position there, never its place in `host`, whose order follows DRM (local-engines.md 5.2,
+/// Card order). A pack with the split needs the number of every chosen card, one card included.
 pub fn plan_split(
     pack: Pack<'_>,
     requested: &Placement,
     host: &[Device],
+    card_order: Option<&[String]>,
     model_layers: u32,
     source: &[u8],
 ) -> Result<SplitPlan, SplitRefusal> {
@@ -116,9 +119,9 @@ pub fn plan_split(
     // The pack names its backend as the wire spells it.
     let backend: EngineBackend = serde_json::from_value(json!(pack.backend))
         .map_err(|_| SplitRefusal::Serving(ServingError::EngineMismatch))?;
-    let split = requested.devices.len() > 1;
-    let mut cards = Vec::with_capacity(requested.devices.len());
-    for id in &requested.devices {
+    let devices = &requested.devices;
+    let split = devices.len() > 1;
+    for id in devices {
         let device = host
             .iter()
             .find(|device| &device.id == id)
@@ -127,35 +130,53 @@ pub fn plan_split(
         if !device.backends.contains(&backend) || (split && device.unified) {
             return Err(PlacementRefusal::BackendUnsupported.into());
         }
-        // Built-in graphics takes its number even where a split refuses it.
-        let number = host
-            .iter()
-            .filter(|device| device.backends.contains(&backend))
-            .position(|device| &device.id == id)
-            .and_then(|number| u8::try_from(number).ok())
-            .ok_or(PlacementRefusal::UnknownDevice)?;
-        cards.push(number);
     }
     if requested.tensor_parallel.is_some() || (split && !pack.splits_layers()) {
         return Err(PlacementRefusal::TensorParallelUnsupported.into());
     }
-    let distinct = cards.iter().collect::<HashSet<_>>().len();
-    if distinct != cards.len() || cards.len() > MAX_CARDS {
+    let distinct = devices.iter().collect::<HashSet<_>>().len();
+    if distinct != devices.len() || devices.len() > MAX_CARDS {
         return Err(PlacementRefusal::DeviceCount.into());
     }
-    if cards.is_empty() {
+    if devices.is_empty() {
         return Err(PlacementRefusal::NoCpuPath.into());
     }
     let per_card =
-        MIN_LAYERS_PER_CARD.saturating_mul(u32::try_from(cards.len()).unwrap_or(u32::MAX));
+        MIN_LAYERS_PER_CARD.saturating_mul(u32::try_from(devices.len()).unwrap_or(u32::MAX));
     if split && model_layers < per_card {
         return Err(PlacementRefusal::Shards.into());
     }
+    let cards = if pack.splits_layers() {
+        card_numbers(card_order, devices)?
+    } else {
+        Vec::new()
+    };
     Ok(SplitPlan {
         source_sha256: hex::encode(Sha256::digest(source)),
         cards,
         layer_split: pack.splits_layers(),
     })
+}
+
+/// The engine's numbers of `devices`, their positions in `card_order`; built-in graphics takes
+/// its number even where a split refuses it. Errors: `UnknownDevice` when the order is unknown or
+/// lacks a card, since a guessed number would start the model on another card (local-engines.md
+/// 5.2, Plan, step 7).
+fn card_numbers(
+    card_order: Option<&[String]>,
+    devices: &[String],
+) -> Result<Vec<u8>, PlacementRefusal> {
+    let order = card_order.ok_or(PlacementRefusal::UnknownDevice)?;
+    devices
+        .iter()
+        .map(|id| {
+            order
+                .iter()
+                .position(|listed| listed == id)
+                .and_then(|number| u8::try_from(number).ok())
+                .ok_or(PlacementRefusal::UnknownDevice)
+        })
+        .collect()
 }
 
 impl SplitPlan {
