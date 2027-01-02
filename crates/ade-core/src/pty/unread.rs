@@ -137,10 +137,18 @@ pub(crate) struct DispatchIdle {
     pub(crate) last_write: Option<i64>,
 }
 
+enum DispatchStanding {
+    Mail,
+    Blocked,
+    Standing(Option<DispatchIdle>),
+}
+
 pub(crate) enum DispatchReadiness {
     Mail,
     Unread(TaskUnreadDispatch),
     Resume(DispatchIdle),
+    /// The gate owns the stop. A fresh request queues, but cannot stop or restart this source.
+    Removing(DispatchIdle),
 }
 
 impl DispatchReadiness {
@@ -152,7 +160,7 @@ impl DispatchReadiness {
     }
 }
 
-fn no_first_turn(adapter: &Generation) -> bool {
+pub(super) fn no_first_turn(adapter: &Generation) -> bool {
     !adapter.prompt_passed()
         && adapter.last_input().is_none()
         && !adapter.began_turn()
@@ -161,6 +169,28 @@ fn no_first_turn(adapter: &Generation) -> bool {
 
 fn before_first_turn(process: &Running, adapter: &Generation) -> bool {
     no_first_turn(adapter) && no_dispatch_input(process)
+}
+
+fn can_resume(adapter: &Generation) -> bool {
+    adapter.binding.session.resumable
+        || adapter
+            .transcript()
+            .is_ok_and(|found| found.is_some_and(|main| adapter.resumes_from(&main)))
+}
+
+/// Called after the common dispatch checks, for both the queue and plan removal.
+fn first_turn_idle(process: &Running, adapter: &Generation) -> Option<DispatchIdle> {
+    let binding = &adapter.binding.session;
+    (binding.client == AccountClient::ClaudeCode
+        && binding.verification == AdapterVerification::Verified
+        && verified_resume_source(adapter).is_some()
+        && before_first_turn(process, adapter)
+        && can_resume(adapter))
+    .then(|| DispatchIdle {
+        position: 0,
+        binding: binding.clone(),
+        last_write: None,
+    })
 }
 
 fn no_dispatch_input(process: &Running) -> bool {
@@ -301,6 +331,74 @@ impl Unwoken {
 }
 
 impl Manager {
+    fn dispatch_stands(
+        &self,
+        service: &Service,
+        store: &Store,
+        (session, process): (&Session, &Running),
+        adapter: &Generation,
+        task: Option<&str>,
+    ) -> Result<DispatchStanding> {
+        let state = adapter.binding.state;
+        if state == AdapterState::Running
+            || reads_now(service, store, &session.id, process, adapter, task)
+        {
+            return Ok(DispatchStanding::Mail);
+        }
+        if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
+            return Ok(DispatchStanding::Blocked);
+        }
+        if idle_since(process, adapter).is_none() {
+            return Ok(DispatchStanding::Mail);
+        }
+        let role = &adapter.binding.role_id;
+        if process.ownership_waits()
+            || process.writer.line_stands()
+            || process.writer.message_queued()
+            || self.other_stop_pending(service, session)
+            || session.moving().is_some()
+            || process.keeps_stop()
+            || process.writer.handover_held()
+            || service.mail.waits.open_for_role(role)
+            || adapter.turn.has_wake_up()
+            || store.role_waits_for_answer(role).map_err(store_failure)?
+            || process.work_since(service, adapter, &session.id).is_some()
+        {
+            return Ok(DispatchStanding::Blocked);
+        }
+        let first_turn = first_turn_idle(process, adapter);
+        if first_turn.is_some()
+            && (store.running_move(role).map_err(store_failure)?.is_some()
+                || store
+                    .unfinished_handover(role)
+                    .map_err(store_failure)?
+                    .is_some())
+        {
+            return Ok(DispatchStanding::Blocked);
+        }
+        Ok(DispatchStanding::Standing(first_turn))
+    }
+
+    /// The gate has already checked plan membership and holds the lifecycle and store locks.
+    pub(super) fn removal_idle(
+        &self,
+        service: &Service,
+        store: &Store,
+        session: &Session,
+        process: &Running,
+        adapter: &Generation,
+    ) -> Result<Option<DispatchIdle>> {
+        let DispatchStanding::Standing(Some(idle)) =
+            self.dispatch_stands(service, store, (session, process), adapter, None)?
+        else {
+            return Ok(None);
+        };
+        Ok(store
+            .moved_here(&session.id, adapter)
+            .map_err(store_failure)?
+            .map(|_| idle))
+    }
+
     pub(crate) fn pristine_resume(
         &self,
         service: &Service,
@@ -390,8 +488,7 @@ impl Manager {
         else {
             return Ok(DispatchReadiness::Mail);
         };
-        let state = adapter.binding.state;
-        if state == AdapterState::Running {
+        if adapter.binding.state == AdapterState::Running {
             return Ok(DispatchReadiness::Mail);
         }
         let kept = brought_back::kept(service, store, &row.id, &process, &adapter);
@@ -401,62 +498,53 @@ impl Manager {
         if kept.is_some() && managed(&adapter) && !person {
             return Ok(unread(false, false));
         }
-        if reads_now(service, store, &row.id, &process, &adapter, Some(task)) {
-            return Ok(DispatchReadiness::Mail);
-        }
-        if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
-            return Ok(unread(false, false));
-        }
-        if idle_since(&process, &adapter).is_none() {
-            return Ok(DispatchReadiness::Mail);
-        }
-        if process.writer.line_stands()
-            || process.writer.message_queued()
-            || self.about_to_end(service, &session, &process)
-            || process.keeps_stop()
-            || process.writer.handover_held()
-            || service.mail.waits.open_for_role(&role.id)
-            || adapter.turn.has_wake_up()
-            || store
-                .role_waits_for_answer(&role.id)
-                .map_err(store_failure)?
-            || process.work_since(service, &adapter, &row.id).is_some()
-        {
-            return Ok(unread(false, false));
-        }
+        let first_turn = match self.dispatch_stands(
+            service,
+            store,
+            (&session, &process),
+            &adapter,
+            Some(task),
+        )? {
+            DispatchStanding::Mail => return Ok(DispatchReadiness::Mail),
+            DispatchStanding::Blocked => return Ok(unread(false, false)),
+            DispatchStanding::Standing(first_turn) => first_turn,
+        };
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
-        if !self.idle_dispatch_account_allowed(
+        let allowed = self.idle_dispatch_account_allowed(
             service,
             store,
             principal,
             (row, role),
             binding,
             metered,
-        )? {
+        )?;
+        let pending = process
+            .gate_pending
+            .load(std::sync::atomic::Ordering::Acquire);
+        if let Some(idle) = first_turn {
+            if let Some(moved) = store.moved_here(&row.id, &adapter).map_err(store_failure)?
+                && let Some(plan) =
+                    crate::pty::lifecycle::managed_plan::read(store, &role.project_id)?
+                && store
+                    .outside_plan(&plan.plan, &role.id, &moved.to_account_id)
+                    .map_err(store_failure)?
+            {
+                return Ok(DispatchReadiness::Removing(idle));
+            }
+            if allowed && !pending {
+                return Ok(DispatchReadiness::Resume(idle));
+            }
+        }
+        if !allowed || pending {
             return Ok(unread(false, false));
         }
         if binding.client == AccountClient::ClaudeCode
             && binding.verification == AdapterVerification::Verified
         {
-            let rest = match self.role_rest(&row.id, &adapter) {
-                rest::Rest::Ready { last_write, .. } => Some(last_write),
-                // A bare resume, including a silent move, may report nothing more before its
-                // first turn. Fresh dispatch and queued work use the same evidence.
-                _ if verified_resume_source(&adapter).is_some()
-                    && before_first_turn(&process, &adapter)
-                    && session.moving().is_none() =>
-                {
-                    Some(None)
-                }
-                _ => None,
-            };
             // The adapter can confirm idle before the usage pass marks its transcript resumable.
-            if let Some(last_write) = rest
-                && (binding.resumable
-                    || adapter
-                        .transcript()
-                        .is_ok_and(|found| found.is_some_and(|main| adapter.resumes_from(&main))))
+            if let rest::Rest::Ready { last_write, .. } = self.role_rest(&row.id, &adapter)
+                && can_resume(&adapter)
             {
                 return Ok(DispatchReadiness::Resume(DispatchIdle {
                     position,

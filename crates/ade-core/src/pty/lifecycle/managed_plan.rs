@@ -117,7 +117,7 @@ fn passing_end(blockers: &[pick::Blocker]) -> Option<String> {
     ends.into_iter().max().map(crate::supervisor::timestamp)
 }
 
-pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
+pub(in crate::pty) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccountPlan>> {
     let saved = store.project_account_plan(project).map_err(store_failure)?;
     Ok(
         (saved.mode == crate::store::account_plan::AccountPlanMode::Managed).then_some(

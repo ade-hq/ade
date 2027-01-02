@@ -1139,7 +1139,7 @@ impl Store {
         )
     }
 
-    /// The tabs that still hold open work after their agent has ended.
+    /// Open work and dispatches still awaiting the outcome of a removal stop.
     pub(crate) fn ended_with_work(&self) -> Result<Vec<String>, StoreError> {
         read_many(
             &self.connection,
@@ -1147,7 +1147,15 @@ impl Store {
              JOIN task_assignments a ON a.role_id = term.role_id
              JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
              WHERE term.closed_at IS NULL AND a.ended_at IS NULL AND a.purpose IN ('work','review')
-               AND g.ended_at IS NOT NULL",
+               AND g.ended_at IS NOT NULL
+             UNION
+             SELECT term.id FROM terminals term
+             JOIN task_dispatch_queue q ON q.target_role_id = term.role_id
+             JOIN generations g ON g.terminal_id = term.id AND g.n = term.generation
+             WHERE term.closed_at IS NULL AND g.ended_at IS NOT NULL
+               AND q.state = 'queued' AND q.reason = 'author_running' AND q.idle_input = 0
+               AND q.target_generation = term.generation
+               AND json_extract(g.launch, '$.adapter.removed_from_plan') = 1",
             [],
             |row| Ok(row.get(0)?),
         )

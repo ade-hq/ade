@@ -13,7 +13,7 @@ use crate::{
     },
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
-    pty::{Session, brought_back::waits_for_a_person},
+    pty::{Session, brought_back::waits_for_a_person, unread::no_first_turn},
     store::{
         AccountRecord, Change, GenerationState, MoveRecord, TerminalRecord,
         tasks::{NewMail, dispatch_queue::QueuedDispatch},
@@ -25,8 +25,8 @@ use crate::{
         record, returns, reviews,
     },
     wire::{
-        accounts::{MoveOutcome, MoveState},
-        agents::{AdapterRole, AdapterSession},
+        accounts::{MoveOutcome, MoveState, parse_limit_timestamp},
+        agents::{AdapterRole, AdapterSession, AdapterVerification},
         common::{ErrorCode, Principal},
         tasks::{
             TaskActor, TaskAssignArgs, TaskDispatchPurpose, TaskDispatchQueueReason,
@@ -38,6 +38,7 @@ use crate::{
 use serde_json::Value;
 use std::{
     cell::Cell,
+    collections::HashMap,
     sync::{Arc, TryLockError, Weak, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -53,7 +54,7 @@ const ASK_AGAIN_AFTER: i64 = 6;
 const ROOM_AGAIN_AFTER: [i64; 3] = [6, 30, 90];
 
 /// A queued task whose client gave no answer, or whose account has no known room.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::pty) struct Unanswered {
     times: u32,
     /// How often in a row the account's limit held it.
@@ -64,6 +65,8 @@ pub(in crate::pty) struct Unanswered {
     /// task that a limit holds. A plan saved since then, the yes to a copy of the conversation
     /// included, may open another account for the work.
     plan: Option<i64>,
+    /// Each spare's last wake for this removal, before the queue tried the plan.
+    room_at: HashMap<String, i64>,
     /// When the next try may come after a stale look that followed a question to a vendor's
     /// client or about the payer.
     look_again: Option<Instant>,
@@ -71,14 +74,15 @@ pub(in crate::pty) struct Unanswered {
 
 impl Unanswered {
     /// The same entry after such a look, with its counts and its limit hold as they were.
-    fn stale(asked: Option<Self>, pause: Duration) -> Self {
+    fn stale(asked: Option<&Self>, pause: Duration) -> Self {
         let now = Instant::now();
-        let kept = asked.unwrap_or(Self {
+        let kept = asked.cloned().unwrap_or_else(|| Self {
             times: 0,
             at_limit: 0,
             tried_at: now,
             again_at: now,
             plan: None,
+            room_at: HashMap::new(),
             look_again: None,
         });
         Self {
@@ -239,12 +243,14 @@ impl Manager {
         let mut seen = self.seen_dispatches.lock().expect("dispatches poisoned");
         seen.retain(|id, _| ids.contains(id));
         for id in ids {
-            let asked = unanswered.get(&id).copied();
-            let paused = asked.and_then(|asked: Unanswered| asked.look_again);
-            if paused.is_some_and(|at| Instant::now() < at) {
+            let asked = unanswered.get(&id);
+            if asked
+                .and_then(|asked| asked.look_again)
+                .is_some_and(|at| Instant::now() < at)
+            {
                 continue;
             }
-            let early = asked.filter(|asked: &Unanswered| Instant::now() < asked.again_at);
+            let early = asked.filter(|asked| Instant::now() < asked.again_at);
             let retry = |times: i64| {
                 let pause = service.recovery.retry_ms.saturating_mul(times);
                 Duration::from_millis(pause.unsigned_abs())
@@ -292,7 +298,8 @@ impl Manager {
                             if !told.standing.get() {
                                 if told.asked.get() {
                                     let pause = retry(ASK_AGAIN_AFTER);
-                                    unanswered.insert(id, Unanswered::stale(asked, pause));
+                                    let retry_state = Unanswered::stale(asked, pause);
+                                    unanswered.insert(id, retry_state);
                                 }
                                 continue;
                             }
@@ -305,7 +312,24 @@ impl Manager {
                     }
                 }
             }
-            if !held
+            let removal = removal_hold(&entry).is_some();
+            let room_at = if removal {
+                plan_room(service, &shared, &entry).unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
+            if removal
+                && let Some(asked) = asked
+                && asked.at_limit > 0
+                && asked.plan == plan_revision(&shared, &entry)
+                && !room_at
+                    .iter()
+                    .any(|(id, at)| asked.room_at.get(id).is_none_or(|previous| at > previous))
+            {
+                continue;
+            }
+            if !removal
+                && !held
                 && let Some(asked) = early
                 && (asked.tried_at.elapsed() < retry(1)
                     || !(limit_has_ended(service, &shared, &entry)
@@ -320,7 +344,8 @@ impl Manager {
             if held {
                 *first = roles::First::default();
             }
-            let limit_retry_due = early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
+            let limit_retry_due =
+                !removal && early.is_none() && asked.is_some_and(|asked| asked.at_limit > 0);
             #[cfg(test)]
             self.pass_gate(&format!("{}/dispatch-before", entry.view.task_id));
             // Read before the try, which reads the plan itself: a plan saved while the try runs
@@ -349,7 +374,7 @@ impl Manager {
                     self.pass_choice();
                     continue;
                 }
-                if held_by_limit(&entry, &error) {
+                if held_by_limit(&entry, &error) || held_by_removal(&entry, &error) {
                     let at_limit = asked.map_or(1, |asked| asked.at_limit + 1);
                     let step = at_limit.min(ROOM_AGAIN_AFTER.len()) - 1;
                     let tried_at = Instant::now();
@@ -361,6 +386,7 @@ impl Manager {
                             tried_at,
                             again_at: tried_at + retry(ROOM_AGAIN_AFTER[step]),
                             plan,
+                            room_at,
                             look_again: None,
                         },
                     );
@@ -396,6 +422,7 @@ impl Manager {
                             tried_at,
                             again_at: tried_at + retry(ASK_AGAIN_AFTER),
                             plan: None,
+                            room_at: HashMap::new(),
                             look_again: None,
                         },
                     );
@@ -415,7 +442,8 @@ impl Manager {
                         service.trace("dispatch_queue.settlement_failed");
                     }
                 } else if told.asked.get() {
-                    unanswered.insert(id, Unanswered::stale(asked, retry(ASK_AGAIN_AFTER)));
+                    let retry_state = Unanswered::stale(asked, retry(ASK_AGAIN_AFTER));
+                    unanswered.insert(id, retry_state);
                 }
             } else if self.warn_return_stop(service, &shared, &entry).is_err() {
                 service.trace("return_stop.notice_failed");
@@ -561,26 +589,30 @@ impl Manager {
                 }) {
                     return Ok(None);
                 }
-                self.dispatch_idle_with_refusal(
+                let readiness = self.dispatch_idle_with_refusal(
                     service,
                     store,
                     &entry.principal,
                     (&row, &role),
                     &entry.view.task_id,
                     metered,
-                )?
-                .idle()
-                .filter(|idle| Some(idle.position) == entry.idle_input)
-                .ok_or_else(|| match metered {
-                    // The account is refused for extra charges: no later look finds it otherwise.
-                    Some(_) => standing(
-                        service,
-                        "dispatch_queue.changed.metered_idle_proof",
-                        &told.standing,
-                    ),
-                    None => stale(service, "dispatch_queue.changed.idle_proof"),
-                })?
-                .binding
+                )?;
+                if matches!(readiness, crate::pty::DispatchReadiness::Removing(_)) {
+                    return Ok(None);
+                }
+                readiness
+                    .idle()
+                    .filter(|idle| Some(idle.position) == entry.idle_input)
+                    .ok_or_else(|| match metered {
+                        // The account is refused for extra charges: no later look finds it otherwise.
+                        Some(_) => standing(
+                            service,
+                            "dispatch_queue.changed.metered_idle_proof",
+                            &told.standing,
+                        ),
+                        None => stale(service, "dispatch_queue.changed.idle_proof"),
+                    })?
+                    .binding
             } else {
                 roles::verified_binding(&role)?.clone()
             };
@@ -588,8 +620,37 @@ impl Manager {
             super::window_close::check_resume_limit(service, store, &row)?;
             // Work that kept its place through a move that lost its agent would take the session
             // up on an account that the plan chose then. The plan is asked as for an idle agent.
+            let account = resume_source(store, &row, &binding)?;
+            let removed = !stopping
+                && entry.idle_input == Some(0)
+                && store
+                    .removed_after_move(&row.id, row.generation)
+                    .map_err(store_failure)?
+                    .is_some();
+            // A gate owns the stop and the first move. Wait for its decision even if this
+            // pass read the entry just before the hold and the notice were committed.
+            if removed
+                && (self.on_its_way(&row.id)
+                    || entry.view.reason == Some(TaskDispatchQueueReason::AuthorRunning))
+            {
+                return Ok(None);
+            }
+            let outside = if removed
+                && let Some(held) = removal_hold(entry)
+                && let Some(id) = account.as_deref()
+                && held.details.get("account_id").and_then(Value::as_str) == Some(id)
+                && let Some(plan) = super::managed_plan::read(store, project_id)?
+                && store
+                    .outside_plan(&plan.plan, &role.id, id)
+                    .map_err(store_failure)?
+            {
+                Some(held.clone())
+            } else {
+                None
+            };
             if (entry.idle_input.is_some() || kept_after_lost_move(store, entry, &row)?)
                 && !stopping
+                && outside.is_none()
                 && !self.idle_dispatch_account_allowed(
                     service,
                     store,
@@ -605,12 +666,14 @@ impl Manager {
                     &told.standing,
                 ));
             }
-            let account = resume_source(store, &row, &binding)?;
-            Ok(Some((task, caller, role, row, binding, account, stopping)))
+            Ok(Some((
+                task, caller, role, row, binding, account, stopping, outside,
+            )))
         };
         let (project_id, key, managed, antigravity_account) = {
             let store = shared.lock().expect("store poisoned");
-            let Some((_, _, role, row, binding, account, _)) = source(&store, true, None)? else {
+            let Some((_, _, role, row, binding, account, _, _)) = source(&store, true, None)?
+            else {
                 return Ok(());
             };
             first.sees(self, &store, &role, Some(&row)).map_err(|_| {
@@ -642,14 +705,26 @@ impl Manager {
         let operations = self.project_role_operations(&project_id);
         let order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
-        let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
+        let (
+            task,
+            checkout,
+            caller,
+            role,
+            row,
+            binding,
+            location,
+            project,
+            account,
+            stopping,
+            outside,
+        ) = {
             let store = shared.lock().expect("store poisoned");
             // The read can record that credits are on. Recheck the idle source and the plan
             // before reporting that refusal, even if billing would now keep the dispatch out.
             let metered = antigravity
                 .as_ref()
                 .and_then(AntigravityPreflight::metered_account);
-            let Some((task, caller, role, row, binding, account, stopping)) =
+            let Some((task, caller, role, row, binding, account, stopping, outside)) =
                 source(&store, false, metered)?
             else {
                 return Ok(());
@@ -675,6 +750,7 @@ impl Manager {
             let project = roles::role_project_record(&store, &project_id)?;
             (
                 task, checkout, caller, role, row, binding, location, project, account, stopping,
+                outside,
             )
         };
         let session = self.session(&row)?;
@@ -732,29 +808,33 @@ impl Manager {
             limit_check.get_or_insert_with(Default::default).refresh_for = Some(id);
         }
         let source = row.clone();
-        let on_own_account = roles::plan_start(
-            service,
-            role.clone(),
-            row,
-            location,
-            &project,
-            LaunchOptions {
-                managed: None,
-                account_id: account.as_deref(),
-                registered_role: true,
-                prompt: Some(&brief),
-                mail: roles::LaunchMail::WithPrompt,
-                resume: Some(&binding),
-                gated: true,
-                gates_judged: false,
-                start_bound: automatic_work(entry),
-                limit_check,
-                gates,
-                codex_rights: None,
-            },
-            None,
-            Some(&start.args),
-        );
+        let on_own_account = if let Some(held) = outside {
+            Err(held)
+        } else {
+            roles::plan_start(
+                service,
+                role.clone(),
+                row,
+                location,
+                &project,
+                LaunchOptions {
+                    managed: None,
+                    account_id: account.as_deref(),
+                    registered_role: true,
+                    prompt: Some(&brief),
+                    mail: roles::LaunchMail::WithPrompt,
+                    resume: Some(&binding),
+                    gated: true,
+                    gates_judged: false,
+                    start_bound: automatic_work(entry),
+                    limit_check,
+                    gates,
+                    codex_rights: None,
+                },
+                None,
+                Some(&start.args),
+            )
+        };
         let (mut launch, account) = match on_own_account {
             Ok(launch) => (launch, account),
             // The agent's own account has no room for automatic work. Where the project moves,
@@ -955,14 +1035,14 @@ impl Manager {
         (held, own): (&super::Failure, Option<&str>),
     ) -> Option<(roles::RoleLaunch, String)> {
         use super::{managed_plan, moves, roles::recovery};
-        use crate::wire::agents::AdapterVerification;
         let look = || -> Result<Option<(roles::RoleLaunch, String)>> {
             let Some(from) = own else {
                 return Ok(None);
             };
             let named = held.details.get("account_id").and_then(Value::as_str);
-            if automatic_work(entry) != StartBound::AutomaticWork
-                || !held_by_limit(entry, held)
+            let removal = held_by_removal(entry, held);
+            if !(removal
+                || automatic_work(entry) == StartBound::AutomaticWork && held_by_limit(entry, held))
                 || named != Some(from)
                 || binding.client != crate::wire::accounts::AccountClient::ClaudeCode
             {
@@ -1099,7 +1179,7 @@ impl Manager {
                     resume: Some(binding),
                     gated: true,
                     gates_judged: false,
-                    start_bound: automatic_work(entry),
+                    start_bound: StartBound::AutomaticWork,
                     limit_check: None,
                     gates: pick.gates(gates),
                     codex_rights: None,
@@ -1224,6 +1304,15 @@ impl Manager {
                     &told.standing,
                 ));
             }
+            let after_removal = entry.idle_input == Some(0)
+                && store
+                    .removed_after_move(&row.id, entry.target_generation)
+                    .map_err(store_failure)?
+                    .is_some();
+            // The move record can be finished while the gate or the session still owns the tab.
+            if after_removal && self.on_its_way(&row.id) {
+                return Ok(Follow::Deferred);
+            }
             let held_by_person =
                 entry.view.reason == Some(TaskDispatchQueueReason::StoppedByPerson);
             // The person's stop is gone, and the agent began anew without this review. Its
@@ -1306,15 +1395,18 @@ impl Manager {
             let idle = if held_by_person {
                 None
             } else {
-                self.dispatch_idle_with_refusal(
+                let readiness = self.dispatch_idle_with_refusal(
                     service,
                     &store,
                     &entry.principal,
                     (&row, &role),
                     &entry.view.task_id,
                     None,
-                )?
-                .idle()
+                )?;
+                if matches!(readiness, crate::pty::DispatchReadiness::Removing(_)) {
+                    return Ok(Follow::Deferred);
+                }
+                readiness.idle()
             };
             // The later generation has stopped again before the queue looked, as after a start
             // by the agent's own recovery that met its limit once more. The work is not lost with
@@ -1353,6 +1445,27 @@ impl Manager {
                 } else {
                     Follow::Settled
                 });
+            }
+            // A silent successor can still lack idle proof. Only a turn or a wait that
+            // takes this notice lets a verified successor receive the ordinary letter.
+            if after_removal {
+                let Some(adapter) = store
+                    .claude_generation(&row.id, row.generation)
+                    .map_err(store_failure)?
+                else {
+                    return Ok(Follow::Deferred);
+                };
+                if adapter.binding.session.verification != AdapterVerification::Verified
+                    || (no_first_turn(&adapter)
+                        && !service.mail.waits.takes_notice_now(
+                            &role.id,
+                            &row.id,
+                            row.generation,
+                            Some(&entry.view.task_id),
+                        ))
+                {
+                    return Ok(Follow::Deferred);
+                }
             }
             // A letter asks nobody. Work that waits for a person's yes, or whose reviewer needs
             // one, is not sent past it, whether or not a limit holds it: the pass goes on, where
@@ -1482,17 +1595,21 @@ impl Manager {
         {
             return Ok(false);
         }
-        let idle = self
-            .dispatch_idle_with_refusal(
-                service,
-                store,
-                &entry.principal,
-                (row, role),
-                &entry.view.task_id,
-                None,
-            )?
-            .idle();
-        Ok(idle.is_none_or(|idle| idle.position != position))
+        let readiness = self.dispatch_idle_with_refusal(
+            service,
+            store,
+            &entry.principal,
+            (row, role),
+            &entry.view.task_id,
+            None,
+        )?;
+        // The removal gate still owns this idle generation.
+        if matches!(readiness, crate::pty::DispatchReadiness::Removing(_)) {
+            return Ok(false);
+        }
+        Ok(readiness
+            .idle()
+            .is_none_or(|idle| idle.position != position))
     }
 
     /// Whether the agent of this generation runs, its process is there, and no end of it is
@@ -1737,6 +1854,18 @@ fn held_by_limit(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
                 })
 }
 
+fn removal_hold(entry: &QueuedDispatch) -> Option<&tasks::TaskFault> {
+    entry.view.error.as_ref().filter(|error| {
+        entry.idle_input == Some(0)
+            && error.code == ErrorCode::AccountUnusable
+            && error.details.get("reason").and_then(Value::as_str) == Some("outside_plan")
+    })
+}
+
+fn held_by_removal(entry: &QueuedDispatch, error: &tasks::TaskFault) -> bool {
+    removal_hold(entry).is_some_and(|hold| hold.code == error.code && hold.details == error.details)
+}
+
 /// A move of adehq's own that lost its agent: the agent it started on the other account never
 /// answered, or the core ended while the move ran. Either leaves the agent stopped on the
 /// generation after the one that the move took, `stopped`.
@@ -1853,6 +1982,57 @@ fn limit_has_ended(service: &Service, shared: &SharedStore, entry: &QueuedDispat
         asked_refusal(service, &store, &account, project, at, gates),
         Ok(None)
     ) && start_bound::refusal(service, &account, at, automatic_work(entry)).is_none()
+}
+
+/// A reading showing room or a passed reset wakes the same selection as a plan edit.
+/// The reset only brings the next look forward. The plan still has to find room.
+fn plan_room(
+    service: &Service,
+    shared: &SharedStore,
+    entry: &QueuedDispatch,
+) -> Option<HashMap<String, i64>> {
+    let store = shared.lock().expect("store poisoned");
+    let role = store.role(&entry.view.target_role_id).ok().flatten()?;
+    let plan = super::managed_plan::read(&store, &role.project_id)
+        .ok()
+        .flatten()?;
+    if !plan.plan.auto_move {
+        return None;
+    }
+    let at = now();
+    let room = crate::accounts::gate::managed::entries(&plan.plan)
+        .filter_map(|(id, _)| {
+            let account = store.account(id).ok().flatten()?;
+            if account.account.client != role.client {
+                return None;
+            }
+            let gates =
+                letter_gates(service, &store, entry, Some(&account), &role.project_id).ok()?;
+            let available = service.start_verdict_at(&account, at)
+                == crate::wire::accounts::LimitVerdict::Room
+                && asked_refusal(service, &store, &account, Some(&role.project_id), at, gates)
+                    .ok()?
+                    .is_none()
+                && start_bound::refusal(service, &account, at, StartBound::AutomaticWork).is_none();
+            let wake = if available {
+                store.limits_stored_at(id).ok().flatten()?
+            } else {
+                account
+                    .account
+                    .limits
+                    .as_ref()?
+                    .windows
+                    .iter()
+                    .filter_map(|window| {
+                        window.resets_at.as_deref().and_then(parse_limit_timestamp)
+                    })
+                    .filter(|reset| *reset <= at)
+                    .max()?
+            };
+            Some((id.to_owned(), wake))
+        })
+        .collect();
+    Some(room)
 }
 
 /// The revision of the account plan of the project that this work belongs to, as it is saved now.
