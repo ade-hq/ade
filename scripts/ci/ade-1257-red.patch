@@ -1,0 +1,72 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
+index e92216451..e50f89779 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/undated_stop.rs
+@@ -185,6 +185,13 @@ async fn worker_wait(owner: &mut Client, pair: &Pair, worker: &Role) -> Value {
+ 
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
++    struct OpenOnDrop(Arc<crate::pty::tests_hook::Gate>);
++    impl Drop for OpenOnDrop {
++        fn drop(&mut self) {
++            self.0.open();
++        }
++    }
++
+     let (core, vendor, mut owner, pair) = handoff_scene().await;
+     let worker = limited_worker(&core, &mut owner, &pair, "worker").await;
+     let since = stops_for_account(&core, &pair.first)[0];
+@@ -193,17 +200,53 @@ async fn stop_after_an_undated_handoff_removes_the_wait_immediately() {
+         worker_wait(&mut owner, &pair, &worker).await["reason"],
+         "limit"
+     );
++    let gate = OpenOnDrop(crate::pty::tests_hook::park_at(
++        "before periodic gate usage read",
++        &pair.first.id,
++    ));
++    tokio::time::timeout(BOUND, gate.0.arrived())
++        .await
++        .expect("the periodic gate clock did not decide to read");
++    eprintln!("ADE-1257 periodic gate clock decided to read");
++    let before_stop = core.trace.0.lock().unwrap().len();
+     let before = vendor.asked_of(&pair.first);
+     let service = core.service();
+     assert_eq!(service.notifications.test_shown().len(), 1);
+ 
+     stop_worker(&mut owner, &worker).await;
++    eprintln!("ADE-1257 Stop returned exited");
+     assert!(
+         worker_wait(&mut owner, &pair, &worker).await.is_null(),
+         "Stop must take away an already visible undated wait"
+     );
+     assert!(stops_for_account(&core, &pair.first).is_empty());
++
++    let after_stop = core.trace.0.lock().unwrap().len();
++    drop(gate);
++    wait("the stopped account's gate clock to finish", || {
++        (!service.pty.test_account_gate_pending(&pair.first.id)).then_some(())
++    })
++    .await;
++    let after_clock = core.trace.0.lock().unwrap().len();
++    eprintln!("ADE-1257 periodic gate clock finished");
+     look(&core, since + 2 * HALF_HOUR).await;
++    let prefix = format!("{} ", pair.first.id);
++    for (i, event) in core.trace.0.lock().unwrap().iter().enumerate() {
++        if event.stage == Stage::Core("test.usage_origin")
++            && let Some(origin) = event.tag.strip_prefix(&prefix)
++        {
++            let phase = if i < before_stop {
++                "before-stop"
++            } else if i < after_stop {
++                "stop"
++            } else if i < after_clock {
++                "clock-released"
++            } else {
++                "later-look"
++            };
++            eprintln!("ADE-1257 test.usage_origin {phase} {origin}");
++        }
++    }
+     assert_eq!(vendor.asked_of(&pair.first), before);
+     assert_eq!(service.notifications.test_shown().len(), 1);
+ }
