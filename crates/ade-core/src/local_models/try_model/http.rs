@@ -24,11 +24,12 @@ use tokio::{
 /// Writes exactly one fixed-length request over HTTP/1.1. The timestamp belongs to the successful
 /// socket write that accepted the last byte of the body. Returning headers or polling the body does
 /// not establish that boundary.
-pub(super) async fn post(
+pub(super) async fn post_with_driver(
     origin: &str,
     key: &str,
     body: Vec<u8>,
-) -> Option<(Response<Incoming>, Arc<OnceLock<Instant>>, Connection)> {
+    driver_slot: &mut Option<Connection>,
+) -> Option<(Response<Incoming>, Arc<OnceLock<Instant>>)> {
     let address: SocketAddrV4 = origin.strip_prefix("http://")?.parse().ok()?;
     if !address.ip().is_loopback() {
         return None;
@@ -42,9 +43,9 @@ pub(super) async fn post(
         remaining: body.len(),
     };
     let (mut sender, driver) = http1::handshake(TokioIo::new(socket)).await.ok()?;
-    let connection = Connection(tokio::spawn(async move {
+    *driver_slot = Some(Connection(Some(tokio::spawn(async move {
         let _ = driver.await;
-    }));
+    }))));
     let request = Request::post("/v1/chat/completions")
         .header(header::HOST, address.to_string())
         .header(header::AUTHORIZATION, format!("Bearer {key}"))
@@ -54,14 +55,36 @@ pub(super) async fn post(
         .body(Full::new(Bytes::from(body)))
         .ok()?;
     let response = sender.send_request(request).await.ok()?;
-    Some((response, sent, connection))
+    Some((response, sent))
 }
 
-pub(super) struct Connection(JoinHandle<()>);
+#[cfg(test)]
+async fn post(
+    origin: &str,
+    key: &str,
+    body: Vec<u8>,
+) -> Option<(Response<Incoming>, Arc<OnceLock<Instant>>, Connection)> {
+    let mut driver = None;
+    let (response, sent) = post_with_driver(origin, key, body, &mut driver).await?;
+    Some((response, sent, driver?))
+}
+
+pub(super) struct Connection(Option<JoinHandle<()>>);
+
+impl Connection {
+    pub(super) async fn close(mut self, bound: std::time::Duration) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+            let _ = tokio::time::timeout(bound, handle).await;
+        }
+    }
+}
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
     }
 }
 

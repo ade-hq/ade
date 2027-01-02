@@ -1241,9 +1241,13 @@ pub(crate) async fn connection(
         });
     }
 
-    if features.local_model_try {
+    let model_try = features.local_model_try.then(|| {
         service.local_models.tries.connect(id);
-    }
+        ModelTryGuard {
+            service: service.clone(),
+            connection: id,
+        }
+    });
     let (requests, pending) = mpsc::channel(service.limits.max_inflight as usize);
     let dispatcher = tokio::spawn(turns::take(
         service.clone(),
@@ -1375,9 +1379,7 @@ pub(crate) async fn connection(
         }
     }
     // Before this one's terminals pass their size on: a connection that is closing gets none.
-    if features.local_model_try {
-        service.local_models.tries.disconnect(id);
-    }
+    drop(model_try);
     service.hub.close_replaced_by(id);
     service.control_roles.disconnect(&binding, id);
     service.hub.detach(id);
@@ -1400,6 +1402,17 @@ pub(crate) async fn connection(
 
 fn service_failure(service: &Service, id: crate::events::ConnectionId) {
     service.hub.close(id, Fault::ShuttingDown);
+}
+
+struct ModelTryGuard {
+    service: Arc<Service>,
+    connection: crate::events::ConnectionId,
+}
+
+impl Drop for ModelTryGuard {
+    fn drop(&mut self) {
+        self.service.local_models.tries.disconnect(self.connection);
+    }
 }
 
 fn parse(text: &str) -> Result<Value, Fault> {

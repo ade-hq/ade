@@ -39,6 +39,7 @@ const QUESTION_BYTES: usize = 4096;
 const TOKEN_LIMIT: u32 = 1024;
 const DEADLINE: Duration = Duration::from_secs(180);
 const READINESS_BOUND: Duration = Duration::from_secs(2);
+const TEARDOWN_BOUND: Duration = Duration::from_secs(2);
 const RESULT_LIFETIME: Duration = Duration::from_secs(300);
 
 /// Constructed only for a ready managed launch with text logging disabled.
@@ -348,6 +349,7 @@ async fn run(
             .is_some_and(|service| service.local_models.live_try_model(model.launch).is_some())
     };
     let mut unready = false;
+    let mut driver = None;
     let end = tokio::select! {
         biased;
         _ = stopped.wait_for(|stopped| *stopped) => StreamEnd::Stopped,
@@ -357,12 +359,15 @@ async fn run(
                 unready = true;
                 return StreamEnd::Failed(FailureReason::Interrupted);
             }
-            answer(&model, question, &attempt, &mut recorder, origin).await
+            answer(&model, question, &attempt, &mut recorder, origin, &mut driver).await
         }) => {
             outcome.unwrap_or(StreamEnd::Failed(FailureReason::Deadline))
         }
     };
     let outcome = recorder.finish(end, TokenCoverage::Counted);
+    if let Some(driver) = driver.take() {
+        driver.close(TEARDOWN_BOUND).await;
+    }
     let model_stopped = unready || !live();
     {
         let mut result = attempt.result.lock().expect("model try result");
@@ -424,6 +429,7 @@ async fn answer(
     attempt: &Attempt,
     recorder: &mut StreamRecorder<impl FnMut() -> Duration>,
     origin: Instant,
+    driver: &mut Option<http::Connection>,
 ) -> StreamEnd {
     let request_failed = StreamEnd::Failed(FailureReason::Request);
     let model_id = model
@@ -447,8 +453,12 @@ async fn answer(
     }
     let body = serde_json::to_vec(&payload).expect("model try body serializes");
     drop(payload);
-    let response = time::timeout(SILENCE_BOUND, http::post(&model.origin, &model.key, body)).await;
-    let (response, sent, _connection) = match response {
+    let response = time::timeout(
+        SILENCE_BOUND,
+        http::post_with_driver(&model.origin, &model.key, body, driver),
+    )
+    .await;
+    let (response, sent) = match response {
         Ok(Some(parts)) => parts,
         Ok(None) => return request_failed,
         Err(_) => return StreamEnd::Failed(FailureReason::Deadline),
