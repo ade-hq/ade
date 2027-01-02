@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -46,6 +46,38 @@ impl Carrier for ChannelCarrier {
     }
 
     async fn send(&mut self, text: &str) -> std::io::Result<()> {
+        self.outgoing
+            .send(text.to_owned())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
+    }
+
+    async fn send_binary(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    async fn close(&mut self, fault: Fault) {
+        let _ = self.outgoing.send(fault.bye());
+    }
+}
+
+struct BlockingWriteCarrier {
+    incoming: mpsc::UnboundedReceiver<Receive>,
+    outgoing: mpsc::UnboundedSender<String>,
+    block_writes: Arc<AtomicBool>,
+    write_blocked: Arc<Notify>,
+    release_write: Arc<Notify>,
+}
+
+impl Carrier for BlockingWriteCarrier {
+    async fn receive(&mut self, _limit: u64) -> Receive {
+        self.incoming.recv().await.unwrap_or(Receive::End)
+    }
+
+    async fn send(&mut self, text: &str) -> std::io::Result<()> {
+        if self.block_writes.load(Ordering::SeqCst) {
+            self.write_blocked.notify_one();
+            self.release_write.notified().await;
+        }
         self.outgoing
             .send(text.to_owned())
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "closed"))
@@ -1178,5 +1210,337 @@ async fn ade_789_try_stores_nothing_in_store_and_keeps_ollama_unchanged() {
         answer_sentinel.as_bytes(),
     ) {
         panic!("answer sentinel was persisted at {}", found.display());
+    }
+}
+
+#[tokio::test]
+async fn ade_789_start_racing_cancel_waits_for_previous_connection_teardown() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap();
+        let (_, first_body) = read_http_request(&mut first).await;
+        assert_eq!(first_body["messages"][0]["content"], "First question");
+        first
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Connection: close\r\n\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"First\"}}]}\n\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let mut buf = [0u8; 64];
+        let mut first_closed = false;
+        let mut second = loop {
+            tokio::select! {
+                biased;
+                read = first.read(&mut buf), if !first_closed => {
+                    match read {
+                        Ok(0) | Err(_) => first_closed = true,
+                        Ok(_) => {}
+                    }
+                }
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted.unwrap();
+                    break stream;
+                }
+            }
+        };
+        if !first_closed {
+            first_closed = match first.try_read(&mut buf) {
+                Ok(0) => true,
+                Err(error) => error.kind() != std::io::ErrorKind::WouldBlock,
+                Ok(_) => false,
+            };
+        }
+        assert!(
+            first_closed,
+            "second try connection arrived while first HTTP driver was still open"
+        );
+        drop(first);
+
+        let (_, second_body) = read_http_request(&mut second).await;
+        assert_eq!(second_body["messages"][0]["content"], "Second question");
+        second
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Connection: close\r\n\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Second\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+
+    let core = TestCore::start();
+    core.mount_fake_model(EngineId::LlamaServer, Some(EngineBackend::Cpu), origin);
+    let mut owner_a = core.connect_owner_with_try().await;
+    let mut owner_b = core.connect_owner_with_try().await;
+
+    let targets_a = request_stream(&mut *owner_a, 2, "local_models.try_targets", json!({})).await;
+    let target_a = targets_a["result"]["targets"][0]["target_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let targets_b = request_stream(&mut *owner_b, 2, "local_models.try_targets", json!({})).await;
+    let target_b = targets_b["result"]["targets"][0]["target_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let started = request_stream(
+        &mut *owner_a,
+        3,
+        "local_models.try_start",
+        json!({"target_id": target_a, "question": "First question"}),
+    )
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    let first_id = started["result"]["try_id"].as_str().unwrap().to_owned();
+
+    let mut id_a = 4;
+    let (partial, _) = poll_until(&mut *owner_a, &first_id, &mut id_a, |text, result| {
+        text == "First" && result["state"] == "answering"
+    })
+    .await;
+    assert_eq!(partial, "First");
+
+    // Race a second start on the same launch against cancel without waiting for the fake server.
+    let cancel_fut = request_stream(
+        &mut *owner_a,
+        id_a,
+        "local_models.try_cancel",
+        json!({"try_id": first_id}),
+    );
+    let restart_fut = async {
+        let mut id_b = 3;
+        let deadline = std::time::Instant::now() + POLL_BOUND;
+        loop {
+            let reply = request_stream(
+                &mut *owner_b,
+                id_b,
+                "local_models.try_start",
+                json!({"target_id": target_b, "question": "Second question"}),
+            )
+            .await;
+            id_b += 1;
+            if reply["ok"] == true {
+                return (reply["result"]["try_id"].as_str().unwrap().to_owned(), id_b);
+            }
+            assert_eq!(reply["error"]["code"], "conflict", "{reply}");
+            assert_eq!(reply["error"]["details"]["reason"], "busy", "{reply}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for launch reservation to clear after cancel"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (cancel_reply, (second_id, mut id_b)) = tokio::join!(cancel_fut, restart_fut);
+    assert_eq!(cancel_reply["ok"], true, "{cancel_reply}");
+    assert_eq!(cancel_reply["result"]["state"], "stopped", "{cancel_reply}");
+
+    let (second_text, final_reply) =
+        poll_until(&mut *owner_b, &second_id, &mut id_b, |_, result| {
+            is_terminal(result["state"].as_str().unwrap())
+        })
+        .await;
+    timeout(IO_BOUND, server).await.unwrap().unwrap();
+    assert_eq!(final_reply["result"]["state"], "finished", "{final_reply}");
+    assert_eq!(second_text, "Second");
+}
+
+#[tokio::test]
+async fn ade_789_aborted_ipc_connection_with_blocked_write_wipes_text_and_ends_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut stream).await;
+        stream
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Connection: close\r\n\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Blocked write reply\"}}]}\n\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        wait_client_closed(&mut stream).await;
+    });
+
+    let core = TestCore::start();
+    let mut ready_probe = core.connect_owner().await;
+    write_frame(
+        &mut *ready_probe,
+        &json!({
+            "t": "hello",
+            "protocol": {"versions": [1]},
+            "client": {"name": "ready-probe", "version": "1"},
+            "features": []
+        }),
+    )
+    .await;
+    let _ = read_frame(&mut *ready_probe).await;
+    core.wait_ready(&mut *ready_probe).await;
+    drop(ready_probe);
+
+    core.mount_fake_model(EngineId::LlamaServer, Some(EngineBackend::Cpu), origin);
+
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let block_writes = Arc::new(AtomicBool::new(false));
+    let write_blocked = Arc::new(Notify::new());
+    let release_write = Arc::new(Notify::new());
+    let carrier = BlockingWriteCarrier {
+        incoming: in_rx,
+        outgoing: out_tx,
+        block_writes: block_writes.clone(),
+        write_blocked: write_blocked.clone(),
+        release_write: release_write.clone(),
+    };
+    let conn = tokio::spawn(ipc::connection(
+        core.service.clone(),
+        carrier,
+        Authentication::Peer(None),
+        IO_BOUND,
+    ));
+
+    in_tx
+        .send(Receive::Text(
+            json!({
+                "t": "hello",
+                "protocol": {"versions": [1]},
+                "client": {"name": "try-blocked-write", "version": "1"},
+                "features": ["local_model_try"]
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let welcome: Value = serde_json::from_str(
+        &timeout(IO_BOUND, out_rx.recv())
+            .await
+            .expect("welcome timeout")
+            .expect("welcome"),
+    )
+    .unwrap();
+    assert_eq!(welcome["t"], "welcome", "{welcome}");
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "local_model_try"),
+        "owner must negotiate local_model_try: {welcome}"
+    );
+
+    let send_req = |id: u32, op: &str, args: Value| {
+        in_tx
+            .send(Receive::Text(
+                json!({"t": "req", "id": id, "op": op, "args": args}).to_string(),
+            ))
+            .unwrap();
+    };
+
+    send_req(2, "local_models.try_targets", json!({}));
+    let targets: Value = serde_json::from_str(
+        &timeout(IO_BOUND, out_rx.recv())
+            .await
+            .expect("targets timeout")
+            .expect("targets"),
+    )
+    .unwrap();
+    assert_eq!(targets["ok"], true, "{targets}");
+    let target_id = targets["result"]["targets"][0]["target_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    send_req(
+        3,
+        "local_models.try_start",
+        json!({"target_id": target_id, "question": "Blocked write question"}),
+    );
+    let started: Value = serde_json::from_str(
+        &timeout(IO_BOUND, out_rx.recv())
+            .await
+            .expect("start timeout")
+            .expect("start"),
+    )
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let try_id = started["result"]["try_id"].as_str().unwrap().to_owned();
+
+    let mut id = 4;
+    let deadline = std::time::Instant::now() + POLL_BOUND;
+    loop {
+        send_req(
+            id,
+            "local_models.try_read",
+            json!({"try_id": try_id, "after": 0}),
+        );
+        let reply: Value = serde_json::from_str(
+            &timeout(IO_BOUND, out_rx.recv())
+                .await
+                .expect("read timeout")
+                .expect("read"),
+        )
+        .unwrap();
+        assert_eq!(reply["id"], id, "{reply}");
+        assert_eq!(reply["ok"], true, "{reply}");
+        id += 1;
+        if reply["result"]["delta"] == "Blocked write reply"
+            && reply["result"]["state"] == "answering"
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for partial reply before blocked write; last reply: {reply}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(core.service.local_models.tries.has_any_stored_text());
+
+    // Block the next outgoing frame so the IPC task suspends in carrier.send, then abort it.
+    block_writes.store(true, Ordering::SeqCst);
+    send_req(
+        id,
+        "local_models.try_read",
+        json!({"try_id": try_id, "after": 0}),
+    );
+    timeout(IO_BOUND, write_blocked.notified())
+        .await
+        .expect("connection task did not block in carrier.send");
+
+    conn.abort();
+    let _ = timeout(IO_BOUND, conn).await;
+
+    assert!(
+        !core.service.local_models.tries.has_any_stored_text(),
+        "aborted IPC connection must wipe try answer text immediately"
+    );
+    timeout(POLL_BOUND, server).await.unwrap().unwrap();
+
+    let wipe_deadline = std::time::Instant::now() + POLL_BOUND;
+    while core.service.local_models.tries.session_count() > 0 {
+        assert!(
+            std::time::Instant::now() < wipe_deadline,
+            "aborted IPC connection's try session was not removed"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
