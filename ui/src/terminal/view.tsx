@@ -752,11 +752,9 @@ export function TerminalView(props: {
             generation,
             pathOnly,
             automatic,
-            () =>
-              current() &&
-              sameTerminal() &&
-              status() === "attached" &&
-              !ended(),
+            // The writer checks readiness directly. Its promise can resume
+            // before Solid commits the corresponding status update.
+            () => current() && sameTerminal() && !ended(),
             writing,
           );
         },
