@@ -262,14 +262,151 @@ fn red_reaches_the_lead_the_author_and_the_pm_once_per_attempt() {
     fixture.read(&[first.clone(), second.clone()], &[]);
     assert_eq!(
         fixture.notices("ci_final"),
-        [to_all(&text), to_all(&text)].concat()
+        [
+            to_all(&text),
+            to_all(&format!("CI failed: gate (attempt 2). {}", run_url(5)))
+        ]
+        .concat()
     );
 
     // A pass goes to the lead alone.
     let third = rerun(3, 5, 3, "push");
     assert_eq!(fixture.read(&[first, second, third], &[]), State::Passed);
     let notices = fixture.notices("ci_final");
+    assert_eq!(
+        notices[6..],
+        [(
+            LEAD.to_owned(),
+            format!("CI passed (attempt 3). {}", run_url(5))
+        )]
+    );
+}
+
+#[test]
+fn late_attempt_one_after_attempt_two_started_names_both_attempts_once_each() {
+    let fixture = Fixture::new(required());
+    let mut first = failing_gate();
+    first["run"]["run_attempt"] = json!(2);
+    first["run"]["status"] = json!("in_progress");
+    let first_text = format!("CI failed: gate (attempt 1). {}", run_url(5));
+    assert_eq!(
+        fixture.read(std::slice::from_ref(&first), &[]),
+        State::Failed
+    );
+    assert_eq!(fixture.notices("ci_final"), to_all(&first_text));
+    fixture.refresh();
+    fixture.restart();
+    fixture.refresh();
+    assert_eq!(fixture.notices("ci_final"), to_all(&first_text));
+
+    let second = rerun(2, 5, 2, "push");
+    let second_text = format!("CI passed (attempt 2). {}", run_url(5));
+    assert_eq!(fixture.read(&[first, second], &[]), State::Passed);
+    assert_eq!(
+        fixture.notices("ci_final"),
+        [to_all(&first_text), vec![(LEAD.to_owned(), second_text)]].concat()
+    );
+    fixture.refresh();
+    fixture.restart();
+    fixture.refresh();
+    assert_eq!(fixture.notices("ci_final").len(), 4);
+}
+
+#[test]
+fn attempt_one_names_attempt_when_attempt_two_receipt_exists_in_history() {
+    let fixture = Fixture::new(required());
+    let mut prior = fetch(
+        &FakeGh::new(api_fixture(&[workflow_job(2, 5, 2, "unit", "success")])),
+        &TaskCiChecks::All,
+    )
+    .unwrap();
+    prior[0].workflow = None;
+    {
+        let service = fixture.service.borrow();
+        let store = service.store_handle().unwrap();
+        let mut store = store.lock().unwrap();
+        store
+            .save_ci(PROJECT, HEAD, &TaskCiChecks::All, &mut prior, now(), None)
+            .unwrap();
+    }
+
+    let first = failing_gate();
+    assert_eq!(
+        fixture.read(std::slice::from_ref(&first), &[]),
+        State::Failed
+    );
+    let text = format!("CI failed: gate (attempt 1). {}", run_url(5));
+    assert_eq!(fixture.notices("ci_final"), to_all(&text));
+}
+
+#[test]
+fn distinct_single_attempt_runs_do_not_add_attempt_suffix() {
+    let fixture = Fixture::new(required());
+    let first = failing_gate();
+    let first_text = format!("CI failed: gate. {}", run_url(5));
+    assert_eq!(
+        fixture.read(std::slice::from_ref(&first), &[]),
+        State::Failed
+    );
+    assert_eq!(fixture.notices("ci_final"), to_all(&first_text));
+
+    let mut second = rerun(2, 6, 1, "push");
+    second["check"]["conclusion"] = json!("failure");
+    let second_text = format!("CI failed: gate. {}", run_url(6));
+    assert_eq!(
+        fixture.read(&[first.clone(), second.clone()], &[]),
+        State::Failed
+    );
+    assert_eq!(
+        fixture.notices("ci_final"),
+        [to_all(&first_text), to_all(&second_text)].concat()
+    );
+
+    let third = rerun(3, 7, 1, "push");
+    assert_eq!(fixture.read(&[first, second, third], &[]), State::Passed);
+    let notices = fixture.notices("ci_final");
     assert_eq!(notices[6..], [(LEAD.to_owned(), "CI passed.".to_owned())]);
+}
+
+#[test]
+fn no_run_final_notices_keep_existing_text() {
+    let fixture = Fixture::new(TaskCiChecks::All);
+    let external = |id: u64, conclusion: &str| {
+        let mut row = gate();
+        row["check"]["id"] = json!(id);
+        row["check"]["name"] = json!("external");
+        row["check"]["conclusion"] = json!(conclusion);
+        row["check"]["app"]["slug"] = json!("external-ci");
+        row["job"] = Value::Null;
+        row["run"] = Value::Null;
+        row
+    };
+
+    let first = external(1, "failure");
+    assert_eq!(
+        fixture.read(std::slice::from_ref(&first), &[]),
+        State::Failed
+    );
+    assert_eq!(fixture.notices("ci_final"), to_all("CI failed: external."));
+    fixture.refresh();
+    fixture.restart();
+    fixture.refresh();
+    assert_eq!(fixture.notices("ci_final"), to_all("CI failed: external."));
+
+    let second = external(2, "success");
+    assert_eq!(fixture.read(&[first, second], &[]), State::Passed);
+    assert_eq!(
+        fixture.notices("ci_final"),
+        [
+            to_all("CI failed: external."),
+            vec![(LEAD.to_owned(), "CI passed.".to_owned())]
+        ]
+        .concat()
+    );
+    fixture.refresh();
+    fixture.restart();
+    fixture.refresh();
+    assert_eq!(fixture.notices("ci_final").len(), 4);
 }
 
 #[test]
