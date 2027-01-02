@@ -57,6 +57,7 @@ function copy(original, scratch, source) {
 // These edits live only in the runner's scratch build. Emit booleans, MIME
 // types and state labels, never a file name, path or clipboard contents.
 function instrumentView(source) {
+  source = instrumentLifecycle(source);
   const from =
     '      if (!props.agentRuns || clipboard?.getData("text/plain")) return;';
   const to = "      // Older WebKitGTK hides pictures.";
@@ -99,6 +100,114 @@ function instrumentView(source) {
               }));
               return live;
             },`,
+  );
+}
+
+// The driver starts listening after the tab opens. Keep the earlier lifecycle
+// decisions in memory until its existing snapshot, with local ordinals only.
+function instrumentLifecycle(source) {
+  const entry = "export function TerminalView(props: {";
+  source = substitute(
+    source,
+    entry,
+    `const lifecycle: object[] = [];
+let viewCount = 0;
+document.addEventListener("ade-paste-snapshot", () => {
+  document.dispatchEvent(new CustomEvent("ade-paste-trace", {
+    detail: { stage: "lifecycle", events: lifecycle },
+  }));
+});
+
+` + entry,
+  );
+  const start = "  let attachment: TerminalAttachment | undefined;";
+  source = substitute(
+    source,
+    start,
+    start +
+      `
+  const view = ++viewCount;
+  let revision = 0;
+  let last: { emulator: ReturnType<typeof mounted>; id: string; generation: number | undefined; repair: number } | undefined;
+  const record = (event: string, flags: object = {}) =>
+    lifecycle.push({ view, revision, event, ...flags });
+  record("view");
+`,
+  );
+  source = substitute(
+    source,
+    "    setMounted({ terminal, scheduleFit, repair });",
+    `    record("mount");
+    setMounted({ terminal, scheduleFit, repair });`,
+  );
+  source = substitute(
+    source,
+    "      attachment = undefined;",
+    `      record("dispose");
+      attachment = undefined;`,
+  );
+  source = substitute(
+    source,
+    "        pendingRepair = check;",
+    `        record("repair", { late: check.late, missedRedraw: Boolean(check.missedRedraw) });
+        pendingRepair = check;`,
+  );
+  source = substitute(
+    source,
+    `    ([emulator, id]) => {
+      if (!emulator) return;`,
+    `    ([emulator, id, generation, repairNumber]) => {
+      if (!emulator) return;
+      ++revision;
+      record("replace", {
+        initial: !last, replacing: Boolean(attachment),
+        mountChanged: Boolean(last && last.emulator !== emulator),
+        terminalChanged: Boolean(last && last.id !== id),
+        generationChanged: Boolean(last && last.generation !== generation),
+        repairChanged: Boolean(last && last.repair !== repairNumber),
+      });
+      last = { emulator, id, generation, repair: repairNumber };`,
+  );
+  source = substitute(
+    source,
+    "          setStatus(state);",
+    `          record("status", { previous, state });
+          setStatus(state);`,
+  );
+  source = substitute(
+    source,
+    `    (ready) => {
+      const stream = attachment;
+      if (!ready || !stream) return;`,
+    `    (ready) => {
+      const stream = attachment;
+      record("registration", { ready, stream: Boolean(stream) });
+      if (!ready || !stream) return;
+      const captured = revision;`,
+  );
+  source = substitute(
+    source,
+    `        (uploadId, index, generation, pathOnly, automatic, current, writing) =>
+          stream.insertFile(`,
+    `        (uploadId, index, generation, pathOnly, automatic, current, writing) => {
+          record("call", { captured, sameStream: stream === attachment,
+            attached: status() === "attached", ended: ended() });
+          return stream.insertFile(`,
+  );
+  return substitute(
+    source,
+    `            writing,
+          ),
+      );
+      if (release) onCleanup(release);`,
+    `            writing,
+          );
+        },
+      );
+      if (release) onCleanup(() => {
+        record("release", { captured });
+        release();
+      });`,
   );
 }
 
