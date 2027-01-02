@@ -1516,6 +1516,75 @@ test(
   },
 );
 
+/**
+ * The Engines block at 390 px with the Linux rows and this device list; no
+ * list is a core that has not read its cards yet (local-engines.md 2.2).
+ */
+async function deviceBlock(
+  page: Page,
+  devices: Device[] | undefined,
+  english = false,
+) {
+  if (english)
+    await page.addInitScript(() => {
+      localStorage.setItem("ade.ui.language.v1", "en");
+    });
+  const linux = devices
+    ? { ...scenarios.linux, devices }
+    : { engines: scenarios.linux.engines };
+  await addCoreBridge(page, bridge, {
+    reviewedCatalogue,
+    scenarios: { ...scenarios, linux },
+  });
+  await page.setViewportSize(sizes[0]);
+  const body = await visit(page, "linux", english);
+  const block = body.getByRole("region", {
+    name: english ? words.en.title : words.ru.title,
+    exact: true,
+  });
+  await expect(engineRow(block, "Strata")).toBeVisible();
+  return block;
+}
+
+test(
+  "a card with only a name shows the name without memory",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const block = await deviceBlock(page, [
+      { ...radeonCard(radeon), total_bytes: 0, available_bytes: null },
+    ]);
+    await expect(block.locator(".engines-devices li")).toHaveText([
+      "AMD Radeon RX 7900 XTX",
+    ]);
+  },
+);
+
+test(
+  "an empty device list says that no GPU was found",
+  { tag: "@nightly-webkit" },
+  async ({ page, context }) => {
+    const block = await deviceBlock(page, []);
+    await expect(block.locator(".engines-devices h4")).toHaveText("Видеокарты");
+    await expect(block.locator(".engines-devices li")).toHaveText([
+      "Видеокарты не найдены",
+    ]);
+    const english = await deviceBlock(await context.newPage(), [], true);
+    await expect(english.locator(".engines-devices li")).toHaveText([
+      "No GPUs found",
+    ]);
+  },
+);
+
+test(
+  "a device list core has not read yet shows no device block",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const block = await deviceBlock(page, undefined);
+    await expect(block.locator(".engines-devices")).toHaveCount(0);
+    await expect(block.getByText("Видеокарты не найдены")).toHaveCount(0);
+  },
+);
+
 test(
   "a placement in one model part shows only its device",
   { tag: "@nightly-webkit" },
