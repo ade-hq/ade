@@ -181,6 +181,12 @@ impl Owner {
     }
 
     fn call(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
+        let response = self.exchange(op, args, op_id);
+        assert_eq!(response["ok"], true, "{op}: {response}");
+        response["result"].clone()
+    }
+
+    fn exchange(&mut self, op: &str, args: Value, op_id: Option<Uuid>) -> Value {
         self.id += 1;
         let mut request = json!({"t":"req","id":self.id,"op":op,"args":args});
         if let Some(op_id) = op_id {
@@ -189,8 +195,7 @@ impl Owner {
         self.send(&request);
         let response = self.receive();
         assert_eq!(response["id"], self.id);
-        assert_eq!(response["ok"], true, "{op}: {response}");
-        response["result"].clone()
+        response
     }
 }
 
@@ -688,6 +693,795 @@ fn shell(owner: &mut Owner, project_id: &str, script: &str, cols: u16, rows: u16
         Some(Uuid::now_v7()),
     );
     value["terminal"]["id"].as_str().unwrap().to_owned()
+}
+
+mod ade_1268 {
+    use super::*;
+    use std::io::Write;
+
+    const STAND_IN: &str = r#"
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+
+const [client, ...args] = process.argv.slice(2);
+const claude = client === 'claude';
+const root = dirname(fileURLToPath(import.meta.url));
+const home = process.env[claude ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'];
+const now = () => Math.floor(Date.now() / 1000);
+const reply = (id, result) => console.log(JSON.stringify({ id, result }));
+
+if (args[0] === '--version') {
+  console.log(claude ? '2.1.341 (Claude Code)' : 'codex-cli 0.177.0');
+  process.exit(0);
+}
+if (claude && args.includes('auth') && args.includes('status')) {
+  console.log(JSON.stringify({ configDirectory: home, authMethod: 'claude.ai', subscriptionType: 'pro' }));
+  process.exit(0);
+}
+if (claude && args[0] === '--safe-mode' && args.at(-1) === 'stream-json') {
+  const input = createInterface({ input: process.stdin });
+  for await (const line of input) {
+    const request = JSON.parse(line);
+    if (request.request?.subtype !== 'get_usage') process.exit(19);
+    const { answer, kept } = JSON.parse(fs.readFileSync(join(home, 'ade-1268-room.json'), 'utf8'));
+    const given = Date.now();
+    for (const limits of [answer.response.response.rate_limits, kept.utilization]) {
+      for (const window of [limits.five_hour, limits.seven_day, ...limits.limits]) {
+        window.resets_at = new Date(given + Date.parse(window.resets_at)).toISOString();
+      }
+    }
+    kept.fetchedAtMs = given;
+    const statePath = join(home, '.claude.json');
+    const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : {};
+    state.cachedUsageUtilization = kept;
+    const next = `${statePath}.${process.pid}`;
+    fs.writeFileSync(next, JSON.stringify(state));
+    fs.renameSync(next, statePath);
+    answer.response.request_id = request.request_id;
+    input.close();
+    process.stdout.write(JSON.stringify(answer) + '\n', () => process.exit(0));
+    break;
+  }
+}
+if (!claude && args.at(-1) === 'app-server') {
+  const sourceAtLimit = home && fs.existsSync(join(home, 'ade-1268-limit'));
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method } = JSON.parse(line);
+    switch (method) {
+      case 'initialize': reply(id, { userAgent: 'fixture' }); break;
+      case 'initialized': break;
+      case 'account/read': reply(id, {
+        requiresOpenaiAuth: true, account: { type: 'chatgpt', planType: 'plus' },
+      }); break;
+      case 'account/rateLimits/read': reply(id, { rateLimits: {
+        limitId: 'codex', primary: {
+          usedPercent: sourceAtLimit ? 100 : 25, windowDurationMins: 300, resetsAt: now() + 3600,
+        },
+      } }); break;
+      case 'config/read': reply(id, { config: { approval_policy: 'on-request', approvals_reviewer: 'user' } }); break;
+      default: process.exit(19);
+    }
+  }
+  process.exit(0);
+}
+
+const generation = process.env.ADE_GENERATION;
+if (!generation || !home || !process.env.ADE_TERMINAL_ID) process.exit(18);
+const option = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+const resumed = claude ? option('--resume') : option('resume');
+const session = resumed ?? (claude ? option('--session-id') : fs.readFileSync(join(root, 'session'), 'utf8'));
+if (!session) process.exit(17);
+
+const launch = join(root, `launch-${generation}`);
+const ready = join(root, `release-${generation}`);
+fs.writeFileSync(launch, '');
+if (claude) console.log('Fixture ready');
+const deadline = Date.now() + 15000;
+while (!fs.existsSync(ready) && Date.now() < deadline) {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+if (!fs.existsSync(ready)) process.exit(16);
+
+const source = resumed ? 'resume' : 'startup';
+if (!claude) {
+  const date = new Date().toISOString().slice(0, 10);
+  const dir = join(home, 'sessions', ...date.split('-'));
+  const rollout = join(dir, `rollout-${date}T00-00-00-${session}.jsonl`);
+  if (!resumed) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(rollout, JSON.stringify({
+      type: 'session_meta', payload: { id: session, cwd: process.cwd(), model_provider: 'openai' },
+    }) + '\n');
+    fs.writeFileSync(join(root, 'rollout'), rollout);
+  }
+  const payload = join(root, `codex-event-${generation}`);
+  const quote = (path) => "'" + path.replaceAll("'", "'\\''") + "'";
+  fs.writeFileSync(payload, JSON.stringify({ hook_event_name: 'SessionStart', session_id: session, source }));
+  process.stdout.write(fs.readFileSync(join(root, 'codex-hook'), 'utf8') + ' < ' + quote(payload) + '\n');
+} else {
+  const settings = JSON.parse(fs.readFileSync(option('--settings'), 'utf8'));
+  const transcript = join(home, 'projects', 'fixture', `${session}.jsonl`);
+  if (!resumed) {
+    fs.mkdirSync(dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, JSON.stringify({ type: 'user', sessionId: session,
+      message: { role: 'user', content: 'Fixture conversation' } }) + '\n');
+  }
+  function report(command, fields) {
+    const result = spawnSync(command, {
+      shell: '/bin/sh', timeout: 5000,
+      input: JSON.stringify({ session_id: session, transcript_path: transcript, cwd: process.cwd(), ...fields }),
+    });
+    if (result.status !== 0) process.exit(15);
+  }
+  function hook(event, fields) {
+    report(settings.hooks[event][0].hooks[0].command, { hook_event_name: event, ...fields });
+  }
+  hook('SessionStart', { source });
+  if (!resumed && fs.existsSync(join(root, 'move'))) {
+    hook('StopFailure', { error: 'rate_limit' });
+    report(settings.statusLine.command, {
+      prompt_id: 'fixture-limit', rate_limits: { five_hour: { used_percentage: 100, resets_at: now() + 3600 } },
+    });
+    hook('Notification', { notification_type: 'idle_prompt' });
+  }
+  setInterval(() => {}, 30000);
+}
+"#;
+
+    // Codex attributes SessionStart to the native executable that is the hook's parent.
+    // The fixture script writes the event and command, then this process launches the hook.
+    const CODEX_LAUNCHER: &str = r#"
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int succeeded(pid_t child) {
+    int status;
+    pid_t waited;
+    if (child < 0) return 0;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+int main(int argc, char **argv) {
+    char **args = calloc((size_t)argc + 3, sizeof(*args));
+    if (!args) return 14;
+    args[0] = ADE_NODE;
+    args[1] = ADE_SCRIPT;
+    args[2] = "codex";
+    for (int i = 1; i < argc; i++) args[i + 2] = argv[i];
+    if (!getenv("ADE_TERMINAL_ID")) {
+        execv(ADE_NODE, args);
+        return 13;
+    }
+    puts("Fixture ready");
+    fflush(stdout);
+    FILE *event = tmpfile();
+    if (!event) return 12;
+    pid_t writer = fork();
+    if (writer == 0) {
+        if (dup2(fileno(event), STDOUT_FILENO) == -1) _exit(11);
+        fclose(event);
+        execv(ADE_NODE, args);
+        _exit(10);
+    }
+    free(args);
+    if (!succeeded(writer)) return 9;
+    rewind(event);
+    char *command = NULL;
+    size_t capacity = 0;
+    if (getline(&command, &capacity, event) < 0) return 8;
+    fclose(event);
+    pid_t hook = fork();
+    if (hook == 0) {
+        execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+        _exit(7);
+    }
+    free(command);
+    if (!succeeded(hook)) return 6;
+    for (;;) pause();
+}
+"#;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Scenario {
+        Resume,
+        Restart,
+        Move,
+    }
+
+    fn emit(stage: &str, fields: Value) {
+        println!("ADE1268 {}", json!({"stage":stage,"observation":fields}));
+    }
+
+    fn tag(value: &Value) -> Option<&str> {
+        value.as_str().filter(|value| {
+            !value.is_empty()
+                && value.len() <= 48
+                && value
+                    .bytes()
+                    .all(|ch| ch.is_ascii_lowercase() || ch == b'_')
+        })
+    }
+
+    fn refusal(error: &Value) -> Value {
+        json!({"code":tag(&error["code"]),"reason":tag(&error["details"]["reason"]),
+            "skip_reason":tag(&error["details"]["skipped"]["reason"]),
+            "what":tag(&error["details"]["what"]),"admitted":error["admitted"].as_bool()})
+    }
+
+    fn require(stage: &str, response: Value) -> Value {
+        if response["ok"] != true {
+            emit(stage, refusal(&response["error"]));
+            panic!("preflight or observation failed at {stage}");
+        }
+        response["result"].clone()
+    }
+
+    fn mutation(owner: &mut Owner, op: &str, args: Value) -> Value {
+        owner.exchange(op, args, Some(Uuid::now_v7()))
+    }
+
+    fn observed(owner: &mut Owner, terminal: &Value) -> Value {
+        require(
+            "terminal_read",
+            owner.exchange("terminal.read", json!({"terminal_id":terminal}), None),
+        )["terminal"]
+            .clone()
+    }
+
+    fn install(root: &Root, claude: bool, scenario: Scenario) -> PathBuf {
+        let dir = root.temp.path();
+        let home = dir.join("home");
+        let bin = home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for file in [
+            ".profile",
+            ".bash_profile",
+            ".bashrc",
+            ".zprofile",
+            ".zshrc",
+        ] {
+            fs::write(home.join(file), "export PATH=\"$HOME/bin:/usr/bin:/bin\"\n").unwrap();
+        }
+        let script = dir.join("stand-in.mjs");
+        fs::write(&script, STAND_IN).unwrap();
+        let node = PathBuf::from(std::env::var_os("ADE_1268_NODE").expect("hosted Node path"));
+        assert!(
+            node.is_absolute() && node.is_file(),
+            "hosted Node is unavailable"
+        );
+        if scenario == Scenario::Move {
+            fs::write(dir.join("move"), "").unwrap();
+        }
+        if claude {
+            let probe = claude_answers::script();
+            let node = ade_platform::quote_hook_argument(node.to_str().unwrap());
+            let script = ade_platform::quote_hook_argument(script.to_str().unwrap());
+            ade_platform::fixture_fs::write_script(
+                &bin.join("claude"),
+                &format!(
+                    r#"#!/bin/sh
+if [ "$1 $2 $3" = '--safe-mode auth status' ] ||
+   {{ [ "$1" = '--safe-mode' ] && [ -f "${{CLAUDE_CONFIG_DIR:-$HOME}}/ade-1268-room.json" ]; }}; then
+  exec {node} {script} claude "$@"
+fi
+{probe}exec {node} {script} claude "$@"
+"#
+                ),
+                0o700,
+            )
+            .unwrap();
+        } else {
+            fs::write(dir.join("session"), Uuid::now_v7().to_string()).unwrap();
+            let data = &root.platform.paths.dirs().data;
+            fs::write(
+                dir.join("codex-hook"),
+                ade_core::homes::codex_hooks::command(data, "SessionStart"),
+            )
+            .unwrap();
+            let source = dir.join("codex-launcher.c");
+            fs::write(&source, CODEX_LAUNCHER).unwrap();
+            let compiled = Command::new("cc")
+                .arg(format!("-DADE_NODE={:?}", node.to_str().unwrap()))
+                .arg(format!("-DADE_SCRIPT={:?}", script.to_str().unwrap()))
+                .arg(source)
+                .arg("-o")
+                .arg(bin.join("codex"))
+                .output()
+                .unwrap();
+            assert!(
+                compiled.status.success(),
+                "native stand-in failed to compile"
+            );
+        }
+        home
+    }
+
+    fn start_core<'a>(root: &'a Root, home: &Path) -> Core<'a> {
+        let exe = std::env::current_exe().unwrap().with_file_name("ade-core");
+        assert!(exe.is_file(), "packaged core executable is missing");
+        let bin = home.join("bin");
+        let mut command = root.core_command(&exe);
+        command
+            .env_clear()
+            .env("HOME", home)
+            .env(
+                "PATH",
+                std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                    .unwrap(),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        Core {
+            root,
+            child: command.spawn().unwrap(),
+        }
+    }
+
+    fn project(root: &Root, owner: &mut Owner) -> Value {
+        let path = root.temp.path().join("projects/proof");
+        fs::create_dir(&path).unwrap();
+        for args in [
+            &["init", "-b", "main", "--quiet"][..],
+            &[
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "Fixture",
+            ],
+        ] {
+            let result = Command::new("git")
+                .current_dir(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "scratch project setup failed");
+        }
+        require(
+            "project_setup",
+            mutation(owner, "project.register", json!({"path":path})),
+        )["project"]["id"]
+            .clone()
+    }
+
+    fn account(root: &Root, owner: &mut Owner, client: &str, label: &str) -> Value {
+        let mut args =
+            json!({"client":client,"kind":"subscription","label":label,"overage":"none"});
+        let op = if client == "claude_code" {
+            let home = root.temp.path().join(label);
+            fs::create_dir(&home).unwrap();
+            args["path"] = json!(home);
+            "account.register"
+        } else {
+            "account.create"
+        };
+        let account = require("account_setup", mutation(owner, op, args))["account"].clone();
+        if client == "claude_code" && label == "target" {
+            let args = json!({"account_id":account["id"]});
+            let checked = require(
+                "move_setup",
+                owner.exchange("account.check_sign_in", args.clone(), None),
+            );
+            let sign_in = &checked["account"]["sign_in"]["state"];
+            if sign_in != "signed_in" {
+                emit("move_setup", json!({"sign_in_state":tag(sign_in)}));
+                panic!("the Claude move target did not sign in");
+            }
+
+            // Quota can be stored once the target has a recorded sign-in.
+            let (answer, kept) = claude_answers::Limits {
+                given: 0,
+                five_hour: (25, 3_600_000),
+                seven_day: Some((25, 86_400_000)),
+            }
+            .told();
+            let home = Path::new(account["home"]["canonical_path"].as_str().unwrap());
+            fs::write(
+                home.join("ade-1268-room.json"),
+                json!({"answer":answer,"kept":kept}).to_string(),
+            )
+            .unwrap();
+            let limits = require(
+                "move_setup",
+                owner.exchange("account.read_limits", args, None),
+            );
+            let verdict = &limits["reading"]["verdict"];
+            if verdict != "room" {
+                emit("move_setup", json!({"quota_verdict":tag(verdict)}));
+                panic!("the Claude move target did not report room");
+            }
+        } else if client == "codex" {
+            let home = Path::new(account["home"]["canonical_path"].as_str().unwrap());
+            let hooks = home.join("hooks.json");
+            let data = root.platform.paths.dirs().data.canonicalize().unwrap();
+            fs::write(
+                &hooks,
+                ade_core::homes::codex_hooks::ade_document(&data).to_string(),
+            )
+            .unwrap();
+            let mut config = toml_edit::DocumentMut::new();
+            let key = format!("{}:session_start:0:0", hooks.display());
+            config["hooks"]["state"][&key]["trusted_hash"] = toml_edit::value("fixture approval");
+            fs::write(home.join("config.toml"), config.to_string()).unwrap();
+        }
+        account
+    }
+
+    fn verify(owner: &mut Owner, terminal: &Value, generation: u64) -> Value {
+        poll(|| {
+            let tab = observed(owner, terminal);
+            (tab["generation"] == generation
+                && tab["agent"]["session"]["verification"] == "verified"
+                && (generation != 1 || tab["agent"]["session"]["resumable"] == true)
+                && tab["agent"]["session"]["id"].is_string())
+            .then_some(tab)
+        })
+    }
+
+    fn release(root: &Root, generation: u64) {
+        fs::write(root.temp.path().join(format!("release-{generation}")), "").unwrap();
+    }
+
+    fn launch_seen(root: &Root, generation: u64) -> bool {
+        root.temp
+            .path()
+            .join(format!("launch-{generation}"))
+            .exists()
+    }
+
+    fn stopped(tab: &Value, reply: &Value) {
+        emit(
+            "source_stop",
+            json!({
+                "state":tag(&tab["state"]),"generation":tab["generation"].as_u64(),
+                "survivors":tag(&tab["survivors"]),"exit_reason":tag(&tab["exit"]["reason"]),
+                "forced":tab["exit"]["forced"].as_bool(),
+                "outcome":tag(&reply["result"]["outcome"]),
+                "native_unit":"unavailable",
+            }),
+        );
+    }
+
+    fn source_generation(root: &Root, terminal: &Value) {
+        let db = rusqlite::Connection::open_with_flags(
+            root.platform.paths.dirs().state.join("ade.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        db.busy_timeout(BOUND).unwrap();
+        let (ended, survivors, forced, kind): (bool, String, Option<bool>, String) = db
+            .query_row(
+                "SELECT ended_at IS NOT NULL, survivors, forced, unit_kind
+             FROM generations WHERE terminal_id = ?1 AND n = 1",
+                [terminal.as_str().unwrap()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        emit(
+            "source_generation",
+            json!({"ended":ended,"survivors":tag(&json!(survivors)),
+            "forced":forced,"unit_kind":tag(&json!(kind)),"native_unit":"unavailable"}),
+        );
+        let expected_kind = if host_os() == HostOs::Linux {
+            "cgroup"
+        } else {
+            "session"
+        };
+        assert_eq!(
+            kind, expected_kind,
+            "source used unexpected process containment"
+        );
+    }
+
+    fn limit(root: &Root, owner: &mut Owner, terminal: &Value, account: &Value, claude: bool) {
+        if !claude {
+            let home = Path::new(account["home"]["canonical_path"].as_str().unwrap());
+            fs::write(home.join("ade-1268-limit"), "").unwrap();
+            let file = fs::read_to_string(root.temp.path().join("rollout")).unwrap();
+            let mut rollout = fs::OpenOptions::new().append(true).open(file).unwrap();
+            let now = chrono::Utc::now();
+            let event = json!({"type":"event_msg","timestamp":now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "payload":{"type":"task_complete","turn_id":"fixture-turn",
+                    "error":{"message":"Fixture limit","codex_error_info":"usage_limit_exceeded"}}});
+            writeln!(rollout, "{event}").unwrap();
+        }
+        poll(|| {
+            let view = observed(owner, terminal);
+            let agent = &view["agent"];
+            let ready = if claude {
+                agent["limit"]["kind"] == "usage_limit" && agent["idle_confirmed_at"].is_string()
+            } else {
+                agent["state"] == "at_limit"
+            };
+            (view["state"] == "running" && ready).then_some(())
+        });
+    }
+
+    fn run(claude: bool, scenario: Scenario) {
+        assert!(
+            matches!(host_os(), HostOs::Linux | HostOs::Macos),
+            "unsupported proof host"
+        );
+        let client = if claude { "claude_code" } else { "codex" };
+        let root = Root::new();
+        emit("preflight", json!({"client":client}));
+        let home = install(&root, claude, scenario);
+        let mut core = start_core(&root, &home);
+        let mut owner = core.owner();
+        let status = require(
+            "core_status",
+            owner.exchange("core.status", json!({}), None),
+        );
+        emit(
+            "delegated_control",
+            json!({"available":status["control"]["available"].as_bool(),
+            "cause":tag(&status["control"]["cause"])}),
+        );
+        if host_os() == HostOs::Linux {
+            assert!(
+                status["control"]["available"] == true,
+                "Linux delegated control unavailable"
+            );
+        }
+        let detected = require(
+            "client_detection",
+            owner.exchange("account.detect", json!({}), None),
+        );
+        let expected = home
+            .join("bin")
+            .join(if claude { "claude" } else { "codex" });
+        assert!(
+            detected["clients"]
+                .as_array()
+                .is_some_and(|clients| clients.iter().any(|row| {
+                    row["client"] == client
+                        && row["program"]
+                            .as_str()
+                            .and_then(|path| fs::canonicalize(path).ok())
+                            == fs::canonicalize(&expected).ok()
+                })),
+            "core did not select the stand-in executable"
+        );
+
+        let project = project(&root, &mut owner);
+        let source = account(&root, &mut owner, client, "source");
+        let target = if scenario == Scenario::Move {
+            let target = account(&root, &mut owner, client, "target");
+            require("move_setup", owner.exchange("account.project.set", json!({
+                "project_id":project,"auto_move":false,
+                "allowed":[{"account_id":source["id"],"spend_cap":null},{"account_id":target["id"],"spend_cap":null}],
+            }), None));
+            Some(target)
+        } else {
+            None
+        };
+        emit("first_start", json!({}));
+        let started = require(
+            "first_start",
+            mutation(
+                &mut owner,
+                "agent.start",
+                json!({
+                    "project_id":project,"role":{"key":"agent","title":"Worker"},
+                    "client":client,"account_id":source["id"],
+                }),
+            ),
+        );
+        let terminal = &started["terminal"]["id"];
+        assert!(
+            started["terminal"]["generation"] == 1,
+            "expected the initial generation"
+        );
+        emit("session_verification", json!({}));
+        release(&root, 1);
+        let first = verify(&mut owner, terminal, 1);
+        let session = &first["agent"]["session"]["id"];
+        assert!(
+            launch_seen(&root, 1)
+                && first["accounts"][0]["account_id"] == source["id"]
+                && first["agent"]["session"]["resumable"] == true,
+            "source launch was not established"
+        );
+        emit(
+            "session_verified",
+            json!({"generation":1,"stand_in_started":true}),
+        );
+
+        let mut error = Value::Null;
+        let mut move_outcome = Value::Null;
+        let stage;
+        let expected_account;
+        if let Some(target) = &target {
+            emit("move_limit_preflight", json!({}));
+            limit(&root, &mut owner, terminal, &source, claude);
+            emit("move_admission", json!({"limit_ready":true}));
+            let reply = mutation(
+                &mut owner,
+                "account.move",
+                json!({
+                    "terminal_id":terminal,"expect_generation":1,"to_account_id":target["id"],
+                }),
+            );
+            expected_account = &target["id"];
+            if reply["ok"] == true {
+                emit(
+                    "move_admitted",
+                    json!({"state":tag(&reply["result"]["move"]["state"])}),
+                );
+                let move_id = &reply["result"]["move"]["move_id"];
+                let mut last_stage = None;
+                let settled = poll(|| {
+                    if observed(&mut owner, terminal)["generation"] == 2 {
+                        release(&root, 2);
+                    }
+                    let reply =
+                        owner.exchange("account.move.get", json!({"move_id":move_id}), None);
+                    let progress = require("move_read", reply)["move"].clone();
+                    let stage = tag(&progress["state"]);
+                    if stage != last_stage.as_deref() {
+                        emit("move_progress", json!({"state":stage}));
+                        last_stage = stage.map(str::to_owned);
+                    }
+                    matches!(progress["state"].as_str(), Some("done" | "failed"))
+                        .then_some(progress)
+                });
+                if !settled["failure"].is_null() {
+                    error = refusal(&settled["failure"]);
+                }
+                emit(
+                    "move_terminal_state",
+                    json!({"state":tag(&settled["state"])}),
+                );
+                move_outcome = json!(tag(&settled["outcome"]));
+                stage = "move_settled";
+            } else {
+                error = refusal(&reply["error"]);
+                stage = "move_refused";
+            }
+        } else {
+            expected_account = &source["id"];
+            let target = json!({"role_id":started["role"]["id"],"expect_generation":1});
+            emit("stop_requested", json!({}));
+            let reply = mutation(&mut owner, "agent.stop", target.clone());
+            if reply["ok"] != true {
+                emit("stop_refused", refusal(&reply["error"]));
+            }
+            let tab = observed(&mut owner, terminal);
+            stopped(&tab, &reply);
+            assert!(reply["ok"] == true, "Stop was refused before Resume");
+            assert!(
+                tab["state"] == "exited" && tab["generation"] == 1,
+                "Stop did not end the source generation"
+            );
+            if scenario == Scenario::Restart {
+                let boot = root.platform.processes.boot_id();
+                drop(owner);
+                emit("core_restart", json!({}));
+                assert!(
+                    root.platform.lifetime.stop(BOUND).ok()
+                        == Some(ade_platform::Stopped::Graceful),
+                    "ordered core stop failed"
+                );
+                let exit = poll(|| core.child.try_wait().unwrap());
+                assert!(exit.success(), "old core exited unsuccessfully");
+                drop(core);
+                core = start_core(&root, &home);
+                owner = core.owner();
+                let recovered = observed(&mut owner, terminal);
+                let same_boot = root.platform.processes.boot_id() == boot;
+                let same_session = recovered["agent"]["session"]["id"] == *session;
+                emit(
+                    "core_restarted",
+                    json!({"same_boot":same_boot,"same_session":same_session,
+                    "state":tag(&recovered["state"]),"survivors":tag(&recovered["survivors"])}),
+                );
+                assert!(
+                    same_boot && same_session && recovered["generation"] == 1,
+                    "restart changed the proof input"
+                );
+            }
+            let mut args = target;
+            args["session"] = json!("resume");
+            emit("resume_requested", json!({}));
+            let reply = mutation(&mut owner, "agent.relaunch", args);
+            if reply["ok"] == true {
+                release(&root, 2);
+                stage = "resume_accepted";
+            } else {
+                error = refusal(&reply["error"]);
+                stage = "resume_refused";
+            }
+        }
+
+        let final_tab = observed(&mut owner, terminal);
+        let accepted = stage == "resume_accepted" || move_outcome == "moved";
+        emit(
+            stage,
+            json!({"state":tag(&final_tab["state"]),"generation":final_tab["generation"].as_u64(),
+            "successor_started":launch_seen(&root, 2),"error":error,"move_outcome":move_outcome}),
+        );
+        source_generation(&root, terminal);
+        if accepted {
+            let successor = verify(&mut owner, terminal, 2);
+            let same_session = successor["agent"]["session"]["id"] == *session;
+            let expected_account = successor["accounts"][0]["account_id"] == *expected_account;
+            let started_successor = launch_seen(&root, 2);
+            emit(
+                "successor_verified",
+                json!({"generation":2,"same_session":same_session,
+                "expected_account":expected_account,"successor_started":started_successor}),
+            );
+            assert!(
+                same_session && expected_account && started_successor,
+                "successor did not continue the selected session and account"
+            );
+        }
+        if host_os() == HostOs::Linux {
+            assert!(accepted, "delegated Linux control did not continue");
+        } else {
+            assert!(
+                accepted || error["code"].is_string(),
+                "outcome did not include a result or refusal code"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "ADE-1268 hosted probe only"]
+    fn ade_1268_claude_stop_resume() {
+        run(true, Scenario::Resume);
+    }
+
+    #[test]
+    #[ignore = "ADE-1268 hosted probe only"]
+    fn ade_1268_codex_stop_resume() {
+        run(false, Scenario::Resume);
+    }
+
+    #[test]
+    #[ignore = "ADE-1268 hosted probe only"]
+    fn ade_1268_claude_stop_restart_resume() {
+        run(true, Scenario::Restart);
+    }
+
+    #[test]
+    #[ignore = "ADE-1268 hosted probe only"]
+    fn ade_1268_codex_stop_restart_resume() {
+        run(false, Scenario::Restart);
+    }
+
+    #[test]
+    #[ignore = "ADE-1268 hosted probe only"]
+    fn ade_1268_claude_move_to_second_account() {
+        run(true, Scenario::Move);
+    }
+
+    #[test]
+    #[ignore = "ADE-1268 hosted probe only"]
+    fn ade_1268_codex_move_to_second_account() {
+        run(false, Scenario::Move);
+    }
 }
 
 #[path = "fixtures/claude/question.rs"]
