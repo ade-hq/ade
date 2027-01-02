@@ -2346,6 +2346,26 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
     );
     grid-template-columns: minmax(var(--touch-target), 1fr) auto auto;
 
+    .role-tab-lead button {
+      line-height: 1.25;
+
+      &:is(.primary, [data-settled]) {
+        padding-inline: var(--space-3);
+      }
+    }
+
+    .role-tab-lead:not(:has(.role-action-short-icon)) {
+      justify-self: stretch;
+    }
+
+    .role-tab-start-actions:not([data-start-fresh]) > .role-tab-action {
+      justify-items: end;
+
+      > button:is(.primary, [data-settled]) {
+        max-inline-size: 8rem;
+      }
+    }
+
     .role-tab-actions:has(> .role-tab-lead:empty):not(
         :has(> .terminal-tools-slot:not(:empty))
       ) {
@@ -2380,6 +2400,7 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
           .role-tab-lead .role-action-short-icon,
           .role-summary > .role-tab-state[data-state="ended"],
           .role-tab-start-actions > .dialogue-mode-buttons,
+          .role-tab-start-actions[data-start-fresh],
           .role-summary > .deaf-mark
         )
       ) {
@@ -2409,6 +2430,50 @@ form.role-tab-settings button.primary[aria-disabled="true"] {
       .role-tab-actions {
         grid-area: 1 / 2;
         justify-self: end;
+      }
+    }
+
+    &:has(.role-tab-start-actions[data-start-fresh]):has(
+        .role-summary > .role-tab-state
+      ) {
+      --role-wrapped-switch-row: 2;
+      --role-compact-lead-size: min(
+        11.5rem,
+        calc(100cqi - 3 * var(--touch-target) - 3 * var(--space-1))
+      );
+      grid-template-columns: var(--touch-target) minmax(0, 1fr) auto;
+
+      .role-tab-row > .role-summary {
+        display: contents;
+
+        > .role-details {
+          grid-area: 3 / 1;
+          align-self: center;
+          justify-self: start;
+        }
+
+        > .role-tab-state {
+          grid-area: 3 / 2 / auto / -1;
+          align-self: center;
+          justify-self: start;
+          max-inline-size: 100%;
+          white-space: normal;
+        }
+
+        > .role-tab-facts {
+          grid-column: 1 / -1;
+        }
+      }
+
+      .role-tab-actions {
+        grid-area: 1 / 1 / auto / 3;
+        justify-self: end;
+        align-items: center;
+      }
+
+      .role-tab-more,
+      > .terminals-bar {
+        align-self: center;
       }
     }
   }
