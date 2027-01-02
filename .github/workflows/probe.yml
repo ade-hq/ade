@@ -1,0 +1,1290 @@
+name: ADE-791 macOS OpenCode proof
+run-name: ADE-791 macOS OpenCode proof ${{ github.sha }}
+
+# ADE-791 D: standalone hosted macOS proof for the pinned OpenCode 2.4.1 and 2.5.1 builds.
+#
+# Source boundary:
+#   - Product gates remain Linux-only and untouched in this checkout:
+#       crates/ade-core/src/clients.rs (opencode_starts_on)
+#       crates/ade-core/src/agents/opencode/local.rs (support / available)
+#   - crates/ade-core/tests/opencode_real.rs is Linux-only (/proc inspection) and untouched.
+#   - This workflow therefore runs a standalone pinned-client proof directly against the
+#     official `opencode serve --stdio` HTTP interface, with the existing pinned loopback
+#     stand-in (@copilotkit/aimock@1.62.0) and a fresh throwaway macOS keychain in $RUNNER_TEMP.
+#   - Synthetic fixtures only; no accounts, real credentials, or paid calls.
+on:
+  push:
+    branches: ["real/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-791-macos-opencode-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-opencode-proof:
+    name: ADE-791 macOS pinned OpenCode proof (2.4.1 & 2.5.1)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 3
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      - name: Verify ADE pins, source boundary and macOS runner architecture
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ade-791-proof"
+          grep -F 'matches!(version.trim(), "2.4.1" | "2.5.1")' crates/ade-core/src/agents/opencode.rs
+          grep -F 'matches!(host, HostOs::Linux)' crates/ade-core/src/clients.rs
+          grep -F 'qualified: matches!(platform, InstallPlatform::Linux)' crates/ade-core/src/agents/opencode/local.rs
+          grep -F '9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47' .github/workflows/opencode-real.yml
+          grep -F '44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def' .github/workflows/opencode-real.yml
+          grep -F 'oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==' .github/workflows/opencode-real.yml
+          node -e '
+            const { writeFileSync } = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const out = {
+              runner_os: process.env.RUNNER_OS || null,
+              runner_arch: process.env.RUNNER_ARCH || null,
+              uname_s: execFileSync("uname", ["-s"], { encoding: "utf8" }).trim(),
+              uname_m: execFileSync("uname", ["-m"], { encoding: "utf8" }).trim(),
+              sw_vers: execFileSync("sw_vers", [], { encoding: "utf8" }).trim(),
+              node_version: process.version,
+              head_sha: process.env.GITHUB_SHA || null,
+              source_boundary: "standalone pinned-client proof (official opencode serve --stdio HTTP interface; not through ade-core because clients.rs and local.rs remain Linux-gated and opencode_real.rs uses Linux /proc)",
+            };
+            writeFileSync(process.env.RUNNER_TEMP + "/ade-791-proof/env.json", JSON.stringify(out, null, 2) + "\n");
+            console.log(JSON.stringify(out, null, 2));
+          '
+
+      - name: Verify upstream OpenCode release assets and digests, and fetch stand-in
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AIMOCK_URL: https://registry.npmjs.org/@copilotkit/aimock/-/aimock-1.62.0.tgz
+          AIMOCK_SHA512: oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ade-791-proof/fetch-assets.mjs" <<'EOF'
+          import crypto from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const root = process.env.RUNNER_TEMP;
+          const proofDir = path.join(root, "ade-791-proof");
+          const unameM = execFileSync("uname", ["-m"], { encoding: "utf8" }).trim();
+          const archToken =
+            unameM === "arm64" ? "arm64" : unameM === "x86_64" ? "x64" : null;
+          if (!archToken) {
+            throw new Error(`Unsupported macOS architecture: ${unameM}`);
+          }
+
+          function curlDownload(url, dest, headers = []) {
+            const args = [
+              "--fail",
+              "--location",
+              "--silent",
+              "--show-error",
+              "--retry",
+              "3",
+              "--proto",
+              "=https",
+            ];
+            for (const header of headers) {
+              args.push("-H", header);
+            }
+            args.push(url, "-o", dest);
+            execFileSync("curl", args, { stdio: "inherit" });
+          }
+
+          function fileDigest(file, algorithm, encoding) {
+            const hash = crypto.createHash(algorithm);
+            hash.update(fs.readFileSync(file));
+            return hash.digest(encoding);
+          }
+
+          // 1. Existing pinned loopback stand-in: @copilotkit/aimock@1.62.0.
+          const aimockTgz = path.join(root, "aimock.tgz");
+          const aimockDir = path.join(root, "aimock");
+          fs.mkdirSync(aimockDir, { recursive: true });
+          curlDownload(process.env.AIMOCK_URL, aimockTgz);
+          const aimockSha512 = fileDigest(aimockTgz, "sha512", "base64");
+          if (aimockSha512 !== process.env.AIMOCK_SHA512) {
+            throw new Error(
+              `aimock SHA-512 mismatch: expected ${process.env.AIMOCK_SHA512}, got ${aimockSha512}`,
+            );
+          }
+          execFileSync("tar", ["-xzf", aimockTgz, "-C", aimockDir, "--strip-components=1"]);
+          const aimockCli = path.join(aimockDir, "dist", "cli.js");
+          if (!fs.existsSync(aimockCli)) {
+            throw new Error(`Missing aimock entry point: ${aimockCli}`);
+          }
+
+          // 2. Upstream anomalyco/opencode releases for ADE's exact pins (2.4.1 and 2.5.1).
+          const pins = [
+            {
+              version: "2.4.1",
+              linuxSha256:
+                "9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47",
+            },
+            {
+              version: "2.5.1",
+              linuxSha256:
+                "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
+            },
+          ];
+
+          const apiHeaders = [
+            "Accept: application/vnd.github+json",
+            "X-GitHub-Api-Version: 2022-11-28",
+            "User-Agent: ade-791-macos-opencode-proof",
+          ];
+          if (process.env.GH_TOKEN) {
+            apiHeaders.push(`Authorization: Bearer ${process.env.GH_TOKEN}`);
+          }
+
+          const resolved = [];
+          const assetPattern = new RegExp(`^opencode-darwin-${archToken}\\.(zip|tar\\.gz)$`);
+
+          for (const pin of pins) {
+            const releaseUrl = `https://api.github.com/repos/anomalyco/opencode/releases/tags/v${pin.version}`;
+            const releaseFile = path.join(proofDir, `release-v${pin.version}.json`);
+            curlDownload(releaseUrl, releaseFile, apiHeaders);
+            const release = JSON.parse(fs.readFileSync(releaseFile, "utf8"));
+            if (release.tag_name !== `v${pin.version}`) {
+              throw new Error(
+                `Unexpected upstream tag for ${pin.version}: ${release.tag_name}`,
+              );
+            }
+            const assets = Array.isArray(release.assets) ? release.assets : [];
+
+            // Cross-check the upstream release record against ADE's existing Linux pin.
+            const linuxAsset = assets.find((a) => a.name === "opencode-linux-x64.tar.gz");
+            if (!linuxAsset || linuxAsset.digest !== `sha256:${pin.linuxSha256}`) {
+              throw new Error(
+                `Upstream v${pin.version} linux asset digest did not match opencode-real.yml pin: got ${linuxAsset?.digest}`,
+              );
+            }
+
+            const darwinAssets = assets
+              .filter((a) => /darwin/i.test(a.name))
+              .map((a) => ({
+                name: a.name,
+                size: a.size,
+                digest: a.digest || null,
+                browser_download_url: a.browser_download_url,
+              }));
+            const macAsset = assets.find((a) => assetPattern.test(a.name));
+            if (!macAsset) {
+              throw new Error(
+                `No upstream macOS asset matching ${assetPattern} in v${pin.version}. Saw darwin assets: ${JSON.stringify(darwinAssets)}`,
+              );
+            }
+            const expectedPrefix = `https://github.com/anomalyco/opencode/releases/download/v${pin.version}/`;
+            if (
+              typeof macAsset.browser_download_url !== "string" ||
+              !macAsset.browser_download_url.startsWith(expectedPrefix)
+            ) {
+              throw new Error(
+                `Unexpected upstream download URL for ${macAsset.name}: ${macAsset.browser_download_url}`,
+              );
+            }
+            const digestMatch =
+              typeof macAsset.digest === "string"
+                ? /^sha256:([0-9a-f]{64})$/.exec(macAsset.digest)
+                : null;
+            if (!digestMatch) {
+              throw new Error(
+                `Upstream release asset ${macAsset.name} for v${pin.version} has no valid sha256 digest: ${macAsset.digest}`,
+              );
+            }
+            const expectedSha256 = digestMatch[1];
+
+            const versionDir = path.join(root, "opencode", pin.version);
+            fs.mkdirSync(versionDir, { recursive: true });
+            const archivePath = path.join(versionDir, macAsset.name);
+            curlDownload(macAsset.browser_download_url, archivePath);
+            const actualSha256 = fileDigest(archivePath, "sha256", "hex");
+            if (actualSha256 !== expectedSha256) {
+              throw new Error(
+                `SHA-256 mismatch for ${macAsset.name} (v${pin.version}): expected ${expectedSha256}, got ${actualSha256}`,
+              );
+            }
+
+            const extractDir = path.join(versionDir, "extracted");
+            fs.mkdirSync(extractDir, { recursive: true });
+            let archiveEntries = [];
+            if (macAsset.name.endsWith(".zip")) {
+              archiveEntries = execFileSync("unzip", ["-Z1", archivePath], {
+                encoding: "utf8",
+              })
+                .split("\n")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              execFileSync("unzip", ["-q", "-o", archivePath, "-d", extractDir]);
+            } else {
+              archiveEntries = execFileSync("tar", ["-tzf", archivePath], {
+                encoding: "utf8",
+              })
+                .split("\n")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              execFileSync("tar", ["-xzf", archivePath, "-C", extractDir]);
+            }
+
+            function findBinary(dir) {
+              const found = [];
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  found.push(...findBinary(full));
+                } else if (entry.isFile()) {
+                  found.push(full);
+                }
+              }
+              return found;
+            }
+            const files = findBinary(extractDir);
+            const binary =
+              files.find((f) => path.basename(f) === "opencode") ||
+              files.find((f) => path.basename(f) === `opencode-darwin-${archToken}`) ||
+              (files.length === 1 ? files[0] : null);
+            if (!binary) {
+              throw new Error(
+                `Could not locate opencode executable in ${macAsset.name}; extracted files: ${JSON.stringify(files)}`,
+              );
+            }
+            fs.chmodSync(binary, 0o755);
+            const fileInfo = execFileSync("file", [binary], { encoding: "utf8" }).trim();
+            const probeHome = path.join(versionDir, "version-home");
+            fs.mkdirSync(probeHome, { recursive: true });
+            const versionOut = execFileSync(binary, ["--version"], {
+              encoding: "utf8",
+              env: { PATH: process.env.PATH, HOME: probeHome },
+              timeout: 15_000,
+            }).trim();
+            if (versionOut !== `opencode v${pin.version}`) {
+              throw new Error(
+                `Unexpected --version output for ${pin.version}: got ${JSON.stringify(versionOut)}`,
+              );
+            }
+
+            resolved.push({
+              version: pin.version,
+              release_tag: release.tag_name,
+              release_url: release.html_url,
+              published_at: release.published_at || null,
+              linux_pin_cross_check: {
+                asset: linuxAsset.name,
+                digest: linuxAsset.digest,
+                matched_opencode_real_yml: true,
+              },
+              macos_asset: {
+                name: macAsset.name,
+                size: macAsset.size,
+                browser_download_url: macAsset.browser_download_url,
+                upstream_digest: macAsset.digest,
+                verified_sha256: actualSha256,
+                archive_entries: archiveEntries,
+                binary_path: binary,
+                file_info: fileInfo,
+                version_output: versionOut,
+              },
+              all_darwin_assets_in_release: darwinAssets,
+            });
+          }
+
+          const manifest = {
+            uname_m: unameM,
+            arch_token: archToken,
+            aimock: {
+              url: process.env.AIMOCK_URL,
+              verified_sha512_base64: aimockSha512,
+              cli_path: aimockCli,
+            },
+            opencode: resolved,
+          };
+          fs.writeFileSync(
+            path.join(proofDir, "assets.json"),
+            JSON.stringify(manifest, null, 2) + "\n",
+          );
+          console.log(JSON.stringify(manifest, null, 2));
+          EOF
+          node "$RUNNER_TEMP/ade-791-proof/fetch-assets.mjs"
+
+      - name: Run standalone macOS proof (throwaway keychain, loopback stand-in, start, answer, resume, stop)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ade-791-proof/run-proof.mjs" <<'EOF'
+          import crypto from "node:crypto";
+          import { execFileSync, spawn } from "node:child_process";
+          import fs from "node:fs";
+          import http from "node:http";
+          import net from "node:net";
+          import path from "node:path";
+
+          const root = process.env.RUNNER_TEMP;
+          const proofDir = path.join(root, "ade-791-proof");
+          const envMeta = JSON.parse(
+            fs.readFileSync(path.join(proofDir, "env.json"), "utf8"),
+          );
+          const manifest = JSON.parse(
+            fs.readFileSync(path.join(proofDir, "assets.json"), "utf8"),
+          );
+
+          // Same synthetic canary as crates/ade-core/tests/opencode_real.rs (not a real credential).
+          const SYNTHETIC_KEY = "made-up-words-of-no-provider";
+          const SYNTHETIC_KEY_B64 = Buffer.from(SYNTHETIC_KEY).toString("base64");
+          const SECRET_SERVICE = "ADE";
+
+          function redact(text) {
+            return String(text)
+              .replaceAll(SYNTHETIC_KEY, "(synthetic-key)")
+              .replaceAll(SYNTHETIC_KEY_B64, "(synthetic-key-b64)");
+          }
+
+          function sleep(ms) {
+            return new Promise((resolve) => setTimeout(resolve, ms));
+          }
+
+          function freePort() {
+            return new Promise((resolve, reject) => {
+              const server = net.createServer();
+              server.unref();
+              server.on("error", reject);
+              server.listen(0, "127.0.0.1", () => {
+                const { port } = server.address();
+                server.close(() => resolve(port));
+              });
+            });
+          }
+
+          function tcpConnectable(port, timeoutMs = 500) {
+            return new Promise((resolve) => {
+              const socket = net.connect({ host: "127.0.0.1", port });
+              const done = (ok) => {
+                socket.destroy();
+                resolve(ok);
+              };
+              socket.setTimeout(timeoutMs, () => done(false));
+              socket.once("connect", () => done(true));
+              socket.once("error", () => done(false));
+            });
+          }
+
+          async function waitUntil(label, boundMs, fn) {
+            const deadline = Date.now() + boundMs;
+            let lastErr = null;
+            while (Date.now() < deadline) {
+              try {
+                const val = await fn();
+                if (val) return val;
+              } catch (err) {
+                lastErr = err;
+              }
+              await sleep(150);
+            }
+            throw new Error(
+              `Timed out waiting for ${label} after ${boundMs}ms` +
+                (lastErr ? ` (last error: ${redact(lastErr.message || lastErr)})` : ""),
+            );
+          }
+
+          function pidAlive(pid) {
+            try {
+              process.kill(pid, 0);
+              return true;
+            } catch (err) {
+              if (err && err.code === "ESRCH") return false;
+              throw err;
+            }
+          }
+
+          function scanForKey(dir) {
+            const hits = [];
+            if (!fs.existsSync(dir)) return hits;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                hits.push(...scanForKey(full));
+              } else if (entry.isFile()) {
+                const text = fs.readFileSync(full).toString("utf8");
+                if (text.includes(SYNTHETIC_KEY) || text.includes(SYNTHETIC_KEY_B64)) {
+                  hits.push(full);
+                }
+              }
+            }
+            return hits;
+          }
+
+          function listEntries(dir) {
+            if (!fs.existsSync(dir)) return [];
+            return fs.readdirSync(dir).sort();
+          }
+
+          async function httpJson(url, options = {}) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), options.timeoutMs || 15_000);
+            try {
+              const res = await fetch(url, {
+                method: options.method || "GET",
+                headers: options.headers || {},
+                body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+                signal: controller.signal,
+              });
+              const text = await res.text();
+              let json = null;
+              try {
+                json = JSON.parse(text);
+              } catch {
+                // Leave json null if non-JSON body.
+              }
+              return { status: res.status, ok: res.ok, text, json };
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+
+          async function startAimock(workDir) {
+            const port = await freePort();
+            const fixturesFile = path.join(workDir, "answers.json");
+            const fixtures = {
+              fixtures: [
+                {
+                  match: { systemMessage: "You name conversations" },
+                  response: { content: "A made-up title" },
+                },
+                {
+                  match: { userMessage: "ALPHA" },
+                  response: {
+                    content: "ALPHA_OK_FROM_LOOPBACK",
+                    reasoning: "thinking",
+                    usage: {
+                      prompt_tokens: 12,
+                      completion_tokens: 5,
+                      total_tokens: 17,
+                      prompt_tokens_details: { cached_tokens: 0 },
+                      completion_tokens_details: { reasoning_tokens: 0 },
+                    },
+                  },
+                },
+                {
+                  match: { userMessage: "BRAVO" },
+                  response: {
+                    content: "BRAVO_OK_AFTER_RESUME",
+                    reasoning: "thinking",
+                    usage: {
+                      prompt_tokens: 24,
+                      completion_tokens: 6,
+                      total_tokens: 30,
+                      prompt_tokens_details: { cached_tokens: 0 },
+                      completion_tokens_details: { reasoning_tokens: 0 },
+                    },
+                  },
+                },
+              ],
+            };
+            fs.writeFileSync(fixturesFile, JSON.stringify(fixtures, null, 2));
+            const stderr = [];
+            const child = spawn(
+              process.execPath,
+              [
+                manifest.aimock.cli_path,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                String(port),
+                "--strict",
+                "--log-level",
+                "warn",
+                "--journal-body-cap",
+                "0",
+                "--fixtures",
+                fixturesFile,
+              ],
+              { stdio: ["ignore", "pipe", "pipe"] },
+            );
+            child.stderr.on("data", (d) => stderr.push(redact(d)));
+            await waitUntil("aimock listening", 20_000, async () => {
+              if (child.exitCode !== null) {
+                throw new Error(`aimock exited early with ${child.exitCode}: ${stderr.join("")}`);
+              }
+              return tcpConnectable(port);
+            });
+            return {
+              port,
+              url: `http://127.0.0.1:${port}`,
+              async journal() {
+                const res = await httpJson(`http://127.0.0.1:${port}/v1/_requests`);
+                if (!res.ok || !Array.isArray(res.json)) {
+                  throw new Error(`aimock journal error ${res.status}: ${redact(res.text)}`);
+                }
+                return res.json
+                  .filter((entry) => entry.method === "POST")
+                  .map((entry) => {
+                    const headers = entry.headers || {};
+                    if ("authorization" in headers || "x-api-key" in headers) {
+                      throw new Error("Authorization leaked past proxy to aimock");
+                    }
+                    return entry.requestBody ?? entry.body;
+                  });
+              },
+              async stop() {
+                if (child.exitCode === null) {
+                  child.kill("SIGTERM");
+                  await waitUntil("aimock exit", 5_000, () => child.exitCode !== null).catch(
+                    () => child.kill("SIGKILL"),
+                  );
+                }
+              },
+            };
+          }
+
+          async function startModelProxy(upstreamPort, expectedKey) {
+            const stats = {
+              modelsRequests: 0,
+              authAccepted: 0,
+              authRejected: 0,
+              proxiedPosts: 0,
+            };
+            const server = http.createServer((req, res) => {
+              if (req.headers.authorization !== `Bearer ${expectedKey}`) {
+                stats.authRejected += 1;
+                res.writeHead(401, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: "unauthorized" }));
+                return;
+              }
+              stats.authAccepted += 1;
+              if (req.url === "/models") {
+                res.writeHead(404).end();
+                return;
+              }
+              if (req.url === "/v1/models") {
+                stats.modelsRequests += 1;
+                res.writeHead(200, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    data: [{ id: "chosen", context_length: 24000 }],
+                  }),
+                );
+                return;
+              }
+              if (req.method === "POST") {
+                stats.proxiedPosts += 1;
+              }
+              const headers = { ...req.headers };
+              delete headers.authorization;
+              const target = http.request(
+                {
+                  host: "127.0.0.1",
+                  port: upstreamPort,
+                  path: req.url,
+                  method: req.method,
+                  headers,
+                },
+                (reply) => {
+                  res.writeHead(reply.statusCode || 502, reply.headers);
+                  reply.pipe(res);
+                },
+              );
+              target.on("error", (err) => {
+                if (!res.headersSent) {
+                  res.writeHead(502).end(String(err));
+                }
+              });
+              req.pipe(target);
+            });
+            await new Promise((resolve, reject) => {
+              server.once("error", reject);
+              server.listen(0, "127.0.0.1", resolve);
+            });
+            const { port } = server.address();
+            return {
+              port,
+              baseUrl: `http://127.0.0.1:${port}/v1`,
+              stats,
+              async stop() {
+                await new Promise((resolve) => server.close(() => resolve()));
+              },
+            };
+          }
+
+          function createThrowawayKeychain(workDir, version, baseUrl) {
+            const dir = path.join(workDir, "keychain");
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            const kcPath = path.join(dir, `ade-791-${version}.keychain-db`);
+            const kcPass = `ade-throwaway-${version}-${crypto.randomBytes(8).toString("hex")}`;
+            const account = `opencode-local:ade791-${version}:${baseUrl}`;
+
+            execFileSync("security", ["create-keychain", "-p", kcPass, kcPath], {
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            execFileSync("security", ["set-keychain-settings", "-t", "3600", "-u", kcPath], {
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            execFileSync("security", ["unlock-keychain", "-p", kcPass, kcPath], {
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            execFileSync(
+              "security",
+              [
+                "add-generic-password",
+                "-a",
+                account,
+                "-s",
+                SECRET_SERVICE,
+                "-l",
+                "OpenCode model server",
+                "-w",
+                SYNTHETIC_KEY,
+                "-T",
+                "/usr/bin/security",
+                kcPath,
+              ],
+              { stdio: ["ignore", "pipe", "pipe"] },
+            );
+
+            function readSecret() {
+              const out = execFileSync(
+                "security",
+                ["find-generic-password", "-a", account, "-s", SECRET_SERVICE, "-w", kcPath],
+                { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+              ).trim();
+              if (out !== SYNTHETIC_KEY) {
+                throw new Error("Throwaway keychain did not return the stored synthetic key");
+              }
+              return out;
+            }
+
+            // Confirm missing account lookup fails cleanly.
+            let missingRejected = false;
+            try {
+              execFileSync(
+                "security",
+                [
+                  "find-generic-password",
+                  "-a",
+                  `${account}:absent`,
+                  "-s",
+                  SECRET_SERVICE,
+                  "-w",
+                  kcPath,
+                ],
+                { stdio: ["ignore", "pipe", "pipe"] },
+              );
+            } catch {
+              missingRejected = true;
+            }
+            if (!missingRejected) {
+              throw new Error("Absent account unexpectedly succeeded in throwaway keychain");
+            }
+
+            return {
+              path: kcPath,
+              service: SECRET_SERVICE,
+              account,
+              readSecret,
+              cleanup() {
+                try {
+                  execFileSync("security", ["delete-keychain", kcPath], {
+                    stdio: ["ignore", "pipe", "pipe"],
+                  });
+                } catch {
+                  // Ignore if already deleted.
+                }
+                fs.rmSync(dir, { recursive: true, force: true });
+                return !fs.existsSync(kcPath);
+              },
+            };
+          }
+
+          async function startOpenCodeServer({
+            binary,
+            version,
+            projectDir,
+            ownerHome,
+            accountHome,
+            settingsFile,
+            configContent,
+            keyFromKeychain,
+          }) {
+            const password = crypto.randomBytes(32).toString("base64url");
+            const authHeader = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+            const env = {
+              PATH: process.env.PATH,
+              HOME: ownerHome,
+              USER: process.env.USER || "runner",
+              LOGNAME: process.env.LOGNAME || process.env.USER || "runner",
+              LANG: "en_US.UTF-8",
+              LC_ALL: "en_US.UTF-8",
+              XDG_CONFIG_HOME: path.join(accountHome, "config"),
+              XDG_DATA_HOME: path.join(accountHome, "data"),
+              XDG_CACHE_HOME: path.join(accountHome, "cache"),
+              XDG_STATE_HOME: path.join(accountHome, "state"),
+              TMPDIR: path.join(accountHome, "tmp"),
+              TMP: path.join(accountHome, "tmp"),
+              TEMP: path.join(accountHome, "tmp"),
+              OPENCODE_DISABLE_AUTOUPDATE: "1",
+              OPENCODE_DISABLE_FREE_MODELS: "1",
+              OPENCODE_PTY_SOCKET_DIR: path.join(accountHome, "pty"),
+              OPENCODE_CONFIG: settingsFile,
+              OPENCODE_CONFIG_CONTENT: JSON.stringify(configContent),
+              OPENCODE_PASSWORD: password,
+              ADE_OPENCODE_LOCAL_KEY: keyFromKeychain,
+              NO_PROXY: "127.0.0.1",
+              no_proxy: "127.0.0.1",
+            };
+
+            const child = spawn(
+              binary,
+              ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"],
+              { cwd: projectDir, env, stdio: ["pipe", "pipe", "pipe"] },
+            );
+
+            const stderrLines = [];
+            child.stderr.on("data", (chunk) => {
+              stderrLines.push(redact(chunk.toString("utf8")));
+            });
+
+            const readyLine = await new Promise((resolve, reject) => {
+              let buf = "";
+              const timer = setTimeout(() => {
+                reject(
+                  new Error(
+                    `opencode serve --stdio did not print readiness JSON within 20s; stderr=${stderrLines.join("")}`,
+                  ),
+                );
+              }, 20_000);
+              const finish = (err, val) => {
+                clearTimeout(timer);
+                child.stdout.off("data", onData);
+                child.off("exit", onExit);
+                if (err) reject(err);
+                else resolve(val);
+              };
+              const onData = (chunk) => {
+                buf += chunk.toString("utf8");
+                const nl = buf.indexOf("\n");
+                if (nl >= 0) {
+                  finish(null, buf.slice(0, nl).trim());
+                }
+              };
+              const onExit = (code, signal) => {
+                finish(
+                  new Error(
+                    `opencode serve --stdio exited before ready (code=${code}, signal=${signal}); stderr=${stderrLines.join("")}`,
+                  ),
+                );
+              };
+              child.stdout.on("data", onData);
+              child.once("exit", onExit);
+            });
+
+            // Keep draining stdout so the child never blocks on a full pipe.
+            child.stdout.resume();
+
+            const ready = JSON.parse(readyLine);
+            const url = new URL(ready.url);
+            if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port) {
+              throw new Error(`Unexpected readiness URL: ${ready.url}`);
+            }
+            const port = Number(url.port);
+
+            async function api(method, route, { query = {}, body } = {}) {
+              const target = new URL(route, url);
+              for (const [k, v] of Object.entries(query)) {
+                target.searchParams.set(k, v);
+              }
+              const headers = { Authorization: authHeader };
+              if (body !== undefined) {
+                headers["Content-Type"] = "application/json";
+              }
+              return httpJson(target.toString(), { method, headers, body, timeoutMs: 20_000 });
+            }
+
+            const infoRes = await api("GET", "/api/info");
+            if (!infoRes.ok || !infoRes.json) {
+              throw new Error(`GET /api/info failed (${infoRes.status}): ${redact(infoRes.text)}`);
+            }
+            const info = infoRes.json;
+            if (info.version !== version) {
+              throw new Error(`GET /api/info version mismatch: expected ${version}, got ${info.version}`);
+            }
+            if (info.pid !== child.pid) {
+              throw new Error(`GET /api/info pid mismatch: expected ${child.pid}, got ${info.pid}`);
+            }
+            const scopedTmp = fs.realpathSync(path.join(accountHome, "tmp"));
+            const reportedTmp = info.paths?.tmp ? fs.realpathSync(info.paths.tmp) : null;
+            if (!reportedTmp || !reportedTmp.startsWith(scopedTmp)) {
+              throw new Error(
+                `GET /api/info paths.tmp (${reportedTmp}) is outside scoped tmp (${scopedTmp})`,
+              );
+            }
+
+            await waitUntil("ade-local/chosen in /api/model", 20_000, async () => {
+              const res = await api("GET", "/api/model", {
+                query: { "location[directory]": projectDir },
+              });
+              if (!res.ok || !Array.isArray(res.json?.data)) return false;
+              return res.json.data.some(
+                (m) => m.providerID === "ade-local" && (m.id === "chosen" || m.model === "chosen"),
+              );
+            });
+
+            async function stop() {
+              const startedAt = Date.now();
+              let exitInfo = null;
+              const exited = new Promise((resolve) => {
+                if (child.exitCode !== null || child.signalCode !== null) {
+                  resolve({ code: child.exitCode, signal: child.signalCode });
+                  return;
+                }
+                child.once("exit", (code, signal) => resolve({ code, signal }));
+              });
+
+              let method = "stdin_eof";
+              try {
+                child.stdin.end();
+              } catch {
+                // Ignore if already closed.
+              }
+              exitInfo = await Promise.race([exited, sleep(5_000).then(() => null)]);
+              if (!exitInfo) {
+                method = "sigterm";
+                child.kill("SIGTERM");
+                exitInfo = await Promise.race([exited, sleep(5_000).then(() => null)]);
+              }
+              if (!exitInfo) {
+                method = "sigkill";
+                child.kill("SIGKILL");
+                exitInfo = await exited;
+              }
+              await waitUntil("server port closed", 5_000, async () => !(await tcpConnectable(port)));
+              const aliveAfter = pidAlive(child.pid);
+              if (aliveAfter) {
+                throw new Error(`OpenCode server PID ${child.pid} still alive after stop`);
+              }
+              return {
+                method,
+                code: exitInfo.code,
+                signal: exitInfo.signal,
+                elapsed_ms: Date.now() - startedAt,
+                pid_gone: !aliveAfter,
+                port_closed: !(await tcpConnectable(port)),
+              };
+            }
+
+            return {
+              pid: child.pid,
+              port,
+              url: ready.url,
+              info,
+              api,
+              stop,
+              stderr: () => stderrLines.join(""),
+            };
+          }
+
+          async function waitForAssistantReply(server, sessionId, expectedText) {
+            return waitUntil(`assistant reply "${expectedText}"`, 45_000, async () => {
+              const msgRes = await server.api("GET", `/api/session/${sessionId}/message`, {
+                query: { limit: "200", order: "asc" },
+              });
+              if (!msgRes.ok || !Array.isArray(msgRes.json?.data)) return false;
+              const assistantMessages = msgRes.json.data.filter((m) => m.type === "assistant");
+              const matched = assistantMessages.find((m) =>
+                JSON.stringify(m).includes(expectedText),
+              );
+              if (!matched) return false;
+              const activeRes = await server.api("GET", "/api/session/active");
+              if (!activeRes.ok) return false;
+              const active = activeRes.json?.data || {};
+              if (Object.prototype.hasOwnProperty.call(active, sessionId)) return false;
+              return {
+                assistantCount: assistantMessages.length,
+                finish: matched.finish || null,
+                model: matched.model || null,
+              };
+            });
+          }
+
+          async function proveVersion(entry) {
+            const version = entry.version;
+            const workDir = fs.realpathSync(
+              fs.mkdtempSync(path.join(proofDir, `run-${version}-`)),
+            );
+            const ownerHome = path.join(workDir, "owner-home");
+            const accountHome = path.join(workDir, "account-home");
+            const genDir = path.join(workDir, "gen-1");
+            const projectDir = path.join(workDir, "project");
+            for (const dir of [
+              ownerHome,
+              path.join(ownerHome, ".config", "git"),
+              path.join(accountHome, "config", "opencode"),
+              path.join(accountHome, "data", "opencode"),
+              path.join(accountHome, "cache", "opencode"),
+              path.join(accountHome, "state", "opencode"),
+              path.join(accountHome, "tmp"),
+              path.join(accountHome, "pty"),
+              genDir,
+              projectDir,
+            ]) {
+              fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            }
+
+            fs.writeFileSync(
+              path.join(ownerHome, ".config", "git", "config"),
+              "[user]\n\tname = Owner\n\temail = owner@example.invalid\n",
+            );
+            fs.writeFileSync(path.join(projectDir, "README.md"), "Synthetic macOS proof.\n");
+            for (const args of [
+              ["init", "--quiet", "--initial-branch=main"],
+              ["add", "README.md"],
+              ["commit", "--quiet", "--message=Start"],
+            ]) {
+              execFileSync("git", args, {
+                cwd: projectDir,
+                env: {
+                  PATH: process.env.PATH,
+                  HOME: ownerHome,
+                  XDG_CONFIG_HOME: path.join(ownerHome, ".config"),
+                },
+              });
+            }
+
+            const result = {
+              version,
+              macos_asset: entry.macos_asset.name,
+              verified_sha256: entry.macos_asset.verified_sha256,
+              binary_file_info: entry.macos_asset.file_info,
+              version_output: entry.macos_asset.version_output,
+              passed: false,
+              steps: {},
+              error: null,
+            };
+
+            let aimock = null;
+            let proxy = null;
+            let keychain = null;
+            let server1 = null;
+            let server2 = null;
+
+            try {
+              aimock = await startAimock(workDir);
+              proxy = await startModelProxy(aimock.port, SYNTHETIC_KEY);
+              keychain = createThrowawayKeychain(workDir, version, proxy.baseUrl);
+              const key1 = keychain.readSecret();
+
+              // Verify loopback proxy rejects missing auth and accepts throwaway keychain secret.
+              const unauth = await httpJson(`${proxy.baseUrl}/models`);
+              if (unauth.status !== 401) {
+                throw new Error(`Expected 401 without bearer key, got ${unauth.status}`);
+              }
+              const authed = await httpJson(`${proxy.baseUrl}/models`, {
+                headers: { Authorization: `Bearer ${key1}` },
+              });
+              if (!authed.ok || authed.json?.data?.[0]?.id !== "chosen") {
+                throw new Error(`Authenticated /v1/models check failed: ${authed.status}`);
+              }
+              result.steps.throwaway_keychain = {
+                ok: true,
+                keychain_outside_login: !keychain.path.includes("Library/Keychains/login.keychain"),
+                service: keychain.service,
+                roundtrip_matched: true,
+                proxy_rejected_unauth_401: true,
+                proxy_accepted_keychain_secret_200: true,
+              };
+
+              const providerConfig = {
+                name: "Your model server",
+                package: "@opencode/ai/providers/openai-compatible",
+                settings: { baseURL: proxy.baseUrl },
+                env: ["ADE_OPENCODE_LOCAL_KEY"],
+                models: {
+                  chosen: {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    limit: { context: 24000, output: 4096 },
+                  },
+                },
+              };
+              const settings = {
+                providers: { "ade-local": providerConfig },
+                agents: { title: { disabled: true } },
+                model: "ade-local/chosen",
+              };
+              const settingsFile = path.join(genDir, "opencode-settings.json");
+              fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
+              const configContent = {
+                policies: [
+                  { action: "provider.use", resource: "*", effect: "deny" },
+                  { action: "provider.use", resource: "ade-local", effect: "allow" },
+                ],
+                model: "ade-local/chosen",
+                agents: { title: { disabled: true } },
+                providers: { "ade-local": providerConfig },
+                automations: false,
+                experimental: { image_generate: false, video_generate: false },
+                plugins: ["-opencode.tool.classify", "-opencode.tool.artifact"],
+              };
+
+              // Launch 1: start, create session, answer via loopback stand-in.
+              server1 = await startOpenCodeServer({
+                binary: entry.macos_asset.binary_path,
+                version,
+                projectDir,
+                ownerHome,
+                accountHome,
+                settingsFile,
+                configContent,
+                keyFromKeychain: key1,
+              });
+              result.steps.start_1 = {
+                ok: true,
+                pid: server1.pid,
+                port: server1.port,
+                info_version: server1.info.version,
+                info_paths: server1.info.paths || null,
+              };
+
+              const created = await server1.api("POST", "/api/session", {
+                body: {
+                  location: { directory: projectDir },
+                  model: { providerID: "ade-local", id: "chosen" },
+                },
+              });
+              if (!created.ok || !created.json?.data?.id?.startsWith("ses_")) {
+                throw new Error(
+                  `POST /api/session failed (${created.status}): ${redact(created.text)}`,
+                );
+              }
+              const sessionId = created.json.data.id;
+              const createdDir = fs.realpathSync(created.json.data.location.directory);
+              if (createdDir !== projectDir) {
+                throw new Error(
+                  `Session directory mismatch: expected ${projectDir}, got ${createdDir}`,
+                );
+              }
+
+              const prompt1 = await server1.api("POST", `/api/session/${sessionId}/prompt`, {
+                body: { text: "ALPHA first turn" },
+              });
+              if (!prompt1.ok) {
+                throw new Error(
+                  `Turn 1 prompt failed (${prompt1.status}): ${redact(prompt1.text)}`,
+                );
+              }
+              const reply1 = await waitForAssistantReply(
+                server1,
+                sessionId,
+                "ALPHA_OK_FROM_LOOPBACK",
+              );
+              const journal1 = await aimock.journal();
+              if (journal1.length !== 1 || journal1[0].model !== "chosen") {
+                throw new Error(
+                  `Unexpected aimock journal after Turn 1: count=${journal1.length}, model=${journal1[0]?.model}`,
+                );
+              }
+              result.steps.turn_1_answer = {
+                ok: true,
+                session_id: sessionId,
+                model_requested: journal1[0].model,
+                finish: reply1.finish,
+                aimock_post_count: journal1.length,
+              };
+
+              // Stop 1.
+              const stop1 = await server1.stop();
+              server1 = null;
+              result.steps.stop_1 = { ok: true, ...stop1 };
+
+              // Record storage isolation observed after first process stopped.
+              result.steps.xdg_isolation = {
+                account_data_entries: listEntries(path.join(accountHome, "data", "opencode")),
+                owner_home_dot_config_opencode_exists: fs.existsSync(
+                  path.join(ownerHome, ".config", "opencode"),
+                ),
+                owner_home_dot_local_opencode_exists: fs.existsSync(
+                  path.join(ownerHome, ".local", "share", "opencode"),
+                ),
+                owner_home_library_opencode_exists: fs.existsSync(
+                  path.join(ownerHome, "Library", "Application Support", "opencode"),
+                ),
+              };
+
+              // Launch 2: re-read key from throwaway keychain, resume SAME session, answer Turn 2.
+              const key2 = keychain.readSecret();
+              server2 = await startOpenCodeServer({
+                binary: entry.macos_asset.binary_path,
+                version,
+                projectDir,
+                ownerHome,
+                accountHome,
+                settingsFile,
+                configContent,
+                keyFromKeychain: key2,
+              });
+              if (server2.pid === result.steps.start_1.pid) {
+                throw new Error("Resumed server unexpectedly had the same PID");
+              }
+
+              const fetched = await server2.api("GET", `/api/session/${sessionId}`);
+              if (!fetched.ok || fetched.json?.data?.id !== sessionId) {
+                throw new Error(
+                  `GET /api/session/${sessionId} failed on resume (${fetched.status}): ${redact(fetched.text)}`,
+                );
+              }
+              const resumedDir = fs.realpathSync(fetched.json.data.location.directory);
+              if (resumedDir !== projectDir) {
+                throw new Error(
+                  `Resumed session directory mismatch: expected ${projectDir}, got ${resumedDir}`,
+                );
+              }
+
+              const prompt2 = await server2.api("POST", `/api/session/${sessionId}/prompt`, {
+                body: { text: "BRAVO resumed turn" },
+              });
+              if (!prompt2.ok) {
+                throw new Error(
+                  `Turn 2 prompt failed (${prompt2.status}): ${redact(prompt2.text)}`,
+                );
+              }
+              const reply2 = await waitForAssistantReply(
+                server2,
+                sessionId,
+                "BRAVO_OK_AFTER_RESUME",
+              );
+              const journal2 = await aimock.journal();
+              if (journal2.length !== 2 || journal2[1].model !== "chosen") {
+                throw new Error(
+                  `Unexpected aimock journal after Turn 2: count=${journal2.length}, model=${journal2[1]?.model}`,
+                );
+              }
+              const turn2Serialized = JSON.stringify(journal2[1].messages || []);
+              const carriedTurn1Prompt = turn2Serialized.includes("ALPHA first turn");
+              const carriedTurn1Answer = turn2Serialized.includes("ALPHA_OK_FROM_LOOPBACK");
+              const hasTurn2Prompt = turn2Serialized.includes("BRAVO resumed turn");
+              if (!carriedTurn1Prompt || !carriedTurn1Answer || !hasTurn2Prompt) {
+                throw new Error(
+                  `Turn 2 did not carry prior session history: prompt1=${carriedTurn1Prompt}, answer1=${carriedTurn1Answer}, prompt2=${hasTurn2Prompt}`,
+                );
+              }
+              result.steps.resume_same_session = {
+                ok: true,
+                pid: server2.pid,
+                port: server2.port,
+                session_id: sessionId,
+                same_session_id: true,
+                carried_turn_1_prompt: carriedTurn1Prompt,
+                carried_turn_1_answer: carriedTurn1Answer,
+                finish: reply2.finish,
+                aimock_post_count: journal2.length,
+                proxy_stats: { ...proxy.stats },
+              };
+
+              // Stop 2.
+              const stop2 = await server2.stop();
+              server2 = null;
+              result.steps.stop_2 = { ok: true, ...stop2 };
+
+              // Key leak check across scratch home and worktree.
+              const leaks = [
+                ...scanForKey(accountHome),
+                ...scanForKey(ownerHome),
+                ...scanForKey(genDir),
+                ...scanForKey(projectDir),
+              ];
+              if (leaks.length > 0) {
+                throw new Error(`Synthetic key found on disk: ${JSON.stringify(leaks)}`);
+              }
+              result.steps.no_key_on_disk = { ok: true, leaked_files: 0 };
+              result.passed = true;
+            } catch (err) {
+              result.error = redact(err?.stack || err?.message || String(err));
+              if (server1) result.server1_stderr = server1.stderr();
+              if (server2) result.server2_stderr = server2.stderr();
+            } finally {
+              if (server1) await server1.stop().catch(() => {});
+              if (server2) await server2.stop().catch(() => {});
+              if (proxy) await proxy.stop().catch(() => {});
+              if (aimock) await aimock.stop().catch(() => {});
+              if (keychain) {
+                result.steps.keychain_deleted = { ok: keychain.cleanup() };
+              }
+            }
+            return result;
+          }
+
+          const results = [];
+          for (const entry of manifest.opencode) {
+            results.push(await proveVersion(entry));
+          }
+
+          const report = {
+            task: "ADE-791 D",
+            source_boundary: envMeta.source_boundary,
+            environment: envMeta,
+            aimock: manifest.aimock,
+            results,
+          };
+          fs.writeFileSync(
+            path.join(proofDir, "proof-report.json"),
+            JSON.stringify(report, null, 2) + "\n",
+          );
+
+          const lines = [
+            "## ADE-791 D — Standalone macOS pinned OpenCode proof",
+            "",
+            `- **Source boundary**: ${envMeta.source_boundary}`,
+            `- **Runner**: \`${envMeta.uname_s} ${envMeta.uname_m}\` (RUNNER_OS=${envMeta.runner_os}, RUNNER_ARCH=${envMeta.runner_arch})`,
+            `- **Stand-in**: \`@copilotkit/aimock@1.62.0\` (SHA-512 verified)`,
+            "",
+            "| Version | Asset | SHA-256 (verified vs upstream) | Keychain | Start & Turn 1 | Stop 1 | Resume same session & Turn 2 | Stop 2 | Outcome |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ...results.map((r) =>
+              `| \`${r.version}\` | \`${r.macos_asset}\` | \`${r.verified_sha256}\` | ${r.steps.throwaway_keychain?.ok ? "pass" : "fail"} | ${r.steps.turn_1_answer?.ok ? "pass" : "fail"} | ${r.steps.stop_1?.ok ? `pass (${r.steps.stop_1.method})` : "fail"} | ${r.steps.resume_same_session?.ok ? "pass" : "fail"} | ${r.steps.stop_2?.ok ? `pass (${r.steps.stop_2.method})` : "fail"} | **${r.passed ? "PASS" : "FAIL"}** |`,
+            ),
+            "",
+          ];
+          const summary = lines.join("\n");
+          fs.writeFileSync(path.join(proofDir, "summary.md"), summary);
+          console.log(summary);
+          console.log(JSON.stringify(report, null, 2));
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
+          }
+
+          if (!results.every((r) => r.passed)) {
+            process.exit(1);
+          }
+          EOF
+          node "$RUNNER_TEMP/ade-791-proof/run-proof.mjs"
+
+      - name: Upload ADE-791 macOS proof report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-791-macos-opencode-proof
+          path: |
+            ${{ runner.temp }}/ade-791-proof/env.json
+            ${{ runner.temp }}/ade-791-proof/assets.json
+            ${{ runner.temp }}/ade-791-proof/proof-report.json
+            ${{ runner.temp }}/ade-791-proof/summary.md
+          retention-days: 3
+          if-no-files-found: warn
