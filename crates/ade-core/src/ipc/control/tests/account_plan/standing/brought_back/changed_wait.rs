@@ -368,8 +368,8 @@ async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
     .await;
 
     meets_its_limit(&core, &mut role).await;
-    // Which row stands in the half hour before the limit has its own is not asserted here: that gap
-    // belongs to ADE-1241.
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["id"], known["id"], "before the limit has a row: {row}");
     limit_is_handed_off(&core, &role);
     let row = row_that(&core, &role, true).await;
     assert_eq!(row["reason"], "limit", "the limit is not the row: {row}");
@@ -385,6 +385,54 @@ async fn the_limit_is_the_row_before_another_payer_until_it_ends() {
     assert_eq!(traced(&core, PAYER_TOLD), 1, "notices of one change");
     let limit = traced(&core, "notifications.recovery_waiting_for_reset");
     assert_eq!(limit, 1, "notices of one limit");
+}
+
+/// Events: the same for a project's single agent. Nobody but the person hears of its limit, so the limit
+/// is the row as soon as Claude says that it is idle, without the half hour. The limit ends, and the same
+/// change of the payer is the row again. The person has one notice of each, and none for the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_single_agents_limit_is_the_row_at_once_before_another_payer() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let mut role = at_rest(&core, &mut owner, &pair).await;
+    let single = Change::SetAgentMode {
+        project: &pair.project,
+        mode: crate::wire::agents::AdapterAgentMode::Single,
+    };
+    store(&core).lock().unwrap().apply(&[single]).unwrap();
+    let file = Names::Key.written(&core, &pair.first);
+    later(&core, 2 * MINUTE);
+    let known = row_that(&core, &role, true).await;
+    assert_eq!(known["reason"], "payer_changed", "the scene: {known}");
+    Names::Key.is_named(&known["paid_elsewhere"], &file);
+    wait("the notice of the payer", || {
+        (traced(&core, PAYER_TOLD) > 0).then_some(())
+    })
+    .await;
+
+    meets_its_limit(&core, &mut role).await;
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["id"], known["id"], "before the agent is idle: {row}");
+    let idle = json!({"notification_type": "idle_prompt"});
+    role.reports("Notification", idle).await;
+    wait("the notice of the limit", || {
+        (traced(&core, "notifications.owner_limit") > 0).then_some(())
+    })
+    .await;
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["reason"], "limit", "the limit is not the row: {row}");
+    let line = held(&core, &role).await;
+    assert_eq!(line["id"], known["id"], "the line of the payer in the tab");
+
+    ends_a_turn_well(&core, &mut role).await;
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["id"], known["id"], "the row after the limit: {row}");
+    some_looks().await;
+    some_looks().await;
+    assert_eq!(traced(&core, PAYER_TOLD), 1, "notices of one change");
+    let limit = traced(&core, "notifications.owner_limit");
+    assert_eq!(limit, 1, "notices of one limit");
+    let account = traced(&core, "notifications.recovery_waiting_for_reset");
+    assert_eq!(account, 0, "notices for the account");
 }
 
 /// An agent that has begun no turn, with nothing written to it and nothing in its conversation, and

@@ -2,10 +2,14 @@
 //! the account, and goes by itself (docs/contracts/accounts.md 1.7, waiting.md 2).
 use super::{
     changed_payer::{asked_who, changed_row, later, shown_row, some_looks},
-    changed_wait::{at_rest, at_rest_as, client_names, noted, queued, waits},
+    changed_wait::{
+        Parked, at_rest, at_rest_as, client_names, limit_is_handed_off, noted, queued, waits,
+    },
     lifted::{held, press, tab},
+    signed_out::{OVER, without_a_sign_in},
     *,
 };
+use crate::pty::tests_hook;
 
 pub(super) const TOLD: &str = "changed_payer.silence_told";
 
@@ -197,4 +201,177 @@ async fn a_restart_ends_the_silence_and_keeps_the_letter() {
     assert_ne!(row["reason"], "payer_changed", "after the restart: {row}");
     assert_eq!(queued(&core, &role), 1, "the letter is kept");
     assert_eq!(traced(&core, TOLD), told, "told again");
+}
+
+/// The notices on the person's desktop in this language, from now on.
+fn notices_in(core: &Core, language: &str) {
+    let service = core.service();
+    let paths = service.platform.paths.as_ref();
+    let file = paths.dirs().state.join("ui-settings.json");
+    crate::lan::records::save_json(paths, &file, &json!({"language": language})).unwrap();
+    service.notifications.test_capture(&service);
+}
+
+/// The one notice after the half hour: its title, its text, and the tab that it opens.
+async fn the_notice(core: &Core) -> (String, String, Option<String>) {
+    let service = core.service();
+    service.pty.age_silence(31 * MINUTE, 0);
+    wait("the notice", || {
+        let notices = service.notifications.test_desktop_notices();
+        (!notices.is_empty()).then_some(())
+    })
+    .await;
+    some_looks().await;
+    some_looks().await;
+    let notices = service.notifications.test_desktop_notices();
+    assert_eq!(notices.len(), 1, "one notice for the account: {notices:?}");
+    let one = &notices[0];
+    (one.title.clone(), one.text.clone(), one.address.clone())
+}
+
+fn address_of(pair: &Pair, role: &Role) -> Option<String> {
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let project = &pair.project;
+    Some(format!(
+        "?project={project}&tab=worktree&terminal={terminal}"
+    ))
+}
+
+/// Event: one agent waits for the silent client. The notice names it and its project, and the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_of_a_silence_names_its_only_agent() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    let _open = waits(&core, &role, 60_000).await;
+    is_silent(&core, &vendor, &pair, &role).await;
+    notices_in(&core, "ru");
+    let (title, text, address) = the_notice(&core).await;
+    assert_eq!(title, "dev, team", "the title for one agent");
+    assert_eq!(
+        text,
+        "Claude Code полчаса не отвечает, кто вошёл в «first». Письма ждут, adehq спросит ещё. Можно продолжить и без ответа, во вкладке агента."
+    );
+    let opens = address_of(&pair, &role);
+    assert_eq!(address, opens, "what the notice opens");
+}
+
+/// Event: three agents of one account have a letter that waits for the silent client, and one of them
+/// stands at a limit without a date. Its row is the limit, so the notice of the silence counts two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_notice_of_a_silence_counts_no_agent_at_its_limit() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut limited = at_rest_as(&core, &mut owner, &pair, "limited").await;
+    let first = at_rest(&core, &mut owner, &pair).await;
+    let second = at_rest_as(&core, &mut owner, &pair, "second").await;
+    let _open = waits(&core, &first, 60_000).await;
+    is_silent(&core, &vendor, &pair, &first).await;
+    letter(&core, &pair, &second);
+    letter(&core, &pair, &limited);
+    meets_its_limit(&core, &mut limited).await;
+    limit_is_handed_off(&core, &limited);
+    let row = row_that(&core, &limited, true).await;
+    assert_eq!(row["reason"], "limit", "the scene: {row}");
+    let line = held(&core, &limited).await;
+    let id = line["id"].as_str().unwrap_or_default();
+    assert!(id.starts_with("payer_unanswered:"), "the scene: {line}");
+
+    notices_in(&core, "en");
+    let (title, text, address) = the_notice(&core).await;
+    assert_eq!(title, "Agents waiting: 2", "who is counted");
+    assert_eq!(
+        text,
+        "Claude Code has not said for half an hour who is signed in to “first”. Letters are waiting, and adehq will ask again. You can also go on without an answer, in the agent's tab."
+    );
+    let waiting = [address_of(&pair, &first), address_of(&pair, &second)];
+    assert!(
+        waiting.contains(&address),
+        "opens the tab of none that waits: {address:?}"
+    );
+    let row = changed_row(&core, &limited).await;
+    assert_eq!(row["reason"], "limit", "the limit stays its row: {row}");
+}
+
+/// Events: an agent waits for the person because its client is silent, and then it meets a limit without a
+/// date. Who is signed in is no decision that the person owes there, so the silence keeps no row until the
+/// limit has one, unlike another payer that is known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_silence_keeps_no_row_at_a_limit() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut role = at_rest(&core, &mut owner, &pair).await;
+    let _open = waits(&core, &role, 60_000).await;
+    is_silent(&core, &vendor, &pair, &role).await;
+    core.service().pty.age_silence(31 * MINUTE, 0);
+    let silence = row_that(&core, &role, true).await;
+    assert_eq!(silence["reason"], "payer_changed", "the scene: {silence}");
+    assert_eq!(silence["paid_elsewhere"], Value::Null, "{silence}");
+
+    meets_its_limit(&core, &mut role).await;
+    let row = row_that(&core, &role, false).await;
+    assert_eq!(row, Value::Null, "the silence keeps a row at the limit");
+    limit_is_handed_off(&core, &role);
+    let row = row_that(&core, &role, true).await;
+    assert_eq!(row["reason"], "limit", "the limit is not the row: {row}");
+}
+
+/// Event: the person lets the agent go on in the moment between adehq's finding the long silence and its
+/// telling of it. Nothing waits any more, so nobody is told and no row is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silence_that_is_over_in_the_same_moment_is_not_told() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    let mut open = waits(&core, &role, 60_000).await;
+    is_silent(&core, &vendor, &pair, &role).await;
+    notices_in(&core, "en");
+    let service = core.service();
+    let gate = Parked(tests_hook::park_at(
+        "before silence is told",
+        &pair.first.id,
+    ));
+    service.pty.age_silence(31 * MINUTE, 0);
+    let parks = gate.0.clone();
+    let parked = tokio::task::spawn_blocking(move || parks.parks_within(BOUND)).await;
+    assert!(parked.unwrap(), "adehq has found the silence");
+    let shown = held(&core, &role).await;
+    ok(&press(&core, &role, &shown).await);
+    let answer = open.read().await;
+    assert_eq!(ok(&answer)["state"], "met", "{answer}");
+    drop(gate);
+    some_looks().await;
+    some_looks().await;
+    let notices = service.notifications.test_desktop_notices();
+    assert!(
+        notices.is_empty(),
+        "told of a wait that is over: {notices:?}"
+    );
+    assert_eq!(traced(&core, TOLD), 0, "marked as told");
+    let row = changed_row(&core, &role).await;
+    assert_eq!(row, Value::Null, "a row after the press");
+}
+
+/// Event: the client said nobody is signed in, or that the sign-in expired, and half an hour passes.
+/// That is not silence: adehq sends no silence notice and never marks the account as silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signed_out_account_is_never_told_as_silent() {
+    for (method, why) in OVER {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let scene = (&core, &*vendor, &pair);
+        let (_open, line) = without_a_sign_in(scene, &role, method).await;
+        assert_eq!(line["signed_out"], why, "{method}: the scene: {line}");
+        notices_in(&core, "en");
+        let service = core.service();
+        service.pty.age_silence(31 * MINUTE, 0);
+        some_looks().await;
+        some_looks().await;
+        let notices = service.notifications.test_desktop_notices();
+        assert!(
+            notices.is_empty(),
+            "{method}: signed-out account got a silence notice: {notices:?}"
+        );
+        assert_eq!(
+            traced(&core, TOLD),
+            0,
+            "{method}: signed-out account was marked as silent"
+        );
+    }
 }
