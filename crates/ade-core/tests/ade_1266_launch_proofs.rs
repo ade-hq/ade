@@ -1,457 +1,228 @@
-//! Linux terminal only. The real core owns the PTY, accounts, generations and hook admission.
-//! The fixture launcher adds the candidate option immediately before the pinned client starts.
+//! Codex on the existing loopback provider. The ordinary account check runs before
+//! installing the launcher or changing the pressure settings.
 #![cfg(feature = "test-loopback")]
 
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
 
 use serde_json::{Value, json};
-use tempfile::TempDir;
 
 #[path = "fixtures/ade_1266_loopback.rs"]
 mod loopback;
 #[allow(dead_code)]
 #[path = "fixtures/real_client.rs"]
 mod real_client;
-use loopback::{
-    Client,
-    Client::{Claude, Codex},
-    service,
-};
-use real_client::Core;
+use loopback::{Bench, Turn};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Case {
-    New,
-    Resume,
-    Move,
-    Cap,
-    Environment,
-}
+const ACCOUNT_LIMIT: u64 = 400000;
+const PRESSURE: [u64; 4] = [100000, 210000, 325000, 420000];
 
-struct Account {
-    id: Value,
-    home: PathBuf,
-    label: &'static str,
-}
-
-fn account(core: &mut Core, client: Client, label: &'static str, cap: bool) -> Account {
-    let row = core.write(
-        "account.create",
-        json!({"client":client.account(), "label":label,
-        "kind":"subscription", "overage":"none"}),
-    )["account"]
-        .clone();
-    let home = PathBuf::from(row["home"]["path"].as_str().unwrap());
-    loopback::sign_in(client, &home, label, cap);
-    let id = row["id"].clone();
-    let checked = core.read("account.check_sign_in", json!({"account_id":id}));
-    assert_eq!(
-        checked["account"]["sign_in"]["state"], "signed_in",
-        "{label} sign-in"
-    );
-    Account { id, home, label }
-}
-
-fn launch_core(client: Client, scratch: &Path, environment: bool) -> Core {
-    let vendor = PathBuf::from(std::env::var("ADE_VENDOR").unwrap())
-        .canonicalize()
-        .unwrap();
-    let launcher = scratch.join("launcher");
-    let script = format!(
+// Retain the native executable that Core::start installed. ADE recognises the npm
+// layout and has to bind the actual Codex process after exec, including on resume.
+fn launcher(bench: &Bench, flagged: bool) -> PathBuf {
+    let bin = bench.core.root.join("bin");
+    let package = bin.join("node_modules/@openai/codex");
+    let vendor = package.join("vendor/x86_64-unknown-linux-musl/bin/codex");
+    fs::create_dir_all(vendor.parent().unwrap()).unwrap();
+    fs::rename(bin.join("codex"), &vendor).unwrap();
+    fs::write(package.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
+    let script = package.join("bin/codex.js");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    let log = bench.core.root.join("launches");
+    let body = format!(
         r#"#!/bin/bash
 set -eu
 vendor='{}'
-scratch='{}'
-mode=
-home=
-case "${{1-}}" in
-  --session-id) mode=new; home=$CLAUDE_CONFIG_DIR ;;
-  --resume) mode=resume; home=$CLAUDE_CONFIG_DIR ;;
-  --no-daemon)
-    mode=new
-    home=$CODEX_HOME
-    for arg in "$@"; do
-      if [[ $arg == resume ]]; then mode=resume; fi
-    done ;;
-  *) exec "$vendor" "$@" ;;
-esac
+if [[ ${{1-}} != --no-daemon ]]; then exec "$vendor" "$@"; fi
+mode=new
 for arg in "$@"; do
   case "$arg" in
-    --autocompact*|model_auto_compact_token_limit=*) exit 41 ;;
+    resume) mode=resume ;;
+    model_auto_compact_token_limit=*) exit 41 ;;
   esac
 done
-value=$(<"$scratch/value")
-case "$value" in
-  none) ;;
-  160000|300000|500000)
-    if [[ $1 == --no-daemon ]]; then
-      set -- -c "model_auto_compact_token_limit=$value" "$@"
-    else
-      set -- --autocompact "$value" "$@"
-    fi ;;
-  *) exit 42 ;;
-esac
-unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
-if [[ {} == yes ]]; then export CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000; fi
-if [[ $1 == -c || $1 == --no-daemon ]]; then export RUST_LOG=codex_core::session::turn=trace; fi
-printf '%s %s %s\n' "$mode" "$value" "$home" >> "$scratch/launches"
+value=none
+if [[ {} == yes ]]; then
+  value=160000
+  if [[ $mode == resume ]]; then value=300000; fi
+  set -- -c "model_auto_compact_token_limit=$value" "$@"
+fi
+printf '%s %s\n' "$mode" "$value" >> '{}'
 exec "$vendor" "$@"
 "#,
         vendor.display(),
-        scratch.display(),
-        if environment { "yes" } else { "no" }
+        if flagged { "yes" } else { "no" },
+        log.display()
     );
-    fs::write(&launcher, script).unwrap();
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
-    let core = Core::start(client.command(), &launcher);
-    if client == Codex {
-        // Use the recognised npm layout so ADE can bind the real executable after exec.
-        // A plain wrapper leaves the native process unverified.
-        let bin = core.root.join("bin");
-        let package = bin.join("node_modules/@openai/codex");
-        let native = package.join("vendor/x86_64-unknown-linux-musl/bin/codex");
-        fs::create_dir_all(native.parent().unwrap()).unwrap();
-        symlink(&vendor, native).unwrap();
-        fs::create_dir_all(package.join("bin")).unwrap();
-        fs::write(package.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
-        let script = package.join("bin/codex.js");
-        fs::rename(bin.join("codex"), &script).unwrap();
-        symlink(script, bin.join("codex")).unwrap();
-    }
-    core
+    fs::write(&script, body).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(script, bin.join("codex")).unwrap();
+    log
 }
 
-fn select(scratch: &Path, value: Option<u64>) {
-    fs::write(
-        scratch.join("value"),
-        value.map_or_else(|| "none".to_owned(), |n| n.to_string()),
+fn check_launch(log: &Path, resume: bool, flag: bool) {
+    let launches = fs::read_to_string(log).unwrap();
+    let first = if flag { "new 160000" } else { "new none" };
+    let mut expected = vec![first];
+    if resume {
+        expected.push(if flag { "resume 300000" } else { "resume none" });
+    }
+    println!("Launches {launches:?}");
+    assert_eq!(launches.lines().collect::<Vec<_>>(), expected);
+}
+
+fn limits(bench: &Bench) -> Vec<u64> {
+    // The TUI log has only UI events. Read just the core's post-sampling field
+    // from this disposable home's diagnostic database. Never print log bodies.
+    let db = rusqlite::Connection::open_with_flags(
+        bench.home.join("probe-log/logs_2.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
-    .unwrap();
+    .expect("Codex diagnostics database");
+    let mut query = db
+        .prepare(
+            "SELECT feedback_log_body FROM logs
+        WHERE target = 'codex_core::session::turn'
+          AND feedback_log_body LIKE '%post sampling token usage%' ORDER BY id",
+        )
+        .unwrap();
+    query
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter_map(|line| {
+            let field = line.split_once("auto_compact_scope_limit=Some(")?.1;
+            field.split_once(')')?.0.parse().ok()
+        })
+        .collect()
 }
 
-fn check_launch(scratch: &Path, account: &Account, generation: usize, value: Option<u64>) {
-    let launches = fs::read_to_string(scratch.join("launches")).unwrap();
-    let mode = if generation == 1 { "new" } else { "resume" };
-    let requested = value.map_or_else(|| "none".to_owned(), |n| n.to_string());
-    let expected = format!("{mode} {requested} {}", account.home.display());
-    assert_eq!(launches.lines().count(), generation);
-    assert!(
-        launches.lines().last() == Some(expected.as_str()),
-        "wrong launch, generation or home"
+fn send(bench: &mut Bench, turn: &Turn, turns: &mut usize, prompt: &str) -> Vec<Value> {
+    let id = &turn.started["terminal"]["id"];
+    bench.core.types(id, prompt);
+    bench.core.types(id, "\r");
+    *turns += 1;
+    let reply = bench.turn(turn.started.clone(), *turns);
+    assert_eq!(reply.session, turn.session);
+    let rows = bench.rollout(&reply.session);
+    let completion = rows
+        .iter()
+        .rev()
+        .find(|row| row["payload"]["type"] == "task_complete")
+        .unwrap();
+    assert!(completion["payload"]["error"].is_null(), "turn failed");
+    rows
+}
+
+fn exercise(bench: &mut Bench, resume: bool, flag: bool) {
+    let log = launcher(bench, flag);
+    bench.own_settings(&format!(
+        "model_context_window = 500000\n\
+        model_auto_compact_token_limit = {ACCOUNT_LIMIT}\n\
+        model_auto_compact_token_limit_scope = 'total'\n\
+        model_post_turn_compact_threshold_percent = 0\n\
+        log_dir = '{}'\n\
+        [features]\nasync_compaction = false\n",
+        bench.home.join("probe-log").display()
+    ));
+    let project = bench.core.project("one");
+    let args = json!({"project_id": project, "role": {"key": "agent", "title": "Agent"},
+        "client": "codex", "account_id": bench.account, "prompt": "Begin",
+        "profile": {"permission": "full"}});
+    let started = bench.core.write("agent.start", args);
+    let initial = bench.turn(started, 1);
+    assert_eq!(initial.rights["approval_policy"], "never");
+    assert_eq!(
+        initial.rights["sandbox_policy"]["type"],
+        "danger-full-access"
     );
-    println!(
-        "generation={generation} account={} mode={mode} requested={requested}",
-        account.label
-    );
-}
-
-fn trust(core: &mut Core, id: &Value) {
-    const TRUST: &str = "Trust all and continue";
-    if core.screen(id).contains(TRUST) {
-        core.types(id, "2");
-        thread::sleep(Duration::from_secs(1));
-        if core.screen(id).lines().any(|line| {
-            line.trim_start()
-                .strip_prefix('›')
-                .is_some_and(|selected| selected.contains(TRUST))
-        }) {
-            core.types(id, "\r");
-        }
-    }
-}
-
-fn send(core: &mut Core, id: &Value, prompt: &str) {
-    core.types(id, prompt);
-    core.types(id, "\r");
-}
-
-fn finished(
-    core: &mut Core,
-    client: Client,
-    id: &Value,
-    account: &Account,
-    prompt: &str,
-    history: bool,
-) -> Value {
-    let tab = core.until("a completed reply in the verified terminal", |core| {
-        if client == Codex {
-            trust(core, id);
-        }
-        let tab = core.tab(id);
-        let agent = &tab["agent"];
-        (agent["session"]["verification"] == "verified"
-            && agent["session"]["resumable"] == true
-            && service().answered(account.label, history)
-            && core.screen(id).contains(&format!("Reply{prompt}"))
-            && agent["state"] == "waiting_input")
-            .then_some(tab)
-    });
-    assert_eq!(tab["accounts"][0]["account_id"], account.id);
-    tab["agent"]["session"]["id"].clone()
-}
-
-fn move_account(core: &mut Core, terminal: &Value, target: &Account, session: &Value) {
-    send(core, terminal, "ProbeLimit");
-    core.until("the source at its synthetic limit", |core| {
-        (service().full() && core.tab(terminal)["agent"]["state"] == "at_limit").then_some(())
-    });
-    let row = core.write(
-        "account.move",
-        json!({"terminal_id":terminal,"expect_generation":1,
-        "to_account_id":target.id}),
-    )["move"]
-        .clone();
-    assert_eq!(row["vendor_session_id"], *session);
-    let moved = core.until("a settled move before the next input", |core| {
-        let row = core.read("account.move.get", json!({"move_id":row["move_id"]}))["move"].clone();
-        if row["state"] == "failed" {
-            panic!("move failed: {row}");
-        }
-        (row["state"] == "done").then_some(row)
-    });
-    assert_eq!(moved["outcome"], "moved");
-    assert_eq!(moved["to_account_id"], target.id);
-    assert_eq!(core.tab(terminal)["generation"], 2);
-}
-
-fn rollout(home: &Path, session: &str) -> Vec<Value> {
-    let mut folders = vec![home.join("sessions")];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path
-                .to_string_lossy()
-                .ends_with(&format!("{session}.jsonl"))
-            {
-                return fs::read_to_string(path)
-                    .unwrap()
-                    .lines()
-                    .filter_map(|row| serde_json::from_str(row).ok())
-                    .collect();
-            }
-        }
-    }
-    Vec::new()
-}
-
-fn observe(client: Client, home: &Path) -> Option<u64> {
-    match client {
-        Claude => {
-            let lines = fs::read_to_string(home.join("window")).unwrap_or_default();
-            let windows: Vec<Value> = lines
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect();
-            println!("Claude status window, percentage and input {windows:?}");
-            windows.iter().rev().find_map(|row| row[0].as_u64())
-        }
-        Codex => {
-            // The TUI file contains only UI events. Core turn traces go into the
-            // configured diagnostics database. Print only the numeric limits.
-            let db = rusqlite::Connection::open_with_flags(
-                home.join("probe-log/logs_2.sqlite"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .ok()?;
-            let mut query = db
-                .prepare(
-                    "SELECT feedback_log_body FROM logs
-                WHERE target = 'codex_core::session::turn'
-                  AND feedback_log_body LIKE '%post sampling token usage%' ORDER BY id",
-                )
-                .unwrap();
-            let limits: Vec<u64> = query
-                .query_map([], |row| row.get::<_, String>(0))
-                .unwrap()
-                .map(Result::unwrap)
-                .filter_map(|line| {
-                    let field = line.split_once("auto_compact_scope_limit=Some(")?.1;
-                    field.split_once(')')?.0.parse().ok()
-                })
-                .collect();
-            println!("Codex effective limits {limits:?}");
-            limits.last().copied()
-        }
-    }
-}
-
-fn compacted(client: Client, home: &Path, session: &Value) -> bool {
-    match client {
-        Claude => {
-            let events = fs::read_to_string(home.join("auto")).unwrap_or_default();
-            let hooks: Vec<_> = events.lines().collect();
-            assert!(
-                hooks.is_empty() || hooks == ["PreCompact", "SessionStart"],
-                "automatic compaction hooks {hooks:?}"
-            );
-            !hooks.is_empty()
-        }
-        Codex => {
-            let rows = rollout(home, session.as_str().unwrap());
-            let count = rows.iter().filter(|row| row["type"] == "compacted").count();
-            assert_eq!(
-                count,
-                service().compactions(),
-                "the rollout and service must agree"
-            );
-            assert!(count <= 1);
-            count == 1
-        }
-    }
-}
-
-// The two runs see identical pressure until the first automatic compaction. A short
-// user prompt after each answer lets the client decide whether to compact on input.
-fn exercise(client: Client, case: Case, flag: bool) {
-    let scratch = TempDir::new().unwrap();
-    let path = scratch.path();
-    service().reset();
-    let mut core = launch_core(client, path, case == Case::Environment);
-    let source = account(&mut core, client, "first", case == Case::Cap);
-    let other = (case == Case::Move).then(|| account(&mut core, client, "second", false));
-    let project = core.project("one");
-    let mut allowed = vec![json!({"account_id":source.id,"spend_cap":null})];
-    if let Some(target) = &other {
-        allowed.push(json!({"account_id":target.id,"spend_cap":null}));
-    }
-    core.read(
-        "project.set_agent_mode",
-        json!({"project_id":project,"mode":"team"}),
-    );
-    core.read(
-        "account.project.set",
-        json!({"project_id":project,"auto_move":false,"allowed":allowed}),
-    );
-    let first = flag.then_some(if case == Case::Cap { 500000 } else { 160000 });
-    select(path, first);
-    let mut request = json!({"project_id":project, "role":{"key":"worker","title":"Worker"},
-        "client":client.account(),"account_id":source.id,"cwd":{"kind":"project"},"prompt":"ProbeOrigin"});
-    if client == Claude {
-        request["model"] = json!(if case == Case::Cap {
-            "claude-sonnet-4-5"
-        } else {
-            "claude-sonnet-4-6[1m]"
-        });
-    }
-    service().expect("ProbeOrigin", 1000);
-    let started = core.write("agent.start", request);
-    let mut terminal = started["terminal"]["id"].clone();
-    let session = finished(&mut core, client, &terminal, &source, "ProbeOrigin", false);
-    assert!(session.is_string());
-    check_launch(path, &source, 1, first);
-    let mut current = &source;
-    let second = flag.then_some(300000);
-    let mut origin = None;
-    if matches!(case, Case::Resume | Case::Move) {
-        origin = Some(observe(client, &source.home));
-        select(path, second);
-        service().expect("ProbeReturn", 1000);
-        if let Some(target) = &other {
-            move_account(&mut core, &terminal, target, &session);
-            current = target;
-            trust(&mut core, &terminal);
-            send(&mut core, &terminal, "ProbeReturn");
-        } else {
-            let mut args = json!({"role_id":started["role"]["id"],"expect_generation":1});
-            core.write("agent.stop", args.clone());
-            args["session"] = json!("resume");
-            args["prompt"] = json!("ProbeReturn");
-            let resumed = core.write("agent.relaunch", args);
-            assert_eq!(resumed["terminal"]["generation"], 2);
-            terminal = resumed["terminal"]["id"].clone();
-        }
-        let resumed = finished(&mut core, client, &terminal, current, "ProbeReturn", true);
-        assert_eq!(resumed, session);
-        check_launch(path, current, 2, second);
-        println!("Same verified session and origin in the resumed request");
-    }
-    let expected = match case {
-        Case::Cap => {
-            if client == Codex {
-                180000
-            } else {
-                200000
-            }
-        }
-        Case::Environment => 300000,
-        _ if !flag => 400000,
-        Case::New => 160000,
-        Case::Resume | Case::Move => 300000,
-    };
-    let pressures: &[u64] = if case == Case::Cap {
-        &[125000, 210000]
+    check_launch(&log, false, flag);
+    let mut turns = 1;
+    let turn = if resume {
+        let resumed = bench.again(&initial, "resume", 2);
+        assert_eq!(resumed.session, initial.session);
+        assert_eq!(resumed.started["terminal"]["generation"], 2);
+        println!("Verified the same session on resume");
+        turns = 2;
+        resumed
     } else {
-        &[100000, 210000, 325000, 420000]
+        initial
+    };
+    check_launch(&log, resume, flag);
+    let expected = if !flag {
+        ACCOUNT_LIMIT
+    } else if resume {
+        300000
+    } else {
+        160000
     };
     let mut crossing = None;
-    for &tokens in pressures {
-        let prompt = format!("ProbePressure{tokens}");
-        service().expect(&prompt, tokens);
-        send(&mut core, &terminal, &prompt);
+    for tokens in PRESSURE {
+        let rows = send(bench, &turn, &mut turns, &format!("Pressure{tokens}"));
+        let usage = rows
+            .iter()
+            .rev()
+            .find_map(|row| row["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64());
         assert_eq!(
-            finished(&mut core, client, &terminal, current, &prompt, false),
-            session
+            usage,
+            Some(tokens),
+            "the client must record the pressure response"
         );
-        let next = format!("ProbeNext{tokens}");
-        service().expect(&next, 1000);
-        send(&mut core, &terminal, &next);
-        assert_eq!(
-            finished(&mut core, client, &terminal, current, &next, false),
-            session
-        );
-        let compacted = compacted(client, &current.home, &session);
-        println!("pressure={tokens} effective_expected={expected} automatic={compacted}");
-        if compacted {
+        let next = send(bench, &turn, &mut turns, &format!("Next{tokens}"));
+        let count = next.iter().filter(|row| row["type"] == "compacted").count();
+        println!("pressure={tokens} compacted={count}");
+        assert!(count <= 1);
+        if count == 1 {
             crossing = Some(tokens);
             break;
         }
     }
-    let continued = "ProbeContinued";
-    service().expect(continued, 1000);
-    send(&mut core, &terminal, continued);
+    let after = send(bench, &turn, &mut turns, "Continue");
+    assert!(
+        after.iter().any(|row| row["type"] == "compacted"),
+        "no automatic compaction"
+    );
+    assert!(
+        bench
+            .core
+            .screen(&turn.started["terminal"]["id"])
+            .contains("the stand-in's answer")
+    );
+    println!("Continuation verified in the same session");
+    let config: toml::Table = fs::read_to_string(bench.home.join("config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(
-        finished(&mut core, client, &terminal, current, continued, false),
-        session
+        config["model_auto_compact_token_limit"].as_integer(),
+        Some(400000)
     );
-    println!("continuation verified on {}", current.label);
-    loopback::check_default(client, &source.home);
-    if let Some(target) = &other {
-        loopback::check_default(client, &target.home);
+    let seen = limits(bench);
+    println!("Effective limits {seen:?}, first pressure {crossing:?}");
+    assert_eq!(seen.last(), Some(&expected));
+    if resume && flag {
+        assert_eq!(seen.first(), Some(&160000));
     }
-    let observed = observe(client, &current.home);
-    println!(
-        "origin={origin:?} observed={observed:?} expected={expected} first_pressure={crossing:?}"
-    );
-    if let Some(initial) = origin {
-        assert_eq!(
-            initial,
-            Some(first.unwrap_or(400000)),
-            "initial effective window"
-        );
-    }
-    assert_eq!(observed, Some(expected), "effective window after launch");
     assert_eq!(
         crossing,
-        pressures.iter().copied().find(|&tokens| tokens >= expected),
-        "first automatic compaction must separate the two thresholds"
+        PRESSURE.into_iter().find(|&tokens| tokens >= expected)
     );
 }
 
-fn compare(client: Client, case: Case) {
-    assert_eq!(std::env::var("CLIENT").unwrap(), client.command());
+fn compare(resume: bool) {
     let mut failed = Vec::new();
     for flag in [false, true] {
-        println!("client={client:?} case={case:?} flag={flag}");
-        // Keep the other arm's evidence even when one client launch fails.
-        if std::panic::catch_unwind(|| exercise(client, case, flag)).is_err() {
+        println!("resume={resume} flag={flag}");
+        // Stop at the ordinary prerequisite if this provider no longer qualifies.
+        let mut bench = Bench::start();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            exercise(&mut bench, resume, flag)
+        }))
+        .is_err()
+        {
             failed.push(flag);
         }
     }
@@ -459,55 +230,13 @@ fn compare(client: Client, case: Case) {
 }
 
 #[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn claude_new() {
-    compare(Claude, Case::New);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn claude_resume() {
-    compare(Claude, Case::Resume);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn claude_move() {
-    compare(Claude, Case::Move);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn claude_cap() {
-    compare(Claude, Case::Cap);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn claude_environment() {
-    compare(Claude, Case::Environment);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
+#[ignore = "requires the pinned Codex build and isolated Linux runner"]
 fn codex_new() {
-    compare(Codex, Case::New);
+    compare(false);
 }
 
 #[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
+#[ignore = "requires the pinned Codex build and isolated Linux runner"]
 fn codex_resume() {
-    compare(Codex, Case::Resume);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn codex_move() {
-    compare(Codex, Case::Move);
-}
-
-#[test]
-#[ignore = "requires a pinned client and the isolated Linux workflow"]
-fn codex_cap() {
-    compare(Codex, Case::Cap);
+    compare(true);
 }

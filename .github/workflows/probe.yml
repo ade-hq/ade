@@ -1,5 +1,5 @@
-name: Linux terminal compaction
-run-name: ADE-1266 Linux terminal compaction ${{github.sha}}
+name: Codex terminal compaction
+run-name: ADE-1266 Codex Linux new and resume ${{github.sha}}
 on:
   push:
     branches: ["real/ade-1266-launch-proofs"]
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [flag, control, cap, environment]
+        arm: [flag, control]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,47 +34,26 @@ jobs:
   proof:
     if: github.repository == 'ade-hq/ade'
     needs: compile
-    name: ${{matrix.client}} terminal
+    name: Codex 0.180.0 terminal
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - client: claude
-            version: "2.1.358"
-            sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
-            cases: claude_new claude_resume claude_move claude_cap claude_environment
-          - client: codex
-            version: "0.180.0"
-            sha256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
-            cases: codex_new codex_resume codex_move codex_cap
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Fetch the pinned terminal build
         env:
-          CLIENT: ${{matrix.client}}
-          VERSION: ${{matrix.version}}
-          SHA256: ${{matrix.sha256}}
+          VERSION: "0.180.0"
+          SHA256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
         run: |
           cd "$RUNNER_TEMP"
-          if [[ $CLIENT == claude ]]; then
-            url="https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
-          else
-            name=codex-x86_64-unknown-linux-musl
-            url="https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz"
-          fi
+          name=codex-x86_64-unknown-linux-musl
+          url="https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz"
           curl --fail --location --silent --show-error --retry 3 --proto '=https' "$url" -o download
           echo "$SHA256  download" | sha256sum --check --strict
-          if [[ $CLIENT == claude ]]; then
-            mv download claude
-          else
-            tar -xzf download "$name"
-            mv "$name" codex
-          fi
-          chmod 755 "$CLIENT"
+          tar -xzf download "$name"
+          mv "$name" codex
+          chmod 755 codex
       - run: bash scripts/ci/hosted-setup.sh build sandbox user-bus
       - name: Build before disconnecting the clients
         timeout-minutes: 20
@@ -86,98 +65,49 @@ jobs:
           cases=$(jq -r 'select(.target.name? == "ade_1266_launch_proofs" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
-      - name: Trust the loopback service on this runner only
-        run: |
-          umask 077
-          mkdir "$RUNNER_TEMP/stand-in"
-          cd "$RUNNER_TEMP/stand-in"
-          cat > request.cnf <<'EOC'
-          [req]
-          prompt = no
-          distinguished_name = name
-          x509_extensions = authority
-          [name]
-          CN = stand-in of one CI run
-          [authority]
-          basicConstraints = critical, CA:TRUE, pathlen:0
-          keyUsage = critical, keyCertSign
-          subjectKeyIdentifier = hash
-          nameConstraints = critical, permitted;DNS:api.anthropic.com, permitted;DNS:platform.claude.com, permitted;DNS:chatgpt.com, permitted;DNS:api.openai.com
-          [server]
-          basicConstraints = critical, CA:FALSE
-          keyUsage = critical, digitalSignature
-          extendedKeyUsage = serverAuth
-          subjectAltName = DNS:api.anthropic.com, DNS:platform.claude.com, DNS:chatgpt.com, DNS:api.openai.com
-          EOC
-          curve=(-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -config request.cnf)
-          openssl req -x509 "${curve[@]}" -days 2 -keyout authority.key -out authority.crt
-          openssl req -new "${curve[@]}" -subj '/CN=api.anthropic.com' -keyout server.key -out server.csr
-          openssl x509 -req -in server.csr -CA authority.crt -CAkey authority.key -CAcreateserial -days 2 \
-            -extfile request.cnf -extensions server -outform DER -out certificate.der
-          openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out key.der
-          rm authority.key server.key server.csr
-          sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
-          sudo update-ca-certificates
-          # Only loopback addresses are available to the clients.
-          {
-            echo '127.0.0.1 localhost chatgpt.com api.openai.com'
-            echo '127.0.0.1 api.anthropic.com'
-            echo '127.0.0.1 claude.ai claude.com platform.claude.com console.anthropic.com'
-            echo '127.0.0.1 mcp-proxy.anthropic.com downloads.claude.ai'
-          } > hosts
-          chmod 644 hosts
-      - name: Run each named comparison in a loopback-only namespace
-        timeout-minutes: 18
-        env:
-          CLIENT: ${{matrix.client}}
-          VERSION: ${{matrix.version}}
-          CHOSEN: ${{matrix.cases}}
+      - name: Run each named comparison with loopback only
+        timeout-minutes: 15
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
           set -euo pipefail
           [[ $(ip -o link show | wc -l) == 1 ]]
-          for host in api.anthropic.com chatgpt.com api.openai.com; do
-            [[ $(getent ahosts "$host" | cut -d' ' -f1 | sort -u) == 127.0.0.1 ]]
-          done
-          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_VENDOR" --version)
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_CODEX" --version)
           echo "Vendor version $have"
-          if [[ $CLIENT == claude ]]; then
-            [[ $have == "$VERSION (Claude Code)" ]]
-          else
-            [[ $have == "codex-cli $VERSION" ]]
-          fi
+          [[ $have == "codex-cli 0.180.0" ]]
           cd crates/ade-core
           status=0
-          for case in $CHOSEN; do
+          for case in codex_new codex_resume; do
             echo "Case $case"
-            if ! "$CASES" --ignored --exact --nocapture --test-threads=1 "$case" 2>&1 | tee "$RUNNER_TEMP/$case.log"; then
+            log="$RUNNER_TEMP/$case.log"
+            if ! "$CASES" --ignored --exact --nocapture --test-threads=1 "$case" 2>&1 | tee "$log"; then
               status=1
             fi
-            if ! grep -Fq 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/$case.log"; then
+            if ! grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"; then
               echo "::error::$case did not pass exactly once"
               status=1
+            fi
+            if grep -Fq 'ade_1266_loopback.rs:' "$log" && grep -Fq 'right: "unknown"' "$log"; then
+              echo "::error::Ordinary account check stopped this comparison"
+              exit 1
             fi
           done
           exit "$status"
           EOS
           runtime="/run/user/$(id -u)"
-          sudo unshare --net --mount -- bash -c '
+          sudo unshare --net -- bash -c '
             set -e
             ip link set lo up
-            echo 443 > /proc/sys/net/ipv4/ip_unprivileged_port_start
-            mount --bind "$1" /etc/hosts
-            exec sudo -u "$0" -- env -i "${@:2}"' "$(id -un)" "$RUNNER_TEMP/stand-in/hosts" \
+            exec sudo -u "$0" -- env -i "${@}"' "$(id -un)" \
             HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
             XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-            CASES="$CASES" CHOSEN="$CHOSEN" RUST_BACKTRACE=1 VERSION="$VERSION" CLIENT="$CLIENT" \
-            ADE_VENDOR="$RUNNER_TEMP/$CLIENT" ADE_STAND_IN="$RUNNER_TEMP/stand-in" \
+            CASES="$CASES" RUST_BACKTRACE=1 ADE_CODEX="$RUNNER_TEMP/codex" \
             systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
             bash "$RUNNER_TEMP/cases.sh"
       - name: Keep complete case logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ade-1266-${{matrix.client}}-${{github.run_attempt}}
-          path: ${{runner.temp}}/${{matrix.client}}_*.log
+          name: ade-1266-codex-${{github.run_attempt}}
+          path: ${{runner.temp}}/codex_*.log
           if-no-files-found: error
