@@ -319,8 +319,8 @@ Development, 2026-12-24: The person chooses how much card memory is kept free at
 
 | Id | Label | Description | Effect |
 | --- | --- | --- | --- |
-| `gpu_kept_free_with_screen_gib` | «Свободная память видеокарты с экраном» / "Free memory of a card with a screen" | «Сколько ГБ при запуске модели остаётся свободно для экрана и других программ, от 0 до 64. Необычный запрос может позже занять часть.» / "GB kept free at the start of a model for the screen and other programs, from 0 to 64. An unusual request can use part of it later." | «Действует со следующего запуска модели; запущенная модель продолжает работать.» / "Applies from the next start of a model; a running model keeps running." |
-| `gpu_kept_free_without_screen_gib` | «Свободная память видеокарты без экрана» / "Free memory of a card without a screen" | «Сколько ГБ при запуске модели остаётся свободно для других программ, от 0 до 64. Необычный запрос может позже занять часть.» / "GB kept free at the start of a model for other programs, from 0 to 64. An unusual request can use part of it later." | the same |
+| `gpu_kept_free_with_screen_gib` | «Свободная память видеокарты с экраном» / "Free memory of a card with a screen" | «Сколько ГБ оставить свободными для экрана и других программ при запуске модели, от 0 до 64. Уже запущенной модели не касается.» / "GB to leave free for the screen and other programs when a model starts, from 0 to 64. A model that already runs is not affected." | «Действует со следующего запуска модели; запущенная модель продолжает работать.» / "Applies from the next start of a model; a running model keeps running." |
+| `gpu_kept_free_without_screen_gib` | «Свободная память видеокарты без экрана» / "Free memory of a card without a screen" | «Сколько ГБ оставить свободными для других программ при запуске модели, от 0 до 64. Уже запущенной модели не касается.» / "GB to leave free for other programs when a model starts, from 0 to 64. A model that already runs is not affected." | the same |
 
 - Today only vLLM counts card memory, so the values apply to vLLM launches. My inference: Strata takes them when its adapter counts card memory.
 
