@@ -1208,3 +1208,233 @@ async fn an_anthropic_model_refusal_with_usage_is_accounted_as_paid_work() {
     vendor.await.unwrap();
     assert_eq!(accounting(&fixture.store), (0, 62, 0));
 }
+
+fn claude_price_step(model: &Model<'_>, above_input_tokens: u64) -> LongPrice {
+    LongPrice {
+        above_input_tokens,
+        rates: UsageMicros {
+            input: 6_000_000,
+            output: 30_000_000,
+            ..model.rates.clone()
+        },
+    }
+}
+
+async fn answer_claude_price_count(listener: &TcpListener, input_tokens: u64) {
+    let (socket, path, _) = receive(listener).await;
+    assert_eq!(path, "/v1/messages/count_tokens");
+    answer(
+        socket,
+        "application/json",
+        "identity",
+        &json!({"input_tokens": input_tokens}).to_string(),
+    )
+    .await;
+}
+
+async fn answer_claude_usage(socket: tokio::net::TcpStream, input: u64, output: u64) {
+    let response = json!({
+        "type":"message", "model":"stand-in-claude", "content":[],
+        "usage":{"input_tokens":input, "output_tokens":output},
+    });
+    answer(
+        socket,
+        "application/json",
+        "identity",
+        &response.to_string(),
+    )
+    .await;
+}
+
+fn price_bound_failed(store: &Mutex<Store>) -> bool {
+    store
+        .lock()
+        .unwrap()
+        .connection()
+        .query_row("SELECT price_bound_failed FROM spending_holds", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_small_claude_request_uses_the_short_tariff_on_a_model_with_a_price_step() {
+    let (fixture, mut model) = claude_refusal_fixture();
+    model.long = Some(claude_price_step(&model, 200_000));
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let vendor = tokio::spawn(async move {
+        let (socket, path, body) = receive(&listener).await;
+        assert_eq!(path, "/v1/messages", "the small request needs no counter");
+        assert_eq!(body["max_tokens"], 16);
+        // 62 canonical bytes plus the margin, at $8/M, and 16 output at $20/M.
+        assert_eq!(accounting(&store), (20, 0, 0));
+        answer_claude_usage(socket, 3_000, 1).await;
+    });
+    let request = Request {
+        binding: fixture.binding,
+        key_slot: fixture.slot,
+        project_id: None,
+        task_id: None,
+        model: &model,
+        body: json!({
+            "model":model.id, "messages":[{"role":"user","content":"hello"}],
+            "max_tokens":16,
+        }),
+        prior: None,
+        after_compaction: false,
+    };
+    let synthetic = format!("synthetic-{}", fixture.slot);
+    let result = upstream
+        .forward(&fixture.store, request, &synthetic, &mut tokio::io::sink())
+        .await;
+    assert_eq!(result, Ok(Outcome::Settled));
+    vendor.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 2, 0));
+}
+
+#[tokio::test]
+async fn claude_reserves_at_the_price_step_with_the_margin_inside_it() {
+    let (fixture, mut model) = claude_refusal_fixture();
+    model.long = Some(claude_price_step(&model, 200_000));
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let vendor = tokio::spawn(async move {
+        answer_claude_price_count(&listener, 176_030).await;
+        let (socket, path, body) = receive(&listener).await;
+        assert_eq!(path, "/v1/messages");
+        assert_eq!(body["max_tokens"], 32_000);
+        // 200,000 at $8/M and 32,000 at $20/M are exactly $2.24.
+        assert_eq!(accounting(&store), (224, 0, 0));
+        answer_claude_usage(socket, 3_000, 30_000).await;
+    });
+    let (result, _) = claude_refusal_attempt(&fixture, &upstream, &model).await;
+    assert_eq!(result, Ok(Outcome::Settled));
+    vendor.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 62, 0));
+}
+
+#[tokio::test]
+async fn claude_counts_one_token_over_the_price_step_without_holding_or_sending() {
+    let (fixture, mut model) = claude_refusal_fixture();
+    model.long = Some(claude_price_step(&model, 200_000));
+    let (listener, upstream) = server().await;
+    let attempt = claude_refusal_attempt(&fixture, &upstream, &model);
+    tokio::pin!(attempt);
+    tokio::select! {
+        (result, _) = &mut attempt => {
+            panic!("expected one counter request, received zero before {result:?}");
+        }
+        () = answer_claude_price_count(&listener, 176_031) => {}
+    }
+
+    let (result, _) = tokio::select! {
+        result = &mut attempt => result,
+        (_, path, _) = receive(&listener) => panic!("unexpected upstream request at {path}"),
+    };
+    assert_eq!(result, Err(Failure::TooLarge));
+    assert_eq!(accounting(&fixture.store), (0, 0, 0));
+}
+
+#[tokio::test]
+async fn claude_stops_the_model_when_reported_usage_crosses_the_bound_within_the_hold() {
+    // The higher synthetic step clears the current preflight check, so this
+    // arm reaches settlement even before the 200,000-token admission fix.
+    for (step, charge) in [(223_970, 135), (200_000, 121)] {
+        let (fixture, mut model) = claude_refusal_fixture();
+        model.long = Some(claude_price_step(&model, step));
+        let (listener, upstream) = server().await;
+        let store = Arc::clone(&fixture.store);
+        let actual_input = step + 1;
+        let vendor = tokio::spawn(async move {
+            answer_claude_price_count(&listener, 176_030).await;
+            let (socket, path, _) = receive(&listener).await;
+            assert_eq!(path, "/v1/messages");
+            assert_eq!(accounting(&store), (224, 0, 0));
+            answer_claude_usage(socket, actual_input, 1).await;
+            listener
+        });
+        let (result, _) = claude_refusal_attempt(&fixture, &upstream, &model).await;
+        assert_eq!(
+            result,
+            Ok(Outcome::ModelStopped),
+            "{actual_input} input tokens"
+        );
+        let listener = vendor.await.unwrap();
+        assert_eq!(accounting(&fixture.store), (0, charge, 0));
+        assert!(price_bound_failed(&fixture.store));
+
+        let (result, _) = tokio::select! {
+            result = claude_refusal_attempt(&fixture, &upstream, &model) => result,
+            (_, path, _) = receive(&listener) => panic!("stopped model reached {path}"),
+        };
+        assert_eq!(result, Err(Failure::ModelStopped));
+        assert_eq!(accounting(&fixture.store), (0, charge, 0));
+    }
+}
+
+#[tokio::test]
+async fn openai_stops_the_model_when_reported_usage_crosses_the_bound_within_the_hold() {
+    let fixture = Fixture::new();
+    let mut model = Fixture::model();
+    model.long = Some(LongPrice {
+        above_input_tokens: 272_000,
+        rates: UsageMicros {
+            input: 12_000_000,
+            ..model.rates.clone()
+        },
+    });
+    let (listener, upstream) = server().await;
+    let store = Arc::clone(&fixture.store);
+    let vendor = tokio::spawn(async move {
+        let (counter, path, _) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses/input_tokens");
+        answer(
+            counter,
+            "application/json",
+            "identity",
+            r#"{"object":"response.input_tokens","input_tokens":272000}"#,
+        )
+        .await;
+        let (socket, path, body) = receive(&listener).await;
+        assert_eq!(path, "/v1/responses");
+        assert_eq!(body["max_output_tokens"], 64_000);
+        assert_eq!(accounting(&store), (800, 0, 0));
+        let mut response = final_response();
+        response["usage"] = json!({"input_tokens":272_001,"output_tokens":1});
+        answer(
+            socket,
+            "application/json",
+            "identity",
+            &response.to_string(),
+        )
+        .await;
+        listener
+    });
+    let request = || Request {
+        binding: fixture.binding,
+        key_slot: fixture.slot,
+        project_id: None,
+        task_id: None,
+        model: &model,
+        body: opaque_request(),
+        prior: None,
+        after_compaction: false,
+    };
+    let synthetic = format!("synthetic-{}", fixture.slot);
+    let mut output = tokio::io::sink();
+    let result = upstream
+        .forward(&fixture.store, request(), &synthetic, &mut output)
+        .await;
+    assert_eq!(result, Ok(Outcome::ModelStopped));
+    let listener = vendor.await.unwrap();
+    assert_eq!(accounting(&fixture.store), (0, 327, 0));
+    assert!(price_bound_failed(&fixture.store));
+
+    let result = tokio::select! {
+        result = upstream.forward(&fixture.store, request(), &synthetic, &mut output) => result,
+        (_, path, _) = receive(&listener) => panic!("stopped model reached {path}"),
+    };
+    assert_eq!(result, Err(Failure::ModelStopped));
+    assert_eq!(accounting(&fixture.store), (0, 327, 0));
+}

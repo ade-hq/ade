@@ -185,3 +185,51 @@ fn compaction_discards_the_prior_count_and_prices_the_new_input() {
         }
     );
 }
+
+#[test]
+fn claude_counts_the_margin_inside_the_ceiling_without_a_known_price_step() {
+    let request = RequestInput {
+        model: "stand-in-claude",
+        after_compaction: false,
+        countable: None,
+        prior: None,
+    };
+    let rates = UsageMicros {
+        input: 4_000_000,
+        cache_read: 400_000,
+        cache_write: 8_000_000,
+        output: 20_000_000,
+    };
+    assert_eq!(
+        Client::ClaudeCode
+            .admission(&request, 1_000_000, None, VendorCount::NotAsked, &rates)
+            .unwrap(),
+        Admission::CountAtVendor
+    );
+
+    for (count, expected) in [
+        (
+            176_030,
+            Admission::Reserve {
+                input: 200_000,
+                output: 32_000,
+                cents: 224,
+            },
+        ),
+        (176_031, Admission::TooLarge),
+    ] {
+        assert_eq!(
+            Client::ClaudeCode
+                .admission(
+                    &request,
+                    1_000_000,
+                    None,
+                    VendorCount::Available(count),
+                    &rates,
+                )
+                .unwrap(),
+            expected,
+            "vendor count {count} before the 23,970-token margin"
+        );
+    }
+}
